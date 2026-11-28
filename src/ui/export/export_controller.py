@@ -38,7 +38,8 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class _ActiveTask:
     task: ExportTask
-    lifetime: _TaskLifetime
+    # 绘制阶段先占任务号但不创建线程；图像冻结后才启动 worker。
+    lifetime: _TaskLifetime | None = None
 
 
 def _require_gui_thread(action: str) -> None:
@@ -225,24 +226,47 @@ class ExportController(QObject):
             output=output,
             view_ranges=normalized_ranges,
         )
-        scene = SnapshotScene(
-            self._snapshot,
-            canvas,
-            include_elements=output.include_elements,
-            view_ranges=view_ranges,
-        )
-        image = CanvasPainter(scene, canvas, output).render_png_image()
-        if self._closed or self._generation != task.generation:
-            raise RuntimeError("绘制期间快照已刷新或会话已关闭")
+        # 先占任务号，场景布局和分带绘制期间的取消/刷新/关窗才能立即作废任务。
+        self._active = _ActiveTask(task)
+        self.task_started.emit(task)
+        controller_ref = weakref.ref(self)
+
+        def is_current() -> bool:
+            controller = controller_ref()
+            return widget_alive(controller) and controller._is_current(task)
+
+        try:
+            if not is_current():
+                return task
+            scene = SnapshotScene(
+                self._snapshot,
+                canvas,
+                include_elements=output.include_elements,
+                view_ranges=view_ranges,
+            )
+            image = CanvasPainter(scene, canvas, output).render_png_image(
+                is_current=is_current
+            )
+        except Exception:
+            if widget_alive(self):
+                active = self._active
+                if active is not None and active.task.task_id == task.task_id:
+                    self._active = None
+            raise
+        if image is None or not is_current():
+            return task
 
         lifetime = _TaskLifetime(self)
-        self._active = _ActiveTask(task, lifetime)
+        active = self._active
+        if active is None or active.task.task_id != task.task_id:
+            lifetime.deleteLater()
+            return task
+        active.lifetime = lifetime
         self._lifetimes.append(lifetime)
         self._lifetimes_by_task[task.task_id] = lifetime
         lifetime.start(
             PngExportRequest(task, image, output, Path(output.target_path))
         )
-        self.task_started.emit(task)
         return task
 
     def cancel(self) -> None:
@@ -291,7 +315,8 @@ class ExportController(QObject):
         if active is None:
             return
         self._active = None
-        active.lifetime.thread.requestInterruption()
+        if active.lifetime is not None:
+            active.lifetime.thread.requestInterruption()
         self.task_finished.emit((self._cancelled_result(active.task, reason),))
 
     @staticmethod

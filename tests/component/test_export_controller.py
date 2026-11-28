@@ -207,8 +207,8 @@ def test_export_freezes_preview_ranges_and_renders_them_to_png(
     rendered = []
     real_render = CanvasPainter.render_png_image
 
-    def record_render(painter):
-        image = real_render(painter)
+    def record_render(painter, **kwargs):
+        image = real_render(painter, **kwargs)
         rendered.append(image)
         return image
 

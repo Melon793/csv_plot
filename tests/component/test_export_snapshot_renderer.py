@@ -124,6 +124,31 @@ def canvas() -> CanvasSpec:
     )
 
 
+def test_cooperative_tiles_match_full_render_without_seams(
+    snapshot, canvas, monkeypatch
+) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0)
+    painter = CanvasPainter(
+        SnapshotScene(snapshot, canvas, include_elements=output.include_elements),
+        canvas,
+        output,
+    )
+    full = painter.render_png_image()
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    tiled = painter.render_png_image(is_current=lambda: True)
+    restored = painter.render_png_image()
+
+    assert tiled is not None
+    assert restored is not None
+    full_rgba = full.convertToFormat(QImage.Format.Format_RGBA8888)
+    tiled_rgba = tiled.convertToFormat(QImage.Format.Format_RGBA8888)
+    restored_rgba = restored.convertToFormat(QImage.Format.Format_RGBA8888)
+    assert full_rgba.size() == tiled_rgba.size() == restored_rgba.size()
+    full_bytes = bytes(full_rgba.bits())
+    assert bytes(tiled_rgba.bits()) == full_bytes
+    assert bytes(restored_rgba.bits()) == full_bytes
+
+
 def _encoded_png(painter: CanvasPainter) -> bytes:
     image = painter.render_png_image()
     buffer = QBuffer()

@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QThread, Qt
+from collections.abc import Callable
+
+from PySide6.QtCore import QCoreApplication, QRectF, QThread, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from src.core.export_math import estimate_raster
 from src.core.export_models import BackgroundMode, CanvasSpec, OutputSpec
 from src.ui.export.snapshot_scene import SnapshotScene
+
+
+PNG_RENDER_TILE_PX = 512
+PNG_RENDER_TILE_PIXELS = 1_000_000
+PNG_RENDER_OVERLAP_PX = 2
 
 
 def _require_gui_thread(action: str) -> None:
@@ -70,7 +77,13 @@ class CanvasPainter:
     def _background_color(self) -> QColor | None:
         return canvas_background_color(self.canvas, self.output.background)
 
-    def render_png_image(self) -> QImage:
+    def render_png_image(
+        self,
+        *,
+        is_current: Callable[[], bool] | None = None,
+    ) -> QImage | None:
+        """绘制 PNG 图像；协作模式按设备像素分带并让出 GUI 事件循环。"""
+
         _require_gui_thread("PNG 图像渲染")
         estimate = estimate_raster(self.canvas.size, self.output.dpi, self.output.budget)
         if not estimate.within_budget:
@@ -83,16 +96,83 @@ class CanvasPainter:
             QImage.Format.Format_ARGB32_Premultiplied,
         )
         image.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(image)
-        try:
-            self.paint(
-                painter,
-                estimate.width_px / self.canvas.size.width_mm,
-                estimate.height_px / self.canvas.size.height_mm,
-            )
-        finally:
-            painter.end()
+        scale_x = estimate.width_px / self.canvas.size.width_mm
+        scale_y = estimate.height_px / self.canvas.size.height_mm
+        self.scene.prepare_device(scale_x, scale_y)
+        if is_current is None:
+            painter = QPainter(image)
+            try:
+                self.paint(painter, scale_x, scale_y)
+            finally:
+                painter.end()
+        else:
+            self._paint_cooperative(image, scale_x, scale_y, is_current)
+            if image.isNull() or not is_current():
+                return None
         return image.convertToFormat(QImage.Format.Format_ARGB32)
+
+    def _paint_cooperative(
+        self,
+        image: QImage,
+        scale_x: float,
+        scale_y: float,
+        is_current: Callable[[], bool],
+    ) -> None:
+        """按设备像素分带；目标矩形保留全局坐标，避免虚线相位随带平移。"""
+
+        width, height = image.width(), image.height()
+        strip_height = max(1, min(PNG_RENDER_TILE_PX, PNG_RENDER_TILE_PIXELS // width))
+        color = self._background_color()
+        source_width = self.canvas.size.width_mm
+        axes = self.scene.cooperative_axes()
+        for axis in axes:
+            axis.set_cooperative_text_mode(excluded=True)
+        completed = False
+        try:
+            for top in range(0, height, strip_height):
+                if not is_current():
+                    return
+                core_bottom = min(top + strip_height, height)
+                tile_top = max(0, top - PNG_RENDER_OVERLAP_PX)
+                tile_bottom = min(height, core_bottom + PNG_RENDER_OVERLAP_PX)
+                tile_height_mm = (tile_bottom - tile_top) / scale_y
+                tile_top_mm = tile_top / scale_y
+                target = QRectF(0.0, tile_top_mm, source_width, tile_height_mm)
+                painter = QPainter(image)
+                try:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                    painter.scale(scale_x, scale_y)
+                    # 相邻带有重叠：先替换重叠区，再只绘制一次，避免半透明像素累积。
+                    painter.setCompositionMode(
+                        QPainter.CompositionMode.CompositionMode_Source
+                    )
+                    painter.fillRect(target, Qt.GlobalColor.transparent)
+                    painter.setCompositionMode(
+                        QPainter.CompositionMode.CompositionMode_SourceOver
+                    )
+                    if color is not None:
+                        painter.fillRect(target, color)
+                    self.scene.render(painter, target, target)
+                finally:
+                    painter.end()
+                # 取消、刷新、关窗和延迟进度都只能在这里得到处理机会。
+                QCoreApplication.processEvents()
+            completed = True
+        finally:
+            for axis in axes:
+                axis.set_cooperative_text_mode()
+        if completed and is_current():
+            painter = QPainter(image)
+            try:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                painter.scale(scale_x, scale_y)
+                self.scene.render_cooperative_axis_text(
+                    painter, self.source_rect, self.source_rect
+                )
+            finally:
+                painter.end()
 
     def render_preview_image(self, width_px: int, height_px: int) -> QImage:
         """生成预览图像；棋盘格等 UI 覆盖层不属于此成品层。"""
