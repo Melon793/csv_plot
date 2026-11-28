@@ -26,17 +26,22 @@ PX_TO_MM = MM_PER_INCH / 96.0
 
 def annotation_text_layout(
     annotation: ReportAnnotation,
-) -> tuple[tuple[str, ...], float, float, float, float]:
-    """返回文字行、宽、上伸、下伸和行距，单位均为场景 mm。"""
+) -> tuple[tuple[str, ...], float, float, float, float, float]:
+    """返回文字行、左/上边界、宽/高和行距，单位均为场景 mm。"""
     font = QFont()
     font.setPointSizeF(annotation.font_size_pt)
     metrics = QFontMetricsF(font)
     lines = tuple(annotation.text.splitlines() or [""])
-    width = max(metrics.horizontalAdvance(line) for line in lines) * PX_TO_MM
-    ascent = metrics.ascent() * PX_TO_MM
-    descent = metrics.descent() * PX_TO_MM
     line_height = annotation.font_size_pt * PT_TO_MM * 1.25
-    return lines, width, ascent, descent, line_height
+    boxes = [
+        metrics.tightBoundingRect(line).translated(0.0, index * line_height / PX_TO_MM)
+        for index, line in enumerate(lines)
+    ]
+    left = min(box.left() for box in boxes) * PX_TO_MM
+    top = min(box.top() for box in boxes) * PX_TO_MM
+    right = max(box.right() for box in boxes) * PX_TO_MM
+    bottom = max(box.bottom() for box in boxes) * PX_TO_MM
+    return lines, left, top, right - left, bottom - top, line_height
 
 
 class CanvasAnnotationGroup(QGraphicsItem):
@@ -99,11 +104,15 @@ class AnnotationItem(QGraphicsItem):
         for point in points[1:-1]:
             rect = rect.united(QRectF(point, point))
         if self.annotation.kind == "text":
-            lines, width, ascent, descent, line_height = annotation_text_layout(
+            _lines, left, top, width, height, _line_height = annotation_text_layout(
                 self.annotation
             )
-            height = ascent + descent + line_height * (len(lines) - 1)
-            rect = QRectF(points[0].x(), points[0].y() - ascent, width, height)
+            rect = QRectF(
+                points[0].x() + left,
+                points[0].y() + top,
+                width,
+                height,
+            )
         # 文字按真实字体度量留边界；其余图元只留笔宽与 5 pt 箭头头。
         extra = max(
             1.0,

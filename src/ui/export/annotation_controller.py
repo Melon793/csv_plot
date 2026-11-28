@@ -145,9 +145,15 @@ class AnnotationController(QObject):
     def _item_scene_rect(self, item: ReportAnnotation) -> QRectF:
         points = tuple(self._scene_point(item, point) for point in item.points)
         if item.kind == "text":
-            lines, width, ascent, descent, line_height = annotation_text_layout(item)
-            height = ascent + descent + line_height * (len(lines) - 1)
-            return QRectF(points[0].x(), points[0].y() - ascent, width, height)
+            _lines, left, top, width, height, _line_height = annotation_text_layout(
+                item
+            )
+            return QRectF(
+                points[0].x() + left,
+                points[0].y() + top,
+                width,
+                height,
+            )
         rect = QRectF(points[0], points[-1]).normalized()
         for point in points[1:-1]:
             rect = rect.united(QRectF(point, point))
@@ -157,7 +163,21 @@ class AnnotationController(QObject):
         scene_point = self.view.mapToScene(position.toPoint())
         # 后创建的标注优先；同一位置也优先命中文字。
         for item in reversed(self.history.items):
-            if item.visible and self._item_scene_rect(item).contains(scene_point):
+            if not item.visible:
+                continue
+            rect = self._item_scene_rect(item)
+            if item.anchor.value == "canvas":
+                rect = rect.intersected(
+                    QRectF(
+                        0.0,
+                        0.0,
+                        self.view.canvas.size.width_mm,
+                        self.view.canvas.size.height_mm,
+                    )
+                )
+                if rect.isEmpty():
+                    continue
+            if rect.contains(scene_point):
                 return item
         return None
 

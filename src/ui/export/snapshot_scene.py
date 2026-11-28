@@ -404,6 +404,12 @@ class SnapshotScene:
             item.setParentItem(parent)
             item.setVisible(annotation.visible)
             self._annotation_items.append(item)
+        self._canvas_annotation_group.setVisible(
+            any(
+                item.annotation.anchor.value == "canvas" and item.annotation.visible
+                for item in self._annotation_items
+            )
+        )
         self.scene.update()
 
     def _track_pen(

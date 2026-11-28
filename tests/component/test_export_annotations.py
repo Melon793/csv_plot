@@ -339,6 +339,9 @@ def test_canvas_annotation_uses_normalized_canvas_position(view: CanvasView) -> 
 
 def test_canvas_annotation_is_clipped_in_shared_scene(view: CanvasView) -> None:
     controller = view.annotation_controller
+    group = view.scene_model._canvas_annotation_group
+    assert not group.isVisible()
+    assert group not in view.scene_model.cooperative_units()
     item = ReportAnnotation.create(
         "text",
         ((0.98, 0.98),),
@@ -349,6 +352,14 @@ def test_canvas_annotation_is_clipped_in_shared_scene(view: CanvasView) -> None:
     )
     controller.history = controller.history.add(item)
     controller._sync_items()
+    assert group.isVisible()
+    assert group in view.scene_model.cooperative_units()
+    assert (
+        controller.hit_item(
+            QPointF(view.canvas.size.width_mm + 1.0, view.canvas.size.height_mm * 0.98)
+        )
+        is None
+    )
     scene = view.scene_model
     scene.prepare_device(2.0, 2.0)
     source = QRectF(
@@ -426,6 +437,41 @@ def _arrow_head_span(scale: float) -> int:
         if (lambda c: c.blue() > 180 and c.alpha() > 100)(image.pixelColor(x, y))
     ]
     return max(rows) - min(rows) + 1 if rows else 0
+
+
+def test_text_bounding_rect_contains_accented_ink() -> None:
+    item = AnnotationItem(
+        ReportAnnotation.create(
+            "text",
+            ((10.0, 20.0),),
+            plot_id="plot-demo",
+            coordinate_space="data",
+            text="gypQjÁÅ",
+            font_size_pt=48.0,
+        )
+    )
+    image = QImage(1000, 320, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    transform = QTransform()
+    transform.scale(10.0, 10.0)
+    try:
+        painter.setTransform(transform)
+        item.paint(painter, None)
+    finally:
+        painter.end()
+    points = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 20
+    ]
+    assert points
+    bounds = transform.mapRect(item.boundingRect())
+    assert min(x for x, _y in points) >= bounds.left() - 1.0
+    assert max(x for x, _y in points) <= bounds.right() + 1.0
+    assert min(y for _x, y in points) >= bounds.top() - 1.0
+    assert max(y for _x, y in points) <= bounds.bottom() + 1.0
 
 
 def _arrow_shaft_span(scale: float) -> int:
