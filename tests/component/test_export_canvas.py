@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -21,12 +25,14 @@ from src.core.export_math import (
 )
 from src.core.export_models import (
     BackgroundMode,
+    BrushSnapshot,
     CanvasPreset,
     CanvasSpec,
     ExportAction,
     LengthUnit,
     OutputFormat,
     OutputSpec,
+    PenSnapshot,
     PlotFrame,
     Size2D,
 )
@@ -208,12 +214,15 @@ def test_fixed_x_keeps_vertical_wheel_zoom(snapshot, qtbot) -> None:
     assert after_y[1] - after_y[0] < before_y[1] - before_y[0]
 
 
-def test_actual_preview_and_png_share_physical_curve_width(snapshot, qtbot) -> None:
+@pytest.mark.parametrize("vertical", [False, True])
+def test_actual_preview_and_png_share_physical_curve_width(
+    snapshot, qtbot, vertical
+) -> None:
     plot = snapshot.plots[0]
     curve = replace(
         plot.curves[0],
-        x_data=np.array([0.0, 100.0]),
-        y_data=np.array([50.0, 50.0]),
+        x_data=np.array([50.0, 50.0] if vertical else [0.0, 100.0]),
+        y_data=np.array([0.0, 100.0] if vertical else [50.0, 50.0]),
         line_width=4.0,
     )
     snapshot = replace(
@@ -234,8 +243,31 @@ def test_actual_preview_and_png_share_physical_curve_width(snapshot, qtbot) -> N
     data_item = next(
         item for item in view.scene_model.items() if hasattr(item, "curve")
     )
-    preview_pen = data_item.curve.opts["pen"]
-    assert not preview_pen.isCosmetic()
+    preview_curve = data_item.curve
+    assert preview_curve.preview_width_px == pytest.approx(12.5)
+    assert preview_curve.opts["pen"].isCosmetic()
+
+    def curve_coverage(target: QImage, sample: int) -> float:
+        coverage = 0.0
+        positions = range(target.width()) if vertical else range(target.height())
+        for position in positions:
+            color = (
+                target.pixelColor(position, sample)
+                if vertical
+                else target.pixelColor(sample, position)
+            )
+            if color.blue() > 150 and color.red() < 100 and color.green() < 180:
+                coverage += color.alpha() / 255.0
+        return coverage
+
+    preview = view.viewport().grab().toImage()
+    dpr = preview.devicePixelRatio()
+    scene_point = data_item.curve.mapToScene(QPointF(50.0, 50.0))
+    preview_point = view.mapFromScene(scene_point)
+    preview_coordinate = round(
+        (preview_point.y() if vertical else preview_point.x()) * dpr
+    )
+    preview_coverage = curve_coverage(preview, preview_coordinate)
 
     output = OutputSpec(
         OutputFormat.PNG,
@@ -244,27 +276,164 @@ def test_actual_preview_and_png_share_physical_curve_width(snapshot, qtbot) -> N
         include_elements=view.scene_model.include_elements,
     )
     image = CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
-    x = 100
+    sample = 100
 
-    def curve_coverage(target: QImage, sample_x: int) -> float:
+    png_coverage = curve_coverage(image, sample)
+    assert preview_coverage == pytest.approx(12.5 * dpr, abs=1.5 * dpr)
+    assert png_coverage == pytest.approx(12.5, abs=0.8)
+    # 输出会切换画笔语义；下一次预览重绘必须恢复，且不能改变场景数据。
+    assert preview_curve.preview_width_px is None
+    view.viewport().update()
+    QApplication.processEvents()
+    assert preview_curve.preview_width_px == pytest.approx(12.5)
+    assert preview_curve.opts["pen"].isCosmetic()
+
+
+def test_dpr2_preview_does_not_double_physical_curve_width() -> None:
+    root = Path(__file__).resolve().parents[2]
+    env = os.environ.copy()
+    env.update(
+        QT_QPA_PLATFORM="offscreen",
+        QT_SCALE_FACTOR="2",
+    )
+    node_id = (
+        "tests/component/test_export_canvas.py::"
+        "test_actual_preview_and_png_share_physical_curve_width[False]"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", node_id, "-q", "-n", "0"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_dashed_curve_keeps_device_period_in_preview_and_png(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    curve = replace(
+        plot.curves[0],
+        x_data=np.array([0.0, 100.0]),
+        y_data=np.array([50.0, 50.0]),
+        line_width=4.0,
+        line_style="dash",
+        dash_pattern=(6.0, 3.0),
+    )
+    snapshot = replace(
+        snapshot, plots=(replace(plot, curves=(curve,), show_title=False),)
+    )
+    canvas = replace(
+        _canvas(snapshot),
+        size=Size2D(76.2, 76.2),
+        plot_frame=PlotFrame(0.0, 0.0, 76.2, 76.2),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 900)
+    view.show()
+    view.actual_size()
+    qtbot.waitExposed(view)
+    data_item = next(
+        item for item in view.scene_model.items() if hasattr(item, "curve")
+    )
+    point = view.mapFromScene(data_item.curve.mapToScene(QPointF(50.0, 50.0)))
+
+    def dash_period(target: QImage, row: int) -> float:
+        active = []
+        for x in range(target.width()):
+            color = target.pixelColor(x, row)
+            active.append(
+                color.alpha() > 127
+                and color.blue() > 150
+                and color.red() < 100
+                and color.green() < 180
+            )
+        # 粗线抗锯齿会在虚线段内部形成 1–4px 的细缝；只把完整空白段
+        # 当作周期边界，避免把一条虚线误测成多条。
+        gap_starts = [
+            x
+            for x, painted in enumerate(active)
+            if not painted and (x == 0 or active[x - 1])
+        ]
+        gap_ends = [
+            x
+            for x, painted in enumerate(active)
+            if not painted and (x == target.width() - 1 or active[x + 1])
+        ]
+        boundaries = [
+            start
+            for start, end in zip(gap_starts, gap_ends, strict=True)
+            if end - start + 1 >= 10 and start > 0 and end < target.width() - 1
+        ]
+        assert len(boundaries) >= 5
+        return float(np.mean(np.diff(boundaries)))
+
+    preview = view.viewport().grab().toImage()
+    preview_period = dash_period(preview, round(point.y()))
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
+    image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
+    png_point = view.mapToScene(point)
+    png_row = round(png_point.y() * image.width() / canvas.size.width_mm)
+    png_period = dash_period(image, png_row)
+    assert preview_period == pytest.approx(112.5, abs=2.0)
+    assert png_period == pytest.approx(112.5, abs=2.0)
+
+
+def test_pixel_mode_symbol_border_scales_in_preview_and_png(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    curve = replace(
+        plot.curves[0],
+        x_data=np.array([50.0]),
+        y_data=np.array([50.0]),
+        has_pen=False,
+        symbol="o",
+        symbol_size=5.0,
+        symbol_pen=PenSnapshot(color="#FFE53935", width_px=4.0),
+        symbol_brush=BrushSnapshot(color="#00000000"),
+        px_mode=True,
+    )
+    snapshot = replace(
+        snapshot, plots=(replace(plot, curves=(curve,), show_title=False),)
+    )
+    canvas = replace(
+        _canvas(snapshot),
+        size=Size2D(25.4, 25.4),
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(500, 500)
+    view.show()
+    view.actual_size()
+    qtbot.waitExposed(view)
+    data_item = next(
+        item for item in view.scene_model.items() if hasattr(item, "curve")
+    )
+    point = view.mapFromScene(data_item.scatter.mapToScene(QPointF(50.0, 50.0)))
+
+    def border_coverage(target: QImage, row: int) -> float:
         coverage = 0.0
-        for y in range(target.height()):
-            color = target.pixelColor(sample_x, y)
-            if color.blue() > 150 and color.red() < 100 and color.green() < 180:
+        for x in range(target.width()):
+            color = target.pixelColor(x, row)
+            if color.red() > 180 and color.green() < 120 and color.blue() < 120:
                 coverage += color.alpha() / 255.0
         return coverage
 
+    assert data_item.scatter.opts["pen"].widthF() == pytest.approx(12.5)
+    assert data_item.scatter.opts["size"] == pytest.approx(15.625)
     preview = view.viewport().grab().toImage()
-    scene_point = data_item.curve.mapToScene(QPointF(50.0, 50.0))
-    preview_point = view.mapFromScene(scene_point)
-    preview_coverage = curve_coverage(preview, round(preview_point.x()))
-    png_coverage = curve_coverage(image, x)
-    assert preview_coverage == pytest.approx(12.5, abs=1.5)
-    assert png_coverage == pytest.approx(12.5, abs=0.8)
-    # 输出会切换画笔语义；下一次预览重绘必须恢复，且不能改变场景数据。
-    view.viewport().update()
-    QApplication.processEvents()
-    assert not data_item.curve.opts["pen"].isCosmetic()
+    preview_coverage = border_coverage(preview, round(point.y()))
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
+    image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
+    assert data_item.scatter.opts["pen"].widthF() == pytest.approx(12.5)
+    assert data_item.scatter.opts["size"] == pytest.approx(15.625)
+    png_point = view.mapToScene(point)
+    png_row = round(png_point.y() * image.width() / canvas.size.width_mm)
+    png_coverage = border_coverage(image, png_row)
+    assert preview_coverage == pytest.approx(25.0, abs=2.0)
+    assert png_coverage == pytest.approx(25.0, abs=2.0)
 
 
 def test_small_frame_geometry_is_not_expanded_by_plot_layout(snapshot) -> None:

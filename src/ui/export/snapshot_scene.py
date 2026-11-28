@@ -13,8 +13,17 @@ import re
 from collections.abc import Callable, Mapping
 
 import pyqtgraph as pg
+from pyqtgraph.graphicsItems.PlotCurveItem import PlotCurveItem
 from PySide6.QtCore import QPointF, QRectF, QThread, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPen, QTransform
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QTransform,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsTextItem,
@@ -76,7 +85,9 @@ def _pen(
         _LINE_STYLES.get(spec.style, Qt.PenStyle.SolidLine),
     )
     if spec.dash_pattern:
-        pen.setDashPattern([value * coordinate_scale for value in spec.dash_pattern])
+        # QPen 的 dashPattern 是笔宽倍数，不是设备像素长度；线宽缩放后
+        # 保留倍数，才能让成品中的实线段/空白段按同一物理比例放大。
+        pen.setDashPattern(list(spec.dash_pattern))
     return pen
 
 
@@ -84,6 +95,37 @@ def _data_pen(spec: PenSnapshot) -> QPen:
     pen = _pen(spec)
     pen.setCosmetic(True)
     return pen
+
+
+class _SnapshotCurveItem(PlotCurveItem):
+    """预览时把路径映射到逻辑设备坐标，保证非均匀缩放下笔画等粗。"""
+
+    preview_width_px: float | None = None
+    preview_dash_pattern: tuple[float, ...] = ()
+
+    def paint(self, painter: QPainter, _option, _widget=None) -> None:
+        if self.preview_width_px is None:
+            super().paint(painter, _option, _widget)
+            return
+        pen = self.opts.get("pen")
+        if pen is None or pen.style() == Qt.PenStyle.NoPen:
+            return
+        # QGraphicsView 给 item 的 painter 已含 ViewBox 数据变换。先把路径
+        # 映射到逻辑设备坐标，再重置 painter 变换；X/Y 缩放差异不会侵入
+        # 笔画。不能用 deviceTransform：它已含 DPR，重置后 Qt 会再乘一次。
+        logical_transform = painter.worldTransform()
+        painter.save()
+        try:
+            painter.setTransform(QTransform())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pen = QPen(pen)
+            pen.setCosmetic(False)
+            pen.setWidthF(self.preview_width_px)
+            pen.setDashPattern(list(self.preview_dash_pattern))
+            painter.setPen(pen)
+            painter.drawPath(logical_transform.map(self.getPath()))
+        finally:
+            painter.restore()
 
 
 def _brush(
@@ -331,15 +373,18 @@ class SnapshotScene:
             pen = get_pen()
             if pen is None:
                 continue
-            coordinate_scale = scale_x if px_mode else _PX_TO_MM * scale_x
+            # 源线宽/符号边框均按 96 DPI 逻辑像素捕获；pxMode 只改变散点
+            # 坐标与尺寸空间，不豁免输出 DPI 换算。
+            coordinate_scale = _PX_TO_MM * scale_x
+            if isinstance(item, _SnapshotCurveItem):
+                item.preview_width_px = None
+                item.preview_dash_pattern = ()
             # prepare_device 已把源 px 换算成当前设备宽度；QGraphicsScene.render
             # 不应对 cosmetic 笔再乘一次输出 scale。直接改成非 cosmetic 则会被
             # ViewBox 的数据变换再次缩放，导致 PNG 线宽随数据范围变化。
             pen.setCosmetic(True)
             pen.setWidthF(max(0.01, spec.width_px * coordinate_scale))
-            pen.setDashPattern(
-                [value * coordinate_scale for value in spec.dash_pattern]
-            )
+            pen.setDashPattern(list(spec.dash_pattern))
             item.update()
         self._axis_device_scale = None
         self._prepare_scaled_symbols(scale_x, scale_y)
@@ -349,9 +394,9 @@ class SnapshotScene:
     ) -> None:
         """让屏幕预览呈现成品的物理线宽，不改变统一输出路径。
 
-        QGraphicsView 会把 cosmetic 笔强制画成 1 个屏幕像素。这里仅为
-        data-space 笔临时改为非 cosmetic，并按子项到 viewport 的完整变换
-        反算场景宽度；pxMode 散点与导出路径继续使用设备像素语义。
+        QGraphicsView 会把 cosmetic 笔强制画成 1 个屏幕像素。曲线预览改为
+        先把路径映射到设备坐标，再以逻辑像素宽度绘制，避免 X/Y 非均匀
+        缩放侵入笔画。pxMode 散点与导出路径继续使用设备像素语义。
         """
 
         _require_gui_thread("预览场景设备准备")
@@ -362,29 +407,41 @@ class SnapshotScene:
             pen = get_pen()
             if pen is None:
                 continue
+            width = max(0.01, spec.width_px * px_to_device)
+            pattern = list(spec.dash_pattern)
+            if isinstance(item, _SnapshotCurveItem):
+                changed = (
+                    item.preview_width_px is None
+                    or not math.isclose(
+                        item.preview_width_px, width, rel_tol=1e-7, abs_tol=1e-7
+                    )
+                    or item.preview_dash_pattern != tuple(pattern)
+                )
+                item.preview_width_px = width
+                item.preview_dash_pattern = tuple(pattern)
+                if changed:
+                    item.update()
+                continue
             if px_mode:
-                width = max(0.01, spec.width_px)
                 changed = not pen.isCosmetic() or not math.isclose(
                     pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
                 )
                 pen.setCosmetic(True)
                 pen.setWidthF(width)
-                pattern = list(spec.dash_pattern)
             else:
                 transform = item.deviceTransform(viewport_transform)
-                # 笔画厚度取变换的最大轴向缩放；水平线由 Y 轴缩放决定，
-                # 用 det 的几何平均会把 300 DPI 预览线宽算小一倍。
-                effective_scale = max(
-                    math.hypot(transform.m11(), transform.m12()),
-                    math.hypot(transform.m21(), transform.m22()),
-                )
+                scale_x = math.hypot(transform.m11(), transform.m12())
+                scale_y = math.hypot(transform.m21(), transform.m22())
+                if isinstance(item, pg.InfiniteLine):
+                    # 标靶固定 pt 尺寸；轴向标线按自身方向选择设备缩放。
+                    vertical = abs(math.sin(math.radians(item.angle()))) > 0.5
+                    effective_scale = scale_x if vertical else scale_y
+                else:
+                    effective_scale = max(scale_x, scale_y)
                 if effective_scale < 1e-12:
                     continue
                 width = max(0.01, spec.width_px * px_to_device / effective_scale)
-                pattern = [
-                    value * px_to_device / effective_scale
-                    for value in spec.dash_pattern
-                ]
+                pattern = list(spec.dash_pattern)
                 changed = pen.isCosmetic() or not math.isclose(
                     pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
                 )
@@ -684,7 +741,15 @@ class SnapshotScene:
             curve.symbol_brush,
             gradient_scale=1.0 if not curve.px_mode else _PX_TO_MM,
         )
-        item = pg.PlotDataItem(
+        item = pg.PlotDataItem()
+        default_curve = item.curve
+        item.curve = _SnapshotCurveItem()
+        item.curve.setParentItem(item)
+        item.curve.sigClicked.connect(item.sigClicked)
+        if default_curve.parentItem() is item:
+            default_curve.setParentItem(None)
+        default_curve.deleteLater()
+        item.setData(
             curve.x_data,
             curve.y_data,
             pen=pen,
@@ -901,7 +966,7 @@ class SnapshotScene:
                     (point_item, point.brush, point_item.setBrush)
                 )
         for leader in cursor.leaders:
-            leader_item = pg.PlotCurveItem(
+            leader_item = _SnapshotCurveItem(
                 [point[0] for point in leader.points],
                 [point[1] for point in leader.points],
                 pen=_data_pen(leader.pen),

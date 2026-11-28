@@ -148,7 +148,9 @@ class CanvasView(QGraphicsView):
 
     def _prepare_preview_device(self) -> None:
         if self.scene_model is not None:
-            scale = self.transform().m11() * self.devicePixelRatioF()
+            # viewport 映射使用逻辑像素；Qt 绘制非 cosmetic 笔时才应用 DPR。
+            # 提前乘 DPR 会让高 DPI 屏幕上的线宽和符号边框翻倍。
+            scale = self.transform().m11()
             self.scene_model.prepare_preview_device(
                 self.viewportTransform(), max(scale, 1e-6)
             )

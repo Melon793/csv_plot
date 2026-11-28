@@ -528,9 +528,10 @@ def test_rebuild_preserves_curve_px_mode_and_custom_dash(snapshot, canvas) -> No
 
     assert item.opts["pxMode"] is False
     assert item.scatter.opts["pxMode"] is False
+    # QPen dashPattern 是笔宽倍数；物理缩放线宽即可同步缩放虚线段。
     np.testing.assert_allclose(
         item.curve.opts["pen"].dashPattern(),
-        np.array((1.0, 2.0, 3.0, 4.0)) * MM_PER_INCH / 96.0,
+        np.array((1.0, 2.0, 3.0, 4.0)),
     )
 
 
