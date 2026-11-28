@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPointF, Qt, QSize
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QGraphicsSceneMouseEvent
+from PySide6.QtWidgets import QFileDialog, QGraphicsSceneMouseEvent, QMenu
 
 from src.core.export_math import PPT_16_9_SIZE_MM, pixels_per_meter_to_dpi
 from src.core.export_models import (
@@ -18,6 +19,8 @@ from src.core.export_models import (
 from src.core.export_png import parse_png
 from src.core.settings import ConfigKey
 from src.ui.export.export_workbench_service import ExportWorkbenchService
+from src.ui.export.renderer import CanvasPainter
+from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.widgets.custom_viewbox import ZH_EXPORT
 
 
@@ -175,6 +178,8 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     assert app_settings.sync()
 
     pw.plot_item.setTitle("合成曲线黄金样例")
+    pw.plot_item.setLabel("bottom", "时间", units="s")
+    pw.plot_item.setLabel("left", "车速", units="km/h")
     pw.legend_label.setHtml(
         "<b>车速与转速</b><br>长图例用于验证换行、样式与独立快照几何保持一致"
     )
@@ -194,11 +199,17 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
 
     original = mw.geometry()
     source_view_before_open = pw.view_box.viewRange()
-    event = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMousePress)
-    event.setScenePos(QPointF(1, 1))
-    event.setButton(Qt.MouseButton.RightButton)
-    menu = pw.view_box.getMenu(event)
-    next(action for action in menu.actions() if action.text() == ZH_EXPORT).trigger()
+    viewport = pw.plot_item.scene().views()[0].viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=viewport.rect().center())
+    qapp.processEvents()
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    export_action = next(
+        action for action in menu.actions() if action.text() == ZH_EXPORT
+    )
+    menu.setActiveAction(export_action)
+    QTest.keyClick(menu, Qt.Key.Key_Return)
+    qapp.processEvents()
 
     service = ExportWorkbenchService.get_instance()
     wb = service.workbench
@@ -216,19 +227,41 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     assert wb.output_panel.estimate_value.text().startswith("4000 × 2250 px")
 
     assert plot.title == "合成曲线黄金样例" and plot.show_title
-    assert plot.axis.show_grid and plot.axis.grid_alpha > 0.0
+    assert plot.axis.x_label and plot.axis.y_label
+    assert plot.axis.bottom.show_values and plot.axis.left.show_values
+    assert plot.axis.bottom.tick_pen.visible and plot.axis.left.tick_pen.visible
+    assert plot.axis.bottom.font_size_pt > 0 and plot.axis.left.font_size_pt > 0
+    assert plot.axis.x_show_grid and plot.axis.y_show_grid
+    assert plot.axis.grid_alpha > 0.0
     assert plot.legend.html == pw.legend_label.toHtml()
+    assert "长图例" in plot.legend.html
     assert any(entry.label == "speed (km/h)" for entry in plot.legend.entries)
     assert [cursor.x_value for cursor in plot.cursors] == [1.7, 2.4]
     assert all(cursor.x_label for cursor in plot.cursors)
     assert [(region.x_min, region.x_max) for region in plot.regions] == [(1.5, 2.5)]
 
-    # 固定 X 默认开启：程序化改预览范围后，任务必须冻结这组范围而非回到源范围。
     plot_id = plot.plot_id
-    source_view = pw.view_box.viewRange()
-    preview_range = (1.2, 2.6, *source_view[1])
     preview_item = wb.canvas_view.scene_model.plot_items[plot_id]
     preview_view = preview_item.getViewBox()
+    before_drag = preview_view.viewRange()
+    drag_start = wb.canvas_view.mapFromScene(preview_view.sceneBoundingRect().center())
+    QTest.mousePress(
+        wb.canvas_view.viewport(), Qt.MouseButton.LeftButton, pos=drag_start
+    )
+    QTest.mouseMove(wb.canvas_view.viewport(), drag_start + QPoint(36, 18), delay=1)
+    QTest.mouseRelease(
+        wb.canvas_view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=drag_start + QPoint(36, 18),
+    )
+    qapp.processEvents()
+    after_drag = preview_view.viewRange()
+    assert after_drag[0] == before_drag[0], "固定 X 时横向拖动不得改变 X 范围"
+    assert after_drag[1] != before_drag[1], "固定 X 不应禁止纵向拖动"
+
+    # 精确程序化改预览范围，再用成品像素证明任务确实采用这组冻结范围。
+    source_view = pw.view_box.viewRange()
+    preview_range = (1.2, 2.6, *source_view[1])
     preview_view.blockSignals(True)
     try:
         preview_view.setXRange(1.2, 2.6, padding=0.0)
@@ -264,8 +297,53 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_x) == pytest.approx(
         300.0, abs=0.02
     )
+    assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_y) == pytest.approx(
+        300.0, abs=0.02
+    )
     image = QImage.fromData(target.read_bytes())
     assert not image.isNull() and image.size() == QSize(4000, 2250)
+
+    # 独立按任务冻结范围重绘参考成品； controller 若漏传/传错 view_ranges，
+    # PNG 解码像素就会在这里失败，而不是只让 DTO 断言“看起来正确”。
+    task = started[0]
+
+    def render_reference(x_min: float, x_max: float) -> QImage:
+        scene = SnapshotScene(
+            snapshot,
+            task.canvas,
+            include_elements=task.output.include_elements,
+            view_ranges={plot_id: (x_min, x_max, *expected_range[3:])},
+        )
+        # 同样走协作分带路径；整幅直接绘制与分带在半透明图元交叠处有不同
+        # 合成顺序，不能把两种渲染方式的差异误当成 ViewBox 范围差异。
+        result = CanvasPainter(scene, task.canvas, task.output).render_png_image(
+            is_current=lambda: True
+        )
+        assert result is not None
+        return result
+
+    reference = render_reference(expected_range[1], expected_range[2])
+    actual_bytes = np.frombuffer(image.bits(), dtype=np.uint8)
+    reference_bytes = np.frombuffer(reference.bits(), dtype=np.uint8)
+    # PNG 对半透明像素的预乘/非预乘往返可能有个别通道 ±1 舍入；
+    # 范围错误会造成成片差异，因此同时限制差异通道数与最大误差。
+    different = np.flatnonzero(actual_bytes != reference_bytes)
+    assert different.size <= 1024
+    if different.size:
+        delta = np.abs(
+            actual_bytes[different].astype(np.int16)
+            - reference_bytes[different].astype(np.int16)
+        )
+        assert int(delta.max()) <= 1
+
+    # 负向对照：把参考 X 范围平移后必须产生成片差异，防止像素门形同虚设。
+    shifted_reference = render_reference(
+        expected_range[1] + 0.6, expected_range[2] + 0.6
+    )
+    shifted_bytes = np.frombuffer(shifted_reference.bits(), dtype=np.uint8)
+    shifted_differences = np.count_nonzero(actual_bytes != shifted_bytes)
+    assert shifted_differences > actual_bytes.size * 0.001
+
     for x, y in ((0, 0), (3999, 0), (0, 2249), (3999, 2249)):
         assert image.pixelColor(x, y).alpha() == 0
     assert image.pixelColor(2000, 1125).alpha() > 0
