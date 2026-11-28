@@ -49,7 +49,7 @@ from src.core.export_models import (
     normalize_export_view_ranges,
 )
 
-from src.ui.export.annotation_items import AnnotationItem
+from src.ui.export.annotation_items import AnnotationItem, CanvasAnnotationGroup
 
 _LINE_STYLES = {
     "solid": Qt.PenStyle.SolidLine,
@@ -337,6 +337,10 @@ class SnapshotScene:
         ] = []
         self._overlay_items: list[QGraphicsItem] = []
         self._annotation_items: list[AnnotationItem] = []
+        self._canvas_annotation_group = CanvasAnnotationGroup(
+            (canvas.size.width_mm, canvas.size.height_mm)
+        )
+        self.scene.addItem(self._canvas_annotation_group)
 
         if plot_frames is None:
             if len(snapshot.plots) != 1:
@@ -376,23 +380,29 @@ class SnapshotScene:
                 item.annotation.plot_id,
                 item.annotation.anchor,
             ) != (annotation.kind, annotation.plot_id, annotation.anchor):
+                if item.parentItem() is not None:
+                    item.setParentItem(None)
                 self.scene.removeItem(item)
                 self._annotation_items.remove(item)
                 continue
             item.set_annotation(annotation)
             del wanted[annotation.id]
         for annotation in wanted.values():
+            is_data_anchor = annotation.anchor.value == "data"
             parent = (
                 self.plot_items[annotation.plot_id].getViewBox().childGroup
-                if annotation.anchor.value == "data"
-                else None
+                if is_data_anchor
+                else self._canvas_annotation_group
             )
-            item = AnnotationItem(annotation)
-            if parent is not None:
-                item.setParentItem(parent)
+            item = AnnotationItem(
+                annotation,
+                canvas_size_mm=(
+                    self.canvas.size.width_mm,
+                    self.canvas.size.height_mm,
+                ),
+            )
+            item.setParentItem(parent)
             item.setVisible(annotation.visible)
-            if parent is None:
-                self.scene.addItem(item)
             self._annotation_items.append(item)
         self.scene.update()
 
@@ -620,7 +630,7 @@ class SnapshotScene:
                 pen.setDashPattern(pattern)
                 item.update()
         self._prepare_scaled_symbols(scale, scale, pixel_dpr)
-        self._prepare_annotation_devices(scale / _PX_TO_MM)
+        self._prepare_annotation_devices(scale)
 
     def _prepare_annotation_devices(self, px_per_mm: float) -> None:
         for item in self._annotation_items:

@@ -402,6 +402,12 @@ class CanvasView(QGraphicsView):
         )
         event.accept()
 
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if self.annotation_controller.handle_double_click(event):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self.annotation_controller.handle_move(event):
             event.accept()

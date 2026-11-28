@@ -5,16 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QFont, QFontMetricsF, QKeyEvent
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QPlainTextEdit
 
-from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.report_annotation import (
     DEFAULT_STROKE_COLOR,
     DEFAULT_STROKE_WIDTH_PT,
     ReportAnnotation,
     ReportAnnotationHistory,
 )
+from src.ui.export.annotation_items import annotation_text_layout
 
 
 PRESETS: tuple[tuple[str, dict], ...] = (
@@ -71,7 +71,7 @@ class AnnotationController(QObject):
         self.items: dict[str, object] = {}
         self._gesture: _Gesture | None = None
         self.draft: tuple[str, QPointF, QPointF] | None = None
-        self._editor: QLineEdit | None = None
+        self._editor: QPlainTextEdit | None = None
         self._editor_id = ""
         self._editor_new = False
         self._editor_point = QPointF()
@@ -145,15 +145,9 @@ class AnnotationController(QObject):
     def _item_scene_rect(self, item: ReportAnnotation) -> QRectF:
         points = tuple(self._scene_point(item, point) for point in item.points)
         if item.kind == "text":
-            font = QFont()
-            font.setPointSizeF(item.font_size_pt)
-            metrics = QFontMetricsF(font)
-            lines = item.text.splitlines() or [""]
-            width = max(metrics.horizontalAdvance(line) for line in lines)
-            px_to_mm = MM_PER_INCH / 96.0
-            line_height = item.font_size_pt * MM_PER_INCH / POINTS_PER_INCH * 1.25
-            height = metrics.height() * px_to_mm + line_height * (len(lines) - 1)
-            return QRectF(points[0].x(), points[0].y() - height, width, height)
+            lines, width, ascent, descent, line_height = annotation_text_layout(item)
+            height = ascent + descent + line_height * (len(lines) - 1)
+            return QRectF(points[0].x(), points[0].y() - ascent, width, height)
         rect = QRectF(points[0], points[-1]).normalized()
         for point in points[1:-1]:
             rect = rect.united(QRectF(point, point))
@@ -255,6 +249,19 @@ class AnnotationController(QObject):
             start_points=hit.points,
             plot_id=hit.plot_id,
         )
+        return True
+
+    def handle_double_click(self, event) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        hit = self.hit_item(event.position())
+        if hit is None or hit.kind != "text":
+            return False
+        self.cancel_gesture()
+        self.selected_id = hit.id
+        self.selection_changed.emit(hit)
+        self._show_editor(hit, hit.points[0], existing=True)
+        self.view.viewport().update()
         return True
 
     def handle_move(self, event) -> bool:
@@ -373,17 +380,18 @@ class AnnotationController(QObject):
             else self._scene_point_for_draft(plot_id, point)
         )
         self._editor_point = scene_point
-        editor = QLineEdit(self.view.viewport())
-        editor.setMaxLength(500)
-        editor.setClearButtonEnabled(True)
-        editor.setPlaceholderText("输入标注文字；Enter 提交，Esc 取消")
-        editor.setText(item.text if item is not None else "")
+        editor = QPlainTextEdit(self.view.viewport())
+        editor.setMaximumHeight(90)
+        editor.setTabChangesFocus(True)
+        editor.setPlaceholderText(
+            "输入标注文字；Enter 提交，Shift+Enter 换行，Esc 取消"
+        )
+        editor.setPlainText(item.text if item is not None else "")
         editor.setAccessibleName("标注文字就地输入")
         position = self.view.mapFromScene(self._editor_point)
         editor.move(round(position.x()) + 4, round(position.y()) - 18)
-        editor.resize(220, 30)
+        editor.resize(260, 58)
         editor.installEventFilter(self)
-        editor.editingFinished.connect(self._commit_editor)
         self._editor = editor
         editor.show()
         editor.setFocus()
@@ -407,12 +415,17 @@ class AnnotationController(QObject):
             ):
                 event.accept()
                 return True
+        if event.type() == QEvent.Type.FocusOut:
+            self._commit_editor()
+            return False
         if event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Escape:
                 event.accept()
                 self._cancel_editor()
                 return True
             if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    return False
                 event.accept()
                 self._commit_editor()
                 return True
@@ -444,7 +457,7 @@ class AnnotationController(QObject):
         editor = self._editor
         if editor is None or self._editor_closing:
             return
-        text = editor.text().strip()
+        text = editor.toPlainText().strip()
         old_id, new, plot_id, point = (
             self._editor_id,
             self._editor_new,

@@ -21,16 +21,58 @@ from src.core.report_annotation import ReportAnnotation
 
 
 PT_TO_MM = MM_PER_INCH / POINTS_PER_INCH
+PX_TO_MM = MM_PER_INCH / 96.0
+
+
+def annotation_text_layout(
+    annotation: ReportAnnotation,
+) -> tuple[tuple[str, ...], float, float, float, float]:
+    """返回文字行、宽、上伸、下伸和行距，单位均为场景 mm。"""
+    font = QFont()
+    font.setPointSizeF(annotation.font_size_pt)
+    metrics = QFontMetricsF(font)
+    lines = tuple(annotation.text.splitlines() or [""])
+    width = max(metrics.horizontalAdvance(line) for line in lines) * PX_TO_MM
+    ascent = metrics.ascent() * PX_TO_MM
+    descent = metrics.descent() * PX_TO_MM
+    line_height = annotation.font_size_pt * PT_TO_MM * 1.25
+    return lines, width, ascent, descent, line_height
+
+
+class CanvasAnnotationGroup(QGraphicsItem):
+    """把画布锚标注裁剪在成品画布内；预览与输出共享同一父层。"""
+
+    def __init__(self, size_mm: tuple[float, float]):
+        super().__init__()
+        self._size_mm = size_mm
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape, True)
+        self.setZValue(100.0)
+
+    def boundingRect(self) -> QRectF:
+        return QRectF(0.0, 0.0, *self._size_mm)
+
+    def shape(self) -> QPainterPath:
+        path = QPainterPath()
+        path.addRect(self.boundingRect())
+        return path
+
+    def paint(self, _painter, _option, _widget=None) -> None:
+        """父层只负责裁剪，不自行绘制。"""
 
 
 class AnnotationItem(QGraphicsItem):
     """文字/矩形/箭头的统一绘制层；选中装饰由 CanvasView 单独绘制。"""
 
     def __init__(
-        self, annotation: ReportAnnotation, parent: QGraphicsItem | None = None
+        self,
+        annotation: ReportAnnotation,
+        parent: QGraphicsItem | None = None,
+        *,
+        canvas_size_mm: tuple[float, float] | None = None,
     ):
         super().__init__(parent)
         self.annotation = annotation
+        self.canvas_size_mm = canvas_size_mm
         self.device_px_per_mm: float | None = None
         self.setZValue(100.0 + annotation.z_order / 10000.0)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
@@ -44,6 +86,11 @@ class AnnotationItem(QGraphicsItem):
         self.update()
 
     def _points(self) -> tuple[QPointF, ...]:
+        if self.annotation.anchor.value == "canvas" and self.canvas_size_mm is not None:
+            width, height = self.canvas_size_mm
+            return tuple(
+                QPointF(x * width, y * height) for x, y in self.annotation.points
+            )
         return tuple(QPointF(*point) for point in self.annotation.points)
 
     def boundingRect(self) -> QRectF:
@@ -52,14 +99,11 @@ class AnnotationItem(QGraphicsItem):
         for point in points[1:-1]:
             rect = rect.united(QRectF(point, point))
         if self.annotation.kind == "text":
-            font = QFont()
-            font.setPointSizeF(self.annotation.font_size_pt)
-            metrics = QFontMetricsF(font)
-            lines = self.annotation.text.splitlines() or [""]
-            width = max(metrics.horizontalAdvance(line) for line in lines)
-            line_height = self.annotation.font_size_pt * PT_TO_MM * 1.25
-            height = metrics.height() * PT_TO_MM + line_height * (len(lines) - 1)
-            rect = QRectF(points[0].x(), points[0].y() - height, width, height)
+            lines, width, ascent, descent, line_height = annotation_text_layout(
+                self.annotation
+            )
+            height = ascent + descent + line_height * (len(lines) - 1)
+            rect = QRectF(points[0].x(), points[0].y() - ascent, width, height)
         # 文字按真实字体度量留边界；其余图元只留笔宽与 5 pt 箭头头。
         extra = max(
             1.0,

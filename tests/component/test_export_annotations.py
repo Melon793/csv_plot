@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter, QTransform
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtWidgets import QPlainTextEdit
 
 from src.core.export_models import (
     BackgroundMode,
@@ -152,7 +152,7 @@ def test_text_inline_enter_escape_outside_empty_and_shortcut_isolation(
     QTest.mouseClick(
         view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 50)
     )
-    editor = view.viewport().findChild(QLineEdit)
+    editor = view.viewport().findChild(QPlainTextEdit)
     assert editor is not None and editor.hasFocus()
     QTest.keyClicks(editor, "Demo")
     QTest.keyClick(editor, Qt.Key.Key_Delete)
@@ -164,11 +164,23 @@ def test_text_inline_enter_escape_outside_empty_and_shortcut_isolation(
     item = controller.history.items[0]
 
     QTest.keyClick(view, Qt.Key.Key_Return)
-    editor = view.viewport().findChild(QLineEdit)
-    assert editor is not None and editor.text() == item.text
+    editor = controller._editor
+    assert editor is not None and editor.toPlainText() == item.text
     QTest.keyClicks(editor, " changed")
     QTest.keyClick(editor, Qt.Key.Key_Escape)
     assert controller.history.items == (item,)
+
+    controller.set_tool("text")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 47)
+    )
+    editor = controller._editor
+    assert editor is not None
+    QTest.keyClicks(editor, "first")
+    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClicks(editor, "second")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    assert controller.history.items[-1].text == "first\nsecond"
 
     controller.set_tool("text")
     QTest.mouseClick(
@@ -186,7 +198,9 @@ def test_text_inline_enter_escape_outside_empty_and_shortcut_isolation(
     QTest.mouseClick(
         view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 40)
     )
-    QTest.keyClick(view.viewport().findChild(QLineEdit), Qt.Key.Key_Return)
+    editor = controller._editor
+    assert editor is not None
+    QTest.keyClick(editor, Qt.Key.Key_Return)
     assert controller.history is before, "空文字不生成标注或撤销垃圾"
 
 
@@ -213,6 +227,16 @@ def test_text_click_hit_and_move_use_real_text_bounds(view: CanvasView) -> None:
     _drag(view, _position(view, center), _position(view, center) + QPoint(20, 10))
     assert controller.history.items[0].points != item.points
     assert controller.history.undo_steps == 2
+
+    moved = controller.history.items[0]
+    controller.selected_id = ""
+    center = controller._item_scene_rect(moved).center()
+    QTest.mouseDClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_position(view, center)
+    )
+    editor = controller._editor
+    assert editor is not None and editor.toPlainText() == moved.text
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
 
 
 def test_properties_and_fixed_presets_are_single_undo_commands(
@@ -278,6 +302,104 @@ def test_data_annotation_follows_range_and_selection_overlay_stays_out_of_png(
     controller.selected_id = ""
     clean = CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
     assert image == clean
+
+
+def test_canvas_annotation_uses_normalized_canvas_position(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "rect",
+        ((0.45, 0.45), (0.55, 0.55)),
+        plot_id="plot-demo",
+        coordinate_space="canvas",
+        stroke_color="#FF0000",
+        fill_color="#FF0000",
+        fill_alpha=255,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=72.0)
+    image = CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
+    pixels = [
+        (x, y)
+        for y in range(0, image.height(), 2)
+        for x in range(0, image.width(), 2)
+        if (
+            lambda c: (
+                c.red() > 200 and c.green() < 50 and c.blue() < 50 and c.alpha() > 200
+            )
+        )(image.pixelColor(x, y))
+    ]
+    assert pixels
+    xs = [point[0] for point in pixels]
+    ys = [point[1] for point in pixels]
+    assert (min(xs) + max(xs)) / 2 == pytest.approx(image.width() / 2, abs=3.0)
+    assert (min(ys) + max(ys)) / 2 == pytest.approx(image.height() / 2, abs=3.0)
+    assert max(xs) - min(xs) + 1 == pytest.approx(image.width() * 0.1, abs=5.0)
+
+
+def test_canvas_annotation_is_clipped_in_shared_scene(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((0.98, 0.98),),
+        plot_id="plot-demo",
+        coordinate_space="canvas",
+        text="Edge\ntext",
+        stroke_color="#FF0000",
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    scene = view.scene_model
+    scene.prepare_device(2.0, 2.0)
+    source = QRectF(
+        -10.0, -10.0, view.canvas.size.width_mm + 20, view.canvas.size.height_mm + 20
+    )
+    image = QImage(
+        round(source.width() * 2),
+        round(source.height() * 2),
+        QImage.Format.Format_ARGB32,
+    )
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        scene.scene.render(
+            painter,
+            QRectF(0.0, 0.0, image.width(), image.height()),
+            source,
+        )
+    finally:
+        painter.end()
+    left = round(10.0 * 2)
+    top = round(10.0 * 2)
+    right = left + round(view.canvas.size.width_mm * 2)
+    bottom = top + round(view.canvas.size.height_mm * 2)
+    inside = outside = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            if (
+                color.red() > 200
+                and color.green() < 50
+                and color.blue() < 50
+                and color.alpha() > 100
+            ):
+                if left <= x < right and top <= y < bottom:
+                    inside += 1
+                else:
+                    outside += 1
+    assert inside > 0
+    assert outside == 0, "预览与输出共享场景必须把画布锚标注裁在画布内"
+
+
+def test_preview_annotation_scale_is_not_divided_again(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "arrow", ((20.0, 40.0), (40.0, 60.0)), plot_id="plot-demo"
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    view.scene_model.prepare_preview_device(QTransform(), 10.0, pixel_dpr=2.0)
+    assert controller.items[item.id].device_px_per_mm == pytest.approx(10.0)
 
 
 def _arrow_head_span(scale: float) -> int:
