@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.export_models import CanvasSpec, ExportSnapshot
+from src.ui.export.canvas_panel import CanvasPanel
+from src.ui.export.canvas_view import CanvasView
 from src.ui.export.ribbon import ExportRibbon
 from src.ui.theme import ACCENT, BG, SEP, TEXT_MUTED, TEXT_PRIMARY
 
@@ -21,12 +24,21 @@ RIGHT_PANEL_MIN_WIDTH = 1080
 
 
 class StepBar(QWidget):
-    """三步流程条；A3 只到达“选择范围”，后续步骤不伪装成可交互。"""
+    """三步流程条；只表示当前阶段，不限制用户返回修改。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.current_step = 0
         self.setFixedHeight(38)
         self.setAccessibleName("导出步骤：选择范围、调整画布、导出成品；当前第 1 步")
+
+    def set_step(self, index: int) -> None:
+        self.current_step = max(0, min(2, index))
+        labels = ("选择范围", "调整画布", "导出成品")
+        self.setAccessibleName(
+            f"导出步骤：{'、'.join(labels)}；当前第 {self.current_step + 1} 步"
+        )
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
@@ -39,7 +51,7 @@ class StepBar(QWidget):
             painter.drawLine(QPointF(centers[1] + 10, y), QPointF(centers[2] - 10, y))
             labels = ("选择范围", "调整画布", "导出成品")
             for index, (center, label) in enumerate(zip(centers, labels)):
-                active = index == 0
+                active = index == self.current_step
                 painter.setBrush(QColor(ACCENT if active else BG))
                 painter.setPen(QPen(QColor(ACCENT if active else SEP), 1.2))
                 painter.drawEllipse(QRectF(center - 7, y - 7, 14, 14))
@@ -121,6 +133,9 @@ class ExportWorkbench(QWidget):
 
         self.ribbon = ExportRibbon(self)
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
+        self.ribbon.fit_button.clicked.connect(self._fit_preview)
+        self.ribbon.actual_button.clicked.connect(self._actual_preview)
+        self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         root.addWidget(self.ribbon)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -130,15 +145,12 @@ class ExportWorkbench(QWidget):
         palette = self.canvas_placeholder.palette()
         palette.setColor(self.canvas_placeholder.backgroundRole(), QColor("#F7F8FA"))
         self.canvas_placeholder.setPalette(palette)
-        placeholder_layout = QVBoxLayout(self.canvas_placeholder)
-        placeholder_layout.setContentsMargins(28, 28, 28, 28)
-        self.canvas_message = _value(
-            "快照预览将在 A4 接入。\n当前外壳只负责捕获、刷新和关闭导出会话。"
-        )
+        self.canvas_layout = QVBoxLayout(self.canvas_placeholder)
+        self.canvas_layout.setContentsMargins(0, 0, 0, 0)
+        self.canvas_message = _value("尚未捕获可导出的快照")
         self.canvas_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        placeholder_layout.addStretch(1)
-        placeholder_layout.addWidget(self.canvas_message)
-        placeholder_layout.addStretch(1)
+        self.canvas_layout.addWidget(self.canvas_message, 1)
+        self.canvas_view: CanvasView | None = None
         self.splitter.addWidget(self.canvas_placeholder)
 
         self.right_panel = QFrame(self.splitter)
@@ -150,9 +162,14 @@ class ExportWorkbench(QWidget):
 
         canvas_panel, canvas_layout = _panel("画布")
         self.scope_value = _value("当前子图")
-        self.canvas_value = _value("PPT 16:9 默认画布将在 A4 接入")
+        self.canvas_panel = CanvasPanel(canvas_panel)
+        self.canvas_panel.spec_changed.connect(self._on_canvas_spec_changed)
+        self.canvas_panel.fixed_x_changed.connect(self._on_fixed_x_changed)
+        self.canvas_panel.restore_view_requested.connect(self._restore_opened_view)
+        self.canvas_panel.preview_checker_changed.connect(self._on_checker_changed)
+        self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
         canvas_layout.addWidget(self.scope_value)
-        canvas_layout.addWidget(self.canvas_value)
+        canvas_layout.addWidget(self.canvas_panel)
         canvas_layout.addStretch(1)
         panel_layout.addWidget(canvas_panel)
 
@@ -205,25 +222,95 @@ class ExportWorkbench(QWidget):
     def _update_panel_visibility(self) -> None:
         self.right_panel.setVisible(self.width() >= RIGHT_PANEL_MIN_WIDTH)
 
+    @property
+    def canvas_spec(self) -> CanvasSpec | None:
+        return self.canvas_panel.canvas_spec
+
     def set_snapshot_state(
         self,
         message: str,
         *,
         revision: int | None = None,
         refresh_enabled: bool = True,
+        snapshot: ExportSnapshot | None = None,
     ) -> None:
         self.ribbon.refresh_button.setEnabled(refresh_enabled)
-        if revision is None:
+        if revision is None or snapshot is None:
+            self._clear_canvas()
             self.snapshot_value.setText("尚未捕获可导出的快照")
-            self.canvas_message.setText(
-                f"{message}\n\n快照预览将在 A4 接入；刷新可重新尝试捕获。"
-            )
+            self.canvas_message.setText(f"{message}\n\n刷新可重新尝试捕获。")
+            self.step_bar.set_step(0)
         else:
+            self._show_snapshot(snapshot)
             self.snapshot_value.setText(f"已捕获第 {revision} 版快照")
-            self.canvas_message.setText(
-                f"{message}\n\n快照预览将在 A4 接入。"
-            )
+            self.step_bar.set_step(1)
         self.status_bar.showMessage(message)
+
+    def _show_snapshot(self, snapshot: ExportSnapshot) -> None:
+        spec = self.canvas_panel.sync_snapshot(snapshot)
+        if self.canvas_view is None:
+            view = CanvasView(snapshot, spec, self.canvas_placeholder)
+            view.frame_edited.connect(self.canvas_panel.set_frame)
+            self.canvas_layout.insertWidget(0, view, 1)
+            self.canvas_view = view
+        elif self.canvas_view.snapshot is snapshot:
+            self.canvas_view.set_canvas(spec)
+        else:
+            self.canvas_view.replace_snapshot(snapshot, spec)
+        self.canvas_message.hide()
+        self._set_preview_enabled(True)
+        self._on_fixed_x_changed(self.canvas_panel.fixed_x_check.isChecked())
+        self._on_checker_changed(self.canvas_panel.preview_checker.isChecked())
+        self._on_dark_preview_changed(self.canvas_panel.preview_dark.isChecked())
+
+    def _clear_canvas(self) -> None:
+        view = self.canvas_view
+        self.canvas_view = None
+        if view is not None:
+            self.canvas_layout.removeWidget(view)
+            view.deleteLater()
+        self.canvas_message.show()
+        self.canvas_panel.clear_snapshot()
+        self._set_preview_enabled(False)
+
+    def _set_preview_enabled(self, enabled: bool) -> None:
+        for button in (
+            self.ribbon.fit_button,
+            self.ribbon.actual_button,
+            self.ribbon.checker_button,
+        ):
+            button.setEnabled(enabled)
+
+    def _on_canvas_spec_changed(self, spec: CanvasSpec) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_canvas(spec)
+
+    def _on_fixed_x_changed(self, enabled: bool) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_fixed_x(enabled)
+
+    def _restore_opened_view(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.restore_opened_view()
+
+    def _fit_preview(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.fit_canvas()
+
+    def _actual_preview(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.actual_size()
+
+    def _on_checker_changed(self, enabled: bool) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_checker(enabled)
+
+    def _on_dark_preview_changed(self, enabled: bool) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_dark_preview(enabled)
+
+    def _toggle_checker(self) -> None:
+        self.canvas_panel.preview_checker.toggle()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         self.close_requested.emit()

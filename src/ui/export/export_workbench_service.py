@@ -103,6 +103,7 @@ class ExportWorkbenchService(QObject):
                 self._workbench.set_snapshot_state(
                     f"已捕获第 {snapshot.revision} 版独立快照",
                     revision=snapshot.revision,
+                    snapshot=snapshot,
                 )
         return self._focus()
 
@@ -128,10 +129,13 @@ class ExportWorkbenchService(QObject):
                 f"快照刷新失败：{exc}",
                 revision=(controller.snapshot.revision if controller.snapshot else None),
                 refresh_enabled=controller.source_available,
+                snapshot=controller.snapshot,
             )
             return
         self._workbench.set_snapshot_state(
-            f"已刷新第 {snapshot.revision} 版独立快照", revision=snapshot.revision
+            f"已刷新第 {snapshot.revision} 版独立快照",
+            revision=snapshot.revision,
+            snapshot=snapshot,
         )
 
     @Slot()
@@ -143,6 +147,7 @@ class ExportWorkbenchService(QObject):
             "源子图已关闭；旧快照保留，但不能再刷新",
             revision=revision,
             refresh_enabled=False,
+            snapshot=self._controller.snapshot,
         )
 
     @Slot()

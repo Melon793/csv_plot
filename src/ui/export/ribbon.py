@@ -227,13 +227,13 @@ class ExportRibbon(QWidget):
         self.refresh_button.clicked.connect(self.refresh_requested.emit)
         preview_group = _Group("预览（A4）")
         self.fit_button = self._button(
-            preview_group, "适应", "fit", "预览适应窗口；A4 接入"
+            preview_group, "适应", "fit", "预览适应窗口，不改变成品尺寸"
         )
         self.actual_button = self._button(
-            preview_group, "100%", "actual", "按逻辑像素检查；A4 接入"
+            preview_group, "100%", "actual", "按 300 DPI 逻辑像素检查字体和线宽"
         )
         self.checker_button = self._button(
-            preview_group, "明暗", "checker", "切换透明背景查看底；A4 接入"
+            preview_group, "明暗", "checker", "切换透明背景棋盘格；查看底不进入成品"
         )
         output_group = _Group("输出（A5）")
         self.export_button = self._button(

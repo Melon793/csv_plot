@@ -1,0 +1,352 @@
+"""独立快照的预览视图；棋盘格、版框和手柄均为视图覆盖层。"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QTransform
+from PySide6.QtWidgets import QGraphicsView
+
+from src.core.export_math import DEFAULT_DPI, MM_PER_INCH
+from src.core.export_models import CanvasSpec, ExportSnapshot, PlotFrame
+from src.ui.export.renderer import canvas_background_color
+from src.ui.export.snapshot_scene import SnapshotScene
+from src.ui.theme import ACCENT
+
+
+_CORNER_OPPOSITE = {"tl": "br", "tr": "bl", "br": "tl", "bl": "tr"}
+_CORNER_CURSORS = {
+    "tl": Qt.CursorShape.SizeFDiagCursor,
+    "br": Qt.CursorShape.SizeFDiagCursor,
+    "tr": Qt.CursorShape.SizeBDiagCursor,
+    "bl": Qt.CursorShape.SizeBDiagCursor,
+}
+
+
+def _distance_to_segment(point: QPointF, start: QPointF, end: QPointF) -> float:
+    dx = end.x() - start.x()
+    dy = end.y() - start.y()
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-12:
+        return math.hypot(point.x() - start.x(), point.y() - start.y())
+    t = max(0.0, min(1.0, ((point.x() - start.x()) * dx + (point.y() - start.y()) * dy) / length_sq))
+    return math.hypot(point.x() - (start.x() + t * dx), point.y() - (start.y() + t * dy))
+
+
+class CanvasView(QGraphicsView):
+    """预览只改 view transform；输出仍由 SnapshotScene + CanvasPainter 完成。"""
+
+    frame_edited = Signal(object)
+
+    def __init__(self, snapshot: ExportSnapshot, canvas: CanvasSpec, parent=None) -> None:
+        super().__init__(parent)
+        self.snapshot = snapshot
+        self.canvas = canvas
+        self.scene_model: SnapshotScene | None = None
+        self.fixed_x = True
+        self.checker_enabled = True
+        self.dark_preview = False
+        self.zoom_mode = "fit"
+        self._drag_mode: str | None = None
+        self._drag_corner: str | None = None
+        self._drag_start_scene = QPointF()
+        self._drag_start_frame = canvas.plot_frame
+
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setAccessibleName("快照成品预览；透明背景使用棋盘格查看底")
+        self._rebuild_scene(preserve_ranges=False)
+        self.fit_canvas()
+
+    @property
+    def plot_frame(self) -> PlotFrame:
+        return self.canvas.plot_frame
+
+    @property
+    def crop_warning(self) -> bool:
+        frame = self.canvas.plot_frame
+        size = self.canvas.size
+        return (
+            frame.x_mm < -1e-9
+            or frame.y_mm < -1e-9
+            or frame.x_mm + frame.width_mm > size.width_mm + 1e-9
+            or frame.y_mm + frame.height_mm > size.height_mm + 1e-9
+        )
+
+    def set_canvas(self, canvas: CanvasSpec) -> None:
+        """几何变化才重建场景；单位和背景变化不重置用户当前视图范围。"""
+
+        geometry_changed = (
+            canvas.size != self.canvas.size
+            or canvas.plot_frame != self.canvas.plot_frame
+        )
+        ranges = self.current_ranges() if geometry_changed else None
+        self.canvas = canvas
+        if geometry_changed:
+            self._rebuild_scene(preserve_ranges=True)
+            if ranges is not None:
+                self._restore_ranges(ranges)
+            self.fit_canvas()
+        else:
+            if self.scene_model is not None:
+                self.scene_model.canvas = canvas
+        self.viewport().update()
+
+    def replace_snapshot(self, snapshot: ExportSnapshot, canvas: CanvasSpec) -> None:
+        self.snapshot = snapshot
+        self.canvas = canvas
+        self._rebuild_scene(preserve_ranges=False)
+        self.fit_canvas()
+
+    def current_ranges(self) -> dict[str, tuple[float, float, float, float]]:
+        if self.scene_model is None:
+            return {}
+        return {
+            plot_id: tuple(item.getViewBox().viewRange()[0] + item.getViewBox().viewRange()[1])
+            for plot_id, item in self.scene_model.plot_items.items()
+        }
+
+    def set_fixed_x(self, enabled: bool) -> None:
+        self.fixed_x = enabled
+        self._apply_mouse_axes()
+
+    def set_checker(self, enabled: bool) -> None:
+        self.checker_enabled = enabled
+        self.viewport().update()
+
+    def set_dark_preview(self, enabled: bool) -> None:
+        self.dark_preview = enabled
+        self.viewport().update()
+
+    def fit_canvas(self) -> None:
+        self.zoom_mode = "fit"
+        self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.viewport().update()
+
+    def actual_size(self) -> None:
+        self.zoom_mode = "actual"
+        scale = DEFAULT_DPI / MM_PER_INCH
+        transform = QTransform()
+        transform.scale(scale, scale)
+        self.setTransform(transform)
+        self.centerOn(self.canvas_scene_rect().center())
+        self.viewport().update()
+
+    def center_frame(self) -> None:
+        frame = self.canvas.plot_frame
+        moved = PlotFrame(
+            (self.canvas.size.width_mm - frame.width_mm) / 2.0,
+            (self.canvas.size.height_mm - frame.height_mm) / 2.0,
+            frame.width_mm,
+            frame.height_mm,
+        )
+        self.canvas = replace(self.canvas, plot_frame=moved)
+        self.frame_edited.emit(moved)
+
+    def restore_opened_view(self) -> None:
+        ranges = {
+            plot.plot_id: (*plot.x_range, *plot.y_range)
+            for plot in self.snapshot.plots
+        }
+        self._restore_ranges(ranges)
+        self.fit_canvas()
+
+    def canvas_scene_rect(self) -> QRectF:
+        return QRectF(0.0, 0.0, self.canvas.size.width_mm, self.canvas.size.height_mm)
+
+    def _rebuild_scene(self, *, preserve_ranges: bool) -> None:
+        old_scene = self.scene() if self.scene_model is not None else None
+        self.scene_model = SnapshotScene(self.snapshot, self.canvas)
+        self.setScene(self.scene_model.scene)
+        if old_scene is not None:
+            old_scene.deleteLater()
+        self._apply_mouse_axes()
+
+    def _apply_mouse_axes(self) -> None:
+        if self.scene_model is None:
+            return
+        for item in self.scene_model.plot_items.values():
+            item.getViewBox().setMouseEnabled(x=not self.fixed_x, y=True)
+
+    def _restore_ranges(self, ranges: dict[str, tuple[float, float, float, float]]) -> None:
+        if self.scene_model is None:
+            return
+        for plot_id, values in ranges.items():
+            item = self.scene_model.plot_items.get(plot_id)
+            if item is None:
+                continue
+            view = item.getViewBox()
+            view.blockSignals(True)
+            try:
+                view.setXRange(values[0], values[1], padding=0.0)
+                view.setYRange(values[2], values[3], padding=0.0)
+                view.updateMatrix()
+            finally:
+                view.blockSignals(False)
+
+    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
+        painter.save()
+        try:
+            painter.fillRect(rect, QColor("#20252D" if self.dark_preview else "#E9EDF2"))
+            if self.checker_enabled:
+                cell = 12
+                first_col = max(0, int(rect.left()) // cell)
+                last_col = min(self.viewport().width() // cell + 1, int(math.ceil(rect.right() / cell)))
+                first_row = max(0, int(rect.top()) // cell)
+                last_row = min(self.viewport().height() // cell + 1, int(math.ceil(rect.bottom() / cell)))
+                for row in range(first_row, last_row + 1):
+                    for col in range(first_col, last_col + 1):
+                        if (row + col) % 2 == 0:
+                            continue
+                        color = "#303844" if self.dark_preview else "#DDE2E9"
+                        painter.fillRect(QRectF(col * cell, row * cell, cell, cell), QColor(color))
+            canvas_poly = QPolygonF([
+                self.mapFromScene(self.canvas_scene_rect().topLeft()),
+                self.mapFromScene(self.canvas_scene_rect().topRight()),
+                self.mapFromScene(self.canvas_scene_rect().bottomRight()),
+                self.mapFromScene(self.canvas_scene_rect().bottomLeft()),
+            ])
+            color = canvas_background_color(self.canvas, self.canvas.background)
+            if color is not None:
+                painter.setBrush(color)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawPolygon(canvas_poly)
+        finally:
+            painter.restore()
+
+    def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
+        painter.save()
+        try:
+            frame = self.canvas.plot_frame
+            polygon = QPolygonF([
+                self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
+                self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
+                self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm)),
+                self.mapFromScene(QPointF(frame.x_mm, frame.y_mm + frame.height_mm)),
+            ])
+            border = QColor("#C62828" if self.crop_warning else ACCENT)
+            painter.setPen(QPen(border, 1.0, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolygon(polygon)
+            for handle in self._handle_rects().values():
+                painter.setPen(QPen(border, 1.0))
+                painter.setBrush(QColor("#FFFFFF"))
+                painter.drawRect(handle)
+        finally:
+            painter.restore()
+
+    def _handle_rects(self) -> dict[str, QRectF]:
+        frame = self.canvas.plot_frame
+        points = {
+            "tl": QPointF(frame.x_mm, frame.y_mm),
+            "tr": QPointF(frame.x_mm + frame.width_mm, frame.y_mm),
+            "br": QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm),
+            "bl": QPointF(frame.x_mm, frame.y_mm + frame.height_mm),
+        }
+        size = 10.0
+        return {
+            name: QRectF(self.mapFromScene(point).x() - size / 2, self.mapFromScene(point).y() - size / 2, size, size)
+            for name, point in points.items()
+        }
+
+    def _frame_edges(self) -> tuple[QPointF, QPointF, QPointF, QPointF]:
+        frame = self.canvas.plot_frame
+        return (
+            self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
+            self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
+            self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm)),
+            self.mapFromScene(QPointF(frame.x_mm, frame.y_mm + frame.height_mm)),
+        )
+
+    def _hit_frame(self, position: QPointF) -> tuple[str | None, str | None]:
+        for name, handle in self._handle_rects().items():
+            if handle.contains(position):
+                return "resize", name
+        edges = self._frame_edges()
+        if any(_distance_to_segment(position, edges[index], edges[(index + 1) % 4]) <= 6.0 for index in range(4)):
+            return "move", None
+        return None, None
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        mode, corner = self._hit_frame(event.position())
+        if mode is None or event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._drag_mode = mode
+        self._drag_corner = corner
+        self._drag_start_scene = self.mapToScene(event.position().toPoint())
+        self._drag_start_frame = self.canvas.plot_frame
+        self.viewport().setCursor(_CORNER_CURSORS[corner] if corner else Qt.CursorShape.SizeAllCursor)
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_mode is None:
+            mode, corner = self._hit_frame(event.position())
+            cursor = _CORNER_CURSORS[corner] if corner else (Qt.CursorShape.SizeAllCursor if mode else Qt.CursorShape.ArrowCursor)
+            self.viewport().setCursor(cursor)
+            super().mouseMoveEvent(event)
+            return
+        point = self.mapToScene(event.position().toPoint())
+        if self._drag_mode == "move":
+            frame = self._moved_frame(point - self._drag_start_scene)
+        else:
+            frame = self._resized_frame(point)
+        self.canvas = replace(self.canvas, plot_frame=frame)
+        self.frame_edited.emit(frame)
+        self.viewport().update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self._drag_mode is None:
+            super().mouseReleaseEvent(event)
+            return
+        self._drag_mode = None
+        self._drag_corner = None
+        self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        event.accept()
+
+    def _moved_frame(self, delta: QPointF) -> PlotFrame:
+        frame = self._drag_start_frame
+        size = self.canvas.size
+        min_x = min(0.0, size.width_mm - frame.width_mm)
+        max_x = max(0.0, size.width_mm - frame.width_mm)
+        min_y = min(0.0, size.height_mm - frame.height_mm)
+        max_y = max(0.0, size.height_mm - frame.height_mm)
+        return PlotFrame(
+            max(min_x, min(max_x, frame.x_mm + delta.x())),
+            max(min_y, min(max_y, frame.y_mm + delta.y())),
+            frame.width_mm,
+            frame.height_mm,
+        )
+
+    def _resized_frame(self, point: QPointF) -> PlotFrame:
+        start = self._drag_start_frame
+        corner = self._drag_corner or "br"
+        opposite = _CORNER_OPPOSITE[corner]
+        anchor = {
+            "tl": QPointF(start.x_mm, start.y_mm),
+            "tr": QPointF(start.x_mm + start.width_mm, start.y_mm),
+            "br": QPointF(start.x_mm + start.width_mm, start.y_mm + start.height_mm),
+            "bl": QPointF(start.x_mm, start.y_mm + start.height_mm),
+        }[opposite]
+        dx = point.x() - anchor.x()
+        dy = point.y() - anchor.y()
+        denominator = start.width_mm * start.width_mm + start.height_mm * start.height_mm
+        scale = (dx * start.width_mm + dy * start.height_mm) / denominator
+        scale = max(10.0 / start.width_mm, 10.0 / start.height_mm, min(4.0, scale))
+        width = start.width_mm * scale
+        height = start.height_mm * scale
+        to_right = corner in {"tr", "br"}
+        to_bottom = corner in {"bl", "br"}
+        return PlotFrame(
+            anchor.x() if to_right else anchor.x() - width,
+            anchor.y() if to_bottom else anchor.y() - height,
+            width,
+            height,
+        )

@@ -17,6 +17,16 @@ def _require_gui_thread(action: str) -> None:
         raise RuntimeError(f"{action}必须在 GUI 线程执行")
 
 
+def canvas_background_color(canvas: CanvasSpec, background: BackgroundMode) -> QColor | None:
+    """预览与成品共用的背景映射；透明返回 None，由设备保留 alpha。"""
+
+    if background == BackgroundMode.TRANSPARENT:
+        return None
+    if background == BackgroundMode.WHITE:
+        return QColor("#FFFFFF")
+    return QColor(canvas.background_color)
+
+
 class CanvasPainter:
     """把同一个快照场景绘制到任意 Qt 绘图设备。"""
 
@@ -58,11 +68,7 @@ class CanvasPainter:
             painter.restore()
 
     def _background_color(self) -> QColor | None:
-        if self.output.background == BackgroundMode.TRANSPARENT:
-            return None
-        if self.output.background == BackgroundMode.WHITE:
-            return QColor("#FFFFFF")
-        return QColor(self.canvas.background_color)
+        return canvas_background_color(self.canvas, self.output.background)
 
     def render_png_image(self) -> QImage:
         _require_gui_thread("PNG 图像渲染")

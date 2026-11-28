@@ -1,0 +1,375 @@
+"""导出工作台的画布上下文面板；只维护纯 CanvasSpec 与操作意图。"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from PySide6.QtCore import QLocale, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.core.export_math import (
+    DEFAULT_DPI,
+    MM_PER_INCH,
+    contain_frame,
+    cover_frame,
+    from_mm,
+    physical_to_pixels,
+    pixels_to_physical,
+    preset_size,
+    resize_canvas_side,
+    to_mm,
+)
+from src.core.export_models import (
+    BackgroundMode,
+    CanvasPreset,
+    CanvasSpec,
+    ExportSnapshot,
+    LengthUnit,
+    PlotFrame,
+    Size2D,
+)
+from src.ui.theme import TEXT_MUTED
+
+
+PRESET_LABELS = {
+    CanvasPreset.CURRENT: "当前图",
+    CanvasPreset.PPT_16_9: "PPT 16:9",
+    CanvasPreset.PPT_4_3: "PPT 4:3",
+    CanvasPreset.DOC_3_2: "文稿 3:2",
+    CanvasPreset.A4_LANDSCAPE: "A4 横向",
+    CanvasPreset.CUSTOM: "自定义",
+}
+UNIT_LABELS = {
+    LengthUnit.MM: "mm",
+    LengthUnit.CM: "cm",
+    LengthUnit.INCH: "inch",
+    LengthUnit.PX: "px",
+}
+BACKGROUND_LABELS = {
+    BackgroundMode.TRANSPARENT: "透明",
+    BackgroundMode.WHITE: "白色",
+    BackgroundMode.THEME: "主题背景",
+}
+
+
+class _SizeSpin(QDoubleSpinBox):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setDecimals(3)
+        self.setRange(0.001, 100_000.0)
+        self.setSingleStep(1.0)
+        self.setAccelerated(False)
+        self.setKeyboardTracking(False)
+        # 固定小数点语义，避免中文输入法把逗号解释为 1,5 → 15。
+        self.setLocale(QLocale(QLocale.Language.C, QLocale.Country.UnitedStates))
+        self.setFixedWidth(104)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+
+class CanvasPanel(QWidget):
+    """画布控件不持有快照场景；所有修改转换为不可变 CanvasSpec。"""
+
+    spec_changed = Signal(object)
+    fixed_x_changed = Signal(bool)
+    restore_view_requested = Signal()
+    preview_checker_changed = Signal(bool)
+    preview_dark_changed = Signal(bool)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._snapshot: ExportSnapshot | None = None
+        self._source_size = Size2D(800.0 * MM_PER_INCH / 96.0, 600.0 * MM_PER_INCH / 96.0)
+        self._content_aspect = 4.0 / 3.0
+        self._mode = "contain"
+        self._spec: CanvasSpec | None = None
+        self._updating = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(7)
+
+        self.preset_combo = QComboBox(self)
+        for preset in PRESET_LABELS:
+            self.preset_combo.addItem(PRESET_LABELS[preset], preset)
+        self.preset_combo.setCurrentIndex(1)
+        self.preset_combo.setAccessibleName("画布比例预设")
+        form.addRow("比例", self.preset_combo)
+
+        self.unit_combo = QComboBox(self)
+        for unit in UNIT_LABELS:
+            self.unit_combo.addItem(UNIT_LABELS[unit], unit)
+        self.unit_combo.setAccessibleName("画布尺寸单位")
+        form.addRow("单位", self.unit_combo)
+
+        self.width_spin = _SizeSpin(self)
+        self.width_spin.setAccessibleName("画布宽度")
+        self.height_spin = _SizeSpin(self)
+        self.height_spin.setAccessibleName("画布高度")
+        form.addRow("宽度", self.width_spin)
+        form.addRow("高度", self.height_spin)
+
+        self.ratio_check = QCheckBox("锁定宽高比例", self)
+        self.ratio_check.setChecked(True)
+        form.addRow("", self.ratio_check)
+
+        self.margin_spin = _SizeSpin(self)
+        self.margin_spin.setRange(0.0, 100_000.0)
+        self.margin_spin.setValue(0.0)
+        self.margin_spin.setAccessibleName("画布边距")
+        form.addRow("边距", self.margin_spin)
+
+        self.background_combo = QComboBox(self)
+        for background in BACKGROUND_LABELS:
+            self.background_combo.addItem(BACKGROUND_LABELS[background], background)
+        self.background_combo.setAccessibleName("成品背景")
+        form.addRow("背景", self.background_combo)
+
+        self.fixed_x_check = QCheckBox("固定 X 范围（默认开）", self)
+        self.fixed_x_check.setChecked(True)
+        self.fixed_x_check.setToolTip("只作用于工作台预览，不修改主窗口的 X 轴锁")
+        form.addRow("", self.fixed_x_check)
+
+        self.preview_checker = QCheckBox("透明背景棋盘格", self)
+        self.preview_checker.setChecked(True)
+        form.addRow("", self.preview_checker)
+        self.preview_dark = QCheckBox("深色查看底", self)
+        form.addRow("", self.preview_dark)
+
+        root.addLayout(form)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(5)
+        for text, mode in (("含入", "contain"), ("居中", "center"), ("铺满", "cover")):
+            button = QPushButton(text, self)
+            button.clicked.connect(lambda _checked=False, value=mode: self._on_layout_action(value))
+            actions.addWidget(button)
+        root.addLayout(actions)
+
+        self.restore_button = QPushButton("恢复打开时视图", self)
+        self.restore_button.setToolTip("只恢复本次快照初始 X/Y 范围，不影响主窗口")
+        self.restore_button.clicked.connect(self.restore_view_requested.emit)
+        root.addWidget(self.restore_button)
+
+        self.mode_value = QLabel("含入画布", self)
+        self.mode_value.setStyleSheet(f"color: {TEXT_MUTED};")
+        root.addWidget(self.mode_value)
+        self.output_value = QLabel(self)
+        self.output_value.setWordWrap(True)
+        self.output_value.setAccessibleName("输出物理尺寸与像素尺寸")
+        root.addWidget(self.output_value)
+        root.addStretch(1)
+
+        self.preset_combo.currentIndexChanged.connect(self._on_preset)
+        self.unit_combo.currentIndexChanged.connect(self._on_unit)
+        self.width_spin.valueChanged.connect(self._on_width)
+        self.height_spin.valueChanged.connect(self._on_height)
+        self.margin_spin.valueChanged.connect(self._on_margin)
+        self.background_combo.currentIndexChanged.connect(self._on_background)
+        self.ratio_check.toggled.connect(self._on_ratio_lock)
+        self.fixed_x_check.toggled.connect(self.fixed_x_changed.emit)
+        self.preview_checker.toggled.connect(self.preview_checker_changed.emit)
+        self.preview_dark.toggled.connect(self.preview_dark_changed.emit)
+
+        self._sync_controls()
+        self._update_summary()
+        self.setEnabled(False)
+
+    @property
+    def canvas_spec(self) -> CanvasSpec | None:
+        return self._spec
+
+    @property
+    def content_aspect(self) -> float:
+        return self._content_aspect
+
+    def sync_snapshot(self, snapshot: ExportSnapshot) -> CanvasSpec:
+        """更新“当前图”尺寸；已有用户画布设置在刷新后继续保留。"""
+
+        self._snapshot = snapshot
+        self._source_size = pixels_to_physical(
+            max(1, int(snapshot.layout.source_width_px)),
+            max(1, int(snapshot.layout.source_height_px)),
+            dpi=96.0,
+        )
+        self._content_aspect = self._source_size.aspect
+        if self._spec is None or self._spec.preset == CanvasPreset.CURRENT:
+            size = preset_size(CanvasPreset.PPT_16_9) if self._spec is None else self._source_size
+            self._spec = self._make_spec(size, CanvasPreset.CURRENT if self._spec else CanvasPreset.PPT_16_9)
+        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._sync_controls()
+        self._update_summary()
+        self.setEnabled(True)
+        return self._spec
+
+    def clear_snapshot(self) -> None:
+        self._snapshot = None
+        self.setEnabled(False)
+
+    def set_frame(self, frame: PlotFrame) -> None:
+        """接收预览拖拽结果，不回发信号，避免重建场景形成环。"""
+
+        if self._spec is None:
+            return
+        self._mode = "manual"
+        self._spec = replace(self._spec, plot_frame=frame)
+        self._update_summary()
+
+    def set_snapshot_enabled(self, enabled: bool) -> None:
+        self.setEnabled(enabled)
+
+    def _make_spec(self, size: Size2D, preset: CanvasPreset) -> CanvasSpec:
+        return CanvasSpec(
+            size=size,
+            preset=preset,
+            unit=self.unit_combo.currentData(),
+            ratio_locked=self.ratio_check.isChecked(),
+            plot_frame=contain_frame(size, self._content_aspect),
+            background=self.background_combo.currentData(),
+        )
+
+    def _layout_frame(self, spec: CanvasSpec) -> PlotFrame:
+        if self._mode == "cover":
+            return cover_frame(spec.size, self._content_aspect, spec.margin_mm)
+        if self._mode in {"manual", "center"}:
+            frame = spec.plot_frame
+            if self._mode == "center":
+                return PlotFrame(
+                    (spec.size.width_mm - frame.width_mm) / 2.0,
+                    (spec.size.height_mm - frame.height_mm) / 2.0,
+                    frame.width_mm,
+                    frame.height_mm,
+                )
+            return frame
+        return contain_frame(spec.size, self._content_aspect, spec.margin_mm)
+
+    def _emit(self) -> None:
+        if self._updating or self._spec is None:
+            return
+        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._sync_controls()
+        self._update_summary()
+        self.spec_changed.emit(self._spec)
+
+    def _on_layout_action(self, mode: str) -> None:
+        if self._spec is None:
+            return
+        self._mode = mode
+        self._emit()
+
+    def _on_preset(self, _index: int) -> None:
+        if self._updating or self._spec is None:
+            return
+        preset = self.preset_combo.currentData()
+        if preset == CanvasPreset.CUSTOM:
+            self._spec = replace(self._spec, preset=preset)
+        else:
+            size = preset_size(preset, current=self._source_size)
+            self._mode = "contain"
+            self._spec = replace(self._spec, size=size, preset=preset)
+        self._emit()
+
+    def _on_unit(self, _index: int) -> None:
+        if self._updating or self._spec is None:
+            return
+        self._spec = replace(self._spec, unit=self.unit_combo.currentData())
+        self._sync_controls()
+        self._update_summary()
+        self.spec_changed.emit(self._spec)
+
+    def _on_width(self, value: float) -> None:
+        if self._updating or self._spec is None or value <= 0.0:
+            return
+        size = resize_canvas_side(
+            self._spec.size,
+            width_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
+            ratio_locked=self.ratio_check.isChecked(),
+        )
+        self._mode = "contain"
+        self._spec = replace(self._spec, size=size, preset=CanvasPreset.CUSTOM)
+        self._emit()
+
+    def _on_height(self, value: float) -> None:
+        if self._updating or self._spec is None or value <= 0.0:
+            return
+        size = resize_canvas_side(
+            self._spec.size,
+            height_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
+            ratio_locked=self.ratio_check.isChecked(),
+        )
+        self._mode = "contain"
+        self._spec = replace(self._spec, size=size, preset=CanvasPreset.CUSTOM)
+        self._emit()
+
+    def _on_margin(self, value: float) -> None:
+        if self._updating or self._spec is None or value < 0.0:
+            return
+        self._mode = "contain"
+        self._spec = replace(
+            self._spec,
+            margin_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
+        )
+        self._emit()
+
+    def _on_background(self, _index: int) -> None:
+        if self._updating or self._spec is None:
+            return
+        self._spec = replace(self._spec, background=self.background_combo.currentData())
+        self._emit()
+
+    def _on_ratio_lock(self, _checked: bool) -> None:
+        if self._updating or self._spec is None:
+            return
+        self._spec = replace(self._spec, ratio_locked=self.ratio_check.isChecked())
+        self._emit()
+
+    def _sync_controls(self) -> None:
+        spec = self._spec
+        if spec is None:
+            return
+        self._updating = True
+        try:
+            self.preset_combo.setCurrentIndex(self.preset_combo.findData(spec.preset))
+            self.unit_combo.setCurrentIndex(self.unit_combo.findData(spec.unit))
+            self.width_spin.setSuffix(f" {UNIT_LABELS[spec.unit]}")
+            self.height_spin.setSuffix(f" {UNIT_LABELS[spec.unit]}")
+            self.margin_spin.setSuffix(f" {UNIT_LABELS[spec.unit]}")
+            self.width_spin.setValue(from_mm(spec.size.width_mm, spec.unit, dpi=DEFAULT_DPI))
+            self.height_spin.setValue(from_mm(spec.size.height_mm, spec.unit, dpi=DEFAULT_DPI))
+            self.margin_spin.setValue(from_mm(spec.margin_mm, spec.unit, dpi=DEFAULT_DPI))
+            self.ratio_check.setChecked(spec.ratio_locked)
+            self.background_combo.setCurrentIndex(self.background_combo.findData(spec.background))
+        finally:
+            self._updating = False
+
+    def _update_summary(self) -> None:
+        spec = self._spec
+        if spec is None:
+            self.output_value.setText("捕获快照后调整画布")
+            self.mode_value.setText("尚未捕获快照")
+            return
+        width_px, height_px = physical_to_pixels(spec.size, DEFAULT_DPI)
+        labels = {
+            "contain": "含入画布",
+            "center": "居中版框",
+            "cover": "铺满画布（超出部分会裁切）",
+            "manual": "手动版框",
+        }
+        self.mode_value.setText(labels[self._mode])
+        self.output_value.setText(
+            f"{spec.size.width_mm:.2f} × {spec.size.height_mm:.2f} mm\n"
+            f"{int(DEFAULT_DPI)} DPI 下为 {width_px} × {height_px} px"
+        )

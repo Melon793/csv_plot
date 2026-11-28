@@ -12,6 +12,7 @@ from shiboken6 import delete, isValid
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
 from src.ui.export.snapshot_service import SnapshotCaptureError
+from tests.fixtures.data_factory import make_export_snapshot
 from tests.fixtures.waits import flush_deferred_deletes
 
 
@@ -32,7 +33,10 @@ def capture_spy(monkeypatch):
         if state.error is not None:
             raise state.error
         state.revision += 1
-        return SimpleNamespace(revision=revision, snapshot_id=f"snapshot-{revision}")
+        return make_export_snapshot(
+            revision=revision,
+            snapshot_id=f"snapshot-{revision}",
+        )
 
     monkeypatch.setattr(
         "src.ui.export.export_controller.SnapshotService.capture_single",
