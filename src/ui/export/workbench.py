@@ -107,6 +107,8 @@ class ExportWorkbench(QWidget):
 
     close_requested = Signal()
     refresh_requested = Signal()
+    source_resize_requested = Signal(float)
+    source_restore_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -133,6 +135,8 @@ class ExportWorkbench(QWidget):
 
         self.ribbon = ExportRibbon(self)
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
+        self.ribbon.source_resize_requested.connect(self.source_resize_requested.emit)
+        self.ribbon.source_restore_requested.connect(self.source_restore_requested.emit)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.actual_button.clicked.connect(self._actual_preview)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
@@ -192,6 +196,12 @@ class ExportWorkbench(QWidget):
 
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(False)
+        for button in (
+            self.ribbon.source_minus_button,
+            self.ribbon.source_plus_button,
+            self.ribbon.source_restore_button,
+        ):
+            self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
         self._update_panel_visibility()
 
@@ -225,6 +235,51 @@ class ExportWorkbench(QWidget):
     @property
     def canvas_spec(self) -> CanvasSpec | None:
         return self.canvas_panel.canvas_spec
+
+    @property
+    def has_report_annotations(self) -> bool:
+        """P0-B 接入标注模型后改为查询真实标注；当前会话没有报告标注。"""
+
+        return False
+
+    def set_source_controls(
+        self,
+        *,
+        enabled: bool,
+        minus_enabled: bool,
+        plus_enabled: bool,
+        restore_enabled: bool,
+        reason: str,
+    ) -> None:
+        for button in (
+            self.ribbon.source_minus_button,
+            self.ribbon.source_plus_button,
+            self.ribbon.source_restore_button,
+        ):
+            button.setEnabled(enabled)
+        self.ribbon.source_minus_button.setEnabled(enabled and minus_enabled)
+        self.ribbon.source_plus_button.setEnabled(enabled and plus_enabled)
+        self.ribbon.source_restore_button.setEnabled(enabled and restore_enabled)
+        boundary_reasons = (
+            (self.ribbon.source_minus_button, minus_enabled, "已达应用最小尺寸"),
+            (self.ribbon.source_plus_button, plus_enabled, "已达屏幕边界"),
+            (self.ribbon.source_restore_button, restore_enabled, "当前已是本次会话基线"),
+        )
+        if reason:
+            for button in (
+                self.ribbon.source_minus_button,
+                self.ribbon.source_plus_button,
+                self.ribbon.source_restore_button,
+            ):
+                button.setToolTip(
+                    f"{button.base_tooltip}；{reason}" if reason else button.base_tooltip
+                )
+        else:
+            for button, at_boundary, boundary_reason in boundary_reasons:
+                suffix = boundary_reason if not at_boundary else ""
+                button.setToolTip(
+                    f"{button.base_tooltip}；{suffix}" if suffix else button.base_tooltip
+                )
 
     def set_snapshot_state(
         self,

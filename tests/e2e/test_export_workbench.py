@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt, QSize
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QGraphicsSceneMouseEvent
 
@@ -55,6 +55,41 @@ def test_shortcut_opens_real_nonmodal_workbench(plotted_window, qapp, qtbot):
     assert not wb.isVisible()
     assert mw.geometry() == original
     assert mw.isEnabled()
+
+
+def test_source_resize_controls_refresh_real_snapshot_and_keep_close_size(
+    plotted_window, qapp, qtbot
+):
+    mw = plotted_window
+    mw.showNormal()
+    mw.resize(780, 600)
+    qapp.processEvents()
+    service = ExportWorkbenchService.get_instance()
+    mw._on_export_workbench_shortcut()
+    wb = service.workbench
+    qtbot.waitUntil(lambda: wb.isVisible())
+    first = service.controller.snapshot
+    assert first is not None
+    baseline = QSize(mw.size())
+    center = mw.frameGeometry().center()
+    assert wb.ribbon.source_minus_button.isEnabled()
+
+    wb.ribbon.source_minus_button.click()
+    qtbot.waitUntil(lambda: service.controller.snapshot.revision == 2)
+    assert mw.width() < baseline.width()
+    assert mw.height() < baseline.height()
+    assert abs(mw.frameGeometry().center().x() - center.x()) <= 2
+    assert abs(mw.frameGeometry().center().y() - center.y()) <= 2
+
+    wb.ribbon.source_restore_button.click()
+    qtbot.waitUntil(lambda: service.controller.snapshot.revision == 3)
+    assert mw.size() == baseline
+    adjusted = QSize(mw.size())
+    wb.ribbon.source_minus_button.click()
+    qtbot.waitUntil(lambda: mw.size() != adjusted)
+    kept = QSize(mw.size())
+    wb.close()
+    assert mw.size() == kept
 
 
 def test_context_menu_request_reaches_real_host(plotted_window, qapp, qtbot):

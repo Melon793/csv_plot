@@ -46,6 +46,7 @@ class RibbonButton(QToolButton):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedSize(78, 68) if large else self.setFixedSize(68, 46)
         self.setToolTip(tooltip)
+        self.base_tooltip = tooltip
         self.setAccessibleName(f"{text}。{tooltip}")
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -161,6 +162,15 @@ class RibbonButton(QToolButton):
             path.lineTo(4, 4)
             path.lineTo(15, 4)
             painter.drawPath(path)
+        elif kind in {"window_minus", "window_plus"}:
+            painter.drawRect(QRectF(3.5, 5.5, 17, 13))
+            sign_y = 12.0
+            painter.drawLine(QPointF(7.5, sign_y), QPointF(16.5, sign_y))
+            if kind == "window_plus":
+                painter.drawLine(QPointF(12.0, 7.5), QPointF(12.0, 16.5))
+        elif kind == "window_restore":
+            painter.drawRect(QRectF(3.5, 5.5, 13, 12))
+            painter.drawPolyline([QPointF(8, 21), QPointF(21, 21), QPointF(21, 8), QPointF(8, 21)])
         else:
             raise ValueError(f"未知 Ribbon 图标：{kind}")
         painter.restore()
@@ -188,9 +198,29 @@ class ExportRibbon(QWidget):
     """两行工具区；尚未接入的工具保持禁用并写明适用阶段。"""
 
     refresh_requested = Signal()
+    source_resize_requested = Signal(float)
+    source_restore_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.source_minus_button = self.compact_button(
+            self, "减小主窗口 10%", "window_minus", "主窗口每次减小 10%，保持中心并受屏幕与最小尺寸限制"
+        )
+        self.source_plus_button = self.compact_button(
+            self, "增大主窗口 10%", "window_plus", "主窗口每次增大 10%，保持中心并受屏幕可用区域限制"
+        )
+        self.source_restore_button = self.compact_button(
+            self, "恢复源窗口", "window_restore", "只恢复本次工作台会话打开时的主窗口尺寸"
+        )
+        self.source_minus_button.clicked.connect(lambda: self.source_resize_requested.emit(0.9))
+        self.source_plus_button.clicked.connect(lambda: self.source_resize_requested.emit(1.1))
+        self.source_restore_button.clicked.connect(self.source_restore_requested.emit)
+        for button in (
+            self.source_minus_button,
+            self.source_plus_button,
+            self.source_restore_button,
+        ):
+            button.setEnabled(False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(2)
@@ -254,6 +284,20 @@ class ExportRibbon(QWidget):
             small_row.addWidget(group)
         small_row.addStretch(1)
         layout.addLayout(small_row)
+
+    @staticmethod
+    def compact_button(
+        parent: QWidget,
+        text: str,
+        kind: str,
+        tooltip: str,
+    ) -> RibbonButton:
+        """状态栏紧凑入口：复用 22 px 语义图标，不显示文字标签。"""
+
+        button = RibbonButton(text, kind, tooltip, parent=parent)
+        button.setText("")
+        button.setFixedSize(30, 30)
+        return button
 
     @staticmethod
     def _button(group: _Group, text: str, kind: str, tooltip: str, *, large=False):
