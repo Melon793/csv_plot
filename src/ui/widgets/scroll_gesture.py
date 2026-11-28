@@ -38,7 +38,13 @@ class TrackpadScroll:
     def mode(self) -> str:
         return self._mode
 
-    def feed(self, dx: float, dy: float, now_ms: float) -> ScrollStep | None:
+    def feed(
+        self,
+        dx: float,
+        dy: float,
+        now_ms: float,
+        input_kind: str | None = None,
+    ) -> ScrollStep | None:
         if dx == 0 and dy == 0:
             return None
         if (
@@ -50,7 +56,11 @@ class TrackpadScroll:
             self._last_apply_ms = last_apply
         self._last_event_ms = now_ms
 
-        if dy == 0 or dy % WHEEL_NOTCH_UNIT != 0:
+        if input_kind == "mouse":
+            self._mode = "mouse"
+        elif input_kind == "trackpad":
+            self._mode = "trackpad"
+        elif dy == 0 or dy % WHEEL_NOTCH_UNIT != 0:
             self._mode = "trackpad"
         elif self._mode == "unknown":
             self._mode = "mouse"
