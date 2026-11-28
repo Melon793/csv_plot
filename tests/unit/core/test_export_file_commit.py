@@ -8,6 +8,7 @@ from src.core.export_models import CommitStatus, OutputFormat
 from src.ui.export.file_commit import (
     PreparedFile,
     cleanup_temp,
+    cleanup_temp_best_effort,
     commit_prepared,
     commit_prepared_many,
     create_temp_file,
@@ -25,6 +26,27 @@ def test_temp_file_is_same_directory_and_can_be_written(tmp_path: Path) -> None:
     assert temp.read_bytes() == b"png"
     cleanup_temp(temp)
     assert not temp.exists()
+
+
+def test_best_effort_cleanup_continues_after_one_file_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = create_temp_file(tmp_path / "blocked.png")
+    removable = create_temp_file(tmp_path / "removable.png")
+    real_cleanup = cleanup_temp
+
+    def flaky_cleanup(path: Path) -> None:
+        if path == blocked:
+            raise PermissionError("denied")
+        real_cleanup(path)
+
+    monkeypatch.setattr("src.ui.export.file_commit.cleanup_temp", flaky_cleanup)
+    errors = cleanup_temp_best_effort((blocked, removable))
+
+    assert len(errors) == 1
+    assert "PermissionError" in errors[0]
+    assert blocked.exists()
+    assert not removable.exists()
 
 
 def test_commit_replaces_target_only_after_validation(tmp_path: Path) -> None:

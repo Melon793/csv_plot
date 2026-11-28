@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.core.export_models import CommitStatus, FileCommitResult, OutputFormat
@@ -48,6 +48,18 @@ def cleanup_temp(temp_path: Path) -> None:
         pass
 
 
+def cleanup_temp_best_effort(temp_paths: Iterable[Path]) -> tuple[str, ...]:
+    """逐个清理并返回失败；清理失败不能阻断任务终态或线程退出。"""
+
+    errors: list[str] = []
+    for temp_path in temp_paths:
+        try:
+            cleanup_temp(Path(temp_path))
+        except OSError as exc:
+            errors.append(f"{Path(temp_path).name}: {exc.__class__.__name__}: {exc}")
+    return tuple(errors)
+
+
 def commit_prepared(
     prepared: PreparedFile,
     *,
@@ -61,24 +73,33 @@ def commit_prepared(
         if temp.parent.resolve() != target.parent.resolve():
             raise ValueError("临时文件必须与目标位于同一目录")
         if is_current is not None and not is_current():
-            return FileCommitResult(
+            result = FileCommitResult(
                 prepared.format, target, CommitStatus.CANCELLED, "任务已失效"
             )
-        if not temp.is_file():
+        elif not temp.is_file():
             raise FileNotFoundError("临时文件不存在")
-        prepared.validator(temp)
-        os.replace(temp, target)
-        return FileCommitResult(prepared.format, target, CommitStatus.COMMITTED)
+        else:
+            prepared.validator(temp)
+            os.replace(temp, target)
+            result = FileCommitResult(
+                prepared.format, target, CommitStatus.COMMITTED
+            )
     except Exception as exc:
-        return FileCommitResult(
+        result = FileCommitResult(
             prepared.format,
             target,
             CommitStatus.FAILED,
             f"{exc.__class__.__name__}: {exc}",
         )
     finally:
-        if temp.exists():
-            cleanup_temp(temp)
+        cleanup_errors = cleanup_temp_best_effort((temp,))
+    if cleanup_errors:
+        detail = f"临时文件清理失败：{'；'.join(cleanup_errors)}"
+        result = replace(
+            result,
+            error=f"{result.error}；{detail}" if result.error else detail,
+        )
+    return result
 
 
 def commit_prepared_many(
