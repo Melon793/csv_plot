@@ -308,6 +308,15 @@ class EventHandler:
         if opener is not None:
             opener(pw)
 
+    def _on_vb_export_workbench(self, pw):
+        """ViewBox 信号：打开当前子图的非模态导出工作台。"""
+        if not pw:
+            return
+        host = pw.window()
+        opener = getattr(host, "open_export_workbench", None)
+        if opener is not None:
+            opener(pw)
+
     def _connect_viewbox_signals(self):
         """连接 ViewBox 信号"""
         vb = self.pw.view_box
@@ -323,6 +332,7 @@ class EventHandler:
         vb.signals.request_copy_name.connect(self._on_vb_copy_name)
         vb.signals.request_variable_editor.connect(self._on_vb_var_editor)
         vb.signals.request_arrange_layout.connect(self._on_vb_arrange_layout)
+        vb.signals.request_export_workbench.connect(self._on_vb_export_workbench)
 
     def _cancel_ui_refresh(self, *types):
         """取消 UI 刷新"""
