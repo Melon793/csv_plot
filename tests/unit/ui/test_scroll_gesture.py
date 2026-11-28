@@ -139,3 +139,56 @@ def test_pan_calibration_and_rate_limit():
     step = burst.flush(16)
     assert step is not None
     assert step.pan_fraction == pytest.approx(TRACKPAD_PAN_DIRECTION * 3.0 * 0.016)
+
+
+@pytest.mark.parametrize("dy", [26, 120])
+def test_explicit_mouse_input_keeps_notches_on_mouse_path(dy):
+    scroll = TrackpadScroll()
+
+    assert scroll.feed(0, dy, 0, input_kind="mouse") is None
+    assert scroll.mode == "mouse"
+    assert scroll.flush(16) is None
+
+
+def test_explicit_trackpad_input_overrides_notch_heuristic():
+    scroll = TrackpadScroll()
+
+    assert scroll.feed(0, 120, 0, input_kind="trackpad") is None
+    assert scroll.mode == "trackpad"
+    step = scroll.flush(16)
+    assert step is not None
+    assert step.zoom_log < 0
+
+
+@pytest.mark.parametrize("dy,expected_mode", [(3, "trackpad"), (120, "mouse")])
+def test_unspecified_input_keeps_existing_heuristic(dy, expected_mode):
+    scroll = TrackpadScroll()
+
+    scroll.feed(0, dy, 0)
+
+    assert scroll.mode == expected_mode
+
+
+def test_reset_clears_mode_pending_and_timing():
+    scroll = TrackpadScroll()
+    scroll.feed(0, 3, 0, input_kind="trackpad")
+
+    scroll.reset()
+
+    assert scroll.mode == "unknown"
+    assert scroll.flush(16) is None
+    assert scroll.feed(0, 120, 20, input_kind="mouse") is None
+    assert scroll.mode == "mouse"
+
+
+def test_explicit_trackpad_input_still_clamps_excess_pending():
+    scroll = TrackpadScroll()
+    scroll.feed(0, -10_000, 0, input_kind="trackpad")
+
+    step = scroll.flush(16)
+
+    assert step is not None
+    assert step.zoom_log == pytest.approx(
+        math.log(TRACKPAD_ZOOM_MAX_RATE) * 0.016
+    )
+    assert scroll.flush(32) is None
