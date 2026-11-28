@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from src.core.export_models import CommitStatus, OutputFormat
+from src.ui.export.file_commit import (
+    PreparedFile,
+    cleanup_temp,
+    commit_prepared,
+    commit_prepared_many,
+    create_temp_file,
+    write_temp_bytes,
+)
+
+
+def test_temp_file_is_same_directory_and_can_be_written(tmp_path: Path) -> None:
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+
+    assert temp.parent == target.parent
+    assert temp != target
+    write_temp_bytes(temp, b"png")
+    assert temp.read_bytes() == b"png"
+    cleanup_temp(temp)
+    assert not temp.exists()
+
+
+def test_commit_replaces_target_only_after_validation(tmp_path: Path) -> None:
+    target = tmp_path / "plot.png"
+    target.write_bytes(b"old")
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"new")
+    prepared = PreparedFile(
+        OutputFormat.PNG,
+        target,
+        temp,
+        lambda path: None if path.read_bytes() == b"new" else pytest.fail("内容错误"),
+    )
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.COMMITTED
+    assert target.read_bytes() == b"new"
+    assert not temp.exists()
+
+
+def test_validation_failure_keeps_old_target_and_cleans_temp(tmp_path: Path) -> None:
+    target = tmp_path / "plot.png"
+    target.write_bytes(b"old")
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"bad")
+
+    def reject(_path: Path) -> None:
+        raise ValueError("invalid png")
+
+    result = commit_prepared(PreparedFile(OutputFormat.PNG, target, temp, reject))
+
+    assert result.status is CommitStatus.FAILED
+    assert "invalid png" in result.error
+    assert target.read_bytes() == b"old"
+    assert not temp.exists()
+
+
+def test_stale_task_is_cancelled_without_replacing_target(tmp_path: Path) -> None:
+    target = tmp_path / "plot.png"
+    target.write_bytes(b"old")
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"new")
+
+    result = commit_prepared(
+        PreparedFile(OutputFormat.PNG, target, temp, lambda _path: None),
+        is_current=lambda: False,
+    )
+
+    assert result.status is CommitStatus.CANCELLED
+    assert target.read_bytes() == b"old"
+    assert not temp.exists()
+
+
+def test_replace_failure_keeps_old_target_and_cleans_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "plot.png"
+    target.write_bytes(b"old")
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"new")
+
+    def fail_replace(_source: Path, _target: Path) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("src.ui.export.file_commit.os.replace", fail_replace)
+    result = commit_prepared(
+        PreparedFile(OutputFormat.PNG, target, temp, lambda _path: None)
+    )
+
+    assert result.status is CommitStatus.FAILED
+    assert "PermissionError" in result.error
+    assert target.read_bytes() == b"old"
+    assert not temp.exists()
+
+
+def test_double_format_commit_reports_partial_failure(tmp_path: Path) -> None:
+    prepared: list[PreparedFile] = []
+    for output_format, payload in ((OutputFormat.PNG, b"png"), (OutputFormat.SVG, b"svg")):
+        target = tmp_path / f"plot.{output_format.value}"
+        temp = create_temp_file(target)
+        write_temp_bytes(temp, payload)
+
+        def validate(path: Path) -> None:
+            if path.read_bytes() == b"svg":
+                raise ValueError("invalid svg")
+
+        prepared.append(PreparedFile(output_format, target, temp, validate))
+
+    results = commit_prepared_many(prepared)
+
+    assert [item.status for item in results] == [
+        CommitStatus.COMMITTED,
+        CommitStatus.FAILED,
+    ]
+    assert (tmp_path / "plot.png").read_bytes() == b"png"
+    assert not (tmp_path / "plot.svg").exists()
+    assert list(tmp_path.iterdir()) == [tmp_path / "plot.png"]
+
+
+def test_temp_file_outside_target_directory_is_rejected(tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    temp = create_temp_file(other / "temp.bin")
+    write_temp_bytes(temp, b"data")
+    target = tmp_path / "plot.png"
+
+    result = commit_prepared(
+        PreparedFile(OutputFormat.PNG, target, temp, lambda _path: None)
+    )
+
+    assert result.status is CommitStatus.FAILED
+    assert not target.exists()
+    assert not temp.exists()
