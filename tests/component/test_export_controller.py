@@ -1,0 +1,683 @@
+"""A2.5 最小导出会话：刷新/关闭/取消失效与迟到结果清理。"""
+
+from __future__ import annotations
+
+import gc
+import threading
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import delete, isValid
+
+from src.core.export_math import pixels_per_meter_to_dpi
+from src.core.export_models import (
+    CanvasPreset,
+    CanvasSpec,
+    CaptureReason,
+    CommitStatus,
+    CurveSnapshot,
+    ExportAction,
+    ExportSnapshot,
+    ExportScope,
+    LayoutSnapshot,
+    LengthUnit,
+    OutputFormat,
+    OutputSpec,
+    PlotFrame,
+    PlotSnapshot,
+    Size2D,
+    SourceSignature,
+)
+from src.core.export_png import parse_png
+from src.ui.export import export_worker
+from src.ui.export.export_controller import ExportController
+from src.ui.export.snapshot_service import SnapshotCaptureError
+
+
+def _snapshot(revision: int = 1) -> ExportSnapshot:
+    curve = CurveSnapshot(
+        "curve-1",
+        "signal_a",
+        np.array([0.0, 1.0, 2.0]),
+        np.array([1.0, 2.0, 1.5]),
+    )
+    plot = PlotSnapshot(
+        "plot-1",
+        (curve,),
+        (0.0, 2.0),
+        (0.0, 3.0),
+    )
+    signature = SourceSignature(
+        1,
+        ("curve-1",),
+        (("plot-1", 0.0, 2.0, 0.0, 3.0),),
+        (1, 1, (1.0,)),
+        (320, 240),
+    )
+    return ExportSnapshot(
+        f"snapshot-{revision}",
+        revision,
+        1,
+        ExportScope.CURRENT_PLOT,
+        (plot,),
+        LayoutSnapshot(1, 1, (1.0,), ("plot-1",)),
+        signature,
+        CaptureReason.OPENED,
+    )
+
+
+def _canvas() -> CanvasSpec:
+    return CanvasSpec(
+        Size2D(20.0, 10.0),
+        CanvasPreset.CUSTOM,
+        LengthUnit.MM,
+        True,
+        PlotFrame(0.0, 0.0, 20.0, 10.0),
+    )
+
+
+def _output(target, *, dpi: float = 96.0) -> OutputSpec:
+    return OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=dpi,
+        target_path=target,
+    )
+
+
+def _install_capture(monkeypatch, snapshots=()):
+    queued = list(snapshots)
+
+    def capture(_source, *, revision, capture_reason):
+        if revision != 1:
+            assert capture_reason == CaptureReason.MANUAL_REFRESH
+        if queued:
+            return queued.pop(0)
+        return _snapshot(revision)
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(capture),
+    )
+
+
+def _assert_no_temp(target) -> None:
+    assert not list(target.parent.glob(f".{target.stem}.*.tmp"))
+
+
+@pytest.fixture
+def make_controller():
+    """即使断言失败，也先停掉 worker，避免 Qt 线程随测试对象回收而崩溃。"""
+
+    controllers = []
+
+    def create():
+        controller = ExportController()
+        controllers.append(controller)
+        return controller
+
+    yield create
+    for controller in controllers:
+        if isValid(controller):
+            controller.shutdown()
+
+
+def test_export_runs_worker_off_gui_thread_and_commits_valid_png(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    source = QWidget()
+    controller.capture(source)
+    target = tmp_path / "Demo.png"
+    worker_threads = []
+    commit_threads = []
+    real_write = export_worker.write_temp_bytes
+
+    def record_write(path, data):
+        worker_threads.append(QThread.currentThread())
+        real_write(path, data)
+
+    import src.ui.export.export_controller as controller_module
+
+    real_commit = controller_module.commit_prepared_many
+
+    def record_commit(files, *, is_current=None):
+        commit_threads.append(QThread.currentThread())
+        return real_commit(files, is_current=is_current)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", record_write)
+    monkeypatch.setattr(controller_module, "commit_prepared_many", record_commit)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    results = finished[0]
+
+    assert len(results) == 1
+    assert results[0].status == CommitStatus.COMMITTED
+    parsed = parse_png(target.read_bytes())
+    assert (parsed.width, parsed.height) == (76, 38)
+    assert parsed.has_srgb
+    assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_x) == pytest.approx(
+        96.0, abs=0.02
+    )
+    assert worker_threads and worker_threads[0] is not QApplication.instance().thread()
+    assert commit_threads == [QApplication.instance().thread()]
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+@pytest.mark.parametrize("operation", ["refresh", "cancel", "close"])
+def test_invalidation_cancels_active_task_and_late_temp_is_cleaned(
+    qtbot, tmp_path, monkeypatch, operation, make_controller
+) -> None:
+    _install_capture(monkeypatch, (_snapshot(1), _snapshot(2)))
+    controller = make_controller()
+    source = QWidget()
+    first = controller.capture(source)
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    controller.start_export(_canvas(), _output(target))
+    assert entered.wait(2.0)
+    generation = controller.generation
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    if operation == "refresh":
+        second = controller.refresh()
+        assert second.revision == 2
+        assert controller.snapshot is second
+    elif operation == "cancel":
+        controller.cancel()
+        assert controller.snapshot is first
+    else:
+        controller.close()
+        assert controller.closed
+        assert controller.snapshot is first
+    qtbot.waitUntil(lambda: bool(finished), timeout=1000)
+    results = finished[0]
+    assert results[0].status == CommitStatus.CANCELLED
+    assert controller.generation == generation + 1
+    assert not controller.busy
+
+    cleaned = []
+    controller.task_cleaned.connect(cleaned.append)
+    release.set()
+    qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_source_destruction_keeps_old_snapshot_exportable_but_blocks_refresh(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    source = QWidget()
+    snapshot = controller.capture(source)
+    source_ref = weakref.ref(source)
+    source.deleteLater()
+    qtbot.waitUntil(lambda: not controller.source_available)
+    del source
+    gc.collect()
+    assert source_ref() is None
+    assert controller.snapshot is snapshot
+
+    with pytest.raises(SnapshotCaptureError, match="旧快照仍可导出"):
+        controller.refresh()
+    target = tmp_path / "Demo.png"
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    results = finished[0]
+    assert results[0].status == CommitStatus.COMMITTED
+    assert parse_png(target.read_bytes()).width == 76
+    controller.shutdown()
+
+
+def test_failed_refresh_preserves_snapshot_and_invalidates_active_task(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    source = QWidget()
+    snapshot = controller.capture(source)
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    controller.start_export(_canvas(), _output(target))
+    assert entered.wait(2.0)
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    def fail_capture(*_args, **_kwargs):
+        raise SnapshotCaptureError("数据正在重载")
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(fail_capture),
+    )
+    with pytest.raises(SnapshotCaptureError, match="数据正在重载"):
+        controller.refresh()
+    assert controller.snapshot is snapshot
+    qtbot.waitUntil(lambda: bool(finished), timeout=1000)
+    results = finished[0]
+    assert results[0].status == CommitStatus.CANCELLED
+    cleaned = []
+    controller.task_cleaned.connect(cleaned.append)
+    release.set()
+    qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_worker_failure_preserves_old_target_and_cleans_temp(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_write(_path, _data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", fail_write)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    results = finished[0]
+    assert results[0].status == CommitStatus.FAILED
+    assert "disk full" in results[0].error
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_start_export_rejects_worker_thread_before_allocating_scene(
+    tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+
+    def unexpected_scene(*_args, **_kwargs):
+        raise AssertionError("worker 不应创建快照场景")
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotScene", unexpected_scene
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(
+            controller.start_export,
+            _canvas(),
+            _output(tmp_path / "Demo.png"),
+        )
+        with pytest.raises(RuntimeError, match="GUI 线程"):
+            future.result()
+    controller.shutdown()
+
+
+def test_shutdown_drains_prepared_signal_and_removes_temp(
+    tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    validated = threading.Event()
+    real_run = export_worker.ExportWorker.run
+
+    def record_run(worker, request):
+        real_run(worker, request)
+        # run() 返回前 prepared.emit 已完成；GUI 仍未处理该排队信号。
+        validated.set()
+
+    monkeypatch.setattr(export_worker.ExportWorker, "run", record_run)
+    controller.start_export(_canvas(), _output(target))
+    # 阻塞 GUI 事件循环，确保成功 prepared 已排队但尚未提交。
+    assert validated.wait(2.0)
+    controller.shutdown()
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+def test_shutdown_interrupts_blocked_worker_without_deadlock(
+    tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_write(_path, _data):
+        entered.set()
+        release.wait(5.0)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    controller.start_export(_canvas(), _output(target))
+    assert entered.wait(2.0)
+    timer = threading.Timer(0.05, release.set)
+    timer.start()
+    try:
+        controller.shutdown()
+    finally:
+        timer.cancel()
+        release.set()
+    assert controller.closed
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+def test_refresh_reentry_cannot_start_export_with_old_snapshot(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch, (_snapshot(1), _snapshot(2)))
+    controller = make_controller()
+    source = QWidget()
+    controller.capture(source)
+    old_target = tmp_path / "Old.png"
+    old_target.write_bytes(b"old-target")
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_old_write(path, data):
+        if ".Old." in path.name:
+            entered.set()
+            assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_old_write)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(old_target))
+    assert entered.wait(2.0)
+    reentry_errors = []
+
+    def try_reentry(_results):
+        try:
+            controller.start_export(_canvas(), _output(tmp_path / "Reentry.png"))
+        except RuntimeError as exc:
+            reentry_errors.append(str(exc))
+
+    controller.task_finished.connect(try_reentry)
+    cleaned = []
+    controller.task_cleaned.connect(cleaned.append)
+    try:
+        refreshed = controller.refresh()
+        assert refreshed.revision == 2
+        assert controller.snapshot is refreshed
+        assert reentry_errors == ["正在刷新导出快照，请稍后再导出"]
+        assert old_target.read_bytes() == b"old-target"
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
+    assert not controller.busy
+    assert old_target.read_bytes() == b"old-target"
+    assert not (tmp_path / "Reentry.png").exists()
+    _assert_no_temp(old_target)
+
+    controller.task_finished.disconnect(try_reentry)
+    new_target = tmp_path / "New.png"
+    controller.start_export(_canvas(), _output(new_target))
+    qtbot.waitUntil(lambda: len(finished) >= 2, timeout=5000)
+    assert finished[-1][0].status == CommitStatus.COMMITTED
+    assert parse_png(new_target.read_bytes()).width == 76
+    assert old_target.read_bytes() == b"old-target"
+    _assert_no_temp(old_target)
+
+
+def test_retired_worker_does_not_clear_new_task_or_commit_old_temp(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    old_target = tmp_path / "Old.png"
+    old_target.write_bytes(b"old-target")
+    new_target = tmp_path / "New.png"
+    entered = threading.Event()
+    new_entered = threading.Event()
+    release = threading.Event()
+    new_release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_old_write(path, data):
+        if ".Old." in path.name:
+            entered.set()
+            assert release.wait(5.0)
+        elif ".New." in path.name:
+            new_entered.set()
+            assert new_release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_old_write)
+    old_task = controller.start_export(_canvas(), _output(old_target))
+    assert entered.wait(2.0)
+    controller.cancel()
+    new_task = controller.start_export(_canvas(), _output(new_target))
+    cleaned = []
+    controller.task_cleaned.connect(cleaned.append)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    assert new_entered.wait(2.0)
+    release.set()
+    qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
+    assert cleaned == [old_task]
+    assert cleaned[0].task_id != new_task.task_id
+    assert controller.busy
+    assert old_target.read_bytes() == b"old-target"
+    assert not new_target.exists()
+    _assert_no_temp(old_target)
+
+    new_release.set()
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.COMMITTED
+    assert parse_png(new_target.read_bytes()).width == 76
+    assert old_target.read_bytes() == b"old-target"
+    _assert_no_temp(old_target)
+
+
+def test_worker_base_exception_reports_failure_and_releases_task(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_validation(_path):
+        raise BaseException("injected fatal")
+
+    monkeypatch.setattr(export_worker, "_validate_png", fail_validation)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.FAILED
+    assert "BaseException" in finished[0][0].error
+    assert not controller.busy
+    assert not controller._lifetimes
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+def test_worker_cleanup_failure_still_reports_original_failure_and_exits(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_write(_path, _data):
+        raise OSError("disk full")
+
+    def fail_cleanup(_path):
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", fail_write)
+    monkeypatch.setattr("src.ui.export.file_commit.cleanup_temp", fail_cleanup)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    result = finished[0][0]
+    assert result.status == CommitStatus.FAILED
+    assert "disk full" in result.error
+    assert "临时文件清理失败" in result.error
+    assert "PermissionError" in result.error
+    assert not controller.busy
+    assert not controller._lifetimes
+    assert target.read_bytes() == b"old-target"
+    assert len(list(tmp_path.glob(".Demo.*.tmp"))) == 1
+
+
+def test_commit_and_cleanup_failure_still_finish_task_with_both_errors(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_replace(_source, _target):
+        raise PermissionError("replace denied")
+
+    def fail_cleanup(_path):
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr("src.ui.export.file_commit.os.replace", fail_replace)
+    monkeypatch.setattr("src.ui.export.file_commit.cleanup_temp", fail_cleanup)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    qtbot.waitUntil(lambda: not controller._lifetimes, timeout=5000)
+    result = finished[0][0]
+    assert result.status == CommitStatus.FAILED
+    assert "replace denied" in result.error
+    assert "cleanup denied" in result.error
+    assert "临时文件清理失败" in result.error
+    assert not controller.busy
+    assert target.read_bytes() == b"old-target"
+    assert len(list(tmp_path.glob(".Demo.*.tmp"))) == 1
+
+
+def test_late_gui_cleanup_failure_does_not_block_thread_exit(
+    qtbot, tmp_path, monkeypatch, caplog, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    prepared = threading.Event()
+    real_run = export_worker.ExportWorker.run
+
+    def record_run(worker, request):
+        real_run(worker, request)
+        prepared.set()
+
+    monkeypatch.setattr(export_worker.ExportWorker, "run", record_run)
+    controller.start_export(_canvas(), _output(target))
+    assert prepared.wait(2.0)
+    thread = controller._lifetimes[0].thread
+    controller.cancel()
+
+    def fail_cleanup(_path):
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr("src.ui.export.file_commit.cleanup_temp", fail_cleanup)
+    cleaned = []
+    controller.task_cleaned.connect(cleaned.append)
+    qtbot.waitUntil(lambda: not isValid(thread) or not thread.isRunning(), timeout=5000)
+    assert not controller._lifetimes
+    assert cleaned == []
+    assert target.read_bytes() == b"old-target"
+    assert len(list(tmp_path.glob(".Demo.*.tmp"))) == 1
+    assert "导出临时文件清理失败" in caplog.text
+
+
+def test_controller_deletion_cancels_running_worker_and_cleans_temp(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    controller.start_export(_canvas(), _output(target))
+    assert entered.wait(2.0)
+    lifetime = controller._lifetimes[0]
+    thread = lifetime.thread
+    # 保留 Python wrapper，只删除 C++ 对象，模拟会话先于 worker 销毁。
+    delete(controller)
+    release.set()
+    qtbot.waitUntil(lambda: not isValid(thread) or not thread.isRunning(), timeout=5000)
+    assert not isValid(thread)
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+def test_refresh_rejects_source_whose_cpp_object_is_already_deleted(
+    qtbot, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    source = QWidget()
+    snapshot = controller.capture(source)
+    delete(source)
+    assert not isValid(source)
+    assert controller.source_available is False
+    with pytest.raises(SnapshotCaptureError, match="旧快照仍可导出"):
+        controller.refresh()
+    assert controller.snapshot is snapshot
+

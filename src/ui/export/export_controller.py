@@ -1,0 +1,328 @@
+"""P0-A 最小导出会话：快照刷新、任务代号与关闭/取消失效。"""
+
+from __future__ import annotations
+
+import logging
+import weakref
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread, Qt, Signal, Slot
+from PySide6.QtWidgets import QApplication
+
+from src.core.config import widget_alive
+from src.core.export_models import (
+    CanvasSpec,
+    CaptureReason,
+    CommitStatus,
+    ExportAction,
+    ExportSnapshot,
+    ExportTask,
+    FileCommitResult,
+    OutputFormat,
+    OutputSpec,
+)
+from src.ui.export.export_worker import ExportWorker, PngExportRequest
+from src.ui.export.file_commit import cleanup_temp_best_effort, commit_prepared_many
+from src.ui.export.renderer import CanvasPainter
+from src.ui.export.snapshot_scene import SnapshotScene
+from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class _ActiveTask:
+    task: ExportTask
+    lifetime: _TaskLifetime
+
+
+def _require_gui_thread(action: str) -> None:
+    app = QApplication.instance()
+    if app is None or QThread.currentThread() is not app.thread():
+        raise RuntimeError(f"{action}必须在 GUI 线程执行")
+
+
+class _TaskLifetime(QObject):
+    """应用级线程所有者，控制器提前销毁时仍能取消并清理迟到结果。"""
+
+    def __init__(self, controller: ExportController) -> None:
+        super().__init__(QApplication.instance())
+        self.controller_ref = weakref.ref(controller)
+        self.thread = QThread(self)
+        self.worker = ExportWorker()
+        self.worker.moveToThread(self.thread)
+        controller.destroyed.connect(self.abandon)
+        self.worker.prepared.connect(
+            self._forward_prepared,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self.worker.started.connect(self.worker.run, Qt.ConnectionType.QueuedConnection)
+        self.thread.finished.connect(self.worker.deleteLater)
+        self.thread.finished.connect(self.thread.deleteLater)
+        self.thread.finished.connect(self.deleteLater)
+        QApplication.instance().aboutToQuit.connect(self.stop)
+
+    def start(self, request: PngExportRequest) -> None:
+        self.thread.start()
+        self.worker.started.emit(request)
+
+    @Slot()
+    def abandon(self) -> None:
+        """控制器销毁：放弃提交权并请求 worker 协作取消。"""
+
+        self.controller_ref = None
+        self.thread.requestInterruption()
+
+    @Slot(object, object, str)
+    def _forward_prepared(self, task: ExportTask, files: tuple, error: str) -> None:
+        controller_ref = self.controller_ref
+        controller = controller_ref() if controller_ref is not None else None
+        if controller is None:
+            cleanup_errors = cleanup_temp_best_effort(
+                prepared.temp_path for prepared in files
+            )
+            if cleanup_errors:
+                logger.warning("导出临时文件清理失败：%s", "；".join(cleanup_errors))
+            self.thread.quit()
+            return
+        controller._on_worker_prepared(task, files, error)
+
+    @Slot()
+    def stop(self) -> None:
+        """应用退出或显式停止：先取消，再等待并清理已排队 prepared。"""
+
+        self.controller_ref = None
+        self.thread.requestInterruption()
+        self.thread.quit()
+        self.thread.wait()
+        # 只投递给本生命周期，避免 processEvents 执行其他延迟任务。
+        QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+
+
+class ExportController(QObject):
+    """持有快照与弱源引用；worker 结果只在 GUI 线程校验和提交。"""
+
+    task_started = Signal(object)
+    task_finished = Signal(object)
+    task_cleaned = Signal(object)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._source_ref: weakref.ReferenceType | None = None
+        self._snapshot: ExportSnapshot | None = None
+        self._generation = 0
+        self._active: _ActiveTask | None = None
+        self._lifetimes: list[_TaskLifetime] = []
+        self._lifetimes_by_task: dict[str, _TaskLifetime] = {}
+        self._capturing = False
+        self._closed = False
+
+    @property
+    def snapshot(self) -> ExportSnapshot | None:
+        return self._snapshot
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def busy(self) -> bool:
+        return self._active is not None
+
+    @property
+    def source_available(self) -> bool:
+        source = self._source_ref() if self._source_ref is not None else None
+        return widget_alive(source)
+
+    def capture(
+        self,
+        source,
+        *,
+        capture_reason: CaptureReason = CaptureReason.OPENED,
+    ) -> ExportSnapshot:
+        """捕获新快照；刷新先作废旧任务，捕获失败则保留旧快照。"""
+
+        _require_gui_thread("导出会话捕获")
+        if self._closed:
+            raise SnapshotCaptureError("导出会话已关闭")
+        if self._capturing:
+            raise SnapshotCaptureError("正在刷新导出快照")
+        self._source_ref = weakref.ref(source)
+        self._capturing = True
+        try:
+            self._generation += 1
+            generation = self._generation
+            # task_finished 的监听槽可能重入；_capturing 会阻止此时启动新任务。
+            self._invalidate_active("快照已刷新")
+            if self._closed:
+                raise SnapshotCaptureError("导出会话已关闭")
+            revision = self._snapshot.revision + 1 if self._snapshot is not None else 1
+            snapshot = SnapshotService.capture_single(
+                source,
+                revision=revision,
+                capture_reason=capture_reason,
+            )
+            if self._closed or self._generation != generation:
+                raise SnapshotCaptureError("快照刷新已取消")
+            self._snapshot = snapshot
+            return snapshot
+        finally:
+            self._capturing = False
+
+    def refresh(self) -> ExportSnapshot:
+        """重新捕获当前源；源销毁后允许继续导出旧快照，但禁止刷新。"""
+
+        _require_gui_thread("导出快照刷新")
+        if self._closed:
+            raise SnapshotCaptureError("导出会话已关闭")
+        if self._capturing:
+            raise SnapshotCaptureError("正在刷新导出快照")
+        source = self._source_ref() if self._source_ref is not None else None
+        if not widget_alive(source):
+            raise SnapshotCaptureError("源子图已不可用，无法刷新；旧快照仍可导出")
+        return self.capture(source, capture_reason=CaptureReason.MANUAL_REFRESH)
+
+    def start_export(self, canvas: CanvasSpec, output: OutputSpec) -> ExportTask:
+        """GUI 绘制后启动 worker；只允许一个当前任务，retired 任务仍会清理。"""
+
+        _require_gui_thread("导出任务启动")
+        if self._closed:
+            raise RuntimeError("导出会话已关闭")
+        if self._capturing:
+            raise RuntimeError("正在刷新导出快照，请稍后再导出")
+        if self._snapshot is None:
+            raise RuntimeError("尚未捕获导出快照")
+        if self._active is not None:
+            raise RuntimeError("已有导出任务正在进行")
+        if output.format != OutputFormat.PNG or output.action != ExportAction.FILE:
+            raise ValueError("A2.5 只支持 PNG 文件导出")
+        if output.target_path is None:
+            raise ValueError("PNG 文件导出必须指定目标路径")
+
+        task = ExportTask(
+            task_id=uuid4().hex,
+            generation=self._generation,
+            snapshot_id=self._snapshot.snapshot_id,
+            canvas=canvas,
+            output=output,
+        )
+        scene = SnapshotScene(self._snapshot, canvas, include_elements=output.include_elements)
+        image = CanvasPainter(scene, canvas, output).render_png_image()
+        if self._closed or self._generation != task.generation:
+            raise RuntimeError("绘制期间快照已刷新或会话已关闭")
+
+        lifetime = _TaskLifetime(self)
+        self._active = _ActiveTask(task, lifetime)
+        self._lifetimes.append(lifetime)
+        self._lifetimes_by_task[task.task_id] = lifetime
+        lifetime.start(
+            PngExportRequest(task, image, output, Path(output.target_path))
+        )
+        self.task_started.emit(task)
+        return task
+
+    def cancel(self) -> None:
+        """立即作废当前任务；迟到的临时文件仍由回调清理。"""
+
+        _require_gui_thread("导出任务取消")
+        self._generation += 1
+        self._invalidate_active("任务已取消")
+
+    def close(self) -> None:
+        """关闭会话并取消在途任务，不等待 worker，也不修改主窗口尺寸。"""
+
+        _require_gui_thread("导出会话关闭")
+        if self._closed:
+            return
+        self._closed = True
+        self._generation += 1
+        self._invalidate_active("导出会话已关闭")
+
+    def shutdown(self) -> None:
+        """应用退出时停止并等待 worker；正常关窗使用非阻塞 close()。"""
+
+        _require_gui_thread("导出会话停止")
+        self.close()
+        for lifetime in tuple(self._lifetimes):
+            lifetime.stop()
+        self._lifetimes.clear()
+        self._lifetimes_by_task.clear()
+
+    def _is_current(self, task: ExportTask) -> bool:
+        active = self._active
+        snapshot = self._snapshot
+        return (
+            not self._closed
+            and not self._capturing
+            and active is not None
+            and snapshot is not None
+            and active.task.task_id == task.task_id
+            and active.task.generation == task.generation
+            and active.task.snapshot_id == task.snapshot_id == snapshot.snapshot_id
+            and self._generation == task.generation
+        )
+
+    def _invalidate_active(self, reason: str) -> None:
+        active = self._active
+        if active is None:
+            return
+        self._active = None
+        active.lifetime.thread.requestInterruption()
+        self.task_finished.emit((self._cancelled_result(active.task, reason),))
+
+    @staticmethod
+    def _cancelled_result(task: ExportTask, reason: str) -> FileCommitResult:
+        return FileCommitResult(
+            task.output.format,
+            Path(task.output.target_path),
+            CommitStatus.CANCELLED,
+            reason,
+        )
+
+    def _on_worker_prepared(self, task: ExportTask, files: tuple, error: str) -> None:
+        # 生命周期把 Qt 信号排队到 GUI；即使会话已关闭，也必须清理迟到临时文件。
+        _require_gui_thread("导出任务结果处理")
+        lifetime = self._lifetimes_by_task.pop(task.task_id, None)
+        stale = not self._is_current(task)
+        try:
+            if stale:
+                return
+            if error:
+                results = (
+                    FileCommitResult(
+                        task.output.format,
+                        Path(task.output.target_path),
+                        CommitStatus.CANCELLED
+                        if error == "任务已取消"
+                        else CommitStatus.FAILED,
+                        error,
+                    ),
+                )
+            else:
+                results = tuple(
+                    commit_prepared_many(
+                        list(files),
+                        is_current=lambda: self._is_current(task),
+                    )
+                )
+            self._active = None
+            self.task_finished.emit(results)
+        finally:
+            cleanup_errors = cleanup_temp_best_effort(
+                prepared.temp_path for prepared in files
+            )
+            if cleanup_errors:
+                logger.warning("导出临时文件清理失败：%s", "；".join(cleanup_errors))
+            elif stale:
+                self.task_cleaned.emit(task)
+            if lifetime in self._lifetimes:
+                self._lifetimes.remove(lifetime)
+            if lifetime is not None:
+                lifetime.thread.quit()
