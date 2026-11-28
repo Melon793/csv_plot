@@ -736,6 +736,11 @@ class CanvasSpec:
     background_color: str = "#FFFFFF"
 
     def __post_init__(self) -> None:
+        # Qt 的 QComboBox.currentData() 可能把 StrEnum 返回为普通字符串；
+        # 在 DTO 边界恢复枚举，避免后续按 .value 持久化时崩溃。
+        object.__setattr__(self, "unit", LengthUnit(self.unit))
+        object.__setattr__(self, "preset", CanvasPreset(self.preset))
+        object.__setattr__(self, "background", BackgroundMode(self.background))
         # 铺满画布允许版框超出边界并由渲染器裁切；含入/居中模式由布局算法
         # 保证版框在画布内。模型层不再重复限制，避免拒绝合法的铺满态。
         object.__setattr__(
@@ -799,7 +804,7 @@ def normalize_export_view_ranges(
         values = tuple(float(value) for value in view_ranges[plot_id])
         if len(values) != 4 or not all(math.isfinite(value) for value in values):
             raise ValueError("预览范围必须是四个有限数")
-        if values[2] <= values[0] or values[3] <= values[1]:
+        if values[1] <= values[0] or values[3] <= values[2]:
             raise ValueError("预览范围终点必须大于起点")
         normalized.append((plot_id, *values))
     return tuple(normalized)
@@ -824,7 +829,7 @@ class ExportTask:
             values = tuple(float(value) for value in entry[1:])
             if not all(math.isfinite(value) for value in values):
                 raise ValueError("导出视图范围必须是有限数")
-            if values[2] <= values[0] or values[3] <= values[1]:
+            if values[1] <= values[0] or values[3] <= values[2]:
                 raise ValueError("导出视图范围终点必须大于起点")
             seen.add(entry[0])
             normalized.append((entry[0], *values))

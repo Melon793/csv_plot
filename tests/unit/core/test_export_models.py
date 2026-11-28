@@ -19,6 +19,7 @@ from src.core.export_models import (
     ExportAction,
     ExportScope,
     ExportSnapshot,
+    ExportTask,
     LayoutSnapshot,
     LengthUnit,
     OutputFormat,
@@ -28,6 +29,7 @@ from src.core.export_models import (
     RegionSnapshot,
     Size2D,
     SourceSignature,
+    normalize_export_view_ranges,
 )
 
 
@@ -48,6 +50,50 @@ def _plot() -> PlotSnapshot:
         y_range=(0.0, 3.0),
         axis=AxisSnapshot(),
     )
+
+
+def test_view_ranges_compare_each_axis_independently_and_follow_plot_order():
+    ranges = {
+        "plot-2": (0.0, 10.0, 100.0, 200.0),
+        "plot-1": (100.0, 200.0, 0.0, 10.0),
+    }
+    assert normalize_export_view_ranges(("plot-1", "plot-2"), ranges) == (
+        ("plot-1", 100.0, 200.0, 0.0, 10.0),
+        ("plot-2", 0.0, 10.0, 100.0, 200.0),
+    )
+    for invalid in (
+        {"plot-1": (2.0, 1.0, 0.0, 10.0)},
+        {"plot-1": (100.0, 200.0, 10.0, 0.0)},
+        {"plot-1": (100.0, 100.0, 0.0, 10.0)},
+        {"plot-1": (100.0, 200.0, 10.0, 10.0)},
+    ):
+        with pytest.raises(ValueError, match="终点必须大于起点"):
+            normalize_export_view_ranges(("plot-1",), invalid)
+
+
+def test_export_task_accepts_independent_axis_ranges_and_freezes_them() -> None:
+    canvas = CanvasSpec(
+        size=Size2D(25.4, 25.4),
+        preset=CanvasPreset.CUSTOM,
+        unit="mm",
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+        background="transparent",
+    )
+    assert canvas.unit is LengthUnit.MM
+    assert canvas.preset is CanvasPreset.CUSTOM
+    assert canvas.background is BackgroundMode.TRANSPARENT
+    ranges = [["plot-1", 100.0, 200.0, 0.0, 10.0]]
+    task = ExportTask(
+        "task-1",
+        1,
+        "snapshot-1",
+        canvas,
+        OutputSpec(OutputFormat.PNG, ExportAction.FILE),
+        view_ranges=ranges,
+    )
+    ranges[0][1:] = [0.0, 1.0, 0.0, 1.0]
+    assert task.view_ranges == (("plot-1", 100.0, 200.0, 0.0, 10.0),)
 
 
 def test_size_rejects_non_positive_and_non_finite():
