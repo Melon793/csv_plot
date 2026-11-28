@@ -99,3 +99,24 @@ def test_parse_png_rejects_crc_corruption_and_trailing_data():
         parse_png(bytes(data))
     with pytest.raises(PngFormatError):
         parse_png(_png() + b"trailing")
+
+
+def test_canonicalize_merges_idat_without_reencoding_pixels():
+    ihdr = struct.pack(">IIBBBBB", 2, 1, 8, 6, 0, 0, 0)
+    raw = b"\x00\x10\x20\x30\xff\x40\x50\x60\x80"
+    compressed = zlib.compress(raw)
+    data = (
+        PNG_SIGNATURE
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", compressed[:3])
+        + _chunk(b"IDAT", compressed[3:])
+        + _chunk(b"IEND", b"")
+    )
+
+    fixed = canonicalize_png(data, expected_width=2, expected_height=1, dpi=300)
+    chunks = parse_png(fixed).chunks
+    idat = [chunk for chunk in chunks if chunk.kind == b"IDAT"]
+
+    assert len(idat) == 1
+    assert idat[0].payload == compressed
+    assert zlib.decompress(idat[0].payload) == raw

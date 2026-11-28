@@ -147,7 +147,7 @@ def canonicalize_png(
     output.extend(_pack_chunk(b"IHDR", info.chunks[0].payload))
     output.extend(_srgb_chunk())
     output.extend(_phys_chunk(dpi))
-    for chunk in idat:
-        output.extend(_pack_chunk(b"IDAT", chunk.payload))
+    # Qt 可能把同一个 zlib 流拆成多个 IDAT；合并 chunk 而不改动压缩数据。
+    output.extend(_pack_chunk(b"IDAT", b"".join(chunk.payload for chunk in idat)))
     output.extend(_pack_chunk(b"IEND", b""))
     return bytes(output)
