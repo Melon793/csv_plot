@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QGraphicsSceneMouseEvent, QMenu
 
@@ -38,6 +38,41 @@ def plotted_window(loaded_window, qapp, qtbot):
     assert pw.plot_variable("speed")
     qapp.processEvents()
     return loaded_window
+
+
+def _axis_draw_signature(axis) -> dict[str, object]:
+    """读取轴实际生成的刻度规格，避免只验证 DTO 样式标志。"""
+
+    device = QImage(1, 1, QImage.Format.Format_ARGB32)
+    painter = QPainter(device)
+    try:
+        axis_spec, tick_specs, text_specs = axis.generateDrawSpecs(painter)
+    finally:
+        painter.end()
+    axis_pen = axis_spec[0]
+    horizontal = axis.orientation in ("bottom", "top")
+    # generateDrawSpecs 的轴线端点在两侧各扩 1 个坐标单位；源轴是 px，
+    # 快照轴是 mm，直接拿端点归一化会引入不同的边缘偏移。刻度实际
+    # 映射到 axis.geometry()，因此用几何范围作为归一化基准。
+    geometry = axis.mapRectFromParent(axis.geometry())
+    origin = geometry.left() if horizontal else geometry.top()
+    span = geometry.width() if horizontal else geometry.height()
+    assert span != 0.0
+
+    def fraction(point) -> float:
+        value = point.x() if horizontal else point.y()
+        return round((value - origin) / span, 6)
+
+    tick_pen = tick_specs[0][0] if tick_specs else axis.tickPen()
+    return {
+        "axis_pen": (axis_pen.style(), axis_pen.color().getRgb()[:3]),
+        "tick_positions": tuple(fraction(spec[1]) for spec in tick_specs),
+        "tick_pen": (tick_pen.style(), tick_pen.color().getRgb()[:3]),
+        "texts": tuple(
+            (text, fraction(rect.center()), int(flags))
+            for rect, flags, text in text_specs
+        ),
+    }
 
 
 def test_shortcut_opens_real_nonmodal_workbench(plotted_window, qapp, qtbot):
@@ -185,6 +220,15 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     )
     pw.update_legend_label()
     pw.view_box.setXRange(1.0, 3.0, padding=0.0)
+    pw.view_box.setYRange(0.0, 100.0, padding=0.0)
+    # 显式刻度让源轴与快照轴能在同一逻辑范围下比较实际 draw specs；
+    # 自动刻度在不同版框尺寸下本就允许不同密度。
+    pw.plot_item.getAxis("bottom").setTicks(
+        [[(value, f"{value:.1f}") for value in (1.0, 1.5, 2.0, 2.5, 3.0)]]
+    )
+    pw.plot_item.getAxis("left").setTicks(
+        [[(value, str(value)) for value in (0, 25, 50, 75, 100)]]
+    )
     mw.cursor_sync_manager.set_cursor_mode("2 anchored cursor", source_plot=pw)
     pw.vline.setValue(1.7)
     pw.vline2.setValue(2.4)
@@ -196,6 +240,10 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     pw._mark_region_manager.add_mark_region(1.5, 2.5)
     pw.mark_region.show()
     qapp.processEvents()
+    source_axis_signatures = {
+        name: _axis_draw_signature(pw.plot_item.getAxis(name))
+        for name in ("bottom", "left")
+    }
 
     original = mw.geometry()
     source_view_before_open = pw.view_box.viewRange()
@@ -243,6 +291,10 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     plot_id = plot.plot_id
     preview_item = wb.canvas_view.scene_model.plot_items[plot_id]
     preview_view = preview_item.getViewBox()
+    for name in ("bottom", "left"):
+        assert _axis_draw_signature(preview_item.getAxis(name)) == source_axis_signatures[
+            name
+        ]
     before_drag = preview_view.viewRange()
     drag_start = wb.canvas_view.mapFromScene(preview_view.sceneBoundingRect().center())
     QTest.mousePress(
@@ -259,21 +311,17 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     assert after_drag[0] == before_drag[0], "固定 X 时横向拖动不得改变 X 范围"
     assert after_drag[1] != before_drag[1], "固定 X 不应禁止纵向拖动"
 
-    # 精确程序化改预览范围，再用成品像素证明任务确实采用这组冻结范围。
-    source_view = pw.view_box.viewRange()
-    preview_range = (1.2, 2.6, *source_view[1])
+    # 精确程序化改预览 X，但保留真实拖动后的 Y；成品像素同时证明
+    # controller 消费了这组完整冻结范围，而不是回退到任一源轴范围。
+    preview_y = after_drag[1]
     preview_view.blockSignals(True)
     try:
         preview_view.setXRange(1.2, 2.6, padding=0.0)
-        preview_view.setYRange(source_view[1][0], source_view[1][1], padding=0.0)
     finally:
         preview_view.blockSignals(False)
     qapp.processEvents()
-    expected_range = (
-        plot_id,
-        *preview_range[:2],
-        *sorted(preview_view.viewRange()[1]),
-    )
+    assert preview_view.viewRange()[1] == preview_y
+    expected_range = (plot_id, 1.2, 2.6, *sorted(preview_y))
 
     target = tmp_path / "Demo.png"
     monkeypatch.setattr(
@@ -307,12 +355,12 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     # PNG 解码像素就会在这里失败，而不是只让 DTO 断言“看起来正确”。
     task = started[0]
 
-    def render_reference(x_min: float, x_max: float) -> QImage:
+    def render_reference(view_range: tuple[float, float, float, float]) -> QImage:
         scene = SnapshotScene(
             snapshot,
             task.canvas,
             include_elements=task.output.include_elements,
-            view_ranges={plot_id: (x_min, x_max, *expected_range[3:])},
+            view_ranges={plot_id: view_range},
         )
         # 同样走协作分带路径；整幅直接绘制与分带在半透明图元交叠处有不同
         # 合成顺序，不能把两种渲染方式的差异误当成 ViewBox 范围差异。
@@ -322,7 +370,7 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
         assert result is not None
         return result
 
-    reference = render_reference(expected_range[1], expected_range[2])
+    reference = render_reference(expected_range[1:])
     actual_bytes = np.frombuffer(image.bits(), dtype=np.uint8)
     reference_bytes = np.frombuffer(reference.bits(), dtype=np.uint8)
     # PNG 对半透明像素的预乘/非预乘往返可能有个别通道 ±1 舍入；
@@ -336,13 +384,22 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
         )
         assert int(delta.max()) <= 1
 
-    # 负向对照：把参考 X 范围平移后必须产生成片差异，防止像素门形同虚设。
-    shifted_reference = render_reference(
-        expected_range[1] + 0.6, expected_range[2] + 0.6
-    )
-    shifted_bytes = np.frombuffer(shifted_reference.bits(), dtype=np.uint8)
-    shifted_differences = np.count_nonzero(actual_bytes != shifted_bytes)
-    assert shifted_differences > actual_bytes.size * 0.001
+    # 负向对照：X/Y 任一范围平移都必须产生成片差异，防止像素门
+    # 只对单一轴向敏感，或让回退源范围的实现假绿。
+    x_min, x_max, y_min, y_max = expected_range[1:]
+    for shifted_range in (
+        (x_min + 0.6, x_max + 0.6, y_min, y_max),
+        (
+            x_min,
+            x_max,
+            y_min + (y_max - y_min) * 0.2,
+            y_max + (y_max - y_min) * 0.2,
+        ),
+    ):
+        shifted_reference = render_reference(shifted_range)
+        shifted_bytes = np.frombuffer(shifted_reference.bits(), dtype=np.uint8)
+        shifted_differences = np.count_nonzero(actual_bytes != shifted_bytes)
+        assert shifted_differences > actual_bytes.size * 0.001
 
     for x, y in ((0, 0), (3999, 0), (0, 2249), (3999, 2249)):
         assert image.pixelColor(x, y).alpha() == 0
