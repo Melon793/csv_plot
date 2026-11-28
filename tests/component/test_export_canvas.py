@@ -186,6 +186,16 @@ def test_view_overlays_never_enter_snapshot_scene_or_png(snapshot, qtbot) -> Non
     assert image.pixelColor(0, 0).alpha() == 0
 
 
+def test_current_ranges_normalize_inverted_axes_without_losing_direction(snapshot) -> None:
+    plot = snapshot.plots[0]
+    axis = replace(plot.axis, x_inverted=True, y_inverted=True)
+    inverted = replace(snapshot, plots=(replace(plot, axis=axis),))
+    view = CanvasView(inverted, _canvas(inverted))
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    assert view.current_ranges() == {"plot-demo": (*plot.x_range, *plot.y_range)}
+    assert box.xInverted() and box.yInverted()
+
+
 def test_fixed_x_only_disables_horizontal_mouse_axes(snapshot, qtbot) -> None:
     view = CanvasView(snapshot, _canvas(snapshot))
     qtbot.addWidget(view)
@@ -642,7 +652,7 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(qapp, qtbot, capture
         assert wb.ribbon.fit_button.isEnabled()
         assert wb.ribbon.actual_button.isEnabled()
         assert wb.ribbon.checker_button.isEnabled()
-        assert not wb.ribbon.export_button.isEnabled()
+        assert wb.ribbon.export_button.isEnabled()
         assert not wb.ribbon.copy_button.isEnabled()
 
         wb.canvas_panel.background_combo.setCurrentIndex(

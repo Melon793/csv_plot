@@ -69,6 +69,8 @@ class ConfigKey(StrEnum):
     # 整理布局对话框「显示隐藏区」开关：跨会话记忆；首次打开默认收起
     # （正向标签 + 默认关：勾选才展开隐藏行列，收纳是低频操作）
     ARRANGE_SHOW_HIDDEN = "arrange/show_hidden"
+    # 导出工作台只保存标量 JSON；不记忆真实数据路径或最近输出目录。
+    EXPORT_WORKBENCH_PREFERENCES = "export/workbench_preferences"
 
 
 class AppSettings:

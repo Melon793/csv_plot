@@ -255,7 +255,7 @@ class ExportRibbon(QWidget):
             snapshot_group, "刷新", "refresh", "重新捕获当前源子图"
         )
         self.refresh_button.clicked.connect(self.refresh_requested.emit)
-        preview_group = _Group("预览（A4）")
+        preview_group = _Group("预览")
         self.fit_button = self._button(
             preview_group, "适应", "fit", "预览适应窗口，不改变成品尺寸"
         )
@@ -265,12 +265,12 @@ class ExportRibbon(QWidget):
         self.checker_button = self._button(
             preview_group, "明暗", "checker", "切换透明背景棋盘格；查看底不进入成品"
         )
-        output_group = _Group("输出（A5）")
+        output_group = _Group("输出")
         self.export_button = self._button(
-            output_group, "导出", "export", "导出 PNG 文件；A5 接入"
+            output_group, "导出", "export", "按当前画布、预览范围和 DPI 导出 PNG 文件"
         )
         self.copy_button = self._button(
-            output_group, "复制", "copy", "复制高清 PNG；A5 接入"
+            output_group, "复制", "copy", "复制高清 PNG 到剪贴板；P0-B 接入"
         )
         for button in (
             self.fit_button,

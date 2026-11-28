@@ -108,7 +108,12 @@ class CanvasView(QGraphicsView):
         if self.scene_model is None:
             return {}
         return {
-            plot_id: tuple(item.getViewBox().viewRange()[0] + item.getViewBox().viewRange()[1])
+            # 源快照也把反向轴范围规范为升序；任务契约不把“反向显示”
+            # 误判成逆序范围，重建场景时仍会按 axis.*_inverted 恢复方向。
+            plot_id: (
+                *sorted(item.getViewBox().viewRange()[0]),
+                *sorted(item.getViewBox().viewRange()[1]),
+            )
             for plot_id, item in self.scene_model.plot_items.items()
         }
 

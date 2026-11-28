@@ -219,6 +219,29 @@ class CanvasPanel(QWidget):
         self._snapshot = None
         self.setEnabled(False)
 
+    def apply_export_preferences(
+        self, *, preset: CanvasPreset, background: BackgroundMode
+    ) -> None:
+        """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
+
+        if self._snapshot is None or self._spec is None:
+            return
+        size = (
+            preset_size(preset, current=self._source_size)
+            if preset != CanvasPreset.CUSTOM
+            else self._spec.size
+        )
+        self._mode = "contain" if preset != CanvasPreset.CUSTOM else self._mode
+        self._spec = replace(
+            self._spec,
+            size=size,
+            preset=preset,
+            background=background,
+        )
+        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._sync_controls()
+        self._update_summary()
+
     def set_frame(self, frame: PlotFrame) -> None:
         """接收预览拖拽结果，不回发信号，避免重建场景形成环。"""
 

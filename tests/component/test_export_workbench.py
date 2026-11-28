@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtGui import QDesktopServices, QImage
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 from shiboken6 import delete, isValid
 
+from src.core.export_math import pixels_per_meter_to_dpi
+from src.core.export_models import (
+    BackgroundMode,
+    CanvasPreset,
+    CanvasSpec,
+    CommitStatus,
+    LengthUnit,
+    PlotFrame,
+    Size2D,
+)
+from src.core.export_png import parse_png
 from src.ui.export.export_workbench_service import ExportWorkbenchService
+from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from tests.fixtures.data_factory import make_export_snapshot
@@ -170,7 +185,6 @@ def test_ribbon_sizes_and_stage_gates(qapp):
             ribbon.fit_button,
             ribbon.actual_button,
             ribbon.checker_button,
-            ribbon.export_button,
             ribbon.copy_button,
         )
     )
@@ -215,6 +229,261 @@ def test_old_source_destroyed_does_not_change_new_session(qapp, qtbot, capture_s
     qapp.processEvents()
     assert "旧快照保留" not in wb.status_bar.currentMessage()
     assert "没有可捕获" in wb.status_bar.currentMessage()
+
+
+def test_output_dpi_estimate_and_budget_gate(qapp) -> None:
+    panel = OutputPanel()
+    assert not panel.can_export
+    assert panel.dpi == 300.0
+    panel.set_canvas(
+        CanvasSpec(
+            size=Size2D(25.4, 25.4),
+            preset=CanvasPreset.CUSTOM,
+            unit=LengthUnit.MM,
+            ratio_locked=True,
+            plot_frame=PlotFrame(0, 0, 25.4, 25.4),
+            background=BackgroundMode.TRANSPARENT,
+        )
+    )
+    assert panel.can_export
+    assert "300 × 300 px" in panel.estimate_value.text()
+    panel.dpi_combo.setCurrentIndex(panel.dpi_combo.findData(150.0))
+    assert panel.dpi == 150.0
+    assert "150 × 150 px" in panel.estimate_value.text()
+    panel.dpi_combo.setCurrentIndex(panel.dpi_combo.count() - 1)
+    assert not panel.custom_dpi_spin.isHidden()
+    panel.custom_dpi_spin.setValue(2400.0)
+    panel.set_canvas(
+        CanvasSpec(
+            size=Size2D(10_000.0, 10_000.0),
+            preset=CanvasPreset.CUSTOM,
+            unit=LengthUnit.MM,
+            ratio_locked=False,
+            plot_frame=PlotFrame(0, 0, 10_000.0, 10_000.0),
+            background=BackgroundMode.WHITE,
+        )
+    )
+    assert not panel.can_export
+    assert "超出资源预算" in panel.estimate_value.text()
+    panel.set_busy(True)
+    assert not panel.dpi_combo.isEnabled()
+    assert not panel.custom_dpi_spin.isEnabled()
+    panel.deleteLater()
+
+
+def test_export_button_uses_file_dialog_and_current_preview_range(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    wb.canvas_panel.ratio_check.setChecked(False)
+    wb.canvas_panel.width_spin.setValue(25.4)
+    wb.canvas_panel.height_spin.setValue(25.4)
+    wb.canvas_panel.background_combo.setCurrentIndex(
+        wb.canvas_panel.background_combo.findData(BackgroundMode.WHITE)
+    )
+    wb.output_panel.dpi_combo.setCurrentIndex(
+        wb.output_panel.dpi_combo.findData(150.0)
+    )
+    view = wb.canvas_view
+    view.scene_model.plot_items["plot-demo"].getViewBox().setXRange(0.5, 1.5)
+    view.scene_model.plot_items["plot-demo"].getViewBox().setYRange(0.75, 1.75)
+    expected_ranges = view.current_ranges()
+    target = tmp_path / "Demo.png"
+    dialogs = []
+
+    def save_dialog(_parent, _title, initial, _filter):
+        dialogs.append(initial)
+        return str(target), "PNG 图像 (*.png)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(save_dialog))
+    finished = []
+    started = []
+    service.controller.task_finished.connect(finished.append)
+    service.controller.task_started.connect(started.append)
+    assert wb.ribbon.export_button.isEnabled()
+    wb.ribbon.export_button.click()
+
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert len(started) == 1
+    task = started[0]
+    assert task.output.background is BackgroundMode.WHITE
+    assert dialogs and dialogs[0].endswith(".png")
+    assert "CSVPlot_" in dialogs[0]
+    values = expected_ranges["plot-demo"]
+    assert f"X{values[0]:g}-{values[1]:g}" in dialogs[0]
+    assert f"Y{values[2]:g}-{values[3]:g}" in dialogs[0]
+    assert "Users" not in Path(dialogs[0]).name
+    assert dict((item[0], item[1:]) for item in task.view_ranges) == expected_ranges
+    parsed = parse_png(target.read_bytes())
+    assert (parsed.width, parsed.height) == (150, 150)
+    assert parsed.has_srgb and parsed.phys_unit == 1
+    assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_x) == pytest.approx(
+        150.0, abs=0.02
+    )
+    image = QImage(str(target))
+    assert not image.isNull()
+    corner = image.pixelColor(0, 0)
+    assert corner.alpha() == 255
+    assert corner.getRgb()[:3] == (255, 255, 255)
+    assert not list(tmp_path.glob(".Demo.*.tmp"))
+    assert "已导出" in wb.status_bar.currentMessage()
+    assert not wb.output_panel.open_button.isHidden()
+    assert not service.controller.busy
+    assert wb.ribbon.export_button.isEnabled()
+
+    opened = []
+    locations = []
+    system_urls = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        lambda url: system_urls.append(url.toLocalFile()) or True,
+    )
+    wb.open_export_requested.connect(opened.append)
+    wb.export_location_requested.connect(locations.append)
+    wb.output_panel.open_button.click()
+    wb.output_panel.location_button.click()
+    assert opened == [str(target)]
+    assert locations == [str(target)]
+    assert system_urls == [str(target), str(target.parent)]
+
+
+def test_export_declined_overwrite_keeps_existing_file(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-png")
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG")),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *_args, **_kwargs: QMessageBox.StandardButton.No),
+    )
+    wb.ribbon.export_button.click()
+    assert target.read_bytes() == b"old-png"
+    assert not service.controller.busy
+    assert wb.output_panel.open_button.isHidden()
+
+
+def test_export_dialog_cancel_does_not_start_task(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", staticmethod(lambda *_args: ("", ""))
+    )
+    wb.ribbon.export_button.click()
+    assert not service.controller.busy
+    assert not list(tmp_path.iterdir())
+
+
+def test_export_progress_cancel_cleans_worker_and_restores_controls(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    import threading
+
+    from src.ui.export import export_worker
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    target = tmp_path / "cancelled.png"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG")),
+    )
+    finished = []
+    cleaned = []
+    controller = service.controller
+    controller.task_finished.connect(finished.append)
+    controller.task_cleaned.connect(cleaned.append)
+    assert wb.ribbon.export_button.isEnabled(), wb.status_bar.currentMessage()
+    initial_ranges = wb.canvas_view.current_ranges()
+    assert all(
+        x0 < x1 and y0 < y1 for x0, x1, y0, y1 in initial_ranges.values()
+    ), initial_ranges
+    wb.ribbon.export_button.click()
+    assert controller.busy or finished, wb.status_bar.currentMessage()
+    assert entered.wait(2.0)
+    assert not wb.ribbon.export_button.isEnabled()
+    service._show_export_progress()
+    button = service._cancel_export_button
+    assert button is not None and not button.isHidden()
+    button.click()
+    qtbot.waitUntil(lambda: bool(finished), timeout=1000)
+    assert finished[0][0].status == CommitStatus.CANCELLED
+    assert not controller.busy
+    assert wb.ribbon.export_button.isEnabled()
+    release.set()
+    qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
+    assert not target.exists()
+    assert not list(tmp_path.glob(".cancelled.*.tmp"))
+
+
+def test_export_preferences_restore_without_saving_paths(
+    qapp, qtbot, monkeypatch, capture_spy
+) -> None:
+    state = {
+        "raw": json.dumps(
+            {"format": "png", "dpi": 220, "preset": "a4_landscape", "background": "white"}
+        )
+    }
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: state["raw"] or default,
+        set_value=lambda _key, value: state.__setitem__("raw", value),
+        sync=lambda: None,
+    )
+    monkeypatch.setattr(
+        "src.ui.export.workbench.AppSettings", lambda: fake_settings
+    )
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    assert wb.output_panel.dpi == 220.0
+    assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
+    assert wb.canvas_spec.background == BackgroundMode.WHITE
+
+    wb.output_panel.dpi_combo.setCurrentIndex(
+        wb.output_panel.dpi_combo.findData(150.0)
+    )
+    saved = json.loads(state["raw"])
+    assert saved["dpi"] == 150.0
+    assert saved["format"] == "png"
+    assert "path" not in saved and "directory" not in saved
+
+    ExportWorkbenchService._reset_for_tests()
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    assert wb.output_panel.dpi == 150.0
+    assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
+    assert wb.canvas_spec.background == BackgroundMode.WHITE
 
 
 def test_open_uses_first_visible_container(qapp, monkeypatch):

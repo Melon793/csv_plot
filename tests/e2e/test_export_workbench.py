@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt, QSize
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QGraphicsSceneMouseEvent
+from PySide6.QtWidgets import QFileDialog, QGraphicsSceneMouseEvent
 
-from src.core.export_models import ExportScope
+from src.core.export_math import pixels_per_meter_to_dpi
+from src.core.export_models import ExportScope, CommitStatus
+from src.core.export_png import parse_png
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.widgets.custom_viewbox import ZH_EXPORT
 
@@ -55,6 +57,43 @@ def test_shortcut_opens_real_nonmodal_workbench(plotted_window, qapp, qtbot):
     assert not wb.isVisible()
     assert mw.geometry() == original
     assert mw.isEnabled()
+
+
+def test_export_button_writes_independently_validated_png(
+    plotted_window, qapp, qtbot, tmp_path, monkeypatch
+) -> None:
+    service = ExportWorkbenchService.get_instance()
+    plotted_window._on_export_workbench_shortcut()
+    wb = service.workbench
+    qtbot.waitUntil(lambda: wb.isVisible())
+    wb.canvas_panel.ratio_check.setChecked(False)
+    wb.canvas_panel.width_spin.setValue(25.4)
+    wb.canvas_panel.height_spin.setValue(25.4)
+    wb.output_panel.dpi_combo.setCurrentIndex(
+        wb.output_panel.dpi_combo.findData(150.0)
+    )
+    target = tmp_path / "Demo.png"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG 图像 (*.png)")),
+    )
+    finished = []
+    service.controller.task_finished.connect(finished.append)
+    assert wb.ribbon.export_button.isEnabled()
+    QTest.mouseClick(wb.ribbon.export_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+
+    assert finished[0][0].status == CommitStatus.COMMITTED, finished[0][0].error
+    parsed = parse_png(target.read_bytes())
+    assert (parsed.width, parsed.height) == (150, 150)
+    assert parsed.has_srgb and parsed.phys_unit == 1
+    assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_x) == pytest.approx(
+        150.0, abs=0.02
+    )
+    assert not list(tmp_path.glob(".Demo.*.tmp"))
+    assert not service.controller.busy
+    assert wb.ribbon.export_button.isEnabled()
 
 
 def test_source_resize_controls_refresh_real_snapshot_and_keep_close_size(

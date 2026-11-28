@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+import json
+
+from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,9 +15,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.export_models import CanvasSpec, ExportSnapshot
+from src.core.export_models import (
+    BackgroundMode,
+    CanvasPreset,
+    CanvasSpec,
+    ExportSnapshot,
+)
+from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
+from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import ExportRibbon
 from src.ui.theme import ACCENT, BG, SEP, TEXT_MUTED, TEXT_PRIMARY
 
@@ -109,6 +118,10 @@ class ExportWorkbench(QWidget):
     refresh_requested = Signal()
     source_resize_requested = Signal(float)
     source_restore_requested = Signal()
+    export_requested = Signal()
+    export_cancel_requested = Signal()
+    open_export_requested = Signal(str)
+    export_location_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -140,6 +153,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.actual_button.clicked.connect(self._actual_preview)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
+        self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         root.addWidget(self.ribbon)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -185,14 +199,22 @@ class ExportWorkbench(QWidget):
 
         output_panel, output_layout = _panel("输出")
         self.snapshot_value = _value("尚未捕获快照")
-        self.output_value = _value("PNG 文件导出将在 A5 接入")
+        self.output_panel = OutputPanel(output_panel)
+        self.output_panel.open_requested.connect(self.open_export_requested.emit)
+        self.output_panel.location_requested.connect(self.export_location_requested.emit)
+        self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
         output_layout.addWidget(self.snapshot_value)
-        output_layout.addWidget(self.output_value)
+        output_layout.addWidget(self.output_panel)
         output_layout.addStretch(1)
         panel_layout.addWidget(output_panel)
         self.splitter.addWidget(self.right_panel)
         self.splitter.setSizes((760, 280))
         root.addWidget(self.splitter, 1)
+
+        self._export_busy = False
+        self._restore_canvas_preferences = True
+        self._load_export_preferences()
+        self._refresh_export_availability()
 
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(False)
@@ -231,6 +253,70 @@ class ExportWorkbench(QWidget):
 
     def _update_panel_visibility(self) -> None:
         self.right_panel.setVisible(self.width() >= RIGHT_PANEL_MIN_WIDTH)
+
+    def _load_export_preferences(self) -> None:
+        raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
+        try:
+            saved = json.loads(raw) if isinstance(raw, str) and raw else {}
+        except (TypeError, ValueError):
+            saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        self.output_panel.load_dpi(saved.get("dpi", 300.0))
+        try:
+            self._initial_preset = CanvasPreset(saved.get("preset", CanvasPreset.PPT_16_9))
+            self._initial_background = BackgroundMode(
+                saved.get("background", BackgroundMode.TRANSPARENT)
+            )
+        except (TypeError, ValueError):
+            self._initial_preset = CanvasPreset.PPT_16_9
+            self._initial_background = BackgroundMode.TRANSPARENT
+
+    def _save_export_preferences(self, *_args) -> None:
+        spec = self.canvas_spec
+        if spec is None:
+            return
+        # JSON 单值避免 QSettings ini 的容器类型跨进程漂移；仅存偏好，不存路径。
+        AppSettings().set_value(
+            ConfigKey.EXPORT_WORKBENCH_PREFERENCES,
+            json.dumps(
+                {
+                    "format": "png",
+                    "dpi": self.output_panel.dpi,
+                    "preset": spec.preset.value,
+                    "background": spec.background.value,
+                },
+                ensure_ascii=True,
+            ),
+        )
+        AppSettings().sync()
+
+    def _on_output_dpi_changed(self, _dpi: float) -> None:
+        self._save_export_preferences()
+        self._refresh_export_availability()
+
+    def _refresh_export_availability(self) -> None:
+        self.ribbon.export_button.setEnabled(
+            self.canvas_view is not None
+            and not self._export_busy
+            and self.output_panel.can_export
+        )
+
+    def set_export_busy(self, busy: bool) -> None:
+        self._export_busy = busy
+        self.output_panel.set_busy(busy)
+        self._refresh_export_availability()
+
+    def set_last_export(self, path: str, *, succeeded: bool) -> None:
+        self.output_panel.set_last_result(path, visible=succeeded)
+
+    def default_export_name(self, ranges: dict[str, tuple[float, ...]]) -> str:
+        stamp = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
+        suffix = "_".join(
+            f"{plot_id}_X{values[0]:g}-{values[1]:g}_Y{values[2]:g}-{values[3]:g}"
+            for plot_id, values in ranges.items()
+        )
+        return f"CSVPlot_{stamp}_{suffix}.png" if suffix else f"CSVPlot_{stamp}.png"
 
     @property
     def canvas_spec(self) -> CanvasSpec | None:
@@ -303,6 +389,13 @@ class ExportWorkbench(QWidget):
 
     def _show_snapshot(self, snapshot: ExportSnapshot) -> None:
         spec = self.canvas_panel.sync_snapshot(snapshot)
+        if self._restore_canvas_preferences:
+            self.canvas_panel.apply_export_preferences(
+                preset=self._initial_preset, background=self._initial_background
+            )
+            self._restore_canvas_preferences = False
+            spec = self.canvas_panel.canvas_spec
+        self.output_panel.set_canvas(spec)
         if self.canvas_view is None:
             view = CanvasView(snapshot, spec, self.canvas_placeholder)
             view.frame_edited.connect(self.canvas_panel.set_frame)
@@ -317,6 +410,7 @@ class ExportWorkbench(QWidget):
         self._on_fixed_x_changed(self.canvas_panel.fixed_x_check.isChecked())
         self._on_checker_changed(self.canvas_panel.preview_checker.isChecked())
         self._on_dark_preview_changed(self.canvas_panel.preview_dark.isChecked())
+        self._refresh_export_availability()
 
     def _clear_canvas(self) -> None:
         view = self.canvas_view
@@ -326,7 +420,9 @@ class ExportWorkbench(QWidget):
             view.deleteLater()
         self.canvas_message.show()
         self.canvas_panel.clear_snapshot()
+        self.output_panel.set_canvas(None)
         self._set_preview_enabled(False)
+        self._refresh_export_availability()
 
     def _set_preview_enabled(self, enabled: bool) -> None:
         for button in (
@@ -339,6 +435,9 @@ class ExportWorkbench(QWidget):
     def _on_canvas_spec_changed(self, spec: CanvasSpec) -> None:
         if self.canvas_view is not None:
             self.canvas_view.set_canvas(spec)
+        self.output_panel.set_canvas(spec)
+        self._save_export_preferences(spec)
+        self._refresh_export_availability()
 
     def _on_fixed_x_changed(self, enabled: bool) -> None:
         if self.canvas_view is not None:

@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import weakref
+from pathlib import Path
 from typing import ClassVar
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, QTimer, Slot
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, QStandardPaths, QTimer, QUrl, Slot
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 
 from src.core.config import widget_alive
 from src.core.export_math import step_window_size
+from src.core.export_models import CommitStatus, ExportAction, OutputFormat, OutputSpec
 from src.ui.export.export_controller import ExportController
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from src.ui.export.workbench import ExportWorkbench
@@ -31,6 +40,15 @@ class ExportWorkbenchService(QObject):
         self._workbench.source_resize_requested.connect(self.resize_source)
         self._workbench.source_restore_requested.connect(self.restore_source)
         self._workbench.close_requested.connect(self._end_session)
+        self._workbench.export_requested.connect(self._on_export_requested)
+        self._workbench.export_cancel_requested.connect(self.cancel_export)
+        self._workbench.open_export_requested.connect(self.open_exported_file)
+        self._workbench.export_location_requested.connect(self.open_export_location)
+        self._export_progress_timer = QTimer(self)
+        self._export_progress_timer.setSingleShot(True)
+        self._export_progress_timer.setInterval(1000)
+        self._export_progress_timer.timeout.connect(self._show_export_progress)
+        self._cancel_export_button: QPushButton | None = None
         self._controller: ExportController | None = None
         self._source_ref: weakref.ReferenceType | None = None
         self._host_ref: weakref.ReferenceType | None = None
@@ -94,6 +112,7 @@ class ExportWorkbenchService(QObject):
             self._source_ref = None
         self._bind_source_window(main_window)
         self._controller = ExportController()
+        self._connect_export_controller(self._controller)
         if source is None or not widget_alive(source):
             self._workbench.set_snapshot_state(
                 "没有可捕获的可见子图", revision=None, refresh_enabled=False
@@ -317,6 +336,143 @@ class ExportWorkbenchService(QObject):
             self._update_source_controls()
         return super().eventFilter(obj, event)
 
+    def _connect_export_controller(self, controller: ExportController) -> None:
+        controller.task_started.connect(self._on_export_started)
+        controller.task_finished.connect(self._on_export_finished)
+
+    def _disconnect_export_controller(self, controller: ExportController) -> None:
+        for signal, slot in (
+            (controller.task_started, self._on_export_started),
+            (controller.task_finished, self._on_export_finished),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    @Slot()
+    def _on_export_requested(self) -> None:
+        controller = self._controller
+        canvas_view = self._workbench.canvas_view
+        canvas = self._workbench.canvas_spec
+        if (
+            controller is None
+            or controller.closed
+            or controller.busy
+            or canvas_view is None
+            or canvas is None
+        ):
+            return
+        ranges = canvas_view.current_ranges()
+        initial = self._workbench.default_export_name(ranges)
+        directory = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        selected, _filter = QFileDialog.getSaveFileName(
+            self._workbench,
+            "导出 PNG",
+            str(Path(directory) / initial) if directory else initial,
+            "PNG 图像 (*.png)",
+        )
+        if not selected:
+            return
+        target = Path(selected)
+        if target.suffix.lower() != ".png":
+            target = target.with_suffix(".png")
+        if target.exists():
+            answer = QMessageBox.question(
+                self._workbench,
+                "覆盖已有文件",
+                f"“{target.name}”已存在，是否覆盖？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        output = OutputSpec(
+            OutputFormat.PNG,
+            ExportAction.FILE,
+            dpi=self._workbench.output_panel.dpi,
+            target_path=target,
+            background=canvas.background,
+        )
+        self._workbench.set_export_busy(True)
+        self._workbench.status_bar.showMessage("正在准备 PNG 绘制…")
+        try:
+            # 文件对话框可能经历多轮事件；此刻才读取最终预览范围并冻结到任务。
+            controller.start_export(
+                canvas,
+                output,
+                view_ranges=canvas_view.current_ranges(),
+            )
+        except (RuntimeError, ValueError) as exc:
+            self._finish_export_ui()
+            self._workbench.status_bar.showMessage(f"导出未开始：{exc}")
+
+    @Slot()
+    def cancel_export(self) -> None:
+        controller = self._controller
+        if controller is None or not controller.busy:
+            return
+        self._workbench.status_bar.showMessage("正在取消导出…")
+        controller.cancel()
+
+    @Slot(object)
+    def _on_export_started(self, _task) -> None:
+        self._workbench.set_export_busy(True)
+        self._export_progress_timer.start()
+
+    def _show_export_progress(self) -> None:
+        controller = self._controller
+        if controller is None or not controller.busy:
+            return
+        if self._cancel_export_button is None:
+            button = QPushButton("取消导出", self._workbench.status_bar)
+            button.clicked.connect(self.cancel_export)
+            self._workbench.status_bar.addPermanentWidget(button)
+            self._cancel_export_button = button
+        self._workbench.status_bar.showMessage("PNG 正在编码和写入；可取消")
+
+    @Slot(object)
+    def _on_export_finished(self, results) -> None:
+        self._export_progress_timer.stop()
+        if not results:
+            self._finish_export_ui()
+            return
+        result = results[0]
+        succeeded = result.status == CommitStatus.COMMITTED
+        self._finish_export_ui()
+        self._workbench.set_last_export(str(result.path), succeeded=succeeded)
+        if succeeded:
+            self._workbench.status_bar.showMessage(
+                f"PNG 已导出：{result.path.name}；可打开文件或所在位置"
+            )
+        else:
+            self._workbench.status_bar.showMessage(f"导出失败：{result.error}")
+
+    def _finish_export_ui(self) -> None:
+        self._export_progress_timer.stop()
+        button = self._cancel_export_button
+        self._cancel_export_button = None
+        if button is not None:
+            self._workbench.status_bar.removeWidget(button)
+            button.deleteLater()
+        self._workbench.set_export_busy(False)
+
+    @Slot(str)
+    def open_exported_file(self, path: str) -> None:
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            QMessageBox.warning(
+                self._workbench, "打开失败", "系统未能打开刚导出的 PNG 文件"
+            )
+
+    @Slot(str)
+    def open_export_location(self, path: str) -> None:
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent))):
+            QMessageBox.warning(
+                self._workbench, "打开失败", "系统未能打开导出文件所在位置"
+            )
+
     @Slot()
     def refresh(self) -> None:
         controller = self._controller
@@ -363,6 +519,7 @@ class ExportWorkbenchService(QObject):
             except (RuntimeError, TypeError):
                 pass
         controller = self._controller
+        self._finish_export_ui()
         self._controller = None
         self._source_ref = None
         self._host_ref = None
@@ -370,6 +527,7 @@ class ExportWorkbenchService(QObject):
         self._pending_recenter = None
         self._update_source_controls()
         if controller is not None:
+            self._disconnect_export_controller(controller)
             controller.close()
 
     @Slot()
