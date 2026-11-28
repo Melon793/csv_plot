@@ -1,0 +1,1092 @@
+"""独立快照场景与统一 PNG 绘制闭环。"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import struct
+import zlib
+
+import numpy as np
+import pyqtgraph as pg
+import pytest
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QGraphicsTextItem
+
+from src.core.export_math import (
+    MM_PER_INCH,
+    PPT_16_9_SIZE_MM,
+    contain_frame,
+    pixels_per_meter_to_dpi,
+)
+from src.core.export_models import (
+    AxisSnapshot,
+    BackgroundMode,
+    BrushSnapshot,
+    CanvasPreset,
+    CanvasSpec,
+    CaptureReason,
+    CurveSnapshot,
+    CursorPointSnapshot,
+    CursorSnapshot,
+    ExportAction,
+    ExportScope,
+    ExportSnapshot,
+    LayoutSnapshot,
+    LegendEntrySnapshot,
+    LegendSnapshot,
+    LengthUnit,
+    OutputFormat,
+    OutputSpec,
+    PenSnapshot,
+    PlotFrame,
+    PlotSnapshot,
+    RegionSnapshot,
+    Size2D,
+    SourceSignature,
+)
+from src.core.export_png import canonicalize_png, parse_png
+from src.ui.export.renderer import CanvasPainter
+from src.ui.export.snapshot_scene import SnapshotScene
+from tests.fixtures.data_factory import make_timeseries
+
+pytestmark = pytest.mark.usefixtures("qapp")
+
+
+@pytest.fixture()
+def snapshot() -> ExportSnapshot:
+    x, y = make_timeseries(n=60)
+    curves = (
+        CurveSnapshot(
+            "curve-a",
+            "speed",
+            x,
+            y,
+            color="#1658DB",
+            line_width=2.0,
+            display_name="车速",
+            unit="km/h",
+        ),
+        CurveSnapshot(
+            "curve-b",
+            "rpm",
+            x,
+            y * 2.0,
+            color="#C62828",
+            line_style="dash",
+            display_name="转速",
+            unit="rpm",
+        ),
+    )
+    plot = PlotSnapshot(
+        plot_id="speed",
+        curves=curves,
+        x_range=(0.0, 100.0),
+        y_range=(20.0, 130.0),
+        axis=AxisSnapshot(x_label="时间", y_label="数值", x_unit="s"),
+        legend=LegendSnapshot(
+            entries=(
+                LegendEntrySnapshot("curve-a", "车速", "#1658DB"),
+                LegendEntrySnapshot("curve-b", "转速", "#C62828", "dash"),
+            )
+        ),
+        title="合成曲线",
+    )
+    return ExportSnapshot(
+        snapshot_id="snapshot-test",
+        revision=1,
+        data_version=0,
+        scope=ExportScope.CURRENT_PLOT,
+        plots=(plot,),
+        layout=LayoutSnapshot(1, 1, (1.0,), ("speed",), 800.0, 600.0),
+        source_signature=SourceSignature(
+            0,
+            ("curve-a", "curve-b"),
+            (("speed", 0.0, 100.0, 20.0, 130.0),),
+            (1, 1, (1.0,)),
+            (800, 600),
+        ),
+        capture_reason=CaptureReason.OPENED,
+    )
+
+
+@pytest.fixture()
+def canvas() -> CanvasSpec:
+    return CanvasSpec(
+        size=PPT_16_9_SIZE_MM,
+        preset=CanvasPreset.PPT_16_9,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=contain_frame(PPT_16_9_SIZE_MM, 4.0 / 3.0, margin_mm=5.0),
+        margin_mm=5.0,
+        background=BackgroundMode.TRANSPARENT,
+    )
+
+
+def _encoded_png(painter: CanvasPainter) -> bytes:
+    image = painter.render_png_image()
+    buffer = QBuffer()
+    assert buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buffer, "PNG")
+    return canonicalize_png(
+        bytes(buffer.data()),
+        expected_width=image.width(),
+        expected_height=image.height(),
+        dpi=painter.output.dpi,
+    )
+
+
+def _decode_rgba_png(data: bytes) -> tuple[int, int, list[bytearray]]:
+    """不依赖 Qt/Pillow 的 8-bit RGBA PNG 解码，用于核验最终文件像素。"""
+
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    compressed = bytearray()
+    width = height = 0
+    while offset < len(data):
+        length = struct.unpack_from(">I", data, offset)[0]
+        kind = data[offset + 4 : offset + 8]
+        payload = data[offset + 8 : offset + 8 + length]
+        crc = struct.unpack_from(">I", data, offset + 8 + length)[0]
+        assert crc == zlib.crc32(kind + payload) & 0xFFFFFFFF
+        offset += length + 12
+        if kind == b"IHDR":
+            width, height, depth, color, compression, filtering, interlace = (
+                struct.unpack(">IIBBBBB", payload)
+            )
+            assert (depth, color, compression, filtering, interlace) == (8, 6, 0, 0, 0)
+        elif kind == b"IDAT":
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            break
+    raw = zlib.decompress(compressed)
+    stride = width * 4
+    assert len(raw) == height * (stride + 1)
+    rows: list[bytearray] = []
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        filter_type = raw[start]
+        row = bytearray(raw[start + 1 : start + 1 + stride])
+        for x in range(stride):
+            left = row[x - 4] if x >= 4 else 0
+            above = previous[x]
+            upper_left = previous[x - 4] if x >= 4 else 0
+            if filter_type == 1:
+                row[x] = (row[x] + left) & 0xFF
+            elif filter_type == 2:
+                row[x] = (row[x] + above) & 0xFF
+            elif filter_type == 3:
+                row[x] = (row[x] + ((left + above) // 2)) & 0xFF
+            elif filter_type == 4:
+                estimate = left + above - upper_left
+                distances = (
+                    abs(estimate - left),
+                    abs(estimate - above),
+                    abs(estimate - upper_left),
+                )
+                predictor = (left, above, upper_left)[distances.index(min(distances))]
+                row[x] = (row[x] + predictor) & 0xFF
+            else:
+                assert filter_type == 0
+        rows.append(row)
+        previous = row
+    return width, height, rows
+
+
+def _pixel(rows: list[bytearray], x: int, y: int) -> tuple[int, int, int, int]:
+    return tuple(rows[y][x * 4 : x * 4 + 4])
+
+
+def test_scene_rebuilds_independent_plot_and_visible_curves(snapshot, canvas) -> None:
+    scene = SnapshotScene(snapshot, canvas)
+    item = scene.plot_items["speed"]
+
+    assert item.scene() is scene.scene
+    assert item.getViewBox().state["logMode"] == [False, False]
+    data_items = [child for child in scene.items() if isinstance(child, pg.PlotDataItem)]
+    assert len(data_items) == 2
+    np.testing.assert_array_equal(data_items[0].getData()[0], snapshot.plots[0].curves[0].x_data)
+    assert item.getViewBox().viewRange()[0] == [0.0, 100.0]
+
+
+def test_png_golden_has_physical_size_dpi_srgb_and_transparency(
+    snapshot, canvas
+) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=150.0)
+    painter = CanvasPainter(SnapshotScene(snapshot, canvas, include_elements=output.include_elements), canvas, output)
+
+    data = _encoded_png(painter)
+    width, height, rows = _decode_rgba_png(data)
+    info = parse_png(data)
+
+    assert (info.width, info.height) == (2000, 1125)
+    assert info.bit_depth == 8
+    assert info.color_type == 6
+    assert info.has_srgb is True
+    assert info.phys_unit == 1
+    assert pixels_per_meter_to_dpi(info.pixels_per_meter_x) == pytest.approx(150.0, abs=0.02)
+    assert [chunk.kind for chunk in info.chunks] == [
+        b"IHDR",
+        b"sRGB",
+        b"pHYs",
+        b"IDAT",
+        b"IEND",
+    ]
+    assert (width, height) == (info.width, info.height)
+    assert _pixel(rows, 0, 0)[3] == 0
+    assert _pixel(rows, width - 1, 0)[3] == 0
+    assert _pixel(rows, 0, height - 1)[3] == 0
+    assert _pixel(rows, width - 1, height - 1)[3] == 0
+    visible = sum(
+        _pixel(rows, x, y)[3] > 0
+        for y in range(0, height, 4)
+        for x in range(0, width, 4)
+    )
+    assert visible > 500
+
+
+def test_white_background_and_element_switches_change_the_same_scene(
+    snapshot, canvas
+) -> None:
+    white = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=72.0,
+        background=BackgroundMode.WHITE,
+        include_elements=frozenset({"curves"}),
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=white.include_elements)
+    painter = CanvasPainter(scene, canvas, white)
+    data = _encoded_png(painter)
+    width, height, rows = _decode_rgba_png(data)
+
+    assert _pixel(rows, 0, 0) == (255, 255, 255, 255)
+    assert _pixel(rows, width - 1, 0) == (255, 255, 255, 255)
+    assert _pixel(rows, 0, height - 1) == (255, 255, 255, 255)
+    assert _pixel(rows, width - 1, height - 1) == (255, 255, 255, 255)
+    assert _pixel(rows, width // 2, 0) == (255, 255, 255, 255)
+    assert _pixel(rows, 0, height // 2) == (255, 255, 255, 255)
+    assert _pixel(rows, width // 2, height - 1) == (255, 255, 255, 255)
+    assert _pixel(rows, width - 1, height // 2) == (255, 255, 255, 255)
+    data_items = [child for child in painter.scene.items() if isinstance(child, pg.PlotDataItem)]
+    assert len(data_items) == 2
+    plot_item = painter.scene.plot_items["speed"]
+    for name in ("bottom", "left"):
+        axis = plot_item.getAxis(name)
+        assert axis.style["showValues"] is False
+        assert axis.label.isVisibleTo(plot_item) is False
+        assert axis.pen().style() == Qt.PenStyle.NoPen
+    assert plot_item.titleLabel.isVisibleTo(plot_item) is False
+
+
+def test_hidden_curve_is_not_recreated_as_visible(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    hidden = replace(plot.curves[0], visible=False)
+    changed = replace(
+        snapshot,
+        plots=(replace(plot, curves=(hidden, plot.curves[1])),),
+    )
+    scene = SnapshotScene(changed, canvas)
+
+    data_items = [child for child in scene.items() if isinstance(child, pg.PlotDataItem)]
+    assert len(data_items) == 2
+    assert sum(item.isVisible() for item in data_items) == 1
+    hidden_items = [item for item in data_items if not item.isVisible()]
+    np.testing.assert_array_equal(hidden_items[0].getData()[0], hidden.x_data)
+
+
+def test_preview_fits_without_nonuniform_stretch(snapshot, canvas) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=72.0)
+    painter = CanvasPainter(SnapshotScene(snapshot, canvas, include_elements=output.include_elements), canvas, output)
+    image = painter.render_preview_image(100, 100)
+
+    alpha_points = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 0
+    ]
+    min_x = min(x for x, _y in alpha_points)
+    max_x = max(x for x, _y in alpha_points)
+    min_y = min(y for _x, y in alpha_points)
+    max_y = max(y for _x, y in alpha_points)
+    expected_width = canvas.plot_frame.width_mm / canvas.size.width_mm * 100.0
+    assert max_x - min_x + 1 == pytest.approx(expected_width, abs=5.0)
+    # 100px 预览下 1px 源轴线不足一个设备像素，允许少量抗锯齿边缘差。
+    assert max_y - min_y + 1 == pytest.approx(56, abs=4)
+    assert 22 <= min_y <= 25
+    assert 73 <= max_y <= 80
+
+
+def test_cover_frame_can_extend_beyond_canvas_without_model_rejection(
+    snapshot, canvas
+) -> None:
+    frame = PlotFrame(-10.0, -10.0, canvas.size.width_mm + 20.0, canvas.size.height_mm + 20.0)
+    covered = replace(canvas, plot_frame=frame)
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=36.0)
+    painter = CanvasPainter(SnapshotScene(snapshot, covered), covered, output)
+
+    data = _encoded_png(painter)
+    width, _height, _rows = _decode_rgba_png(data)
+    assert width == round_half_up_width(canvas.size.width_mm, 36.0)
+
+
+def round_half_up_width(width_mm: float, dpi: float) -> int:
+    return int(width_mm / MM_PER_INCH * dpi + 0.5)
+
+
+@pytest.mark.parametrize("x_log,y_log", [(True, False), (False, True), (True, True)])
+def test_rebuild_applies_log_exactly_once(snapshot, canvas, x_log, y_log) -> None:
+    x = np.logspace(0.0, 2.0, 60) if x_log else np.linspace(0.0, 100.0, 60)
+    y = np.logspace(1.0, 3.0, 60) if y_log else np.linspace(20.0, 130.0, 60)
+    source_plot = snapshot.plots[0]
+    curve = replace(source_plot.curves[0], x_data=x, y_data=y)
+    # viewRange 与 getData() 一样使用 post-map 坐标；log 轴不能再次映射。
+    expected_x_range = (
+        (float(np.log10(x.min())), float(np.log10(x.max())))
+        if x_log
+        else (float(x.min()), float(x.max()))
+    )
+    expected_y_range = (
+        (float(np.log10(y.min())), float(np.log10(y.max())))
+        if y_log
+        else (float(y.min()), float(y.max()))
+    )
+    plot = replace(
+        source_plot,
+        curves=(curve,),
+        x_range=expected_x_range,
+        y_range=expected_y_range,
+        axis=replace(source_plot.axis, x_log=x_log, y_log=y_log),
+        legend=replace(source_plot.legend, entries=source_plot.legend.entries[:1]),
+    )
+    changed = replace(snapshot, plots=(plot,))
+    scene = SnapshotScene(changed, canvas)
+    item = scene.plot_items[plot.plot_id]
+    data_item = next(child for child in scene.items() if isinstance(child, pg.PlotDataItem))
+
+    assert item.getViewBox().state["logMode"] == [x_log, y_log]
+    assert item.getAxis("bottom").logMode is x_log
+    assert item.getAxis("left").logMode is y_log
+    display_x, display_y = data_item.getData()
+    np.testing.assert_allclose(display_x, x)
+    np.testing.assert_allclose(display_y, y)
+    np.testing.assert_allclose(item.getViewBox().viewRange()[0], plot.x_range)
+    np.testing.assert_allclose(item.getViewBox().viewRange()[1], plot.y_range)
+
+
+@pytest.mark.parametrize("step_mode", ["left", "right"])
+def test_rebuild_preserves_step_and_nan_connection_contract(snapshot, canvas, step_mode) -> None:
+    source_plot = snapshot.plots[0]
+    curve = replace(
+        source_plot.curves[0],
+        x_data=np.array([0.0, 10.0, 20.0, 30.0]),
+        y_data=np.array([1.0, np.nan, 3.0, 4.0]),
+        connect="finite",
+        step_mode=step_mode,
+    )
+    plot = replace(source_plot, curves=(curve,))
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    data_item = next(child for child in scene.items() if isinstance(child, pg.PlotDataItem))
+
+    assert data_item.opts["stepMode"] == step_mode
+    assert data_item.opts["connect"] == "finite"
+    np.testing.assert_array_equal(data_item.getData()[1], curve.y_data)
+
+
+def test_rebuild_keeps_hidden_legend_entry_and_axis_format(snapshot, canvas) -> None:
+    source_plot = snapshot.plots[0]
+    hidden = replace(source_plot.curves[0], visible=False)
+    entries = tuple(
+        replace(entry, visible=entry.curve_id != hidden.curve_id)
+        for entry in source_plot.legend.entries
+    )
+    plot = replace(
+        source_plot,
+        curves=(hidden, source_plot.curves[1]),
+        legend=replace(
+            source_plot.legend,
+            entries=entries,
+            wrap_width_px=120.0,
+            text_alignment="center",
+        ),
+        axis=replace(
+            source_plot.axis,
+            x_auto_si_prefix=False,
+            y_auto_si_prefix=False,
+            x_tick_levels=(((0.0, "0"), (100.0, "100")),),
+        ),
+    )
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    item = scene.plot_items[plot.plot_id]
+    labels = [
+        child
+        for child in scene.items()
+        if isinstance(child, QGraphicsTextItem)
+        and child.toPlainText() == source_plot.legend.entries[0].label
+    ]
+
+    assert len(labels) == 1
+    assert labels[0].defaultTextColor().name() == "#808080"
+    assert item.getAxis("bottom").autoSIPrefix is False
+    assert item.getAxis("left").autoSIPrefix is False
+    assert item.getAxis("bottom")._tickLevels[0][0] == (0.0, "0")
+
+
+@pytest.mark.parametrize(
+    "alignment,flag",
+    [
+        ("left", Qt.AlignmentFlag.AlignLeft),
+        ("center", Qt.AlignmentFlag.AlignHCenter),
+        ("right", Qt.AlignmentFlag.AlignRight),
+    ],
+)
+def test_html_legend_preserves_wrap_alignment_and_scroll(
+    snapshot, canvas, alignment, flag
+) -> None:
+    legend = LegendSnapshot(
+        entries=snapshot.plots[0].legend.entries,
+        html="<p>speed alpha beta gamma</p>",
+        wrap_width_px=120.0,
+        scroll_value_px=6.0,
+        text_alignment=alignment,
+    )
+    plot = replace(snapshot.plots[0], legend=legend)
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    text = next(
+        item
+        for item in scene.items()
+        if isinstance(item, QGraphicsTextItem) and "speed" in item.toPlainText()
+    )
+
+    assert text.textWidth() == pytest.approx(120.0 * MM_PER_INCH / 96.0)
+    assert text.document().defaultTextOption().alignment() == flag
+    assert text.pos().y() == pytest.approx(-6.0 * MM_PER_INCH / 96.0)
+
+
+@pytest.mark.parametrize("alignment", ["left", "center", "right"])
+def test_manual_legend_rows_apply_alignment(snapshot, canvas, alignment) -> None:
+    legend = LegendSnapshot(
+        entries=snapshot.plots[0].legend.entries,
+        html="",
+        line_height_px=12.0,
+        text_alignment=alignment,
+        rect_normalized=(0.0, 0.0, 0.5, 0.2),
+    )
+    plot = replace(snapshot.plots[0], legend=legend)
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    label = next(
+        item for item in scene.items()
+        if isinstance(item, QGraphicsTextItem) and item.toPlainText() == "车速"
+    )
+    row_items = [
+        item for item in scene.items()
+        if isinstance(item, QGraphicsTextItem)
+        and item.parentItem() is label.parentItem()
+        and item.pos().y() == label.pos().y()
+    ]
+    row_left = min(item.pos().x() for item in row_items)
+    row_width = max(
+        item.pos().x() + item.boundingRect().width() for item in row_items
+    ) - row_left
+    available = label.parentItem().geometry().width()
+    expected_offset = {
+        "left": 0.0,
+        "center": max(0.0, (available - row_width) / 2.0),
+        "right": max(0.0, available - row_width),
+    }[alignment]
+
+    assert label.pos().x() == pytest.approx(
+        expected_offset + label.pos().x() - row_left
+    )
+    if alignment == "left":
+        assert row_left == pytest.approx(0.0)
+
+
+def test_renderer_rejects_output_scene_element_mismatch(snapshot, canvas) -> None:
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        include_elements=frozenset({"curves"}),
+    )
+    with pytest.raises(ValueError, match="包含元素"):
+        CanvasPainter(SnapshotScene(snapshot, canvas), canvas, output)
+
+
+def test_rebuild_preserves_curve_px_mode_and_custom_dash(snapshot, canvas) -> None:
+    curve = replace(
+        snapshot.plots[0].curves[0],
+        px_mode=False,
+        dash_pattern=(1.0, 2.0, 3.0, 4.0),
+        symbol="o",
+    )
+    plot = replace(snapshot.plots[0], curves=(curve,))
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    item = next(child for child in scene.items() if isinstance(child, pg.PlotDataItem))
+
+    assert item.opts["pxMode"] is False
+    assert item.scatter.opts["pxMode"] is False
+    np.testing.assert_allclose(
+        item.curve.opts["pen"].dashPattern(),
+        np.array((1.0, 2.0, 3.0, 4.0)) * MM_PER_INCH / 96.0,
+    )
+
+
+@pytest.mark.parametrize("hide_overlapping", [False, 7])
+def test_rebuild_restores_axis_layout_and_density_style(
+    snapshot, canvas, hide_overlapping
+) -> None:
+    style = replace(
+        snapshot.plots[0].axis.bottom,
+        label_style=(
+            ("autoExpandTextSpace", "False"),
+            ("hideOverlappingLabels", str(hide_overlapping)),
+            ("maxTickLevel", "3"),
+            ("tickAlpha", "128"),
+            ("stopAxisAtTick", "(True, False)"),
+            ("textFillLimits", "[(2, 0.5)]"),
+        ),
+    )
+    plot = replace(
+        snapshot.plots[0], axis=replace(snapshot.plots[0].axis, bottom=style)
+    )
+    scene = SnapshotScene(replace(snapshot, plots=(plot,)), canvas)
+    axis = scene.plot_items["speed"].getAxis("bottom")
+
+    assert axis.style["autoExpandTextSpace"] is False
+    expected_overlap = axis.style["hideOverlappingLabels"]
+    if expected_overlap is not True:
+        expected_overlap = (15 if expected_overlap is False else expected_overlap) * (
+            MM_PER_INCH / 96.0
+        )
+    # 隔离标签外延容差；网格路径会额外并入 ViewBox 边界。
+    axis.grid = False
+    axis.setGeometry(QRectF(10.0, 20.0, 100.0, 30.0))
+    clipped_rect = axis.mapRectFromParent(axis.geometry())
+    expected_rect = clipped_rect.adjusted(
+        -expected_overlap,
+        min(0.0, axis.style["tickLength"]),
+        expected_overlap,
+        0.0,
+    )
+    assert axis.boundingRect() == expected_rect
+    assert axis.style["maxTickLevel"] == 3
+    assert axis.style["tickAlpha"] == 128
+    assert axis.style["stopAxisAtTick"] == (True, False)
+    assert axis.style["textFillLimits"] == [(2, 0.5)]
+
+
+def test_renderer_rejects_worker_thread_scene_and_paint(
+    snapshot, canvas, monkeypatch
+) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=72.0)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        scene_future = executor.submit(SnapshotScene, snapshot, canvas)
+        with pytest.raises(RuntimeError, match="GUI 线程"):
+            scene_future.result()
+
+        scene = SnapshotScene(snapshot, canvas)
+        painter = CanvasPainter(scene, canvas, output)
+        image = QImage(320, 180, QImage.Format.Format_ARGB32)
+
+        def paint_in_worker() -> None:
+            device = QPainter(image)
+            try:
+                painter.paint(device, 1.0)
+            finally:
+                device.end()
+
+        paint_future = executor.submit(paint_in_worker)
+        with pytest.raises(RuntimeError, match="GUI 线程"):
+            paint_future.result()
+
+        def reject_worker_image(*_args, **_kwargs):
+            raise AssertionError("公开图像入口在创建设备前必须拒绝 worker")
+
+        monkeypatch.setattr("src.ui.export.renderer.QImage", reject_worker_image)
+        for action in (
+            scene.items,
+            lambda: scene.prepare_device(1.0),
+            lambda: scene.render(None, None, None),
+            painter.render_png_image,
+            lambda: painter.render_preview_image(320, 180),
+        ):
+            future = executor.submit(action)
+            with pytest.raises(RuntimeError, match="GUI 线程"):
+                future.result()
+
+
+def test_axis_picture_is_rebuilt_when_device_dpi_changes(
+    snapshot, canvas, monkeypatch
+) -> None:
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=72.0,
+        include_elements=frozenset({"axes"}),
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    calls = 0
+    original = pg.AxisItem.generateDrawSpecs
+
+    def counted_generate(axis, device):
+        nonlocal calls
+        calls += 1
+        return original(axis, device)
+
+    monkeypatch.setattr(pg.AxisItem, "generateDrawSpecs", counted_generate)
+    painter.render_preview_image(400, 225)
+    after_preview = calls
+    assert after_preview > 0
+    image = painter.render_png_image()
+    assert image.width() == 960
+    assert calls > after_preview
+
+
+def test_axis_tick_text_selection_is_stable_across_actual_output_dpis(
+    snapshot, monkeypatch
+) -> None:
+    simple_canvas = CanvasSpec(
+        size=Size2D(96.0, 54.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+    )
+    levels = (
+        tuple((float(value), f"{value:.1f}") for value in range(11)),
+        tuple((float(value) + 0.5, f"{value + 0.5:.2f}") for value in range(10)),
+    )
+    plot = replace(
+        snapshot.plots[0],
+        title="",
+        show_grid=False,
+        show_legend=False,
+        axis=replace(snapshot.plots[0].axis, x_tick_levels=levels),
+    )
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=24.0,
+        include_elements=frozenset({"axes"}),
+    )
+    scene = SnapshotScene(changed, simple_canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, simple_canvas, output)
+    draws = []
+    original = pg.AxisItem.generateDrawSpecs
+
+    def recorded_generate(axis, device):
+        specs = original(axis, device)
+        if specs is not None:
+            draws.append((axis.orientation, tuple(text for _rect, _flags, text in specs[2])))
+        return specs
+
+    monkeypatch.setattr(pg.AxisItem, "generateDrawSpecs", recorded_generate)
+    selections = []
+    image_sizes = []
+    for dpi in (24.0, 72.0, 300.0):
+        painter.output = replace(output, dpi=dpi)
+        draws.clear()
+        image = painter.render_png_image()
+        image_sizes.append((image.width(), image.height()))
+        assert any(
+            image.pixelColor(x, y).alpha() > 0
+            for y in range(image.height())
+            for x in range(image.width())
+        )
+        selections.append(tuple(sorted(draws)))
+
+    assert selections[0]
+    assert selections[0] == selections[1] == selections[2]
+    assert image_sizes == [(91, 51), (272, 153), (1134, 638)]
+
+
+def test_curves_switch_removes_curves_and_all_drawing(snapshot, canvas) -> None:
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=72.0,
+        include_elements=frozenset({"curves"}),
+    )
+    enabled = CanvasPainter(SnapshotScene(snapshot, canvas, include_elements=output.include_elements), canvas, output)
+    _width, _height, enabled_rows = _decode_rgba_png(_encoded_png(enabled))
+    assert any(row[3::4] for row in enabled_rows)
+
+    disabled_output = replace(output, include_elements=frozenset())
+    disabled = CanvasPainter(SnapshotScene(
+        snapshot, canvas, include_elements=disabled_output.include_elements
+    ), canvas, disabled_output)
+    _width, _height, disabled_rows = _decode_rgba_png(_encoded_png(disabled))
+    assert not any(
+        child for child in disabled.scene.items() if isinstance(child, pg.PlotDataItem)
+    )
+    nonzero = [
+        (x, y, disabled_rows[y][x * 4 + 3])
+        for y in range(len(disabled_rows))
+        for x in range(len(disabled_rows[y]) // 4)
+        if disabled_rows[y][x * 4 + 3]
+    ]
+    assert not nonzero, nonzero[:10]
+
+
+def test_decoded_png_preserves_curve_color_and_geometry(snapshot) -> None:
+    simple_canvas = CanvasSpec(
+        size=Size2D(96.0, 54.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+    )
+    curve = CurveSnapshot(
+        "curve-a",
+        "speed",
+        np.array([0.0, 100.0]),
+        np.array([0.0, 100.0]),
+        color="#FF1658DB",
+        line_width=4.0,
+    )
+    plot = PlotSnapshot(
+        "speed",
+        (curve,),
+        (0.0, 100.0),
+        (0.0, 100.0),
+        title="",
+        show_grid=False,
+        show_legend=False,
+        axis=replace(
+            AxisSnapshot(),
+            bottom=replace(AxisSnapshot().bottom, visible=False),
+            left=replace(AxisSnapshot().left, visible=False),
+            top=replace(AxisSnapshot().top, visible=False),
+            right=replace(AxisSnapshot().right, visible=False),
+        ),
+    )
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=300.0,
+        include_elements=frozenset({"curves"}),
+    )
+    painter = CanvasPainter(SnapshotScene(
+        changed, simple_canvas, include_elements=output.include_elements
+    ), simple_canvas, output)
+    width, height, rows = _decode_rgba_png(_encoded_png(painter))
+
+    curve_pixels = [
+        (x, y)
+        for y, row in enumerate(rows)
+        for x in range(width)
+        if _pixel(rows, x, y) == (22, 88, 219, 255)
+    ]
+    # 4px 源线宽在 300 DPI 下应为 12.5 设备像素。角色像素数量和横跨
+    # 整个绘图区的几何范围共同证明线宽/位置，避免依赖对角线中心取整。
+    assert len(curve_pixels) > width * 6
+    min_x = min(x for x, _y in curve_pixels)
+    max_x = max(x for x, _y in curve_pixels)
+    min_y = min(y for _x, y in curve_pixels)
+    max_y = max(y for _x, y in curve_pixels)
+    assert min_x <= 1 and max_x >= width - 2
+    assert min_y <= 1 and max_y >= height - 2
+    assert _pixel(rows, 0, 0)[3] == 0
+    assert _pixel(rows, width - 1, height - 1)[3] == 0
+
+
+def _visible_height(rows: list[bytearray]) -> int:
+    ys = [y for y, row in enumerate(rows) if any(row[3::4])]
+    return max(ys) - min(ys) + 1
+
+
+def _render_isolated_png(snapshot, plot, include_elements, dpi):
+    simple_canvas = CanvasSpec(
+        size=Size2D(96.0, 54.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+    )
+    bare_axis = replace(
+        AxisSnapshot(),
+        bottom=replace(AxisSnapshot().bottom, visible=False),
+        left=replace(AxisSnapshot().left, visible=False),
+        top=replace(AxisSnapshot().top, visible=False),
+        right=replace(AxisSnapshot().right, visible=False),
+    )
+    plot = replace(plot, title="", show_grid=False, show_legend=False, axis=bare_axis)
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=dpi,
+        include_elements=frozenset(include_elements),
+    )
+    painter = CanvasPainter(
+        SnapshotScene(changed, simple_canvas, include_elements=output.include_elements),
+        simple_canvas,
+        output,
+    )
+    return _decode_rgba_png(_encoded_png(painter))
+
+
+def _solid_color_rows(rows, x, rgb):
+    return [
+        y
+        for y, row in enumerate(rows)
+        if _pixel(rows, x, y) == (*rgb, 255)
+    ]
+
+
+def test_data_line_width_is_independent_of_view_range(snapshot) -> None:
+    widths = []
+    for y_range in ((0.0, 1.0), (0.0, 100.0), (0.0, 10000.0)):
+        curve = CurveSnapshot(
+            "curve-a",
+            "speed",
+            np.array([0.0, 100.0]),
+            np.array([sum(y_range) / 2.0] * 2),
+            color="#FF1658DB",
+            line_width=4.0,
+        )
+        plot = replace(snapshot.plots[0], curves=(curve,), y_range=y_range)
+        width, height, rows = _render_isolated_png(
+            snapshot, plot, {"curves"}, dpi=144.0
+        )
+        solid_rows = _solid_color_rows(rows, width // 2, (22, 88, 219))
+        # 4px 源线宽 × 144/96 = 6 设备像素；不能退化成 1px，也不能随
+        # ViewBox 数据跨度按比例放大或缩小。
+        assert len(solid_rows) == pytest.approx(6.0, abs=1.5)
+        assert abs(sum(solid_rows) / len(solid_rows) - height / 2.0) < 2.0
+        widths.append(len(solid_rows))
+    assert max(widths) - min(widths) <= 1
+
+
+@pytest.mark.parametrize("kind", ["curve", "cursor"])
+@pytest.mark.parametrize("dpi", [72.0, 144.0, 300.0])
+def test_pixel_mode_symbol_diameter_scales_with_dpi(snapshot, kind, dpi) -> None:
+    color = "#FF1658DB"
+    if kind == "curve":
+        curve = CurveSnapshot(
+            "curve-a",
+            "speed",
+            np.array([50.0]),
+            np.array([50.0]),
+            color=color,
+            has_pen=False,
+            symbol="o",
+            symbol_size=12.0,
+            symbol_pen=PenSnapshot(visible=False),
+            symbol_brush=BrushSnapshot(color=color),
+        )
+        plot = replace(
+            snapshot.plots[0], curves=(curve,), x_range=(0.0, 100.0), y_range=(0.0, 100.0)
+        )
+        elements = {"curves"}
+    else:
+        point = CursorPointSnapshot(
+            "curve-a",
+            50.0,
+            50.0,
+            symbol="o",
+            size_px=12.0,
+            px_mode=True,
+            pen=PenSnapshot(visible=False),
+            brush=BrushSnapshot(color=color),
+        )
+        cursor = CursorSnapshot("vline", 50.0, points=(point,), color="#FFC62828")
+        plot = replace(
+            snapshot.plots[0],
+            curves=(replace(snapshot.plots[0].curves[0], visible=False),),
+            x_range=(0.0, 100.0),
+            y_range=(0.0, 100.0),
+            show_cursors=True,
+            cursors=(cursor,),
+        )
+        elements = {"cursors"}
+    width, height, rows = _render_isolated_png(snapshot, plot, elements, dpi)
+    center_x, center_y = width // 2, height // 2
+    symbol_rows = [
+        y
+        for y, row in enumerate(rows)
+        if (pixel := _pixel(rows, center_x, y))[3] > 0
+        and pixel[2] > pixel[0]
+        and pixel[2] > pixel[1]
+    ]
+    diameter = max(symbol_rows) - min(symbol_rows) + 1 if symbol_rows else 0
+    expected = 12.0 * dpi / 96.0
+    assert diameter == pytest.approx(expected, abs=2.5)
+    assert abs(sum(symbol_rows) / len(symbol_rows) - center_y) < 2.0
+
+
+@pytest.mark.parametrize("kind", ["curve", "cursor"])
+@pytest.mark.parametrize("px_mode", [True, False])
+@pytest.mark.parametrize("dpi", [72.0, 144.0, 300.0])
+def test_symbol_gradient_uses_its_actual_coordinate_space(
+    snapshot, canvas, kind, px_mode, dpi
+) -> None:
+    gradient = BrushSnapshot(
+        style="gradient",
+        gradient_start_px=(0.0, 0.0),
+        gradient_end_px=(8.0, 0.0),
+        gradient_stops=((0.0, "#280A141E"), (1.0, "#50323C46")),
+    )
+    if kind == "curve":
+        curve = replace(
+            snapshot.plots[0].curves[0],
+            x_data=np.array([50.0]),
+            y_data=np.array([50.0]),
+            has_pen=False,
+            symbol="o",
+            symbol_size=12.0,
+            symbol_pen=PenSnapshot(visible=False),
+            symbol_brush=gradient,
+            px_mode=px_mode,
+        )
+        plot = replace(
+            snapshot.plots[0],
+            curves=(curve,),
+            x_range=(0.0, 100.0),
+            y_range=(0.0, 100.0),
+        )
+        elements = {"curves"}
+    else:
+        point = CursorPointSnapshot(
+            "curve-a",
+            50.0,
+            50.0,
+            symbol="o",
+            size_px=12.0,
+            px_mode=px_mode,
+            pen=PenSnapshot(visible=False),
+            brush=gradient,
+        )
+        plot = replace(
+            snapshot.plots[0],
+            curves=(replace(snapshot.plots[0].curves[0], visible=False),),
+            x_range=(0.0, 100.0),
+            y_range=(0.0, 100.0),
+            show_cursors=True,
+            cursors=(CursorSnapshot("vline", 50.0, points=(point,)),),
+        )
+        elements = {"cursors"}
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=dpi,
+        include_elements=frozenset(elements),
+    )
+    scene = SnapshotScene(changed, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    painter.scene.prepare_device(dpi / MM_PER_INCH)
+    scatter = next(item for item in scene.items() if isinstance(item, pg.ScatterPlotItem))
+    rendered_gradient = scatter.opts["brush"].gradient()
+
+    expected_end = 8.0 * dpi / 96.0 if px_mode else 8.0
+    assert rendered_gradient.finalStop().x() == pytest.approx(expected_end)
+    assert painter.render_png_image().isNull() is False
+
+
+@pytest.mark.parametrize("dpi", [72.0, 144.0, 300.0])
+def test_title_physical_size_scales_linearly_with_dpi(snapshot, canvas, dpi) -> None:
+    plot = replace(snapshot.plots[0], title="物理字号", title_font_size_pt=18.0)
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=dpi,
+        include_elements=frozenset({"title"}),
+    )
+    painter = CanvasPainter(SnapshotScene(
+        changed, canvas, include_elements=output.include_elements
+    ), canvas, output)
+    _width, height, rows = _decode_rgba_png(_encoded_png(painter))
+    assert height == round_half_up_width(canvas.size.height_mm, dpi)
+    # 18pt = 6.35mm；允许字体 ascent/descent 与抗锯齿带来的少量偏差。
+    expected = 18.0 / 72.0 * dpi
+    assert _visible_height(rows) == pytest.approx(expected, abs=max(3.0, expected * 0.18))
+
+
+def test_decoded_png_preserves_region_alpha_and_cursor_position(snapshot) -> None:
+    simple_canvas = CanvasSpec(
+        size=Size2D(96.0, 54.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+    )
+    plot = replace(
+        snapshot.plots[0],
+        title="",
+        show_grid=False,
+        show_legend=False,
+        cursors=(
+            CursorSnapshot(
+                slot="vline",
+                x_value=50.0,
+                color="#FFC62828",
+                line_width=4.0,
+            ),
+        ),
+        regions=(RegionSnapshot(x_min=20.0, x_max=40.0, alpha=0.18),),
+    )
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=300.0,
+        include_elements=frozenset({"cursors", "regions"}),
+    )
+    painter = CanvasPainter(
+        SnapshotScene(changed, simple_canvas, include_elements=output.include_elements),
+        simple_canvas,
+        output,
+    )
+    width, height, rows = _decode_rgba_png(_encoded_png(painter))
+
+    region = _pixel(rows, round(width * 0.30), height // 2)
+    assert region[:3] == pytest.approx((249, 168, 37), abs=3)
+    assert region[3] == pytest.approx(0.18 * 255, abs=2)
+    cursor = _pixel(rows, width // 2, height // 2)
+    assert cursor[:3] == (198, 40, 40)
+    assert cursor[3] == 255
+
+
+def test_html_legend_keeps_visible_hidden_and_missing_colors(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    legend = replace(
+        plot.legend,
+        html=(
+            "<span style='color:#1658DB'>■ 可见</span> | "
+            "<span style='color:gray'>□ 隐藏</span> | "
+            "<span style='color:gray'>✕ 缺失</span>"
+        ),
+        wrap_width_px=800.0,
+    )
+    changed = replace(
+        snapshot,
+        plots=(replace(plot, legend=legend, title="", show_grid=False),),
+    )
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=150.0,
+        include_elements=frozenset({"legend"}),
+    )
+    painter = CanvasPainter(
+        SnapshotScene(changed, canvas, include_elements=output.include_elements),
+        canvas,
+        output,
+    )
+    _width, _height, rows = _decode_rgba_png(_encoded_png(painter))
+    opaque_colors = {
+        pixel[:3]
+        for y, row in enumerate(rows)
+        for x in range(len(row) // 4)
+        if (pixel := _pixel(rows, x, y))[3] > 200
+    }
+    assert (22, 88, 219) in opaque_colors
+    assert (128, 128, 128) in opaque_colors

@@ -1,0 +1,924 @@
+"""由不可变导出快照重建的独立图形场景。
+
+场景逻辑坐标统一使用 mm。这里只创建新的 PlotItem/ViewBox/图元，
+不持有源 QGraphicsItem、PlotPage、manager 或定时器。
+"""
+
+from __future__ import annotations
+
+import ast
+import html
+import re
+from collections.abc import Callable, Mapping
+
+import pyqtgraph as pg
+from PySide6.QtCore import QPointF, QRectF, QThread, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPen, QTransform
+from PySide6.QtWidgets import (
+    QApplication,
+    QGraphicsTextItem,
+    QGraphicsWidget,
+)
+
+from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
+from src.core.export_models import (
+    BrushSnapshot,
+    CanvasSpec,
+    CursorSnapshot,
+    CursorTextSnapshot,
+    CurveSnapshot,
+    ExportSnapshot,
+    LegendEntrySnapshot,
+    PenSnapshot,
+    PlotFrame,
+    PlotSnapshot,
+    RegionSnapshot,
+    TextStyleSnapshot,
+)
+
+_LINE_STYLES = {
+    "solid": Qt.PenStyle.SolidLine,
+    "dash": Qt.PenStyle.DashLine,
+    "dot": Qt.PenStyle.DotLine,
+    "dash_dot": Qt.PenStyle.DashDotLine,
+    "dashdot": Qt.PenStyle.DashDotLine,
+    "dash_dot_dot": Qt.PenStyle.DashDotDotLine,
+    "dashdotdot": Qt.PenStyle.DashDotDotLine,
+    "dashed": Qt.PenStyle.DashLine,
+    "dotted": Qt.PenStyle.DotLine,
+    "none": Qt.PenStyle.NoPen,
+}
+_PX_TO_MM = MM_PER_INCH / 96.0
+_DEFAULT_ELEMENTS = frozenset(
+    {"curves", "legend", "title", "axes", "grid", "cursors", "regions"}
+)
+
+
+def physical_font(size_pt: float, family: str = "") -> QFont:
+    """把 pt 字号换算为 mm 场景中的浮点 QFont 字号，不在 mm 阶段取整。"""
+
+    font = QFont(family or QApplication.font().family())
+    # QFont 在 Qt 图形场景中按 96 DPI 解释 pt。把 mm 先换算成 96 DPI
+    # 对应的 pt，即可保留浮点场景字号：9pt = 3.175mm = 300 DPI 下 37.5px。
+    font.setPointSizeF(size_pt * MM_PER_INCH / 96.0)
+    return font
+
+
+def _pen(
+    spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM
+) -> QPen:
+    if not spec.visible or spec.style == "none":
+        return QPen(Qt.PenStyle.NoPen)
+    pen = QPen(
+        QColor(spec.color),
+        max(0.0, spec.width_px * coordinate_scale),
+        _LINE_STYLES.get(spec.style, Qt.PenStyle.SolidLine),
+    )
+    if spec.dash_pattern:
+        pen.setDashPattern([value * coordinate_scale for value in spec.dash_pattern])
+    return pen
+
+
+def _data_pen(spec: PenSnapshot) -> QPen:
+    pen = _pen(spec)
+    pen.setCosmetic(True)
+    return pen
+
+
+def _brush(
+    spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM
+) -> QBrush:
+    if spec.style == "none":
+        return QBrush(Qt.BrushStyle.NoBrush)
+    if spec.style == "gradient" and spec.gradient_stops:
+        gradient = QLinearGradient(
+            QPointF(*spec.gradient_start_px) * gradient_scale,
+            QPointF(*spec.gradient_end_px) * gradient_scale,
+        )
+        for position, color in spec.gradient_stops:
+            gradient.setColorAt(position, QColor(color))
+        return QBrush(gradient)
+    return QBrush(QColor(spec.color))
+
+
+def _physical_html(value: str) -> str:
+    """把源 QTextBrowser 的 pt CSS 字号缩放到 mm 图形场景。
+
+    QTextBrowser 的 9pt 是 12 个 96-DPI 设备像素；直接放进 mm 图形场景后，
+    Qt 会把 CSS pt 再按 96 DPI 解释，导致 9pt 变为 12mm（放大 3.78 倍）。
+    快照 DTO 保留原始 HTML，仅在重建渲染副本时换算 font-size；继续使用
+    pt 可保留浮点字号，避免 CSS px 在小字号阶段取整。
+    """
+
+    def replace_size(match: re.Match[str]) -> str:
+        size_pt = float(match.group(2))
+        return f"{match.group(1)}{size_pt * _PX_TO_MM:g}pt"
+
+    return re.sub(
+        r"(font-size\s*:\s*)(-?(?:\d+(?:\.\d*)?|\.\d+))pt",
+        replace_size,
+        value,
+        flags=re.IGNORECASE,
+    )
+
+
+def _require_gui_thread(action: str) -> None:
+    app = QApplication.instance()
+    if app is None or QThread.currentThread() is not app.thread():
+        raise RuntimeError(f"{action}必须在 GUI 线程执行")
+
+
+def _restore_axis_style(axis: pg.AxisItem, entries) -> None:
+    """安全恢复 pyqtgraph 0.14 未通过 setStyle 暴露的纯样式键。"""
+
+    allowed = {
+        "tickTextWidth",
+        "tickTextHeight",
+        "autoExpandTextSpace",
+        "autoReduceTextSpace",
+        "hideOverlappingLabels",
+        "stopAxisAtTick",
+        "textFillLimits",
+        "maxTickLevel",
+        "maxTextLevel",
+        "tickAlpha",
+    }
+    for key, raw in entries:
+        if key not in allowed:
+            continue
+        try:
+            value = ast.literal_eval(raw)
+        except (ValueError, SyntaxError) as exc:
+            raise ValueError(f"轴样式 {key} 无法解析") from exc
+        if key in {"tickTextWidth", "tickTextHeight", "maxTickLevel", "maxTextLevel"}:
+            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        elif key in {"autoExpandTextSpace", "autoReduceTextSpace"}:
+            valid = isinstance(value, bool)
+        elif key == "hideOverlappingLabels":
+            # pyqtgraph 0.14 同时接受 bool 与以像素计的非负整数容差。
+            valid = isinstance(value, bool) or (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            )
+        elif key == "stopAxisAtTick":
+            valid = (
+                isinstance(value, (tuple, list))
+                and len(value) == 2
+                and all(isinstance(item, bool) for item in value)
+            )
+        elif key == "textFillLimits":
+            valid = isinstance(value, (tuple, list)) and all(
+                isinstance(pair, (tuple, list))
+                and len(pair) == 2
+                and all(
+                    isinstance(item, (int, float)) and not isinstance(item, bool)
+                    for item in pair
+                )
+                for pair in value
+            )
+        else:  # tickAlpha: None、0..255 整数或 0..1 浮点。
+            valid = value is None or (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and 0.0 <= float(value) <= (255.0 if isinstance(value, int) else 1.0)
+            )
+        if not valid:
+            raise ValueError(f"轴样式 {key} 取值非法")
+        axis.style[key] = value
+
+
+def _style_font(style: TextStyleSnapshot) -> QFont:
+    return physical_font(style.font_size_pt, style.font_family)
+
+
+class _SnapshotAxisItem(pg.AxisItem):
+    """不依赖 QGraphicsView、且保持刻度密度与 DPI 无关的 AxisItem。
+
+    pyqtgraph 0.14 的 AxisItem.generateDrawSpecs() 通过 deviceTransform_()
+    把轴长换算为设备像素；普通 QGraphicsScene.render() 不提供
+    QGraphicsView，默认实现会返回 None，使整个 QPicture 为空。
+
+    设备缩放还必须与 QPicture 中 QFontMetrics 的单位一致：成品字体和
+    几何都记录在场景 mm 坐标，因此这里使用单位变换，让轴长和文字尺寸
+    都在 mm 空间参与密度判断。最终设备缩放只由 CanvasPainter 应用一次。
+    """
+
+    def set_device_scale(self, scale_x: float, scale_y: float) -> None:
+        # QPicture 仍须在预览、PNG、SVG 或不同 DPI 之间失效；设备参数
+        # 不参与逻辑刻度选择，避免同一快照出现不同刻度/文字集合。
+        self.picture = None
+        self.update()
+
+    def deviceTransform_(self):
+        return QTransform()
+
+    def boundingRect(self) -> QRectF:
+        """与 pyqtgraph 0.14 一致地扩展标签边界，但像素容差先换算为 mm。"""
+
+        overlap = self.style["hideOverlappingLabels"]
+        if overlap is True:
+            margin = 0.0
+        elif overlap is False:
+            # pyqtgraph 对 False 使用隐式 15px，不能直接当成 15mm。
+            margin = 15.0 * _PX_TO_MM
+        else:
+            margin = int(overlap) * _PX_TO_MM
+
+        linked_view = self.linkedView()
+        if linked_view is not None and self.grid is not False:
+            return self.mapRectFromParent(self.geometry()) | linked_view.mapRectToItem(
+                self, linked_view.boundingRect()
+            )
+        rect = self.mapRectFromParent(self.geometry())
+        tick_length = self.style["tickLength"]
+        if self.orientation == "left":
+            return rect.adjusted(0, -margin, -min(0, tick_length), margin)
+        if self.orientation == "right":
+            return rect.adjusted(min(0, tick_length), -margin, 0, margin)
+        if self.orientation == "top":
+            return rect.adjusted(-margin, 0, margin, -min(0, tick_length))
+        return rect.adjusted(-margin, min(0, tick_length), margin, 0)
+
+
+class SnapshotScene:
+    """一次快照对应的独立成品场景。"""
+
+    def __init__(
+        self,
+        snapshot: ExportSnapshot,
+        canvas: CanvasSpec,
+        *,
+        include_elements: frozenset[str] | None = None,
+        plot_frames: Mapping[str, PlotFrame] | None = None,
+    ) -> None:
+        _require_gui_thread("导出快照场景构造")
+        # pyqtgraph 的 TextItem/InfiniteLine 依赖 GraphicsScene 的绘制生命周期
+        # 信号；这里仍是完全独立的新场景，不复用源场景。
+        self.scene = pg.GraphicsScene()
+        self.snapshot = snapshot
+        self.canvas = canvas
+        self.include_elements = (
+            _DEFAULT_ELEMENTS if include_elements is None else frozenset(include_elements)
+        )
+        self.scene.setSceneRect(
+            QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
+        )
+        self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
+        self.plot_items: dict[str, pg.PlotItem] = {}
+        self.plot_frames: dict[str, PlotFrame] = {}
+        # PySide 下部分直接挂在 ItemGroup 上的文本包装器需要 Python 强引用。
+        self._owned_graphics_items: list[object] = []
+        # data-space 图元用 cosmetic pen/pxMode symbol，绘制前按设备
+        # px/mm 换算；不能把源 px 宽度当 data 或 mm 后受 ViewBox 缩放。
+        self._device_pens: list[
+            tuple[object, PenSnapshot, Callable[[], QPen | None]]
+        ] = []
+        self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
+        self._device_symbol_brushes: list[
+            tuple[object, BrushSnapshot, Callable[[QBrush], None]]
+        ] = []
+
+        if plot_frames is None:
+            if len(snapshot.plots) != 1:
+                raise ValueError("多子图必须提供独立版框")
+            plot_frames = {snapshot.plots[0].plot_id: canvas.plot_frame}
+
+        for plot in snapshot.plots:
+            content_frame = plot_frames[plot.plot_id]
+            self.plot_frames[plot.plot_id] = content_frame
+            x, y, width, height = plot.plot_rect_normalized
+            frame = PlotFrame(
+                content_frame.x_mm + x * content_frame.width_mm,
+                content_frame.y_mm + y * content_frame.height_mm,
+                width * content_frame.width_mm,
+                height * content_frame.height_mm,
+            )
+            item = self._create_plot(plot, frame, content_frame)
+            self.plot_items[plot.plot_id] = item
+
+        self._apply_xlinks()
+
+    def _track_pen(
+        self,
+        item,
+        spec: PenSnapshot,
+        get_pen: Callable[[], QPen | None],
+    ) -> None:
+        # 挂入 ViewBox 后 pyqtgraph 可能替换子项 opts 中的 QPen；绘制前
+        # 读取当前值，不能长期持有构造阶段的旧副本。
+        self._device_pens.append((item, spec, get_pen))
+
+    def _track_symbol(
+        self, item, size_px: float, setter: Callable[[float], None]
+    ) -> None:
+        self._device_symbols.append((item, size_px, setter))
+
+    def prepare_device(self, scale_x: float, scale_y: float | None = None) -> None:
+        """把 data-space 线宽和符号尺寸换算为当前设备的固定像素。"""
+
+        _require_gui_thread("导出场景设备准备")
+        if scale_y is None:
+            scale_y = scale_x
+        if not (scale_x > 0.0 and scale_y > 0.0):
+            raise ValueError("设备缩放必须为正")
+        px_to_device = _PX_TO_MM * scale_x
+        for item, spec, get_pen in self._device_pens:
+            pen = get_pen()
+            if pen is None:
+                continue
+            pen.setWidthF(max(0.01, spec.width_px * px_to_device))
+            pen.setDashPattern([value * px_to_device for value in spec.dash_pattern])
+            item.update()
+        for item, size_px, set_size in self._device_symbols:
+            set_size(size_px * px_to_device)
+        for item, spec, set_brush in self._device_symbol_brushes:
+            # pxMode 散点在 paint 中重置变换，渐变坐标必须和设备 px 同单位；
+            # data-space 散点则保留原始坐标，由 ViewBox 正常缩放。
+            set_brush(_brush(spec, gradient_scale=px_to_device))
+            item.update()
+        # AxisItem 把按设备像素计算的刻度/文字缓存为 QPicture；同一快照
+        # 从预览切到 PNG/SVG 或切换 DPI 时必须重算，不能复用旧设备结果。
+        for plot_item in self.plot_items.values():
+            for name in ("bottom", "left", "top", "right"):
+                axis = plot_item.getAxis(name)
+                axis.set_device_scale(scale_x, scale_y)
+                axis.update()
+
+    def _create_plot(
+        self, plot: PlotSnapshot, frame: PlotFrame, content_frame: PlotFrame
+    ) -> pg.PlotItem:
+        item = pg.PlotItem(
+            axisItems={
+                name: _SnapshotAxisItem(orientation=name)
+                for name in ("bottom", "left", "top", "right")
+            }
+        )
+        item.hideButtons()
+        item.setGeometry(QRectF(0.0, 0.0, frame.width_mm, frame.height_mm))
+        item.setPos(frame.x_mm, frame.y_mm)
+        # QGraphicsLinearLayout 的隐式边距会按 px 解释，在 mm 场景里
+        # 会把轴推离版框；成品布局必须显式清零。
+        item.layout.setContentsMargins(0.0, 0.0, 0.0, 0.0)
+        item.layout.setSpacing(0.0)
+        self.scene.addItem(item)
+        view = item.getViewBox()
+        view.setMouseEnabled(x=False, y=False)
+        view.setMenuEnabled(False)
+        view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        view.disableAutoRange()
+        view.wheelEvent = lambda _event: None
+
+        self._configure_axes(plot, item, frame)
+        item.layout.activate()
+        if "curves" in self.include_elements:
+            for curve in plot.curves:
+                item.addItem(self._create_curve(curve))
+        # 新 PlotItem 先保持线性态添加全部曲线；随后才设 log，
+        # 最后应用 post-map 范围。禁止调用 PlotItem.setLogMode()。
+        item.getAxis("bottom").setLogMode(plot.axis.x_log)
+        item.getAxis("left").setLogMode(plot.axis.y_log)
+        view.setLogMode("x", plot.axis.x_log)
+        view.setLogMode("y", plot.axis.y_log)
+        view.invertX(plot.axis.x_inverted)
+        view.invertY(plot.axis.y_inverted)
+        view.setXRange(*plot.x_range, padding=0.0)
+        view.setYRange(*plot.y_range, padding=0.0)
+        view.updateMatrix()
+
+        show_grid = "grid" in self.include_elements and plot.show_grid
+        show_x_grid = show_grid and (
+            plot.axis.x_show_grid
+            if plot.axis.x_show_grid is not None
+            else plot.axis.show_grid
+        )
+        show_y_grid = show_grid and (
+            plot.axis.y_show_grid
+            if plot.axis.y_show_grid is not None
+            else plot.axis.show_grid
+        )
+        item.showGrid(
+            x=show_x_grid,
+            y=show_y_grid,
+            alpha=plot.axis.grid_alpha_x
+            if plot.axis.grid_alpha_x is not None
+            else plot.axis.grid_alpha,
+        )
+        if show_y_grid and plot.axis.grid_alpha_y is not None:
+            item.getAxis("left").setGrid(plot.axis.grid_alpha_y * 255)
+        if plot.title and plot.show_title and "title" in self.include_elements:
+            title_mm = plot.title_font_size_pt * MM_PER_INCH / POINTS_PER_INCH
+            title_height = title_mm * 1.5
+            # LabelItem 默认带 11pt CSS，会覆盖 QFont；先移除再直接设置
+            # 图形场景字体，避免不同 Qt 版本对 CSS 小数字号的解释差异。
+            item.titleLabel.opts.pop("size", None)
+            item.setTitle(html.escape(plot.title), color=plot.title_color)
+            # QTextDocument 的 CSS 小数字号不稳定，直接设置图形场景字体，
+            # 使用与轴/游标相同的 96 DPI 物理字号换算。
+            title_label = item.titleLabel
+            title_label.item.setPlainText(plot.title)
+            title_label.item.setDefaultTextColor(QColor(plot.title_color))
+            title_label.item.setFont(
+                physical_font(plot.title_font_size_pt, plot.title_font_family)
+            )
+            title_label.updateMin()
+            title_label.resizeEvent(None)
+            title_label.updateGeometry()
+            item.layout.setRowFixedHeight(0, title_height)
+            item.titleLabel.setMaximumHeight(title_height)
+
+        if "legend" in self.include_elements and plot.show_legend:
+            self._create_legend(plot, item, content_frame)
+        if "cursors" in self.include_elements and plot.show_cursors:
+            for cursor in plot.cursors:
+                if cursor.visible:
+                    self._create_cursor(cursor, item)
+                    self._create_cursor_x_label(cursor, item, frame)
+        if "regions" in self.include_elements and plot.show_regions:
+            for region in plot.regions:
+                if region.visible:
+                    region_item = self._create_region(region)
+                    # LinearRegionItem.boundingRect() 依赖 ViewBox；先建立父子
+                    # 关系，避免 ViewBox.addItem 的 Qt 兼容分支在未挂载时查询。
+                    region_item.setParentItem(view.childGroup)
+                    item.addItem(region_item, ignoreBounds=True)
+        item.layout.activate()
+        item.getViewBox().updateMatrix()
+        return item
+
+    def _configure_axes(self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame) -> None:
+        axes_visible = "axes" in self.include_elements
+        title_height_mm = (
+            plot.title_font_size_pt * MM_PER_INCH / POINTS_PER_INCH * 1.5
+            if plot.title and plot.show_title and "title" in self.include_elements
+            else 0.0
+        )
+        # 源轴尺寸按整个 PlotItem 布局归一化。水平轴宽度不能再次占满
+        # frame.width，否则左右轴宽度会被叠加，重建后版框横向膨胀。
+        axis_widths: dict[str, float] = {}
+        for name in ("left", "right"):
+            style = getattr(plot.axis, name)
+            if style.fixed_width_px is not None:
+                axis_widths[name] = style.fixed_width_px * _PX_TO_MM
+            elif style.width_ratio is not None:
+                axis_widths[name] = style.width_ratio * frame.width_mm
+            else:
+                has_extent = (
+                    style.show_values
+                    or style.show_label
+                    or style.tick_length_px != 0
+                )
+                axis_widths[name] = frame.width_mm * (0.08 if has_extent else 0.0)
+        axis_heights: dict[str, float] = {}
+        for name in ("top", "bottom"):
+            style = getattr(plot.axis, name)
+            if style.fixed_height_px is not None:
+                axis_heights[name] = style.fixed_height_px * _PX_TO_MM
+            elif style.height_ratio is not None:
+                axis_heights[name] = style.height_ratio * frame.height_mm
+            else:
+                has_extent = (
+                    style.show_values
+                    or style.show_label
+                    or style.tick_length_px != 0
+                )
+                axis_heights[name] = frame.height_mm * (0.12 if has_extent else 0.0)
+        for name in ("bottom", "left", "top", "right"):
+            style = getattr(plot.axis, name)
+            axis = item.getAxis(name)
+            visible = axes_visible and style.visible
+            item.showAxis(name, visible)
+            axis.setVisible(visible)
+            axis.setFont(physical_font(style.font_size_pt, style.font_family))
+            axis.setTickFont(physical_font(style.font_size_pt, style.font_family))
+            axis.setPen(_pen(style.pen))
+            axis.setTextPen(_pen(style.text_pen))
+            axis.setTickPen(_pen(style.tick_pen))
+            axis.setStyle(
+                showValues=visible and style.show_values,
+                tickLength=int(round(style.tick_length_px * _PX_TO_MM)),
+                tickTextOffset=max(0, int(round(style.tick_text_offset_px[0] * _PX_TO_MM))),
+            )
+            # pyqtgraph 0.14 setStyle 只接受整数 px；成品坐标是 mm，先通过
+            # 类型检查再恢复浮点物理值，避免 5px 被错误当成 5mm。
+            axis.style["tickLength"] = style.tick_length_px * _PX_TO_MM
+            axis.style["tickTextOffset"] = [
+                style.tick_text_offset_px[0] * _PX_TO_MM,
+                style.tick_text_offset_px[1] * _PX_TO_MM,
+            ]
+            _restore_axis_style(axis, style.label_style)
+            axis.updateGeometry()
+            horizontal = name in {"bottom", "top"}
+            if style.fixed_width_px is not None:
+                axis.setWidth(style.fixed_width_px * _PX_TO_MM)
+            elif horizontal:
+                axis.setWidth(
+                    max(
+                        0.0,
+                        frame.width_mm
+                        - axis_widths["left"]
+                        - axis_widths["right"],
+                    )
+                )
+            else:
+                axis.setWidth(axis_widths[name])
+            if style.fixed_height_px is not None:
+                axis.setHeight(style.fixed_height_px * _PX_TO_MM)
+            elif horizontal:
+                axis.setHeight(axis_heights[name])
+            else:
+                axis.setHeight(
+                    max(
+                        0.0,
+                        frame.height_mm
+                        - title_height_mm
+                        - axis_heights["top"]
+                        - axis_heights["bottom"],
+                    )
+                )
+
+            show_label = visible and style.show_label
+            if name == "bottom":
+                show_label = show_label and plot.x_show_axis_label
+                text, units, levels = (
+                    plot.axis.x_label,
+                    plot.axis.x_unit,
+                    plot.axis.x_tick_levels,
+                )
+            elif name == "left":
+                show_label = show_label and plot.y_show_axis_label
+                text, units, levels = (
+                    plot.axis.y_label,
+                    plot.axis.y_unit,
+                    plot.axis.y_tick_levels,
+                )
+            else:
+                text, units, levels = "", "", ()
+            if levels:
+                axis.setTicks([list(level) for level in levels])
+            label_style = {
+                key: value
+                for key, value in style.label_style
+                if key not in {"font-family", "font-size"}
+            }
+            if text or units:
+                axis.setLabel(text=text, units=units, **label_style)
+            else:
+                axis.setLabel("")
+            axis.showLabel(show_label)
+            axis.label.setFont(
+                physical_font(style.label_font_size_pt, style.label_font_family)
+            )
+            axis.label.setRotation(style.label_angle)
+            if name == "bottom":
+                axis.enableAutoSIPrefix(plot.axis.x_auto_si_prefix)
+            elif name == "left":
+                axis.enableAutoSIPrefix(plot.axis.y_auto_si_prefix)
+
+        if not axes_visible:
+            # PlotItem 的布局可能重新显示 AxisItem；关闭所有绘制元素，
+            # 保证即使可见性标志被布局改写，成品中也不出现轴线/刻度/文字。
+            no_pen = QPen(Qt.PenStyle.NoPen)
+            for name in ("bottom", "left", "top", "right"):
+                axis = item.getAxis(name)
+                axis.showLabel(False)
+                axis.setTicks([])
+                axis.setStyle(showValues=False, tickLength=0)
+                axis.setPen(no_pen)
+                axis.setTextPen(no_pen)
+                axis.setTickPen(no_pen)
+                axis.setVisible(False)
+
+    def _create_curve(self, curve: CurveSnapshot) -> pg.PlotDataItem:
+        symbol = curve.symbol if curve.symbol and curve.symbol != "None" else None
+        pen_spec = PenSnapshot(
+            color=curve.color,
+            width_px=curve.line_width,
+            style=curve.line_style,
+            visible=curve.has_pen,
+            dash_pattern=curve.dash_pattern,
+        )
+        pen = _data_pen(pen_spec) if curve.has_pen else None
+        symbol_brush = _brush(
+            curve.symbol_brush,
+            gradient_scale=1.0 if not curve.px_mode else _PX_TO_MM,
+        )
+        item = pg.PlotDataItem(
+            curve.x_data,
+            curve.y_data,
+            pen=pen,
+            symbol=symbol,
+            symbolSize=curve.symbol_size,
+            symbolPen=_data_pen(curve.symbol_pen)
+            if curve.px_mode
+            else _pen(curve.symbol_pen, coordinate_scale=1.0),
+            symbolBrush=symbol_brush,
+            pxMode=curve.px_mode,
+            # pxMode 会在 paint 前按设备像素重置变换；关闭图集缓存，确保
+            # 每次 DPI 切换后缓存尺寸不会复用上一设备的符号。
+            useCache=False,
+            connect=curve.connect,
+            stepMode=curve.step_mode,
+            autoDownsample=False,
+        )
+        # PlotDataItem 的 opts 与真正绘制的 curve/scatter 子项各自持有
+        # QPen 副本；必须跟踪实际绘制对象的 pen，否则 prepare_device 只会
+        # 改到未参与绘制的副本。
+        self._track_pen(item.curve, pen_spec, lambda: item.curve.opts.get("pen"))
+        if curve.px_mode:
+            self._track_pen(
+                item.scatter,
+                curve.symbol_pen,
+                lambda: item.scatter.opts.get("pen"),
+            )
+        if symbol is not None and curve.px_mode:
+            self._track_symbol(item, curve.symbol_size, item.setSymbolSize)
+            self._device_symbol_brushes.append(
+                (item.scatter, curve.symbol_brush, item.scatter.setBrush)
+            )
+        item.setVisible(curve.visible)
+        item.setCurveClickable(False)
+        item.setZValue(5)
+        return item
+
+    def _create_legend(
+        self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame
+    ) -> None:
+        legend = plot.legend
+        if not legend.entries or not legend.visible:
+            return
+        x_norm, y_norm, width_norm, height_norm = legend.rect_normalized
+        width = max(0.1, width_norm * frame.width_mm)
+        height = max(0.1, height_norm * frame.height_mm)
+        clip = QGraphicsWidget()
+        clip.setGeometry(
+            QRectF(
+                frame.x_mm + x_norm * frame.width_mm,
+                frame.y_mm + y_norm * frame.height_mm,
+                width,
+                height,
+            )
+        )
+        clip.setFlag(QGraphicsWidget.GraphicsItemFlag.ItemClipsChildrenToShape, True)
+        clip.setZValue(20)
+        self.scene.addItem(clip)
+        self._owned_graphics_items.append(clip)
+
+        font = physical_font(legend.font_size_pt, legend.font_family)
+        font.setWeight(
+            QFont.Weight.Bold if legend.font_weight >= 600 else QFont.Weight.Normal
+        )
+        if legend.html:
+            text = QGraphicsTextItem(clip)
+            self._owned_graphics_items.append(text)
+            text.setHtml(_physical_html(legend.html))
+            text.setFont(font)
+            text.document().setDocumentMargin(legend.document_margin_px * _PX_TO_MM)
+            # 换行宽度按内容框比例捕获，避免源窗口/画布缩放比改变断行；
+            # document.textWidth() 已扣除滚动条槽位，不能用 proxy 总宽度。
+            text_width = (
+                frame.width_mm * legend.wrap_width_ratio
+                if legend.wrap_width_ratio > 0
+                else legend.wrap_width_px * _PX_TO_MM
+            )
+            text.setTextWidth(min(width, text_width) if text_width > 0 else width)
+            option = text.document().defaultTextOption()
+            option.setAlignment(
+                {
+                    "left": Qt.AlignmentFlag.AlignLeft,
+                    "center": Qt.AlignmentFlag.AlignHCenter,
+                    "right": Qt.AlignmentFlag.AlignRight,
+                }[legend.text_alignment]
+            )
+            text.document().setDefaultTextOption(option)
+            scroll_offset = (
+                height * legend.scroll_value_ratio
+                if legend.scroll_value_ratio > 0
+                else legend.scroll_value_px * _PX_TO_MM
+            )
+            text.setPos(0.0, -scroll_offset)
+            return
+
+        # 无 HTML 的手工快照保留逐项图元，便于独立测试和旧快照回放；
+        # 真实捕获路径优先使用上面的源 HTML，缺失/隐藏样式不丢失。
+        x = 0.0
+        y = 0.0
+        line_height = max(1.0, legend.line_height_px * _PX_TO_MM)
+        rows: list[tuple[list[QGraphicsTextItem], float]] = []
+        row_items: list[QGraphicsTextItem] = []
+        row_width = 0.0
+        for entry in legend.entries:
+            glyph = QGraphicsTextItem(clip)
+            label = QGraphicsTextItem(clip)
+            self._owned_graphics_items.extend((glyph, label))
+            glyph.setFont(font)
+            label.setFont(font)
+            glyph.setPlainText("■" if entry.visible else "□")
+            glyph.setDefaultTextColor(QColor(entry.color))
+            glyph.setOpacity(1.0 if entry.visible else 0.5)
+            label.setPlainText(entry.label)
+            label.setDefaultTextColor(
+                QColor(entry.color if entry.visible else "#FF808080")
+            )
+            glyph_width = glyph.boundingRect().width()
+            label_width = label.boundingRect().width()
+            entry_width = glyph_width + label_width + line_height
+            if row_items and x + entry_width > width:
+                rows.append((row_items, row_width))
+                row_items = []
+                x = 0.0
+                y += line_height
+                row_width = 0.0
+            glyph.setPos(x, y)
+            label.setPos(x + glyph_width, y)
+            row_items.extend((glyph, label))
+            x += entry_width
+            row_width = max(0.0, x - line_height)
+        if row_items:
+            rows.append((row_items, row_width))
+        for row_items, row_width in rows:
+            if legend.text_alignment == "center":
+                offset = max(0.0, (width - row_width) / 2.0)
+            elif legend.text_alignment == "right":
+                offset = max(0.0, width - row_width)
+            else:
+                offset = 0.0
+            for row_item in row_items:
+                row_item.setPos(row_item.pos() + QPointF(offset, 0.0))
+
+    @staticmethod
+    def _legend_html(entries: tuple[LegendEntrySnapshot, ...]) -> str:
+        parts: list[str] = []
+        for entry in entries:
+            label = html.escape(entry.label)
+            color = html.escape(entry.color, quote=True)
+            if entry.visible:
+                parts.append(
+                    f"<span style='color: {color}; font-weight: bold;'>■</span>"
+                    f"&nbsp;<span style='color: {color};'>{label}</span>"
+                )
+            else:
+                parts.append(
+                    f"<span style='color: {color}; opacity: 0.5;'>□</span>"
+                    f"&nbsp;<span style='color: gray;'>{label}</span>"
+                )
+        return " | ".join(parts)
+
+    def _create_cursor(self, cursor: CursorSnapshot, item: pg.PlotItem) -> None:
+        view = item.getViewBox()
+
+        def attach(child, z_value: float) -> None:
+            # 这些图元的 boundingRect 依赖 ViewBox。先建立父子关系，再走
+            # PlotItem.addItem，避免 Qt 兼容分支在未挂载时缓存空边界。
+            child.setParentItem(view.childGroup)
+            child.setZValue(z_value)
+            item.addItem(child, ignoreBounds=True)
+            return child
+
+        line_spec = PenSnapshot(
+            color=cursor.color,
+            width_px=cursor.line_width,
+            style=cursor.line_style,
+        )
+        line = pg.InfiniteLine(
+            pos=cursor.x_value,
+            angle=90.0,
+            movable=False,
+            pen=_data_pen(line_spec),
+        )
+        attach(line, 30)
+        self._track_pen(line, line_spec, lambda: line.pen)
+        for label in cursor.labels:
+            text = self._create_text_item(label.text, label.style)
+            text.setPos(label.x_value, label.y_value)
+            attach(text, 31)
+        for point in cursor.points:
+            point_brush = _brush(
+                point.brush,
+                gradient_scale=1.0 if not point.px_mode else _PX_TO_MM,
+            )
+            point_item = pg.ScatterPlotItem(
+                [point.x_value],
+                [point.y_value],
+                symbol=point.symbol,
+                size=point.size_px,
+                pxMode=point.px_mode,
+                pen=_data_pen(point.pen)
+                if point.px_mode
+                else _pen(point.pen, coordinate_scale=1.0),
+                brush=point_brush,
+                useCache=False,
+            )
+            attach(point_item, 30.5)
+            if point.px_mode:
+                self._track_pen(
+                    point_item, point.pen, lambda item=point_item: item.opts.get("pen")
+                )
+                self._track_symbol(point_item, point.size_px, point_item.setSize)
+                self._device_symbol_brushes.append(
+                    (point_item, point.brush, point_item.setBrush)
+                )
+        for leader in cursor.leaders:
+            leader_item = pg.PlotCurveItem(
+                [point[0] for point in leader.points],
+                [point[1] for point in leader.points],
+                pen=_data_pen(leader.pen),
+                connect="finite",
+            )
+            attach(leader_item, 30.2)
+            self._track_pen(
+                leader_item, leader.pen, lambda item=leader_item: item.opts.get("pen")
+            )
+
+    def _create_cursor_x_label(
+        self,
+        cursor: CursorSnapshot,
+        item: pg.PlotItem,
+        frame: PlotFrame,
+    ) -> None:
+        spec = cursor.x_label_item
+        if spec is None:
+            if not cursor.x_label:
+                return
+            view = item.getViewBox()
+            point = view.mapViewToScene(QPointF(cursor.x_value, cursor.y_value))
+            spec = CursorTextSnapshot(
+                text=cursor.x_label,
+                x_value=point.x(),
+                y_value=point.y(),
+                style=TextStyleSnapshot(
+                    color="#FFFFFFFF",
+                    fill=BrushSnapshot(color="#FF404040"),
+                    border=PenSnapshot(color="#FF808080", width_px=1.0),
+                    anchor=(0.5, 0.0),
+                ),
+            )
+        text = self._create_text_item(spec.text, spec.style)
+        if spec.space == "plot":
+            plot_rect = item.mapRectToScene(item.geometry())
+            text.setPos(
+                plot_rect.left() + spec.x_value * plot_rect.width(),
+                plot_rect.top() + spec.y_value * plot_rect.height(),
+            )
+        else:
+            text.setPos(spec.x_value, spec.y_value)
+        text.setZValue(32)
+        self.scene.addItem(text)
+
+    def _create_text_item(self, text_value: str, style: TextStyleSnapshot) -> pg.TextItem:
+        text = pg.TextItem(
+            html=html.escape(text_value),
+            color=QColor(style.color),
+            fill=_brush(style.fill),
+            border=_pen(style.border),
+            anchor=style.anchor,
+        )
+        self._owned_graphics_items.append(text)
+        text.setFont(_style_font(style))
+        text.setOpacity(style.opacity)
+        text.setRotation(style.angle)
+        margin = style.document_left_margin_px * _PX_TO_MM
+        if margin:
+            document = text.textItem.document()
+            frame_format = document.rootFrame().frameFormat()
+            frame_format.setLeftMargin(margin)
+            document.rootFrame().setFrameFormat(frame_format)
+        return text
+
+    def _create_region(self, region: RegionSnapshot) -> pg.LinearRegionItem:
+        color = QColor(region.color)
+        if color.alpha() == 255:
+            color.setAlphaF(region.alpha)
+        item = pg.LinearRegionItem(
+            values=(region.x_min, region.x_max),
+            orientation=pg.LinearRegionItem.Vertical,
+            movable=False,
+            brush=QBrush(color),
+            pen=_data_pen(region.pen),
+        )
+        for line in item.lines:
+            line.setMovable(False)
+            self._track_pen(
+                line, region.pen, lambda item=line: item.pen
+            )
+        item.setZValue(1)
+        return item
+
+    def items(self, *args, **kwargs):
+        _require_gui_thread("导出场景查询")
+        return self.scene.items(*args, **kwargs)
+
+    def render(self, *args, **kwargs) -> None:
+        _require_gui_thread("导出场景绘制")
+        self.scene.render(*args, **kwargs)
+
+    def _apply_xlinks(self) -> None:
+        for plot in self.snapshot.plots:
+            if not plot.x_linked or not plot.master_plot_id:
+                continue
+            if plot.master_plot_id == plot.plot_id:
+                raise ValueError("XLink master 不能指向自身")
+            master = self.plot_items.get(plot.master_plot_id)
+            if master is None:
+                raise ValueError("XLink master 不在当前快照中")
+            self.plot_items[plot.plot_id].setXLink(master)
+        for item in self.plot_items.values():
+            item.getViewBox().updateMatrix()
