@@ -6,7 +6,17 @@ import weakref
 from pathlib import Path
 from typing import ClassVar
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QSize, QStandardPaths, QTimer, QUrl, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QPoint,
+    QSize,
+    QStandardPaths,
+    QTimer,
+    QUrl,
+    Slot,
+)
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -54,7 +64,9 @@ class ExportWorkbenchService(QObject):
         self._host_ref: weakref.ReferenceType | None = None
         self._session_baseline_size: QSize | None = None
         self._resizing_source = False
-        self._pending_recenter: tuple[weakref.ReferenceType, QPoint, QSize] | None = None
+        self._pending_recenter: tuple[weakref.ReferenceType, QPoint, QSize] | None = (
+            None
+        )
         app.aboutToQuit.connect(self.shutdown)
 
     @classmethod
@@ -92,7 +104,9 @@ class ExportWorkbenchService(QObject):
     def is_open(self) -> bool:
         return self._controller is not None and self._workbench.isVisible()
 
-    def open(self, source: QWidget | None, *, main_window: QWidget | None = None) -> ExportWorkbench:
+    def open(
+        self, source: QWidget | None, *, main_window: QWidget | None = None
+    ) -> ExportWorkbench:
         """打开或聚焦同一源的会话；换源时关闭旧会话并重新捕获。"""
         current_source = self._source_ref() if self._source_ref is not None else None
         if (
@@ -179,7 +193,9 @@ class ExportWorkbenchService(QObject):
         if host is None or not widget_alive(host) or self._resizing_source:
             return
         if host.isMaximized() or host.isFullScreen():
-            self._workbench.status_bar.showMessage("请先退出最大化或全屏，再调整主窗口尺寸")
+            self._workbench.status_bar.showMessage(
+                "请先退出最大化或全屏，再调整主窗口尺寸"
+            )
             self._update_source_controls()
             return
         available, minimum, _frame_delta = self._source_limits(host)
@@ -191,23 +207,45 @@ class ExportWorkbenchService(QObject):
             minimum=(minimum.width(), minimum.height()),
         )
         if self._apply_source_size(QSize(result.width, result.height)):
-            # A4 尚无报告标注；P0-B 接入后，有标注分支必须在这里先询问。
-            self.refresh()
+            self._refresh_after_source_resize()
 
     @Slot()
     def restore_source(self) -> None:
         host = self._host_ref() if self._host_ref is not None else None
         baseline = self._session_baseline_size
-        if host is None or not widget_alive(host) or baseline is None or self._resizing_source:
+        if (
+            host is None
+            or not widget_alive(host)
+            or baseline is None
+            or self._resizing_source
+        ):
             return
         if host.isMaximized() or host.isFullScreen():
-            self._workbench.status_bar.showMessage("请先退出最大化或全屏，再恢复主窗口尺寸")
+            self._workbench.status_bar.showMessage(
+                "请先退出最大化或全屏，再恢复主窗口尺寸"
+            )
             self._update_source_controls()
             return
         available, minimum, _frame_delta = self._source_limits(host)
         target = self._clamp_source_size(baseline, available, minimum)
         if self._apply_source_size(target):
-            self.refresh()
+            self._refresh_after_source_resize()
+
+    def _refresh_after_source_resize(self) -> None:
+        if self._workbench.has_report_annotations:
+            answer = QMessageBox.question(
+                self._workbench,
+                "刷新快照",
+                "当前快照已有报告标注。刷新会保留标注并按新视图重新定位；是否继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._workbench.status_bar.showMessage(
+                    "已取消刷新；主窗口新尺寸和旧快照均保留"
+                )
+                return
+        self.refresh()
 
     @staticmethod
     def _clamp_source_size(target: QSize, available: QSize, minimum: QSize) -> QSize:
@@ -254,11 +292,17 @@ class ExportWorkbenchService(QObject):
         frame = host.frameGeometry()
         x = max(
             bounds.left(),
-            min(bounds.right() - frame.width() + 1, round(center.x() - frame.width() / 2)),
+            min(
+                bounds.right() - frame.width() + 1,
+                round(center.x() - frame.width() / 2),
+            ),
         )
         y = max(
             bounds.top(),
-            min(bounds.bottom() - frame.height() + 1, round(center.y() - frame.height() / 2)),
+            min(
+                bounds.bottom() - frame.height() + 1,
+                round(center.y() - frame.height() / 2),
+            ),
         )
         host.move(frame.topLeft() + QPoint(x - frame.left(), y - frame.top()))
 
@@ -287,26 +331,36 @@ class ExportWorkbenchService(QObject):
         host = self._host_ref() if self._host_ref is not None else None
         if host is None or not widget_alive(host):
             self._workbench.set_source_controls(
-                enabled=False, minus_enabled=False, plus_enabled=False,
-                restore_enabled=False, reason="源窗口不可用",
+                enabled=False,
+                minus_enabled=False,
+                plus_enabled=False,
+                restore_enabled=False,
+                reason="源窗口不可用",
             )
             return
         if host.isMaximized() or host.isFullScreen():
             self._workbench.set_source_controls(
-                enabled=False, minus_enabled=False, plus_enabled=False,
-                restore_enabled=False, reason="请先退出最大化或全屏",
+                enabled=False,
+                minus_enabled=False,
+                plus_enabled=False,
+                restore_enabled=False,
+                reason="请先退出最大化或全屏",
             )
             return
-        source_available = self._controller is not None and self._controller.source_available
+        source_available = (
+            self._controller is not None and self._controller.source_available
+        )
         available, minimum, _frame_delta = self._source_limits(host)
         current = host.size()
         smaller = step_window_size(
-            (current.width(), current.height()), 0.9,
+            (current.width(), current.height()),
+            0.9,
             available=(available.width(), available.height()),
             minimum=(minimum.width(), minimum.height()),
         )
         larger = step_window_size(
-            (current.width(), current.height()), 1.1,
+            (current.width(), current.height()),
+            1.1,
             available=(available.width(), available.height()),
             minimum=(minimum.width(), minimum.height()),
         )
@@ -318,12 +372,11 @@ class ExportWorkbenchService(QObject):
         )
         self._workbench.set_source_controls(
             enabled=source_available,
-            minus_enabled=(smaller.width, smaller.height) != (current.width(), current.height()),
-            plus_enabled=(larger.width, larger.height) != (current.width(), current.height()),
-            restore_enabled=(
-                restore_target is not None
-                and current != restore_target
-            ),
+            minus_enabled=(smaller.width, smaller.height)
+            != (current.width(), current.height()),
+            plus_enabled=(larger.width, larger.height)
+            != (current.width(), current.height()),
+            restore_enabled=(restore_target is not None and current != restore_target),
             reason="" if source_available else "源子图不可用，不能自动刷新",
         )
 
@@ -406,6 +459,7 @@ class ExportWorkbenchService(QObject):
                 canvas,
                 output,
                 view_ranges=canvas_view.current_ranges(),
+                annotations=canvas_view.annotation_controller.history.items,
             )
         except (RuntimeError, ValueError) as exc:
             self._finish_export_ui()
@@ -485,7 +539,9 @@ class ExportWorkbenchService(QObject):
         except SnapshotCaptureError as exc:
             self._workbench.set_snapshot_state(
                 f"快照刷新失败：{exc}",
-                revision=(controller.snapshot.revision if controller.snapshot else None),
+                revision=(
+                    controller.snapshot.revision if controller.snapshot else None
+                ),
                 refresh_enabled=controller.source_available,
                 snapshot=controller.snapshot,
             )
@@ -500,7 +556,9 @@ class ExportWorkbenchService(QObject):
     def _on_source_destroyed(self) -> None:
         if self._controller is None or self._controller.source_available:
             return
-        revision = self._controller.snapshot.revision if self._controller.snapshot else None
+        revision = (
+            self._controller.snapshot.revision if self._controller.snapshot else None
+        )
         self._workbench.set_snapshot_state(
             "源子图已关闭；旧快照保留，但不能再刷新",
             revision=revision,

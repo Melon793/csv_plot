@@ -80,7 +80,9 @@ class RibbonButton(QToolButton):
             font = QFont(self.font())
             font.setPointSizeF(10.5)
             painter.setFont(font)
-            label_rect = QRectF(2.0, 47.0 if self.large else 30.0, self.width() - 4.0, 16.0)
+            label_rect = QRectF(
+                2.0, 47.0 if self.large else 30.0, self.width() - 4.0, 16.0
+            )
             painter.drawText(
                 label_rect,
                 Qt.AlignmentFlag.AlignCenter,
@@ -101,7 +103,13 @@ class RibbonButton(QToolButton):
         painter.save()
         painter.translate(x, y)
         painter.scale(self.icon_size / 24.0, self.icon_size / 24.0)
-        pen = QPen(color, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        pen = QPen(
+            color,
+            1.7,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         kind = self.icon_kind
@@ -170,7 +178,9 @@ class RibbonButton(QToolButton):
                 painter.drawLine(QPointF(12.0, 7.5), QPointF(12.0, 16.5))
         elif kind == "window_restore":
             painter.drawRect(QRectF(3.5, 5.5, 13, 12))
-            painter.drawPolyline([QPointF(8, 21), QPointF(21, 21), QPointF(21, 8), QPointF(8, 21)])
+            painter.drawPolyline(
+                [QPointF(8, 21), QPointF(21, 21), QPointF(21, 8), QPointF(8, 21)]
+            )
         else:
             raise ValueError(f"未知 Ribbon 图标：{kind}")
         painter.restore()
@@ -200,20 +210,34 @@ class ExportRibbon(QWidget):
     refresh_requested = Signal()
     source_resize_requested = Signal(float)
     source_restore_requested = Signal()
+    tool_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.source_minus_button = self.compact_button(
-            self, "减小主窗口 10%", "window_minus", "主窗口每次减小 10%，保持中心并受屏幕与最小尺寸限制"
+            self,
+            "减小主窗口 10%",
+            "window_minus",
+            "主窗口每次减小 10%，保持中心并受屏幕与最小尺寸限制",
         )
         self.source_plus_button = self.compact_button(
-            self, "增大主窗口 10%", "window_plus", "主窗口每次增大 10%，保持中心并受屏幕可用区域限制"
+            self,
+            "增大主窗口 10%",
+            "window_plus",
+            "主窗口每次增大 10%，保持中心并受屏幕可用区域限制",
         )
         self.source_restore_button = self.compact_button(
-            self, "恢复源窗口", "window_restore", "只恢复本次工作台会话打开时的主窗口尺寸"
+            self,
+            "恢复源窗口",
+            "window_restore",
+            "只恢复本次工作台会话打开时的主窗口尺寸",
         )
-        self.source_minus_button.clicked.connect(lambda: self.source_resize_requested.emit(0.9))
-        self.source_plus_button.clicked.connect(lambda: self.source_resize_requested.emit(1.1))
+        self.source_minus_button.clicked.connect(
+            lambda: self.source_resize_requested.emit(0.9)
+        )
+        self.source_plus_button.clicked.connect(
+            lambda: self.source_resize_requested.emit(1.1)
+        )
         self.source_restore_button.clicked.connect(self.source_restore_requested.emit)
         for button in (
             self.source_minus_button,
@@ -225,26 +249,46 @@ class ExportRibbon(QWidget):
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(2)
 
-        annotation_group = _Group("标注工具（P0-B）")
+        annotation_group = _Group("标注工具")
         self.select_button = self._button(
-            annotation_group, "选择", "select", "选择和移动标注；P0-B 接入", large=True
+            annotation_group,
+            "选择",
+            "select",
+            "选择和移动标注（V）；拖动角点缩放，Delete 删除",
+            large=True,
         )
         self.text_button = self._button(
-            annotation_group, "文字", "text", "添加文字标注；P0-B 接入", large=True
+            annotation_group,
+            "文字",
+            "text",
+            "点击画布就地输入文字（T）；Enter 提交，Esc 取消",
+            large=True,
         )
         self.arrow_button = self._button(
-            annotation_group, "箭头", "arrow", "添加箭头标注；P0-B 接入", large=True
+            annotation_group,
+            "箭头",
+            "arrow",
+            "拖动绘制箭头（A）；箭头头保持固定物理尺寸",
+            large=True,
         )
         self.rectangle_button = self._button(
-            annotation_group, "矩形", "rectangle", "添加矩形标注；P0-B 接入", large=True
+            annotation_group,
+            "矩形",
+            "rectangle",
+            "拖动绘制矩形（R）；取消拖动不生成标注",
+            large=True,
         )
-        for button in (
-            self.select_button,
-            self.text_button,
-            self.arrow_button,
-            self.rectangle_button,
+        for button, tool in (
+            (self.select_button, "select"),
+            (self.text_button, "text"),
+            (self.arrow_button, "arrow"),
+            (self.rectangle_button, "rect"),
         ):
-            button.setEnabled(False)
+            button.setCheckable(True)
+            button.clicked.connect(
+                lambda _checked=False, value=tool: self.tool_requested.emit(value)
+            )
+        self.select_button.setChecked(True)
         layout.addWidget(annotation_group)
 
         small_row = QHBoxLayout()

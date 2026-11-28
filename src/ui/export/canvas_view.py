@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QGraphicsView
 
 from src.core.export_math import DEFAULT_DPI, MM_PER_INCH
 from src.core.export_models import CanvasSpec, ExportSnapshot, PlotFrame
+from src.ui.export.annotation_controller import AnnotationController
 from src.ui.export.renderer import canvas_background_color
 from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.theme import ACCENT
@@ -31,8 +32,16 @@ def _distance_to_segment(point: QPointF, start: QPointF, end: QPointF) -> float:
     length_sq = dx * dx + dy * dy
     if length_sq <= 1e-12:
         return math.hypot(point.x() - start.x(), point.y() - start.y())
-    t = max(0.0, min(1.0, ((point.x() - start.x()) * dx + (point.y() - start.y()) * dy) / length_sq))
-    return math.hypot(point.x() - (start.x() + t * dx), point.y() - (start.y() + t * dy))
+    t = max(
+        0.0,
+        min(
+            1.0,
+            ((point.x() - start.x()) * dx + (point.y() - start.y()) * dy) / length_sq,
+        ),
+    )
+    return math.hypot(
+        point.x() - (start.x() + t * dx), point.y() - (start.y() + t * dy)
+    )
 
 
 class CanvasView(QGraphicsView):
@@ -40,7 +49,9 @@ class CanvasView(QGraphicsView):
 
     frame_edited = Signal(object)
 
-    def __init__(self, snapshot: ExportSnapshot, canvas: CanvasSpec, parent=None) -> None:
+    def __init__(
+        self, snapshot: ExportSnapshot, canvas: CanvasSpec, parent=None
+    ) -> None:
         super().__init__(parent)
         self.snapshot = snapshot
         self.canvas = canvas
@@ -53,6 +64,8 @@ class CanvasView(QGraphicsView):
         self._drag_corner: str | None = None
         self._drag_start_scene = QPointF()
         self._drag_start_frame = canvas.plot_frame
+        self.annotation_controller = AnnotationController(self)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -181,8 +194,7 @@ class CanvasView(QGraphicsView):
 
     def restore_opened_view(self) -> None:
         ranges = {
-            plot.plot_id: (*plot.x_range, *plot.y_range)
-            for plot in self.snapshot.plots
+            plot.plot_id: (*plot.x_range, *plot.y_range) for plot in self.snapshot.plots
         }
         self._restore_ranges(ranges)
         self.fit_canvas()
@@ -197,6 +209,7 @@ class CanvasView(QGraphicsView):
         if old_scene is not None:
             old_scene.deleteLater()
         self._apply_mouse_axes()
+        self.annotation_controller.attach_scene(self.scene_model)
 
     def _apply_mouse_axes(self) -> None:
         if self.scene_model is None:
@@ -204,7 +217,9 @@ class CanvasView(QGraphicsView):
         for item in self.scene_model.plot_items.values():
             item.getViewBox().setMouseEnabled(x=not self.fixed_x, y=True)
 
-    def _restore_ranges(self, ranges: dict[str, tuple[float, float, float, float]]) -> None:
+    def _restore_ranges(
+        self, ranges: dict[str, tuple[float, float, float, float]]
+    ) -> None:
         if self.scene_model is None:
             return
         for plot_id, values in ranges.items():
@@ -223,25 +238,37 @@ class CanvasView(QGraphicsView):
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
         painter.save()
         try:
-            painter.fillRect(rect, QColor("#20252D" if self.dark_preview else "#E9EDF2"))
+            painter.fillRect(
+                rect, QColor("#20252D" if self.dark_preview else "#E9EDF2")
+            )
             if self.checker_enabled:
                 cell = 12
                 first_col = max(0, int(rect.left()) // cell)
-                last_col = min(self.viewport().width() // cell + 1, int(math.ceil(rect.right() / cell)))
+                last_col = min(
+                    self.viewport().width() // cell + 1,
+                    int(math.ceil(rect.right() / cell)),
+                )
                 first_row = max(0, int(rect.top()) // cell)
-                last_row = min(self.viewport().height() // cell + 1, int(math.ceil(rect.bottom() / cell)))
+                last_row = min(
+                    self.viewport().height() // cell + 1,
+                    int(math.ceil(rect.bottom() / cell)),
+                )
                 for row in range(first_row, last_row + 1):
                     for col in range(first_col, last_col + 1):
                         if (row + col) % 2 == 0:
                             continue
                         color = "#303844" if self.dark_preview else "#DDE2E9"
-                        painter.fillRect(QRectF(col * cell, row * cell, cell, cell), QColor(color))
-            canvas_poly = QPolygonF([
-                self.mapFromScene(self.canvas_scene_rect().topLeft()),
-                self.mapFromScene(self.canvas_scene_rect().topRight()),
-                self.mapFromScene(self.canvas_scene_rect().bottomRight()),
-                self.mapFromScene(self.canvas_scene_rect().bottomLeft()),
-            ])
+                        painter.fillRect(
+                            QRectF(col * cell, row * cell, cell, cell), QColor(color)
+                        )
+            canvas_poly = QPolygonF(
+                [
+                    self.mapFromScene(self.canvas_scene_rect().topLeft()),
+                    self.mapFromScene(self.canvas_scene_rect().topRight()),
+                    self.mapFromScene(self.canvas_scene_rect().bottomRight()),
+                    self.mapFromScene(self.canvas_scene_rect().bottomLeft()),
+                ]
+            )
             color = canvas_background_color(self.canvas, self.canvas.background)
             if color is not None:
                 painter.setBrush(color)
@@ -254,12 +281,20 @@ class CanvasView(QGraphicsView):
         painter.save()
         try:
             frame = self.canvas.plot_frame
-            polygon = QPolygonF([
-                self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
-                self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
-                self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm)),
-                self.mapFromScene(QPointF(frame.x_mm, frame.y_mm + frame.height_mm)),
-            ])
+            polygon = QPolygonF(
+                [
+                    self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
+                    self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
+                    self.mapFromScene(
+                        QPointF(
+                            frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm
+                        )
+                    ),
+                    self.mapFromScene(
+                        QPointF(frame.x_mm, frame.y_mm + frame.height_mm)
+                    ),
+                ]
+            )
             border = QColor("#C62828" if self.crop_warning else ACCENT)
             painter.setPen(QPen(border, 1.0, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -268,6 +303,36 @@ class CanvasView(QGraphicsView):
                 painter.setPen(QPen(border, 1.0))
                 painter.setBrush(QColor("#FFFFFF"))
                 painter.drawRect(handle)
+            controller = self.annotation_controller
+            selected = controller.selected
+            if selected is not None:
+                rect = self.mapFromScene(
+                    controller._item_scene_rect(selected)
+                ).boundingRect()
+                painter.setPen(QPen(QColor(ACCENT), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(rect)
+                for handle in controller.handle_rects().values():
+                    painter.setPen(QPen(QColor(ACCENT), 1.0))
+                    painter.setBrush(QColor("#FFFFFF"))
+                    painter.drawRect(handle)
+            if controller.draft is not None:
+                kind, start, end = controller.draft
+                plot = (
+                    self.scene_model.plot_items.get(controller._gesture.plot_id)
+                    if controller._gesture
+                    else None
+                )
+                if plot is not None:
+                    view = plot.getViewBox()
+                    first = QPointF(self.mapFromScene(view.mapViewToScene(start)))
+                    second = QPointF(self.mapFromScene(view.mapViewToScene(end)))
+                    painter.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    if kind == "rect":
+                        painter.drawRect(QRectF(first, second).normalized())
+                    else:
+                        painter.drawLine(first, second)
         finally:
             painter.restore()
 
@@ -281,7 +346,12 @@ class CanvasView(QGraphicsView):
         }
         size = 10.0
         return {
-            name: QRectF(self.mapFromScene(point).x() - size / 2, self.mapFromScene(point).y() - size / 2, size, size)
+            name: QRectF(
+                self.mapFromScene(point).x() - size / 2,
+                self.mapFromScene(point).y() - size / 2,
+                size,
+                size,
+            )
             for name, point in points.items()
         }
 
@@ -290,7 +360,9 @@ class CanvasView(QGraphicsView):
         return (
             self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
             self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
-            self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm)),
+            self.mapFromScene(
+                QPointF(frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm)
+            ),
             self.mapFromScene(QPointF(frame.x_mm, frame.y_mm + frame.height_mm)),
         )
 
@@ -299,11 +371,24 @@ class CanvasView(QGraphicsView):
             if handle.contains(position):
                 return "resize", name
         edges = self._frame_edges()
-        if any(_distance_to_segment(position, edges[index], edges[(index + 1) % 4]) <= 6.0 for index in range(4)):
+        if any(
+            _distance_to_segment(position, edges[index], edges[(index + 1) % 4]) <= 6.0
+            for index in range(4)
+        ):
             return "move", None
         return None, None
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        editor = self.annotation_controller._editor
+        if editor is not None and not editor.geometry().contains(
+            event.position().toPoint()
+        ):
+            self.annotation_controller._commit_editor()
+            event.accept()
+            return
+        if self.annotation_controller.handle_press(event):
+            event.accept()
+            return
         mode, corner = self._hit_frame(event.position())
         if mode is None or event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
@@ -312,13 +397,24 @@ class CanvasView(QGraphicsView):
         self._drag_corner = corner
         self._drag_start_scene = self.mapToScene(event.position().toPoint())
         self._drag_start_frame = self.canvas.plot_frame
-        self.viewport().setCursor(_CORNER_CURSORS[corner] if corner else Qt.CursorShape.SizeAllCursor)
+        self.viewport().setCursor(
+            _CORNER_CURSORS[corner] if corner else Qt.CursorShape.SizeAllCursor
+        )
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self.annotation_controller.handle_move(event):
+            event.accept()
+            return
         if self._drag_mode is None:
             mode, corner = self._hit_frame(event.position())
-            cursor = _CORNER_CURSORS[corner] if corner else (Qt.CursorShape.SizeAllCursor if mode else Qt.CursorShape.ArrowCursor)
+            cursor = (
+                _CORNER_CURSORS[corner]
+                if corner
+                else (
+                    Qt.CursorShape.SizeAllCursor if mode else Qt.CursorShape.ArrowCursor
+                )
+            )
             self.viewport().setCursor(cursor)
             super().mouseMoveEvent(event)
             return
@@ -333,6 +429,9 @@ class CanvasView(QGraphicsView):
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if self.annotation_controller.handle_release(event):
+            event.accept()
+            return
         if self._drag_mode is None:
             super().mouseReleaseEvent(event)
             return
@@ -340,6 +439,12 @@ class CanvasView(QGraphicsView):
         self._drag_corner = None
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         event.accept()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self.annotation_controller.key_press(event):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _moved_frame(self, delta: QPointF) -> PlotFrame:
         frame = self._drag_start_frame

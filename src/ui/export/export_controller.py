@@ -25,6 +25,7 @@ from src.core.export_models import (
     OutputSpec,
     normalize_export_view_ranges,
 )
+from src.core.report_annotation import ReportAnnotation
 from src.ui.export.export_worker import ExportWorker, PngExportRequest
 from src.ui.export.file_commit import cleanup_temp_best_effort, commit_prepared_many
 from src.ui.export.renderer import CanvasPainter
@@ -198,6 +199,7 @@ class ExportController(QObject):
         output: OutputSpec,
         *,
         view_ranges: Mapping[str, tuple[float, float, float, float]] | None = None,
+        annotations: tuple[ReportAnnotation, ...] = (),
     ) -> ExportTask:
         """GUI 绘制后启动 worker；只允许一个当前任务，retired 任务仍会清理。"""
 
@@ -243,6 +245,7 @@ class ExportController(QObject):
                 canvas,
                 include_elements=output.include_elements,
                 view_ranges=view_ranges,
+                annotations=tuple(annotations),
             )
             image = CanvasPainter(scene, canvas, output).render_png_image(
                 is_current=is_current
@@ -264,9 +267,7 @@ class ExportController(QObject):
         active.lifetime = lifetime
         self._lifetimes.append(lifetime)
         self._lifetimes_by_task[task.task_id] = lifetime
-        lifetime.start(
-            PngExportRequest(task, image, output, Path(output.target_path))
-        )
+        lifetime.start(PngExportRequest(task, image, output, Path(output.target_path)))
         return task
 
     def cancel(self) -> None:

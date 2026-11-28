@@ -158,6 +158,40 @@ def test_capture_failure_is_reported_in_workbench_not_modal(qapp, qtbot, capture
     assert wb.ribbon.refresh_button.isEnabled()
 
 
+def test_source_resize_with_annotations_asks_before_refresh(
+    qapp, qtbot, monkeypatch, capture_spy
+):
+    from src.core.report_annotation import ReportAnnotation
+
+    source = QWidget()
+    host = QWidget()
+    qtbot.addWidget(source)
+    qtbot.addWidget(host)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source, main_window=host)
+    controller = wb.canvas_view.annotation_controller
+    annotation = ReportAnnotation.create(
+        "rect", ((20, 40), (40, 60)), plot_id="plot-demo"
+    )
+    controller.history = controller.history.add(annotation)
+    controller._sync_items()
+    answers = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *_args, **_kwargs: next(answers))
+    )
+
+    service.resize_source(1.1)
+    assert capture_spy.calls == 1
+    assert service.controller.snapshot.revision == 1
+    assert "已取消刷新" in wb.status_bar.currentMessage()
+    assert controller.history.items == (annotation,)
+
+    service.resize_source(1.1)
+    assert capture_spy.calls == 2
+    assert service.controller.snapshot.revision == 2
+    assert controller.history.items == (annotation,)
+
+
 def test_ribbon_sizes_and_stage_gates(qapp):
     wb = ExportWorkbenchService.get_instance().workbench
     ribbon = wb.ribbon
@@ -169,7 +203,7 @@ def test_ribbon_sizes_and_stage_gates(qapp):
     ):
         assert button.icon_size == LARGE_ICON_SIZE == 38
         assert not button.isEnabled()
-        assert "P0-B" in button.toolTip()
+        assert button.toolTip()
     for button in (
         ribbon.refresh_button,
         ribbon.fit_button,
@@ -285,9 +319,7 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     wb.canvas_panel.background_combo.setCurrentIndex(
         wb.canvas_panel.background_combo.findData(BackgroundMode.WHITE)
     )
-    wb.output_panel.dpi_combo.setCurrentIndex(
-        wb.output_panel.dpi_combo.findData(150.0)
-    )
+    wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(150.0))
     view = wb.canvas_view
     view.scene_model.plot_items["plot-demo"].getViewBox().setXRange(0.5, 1.5)
     view.scene_model.plot_items["plot-demo"].getViewBox().setYRange(0.75, 1.75)
@@ -315,7 +347,9 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     assert task.output.overwrite_existing is False
     assert dialogs and dialogs[0].endswith(".png")
     assert Path(dialogs[0]).parent == Path(
-        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
     )
     assert "CSVPlot_" in dialogs[0]
     values = expected_ranges["plot-demo"]
@@ -376,8 +410,9 @@ def test_export_declined_overwrite_keeps_existing_file(
         QMessageBox,
         "question",
         staticmethod(
-            lambda *args, **kwargs: questions.append((args, kwargs))
-            or QMessageBox.StandardButton.No
+            lambda *args, **kwargs: (
+                questions.append((args, kwargs)) or QMessageBox.StandardButton.No
+            )
         ),
     )
     wb.ribbon.export_button.click()
@@ -480,9 +515,9 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
     controller.task_cleaned.connect(cleaned.append)
     assert wb.ribbon.export_button.isEnabled(), wb.status_bar.currentMessage()
     initial_ranges = wb.canvas_view.current_ranges()
-    assert all(
-        x0 < x1 and y0 < y1 for x0, x1, y0, y1 in initial_ranges.values()
-    ), initial_ranges
+    assert all(x0 < x1 and y0 < y1 for x0, x1, y0, y1 in initial_ranges.values()), (
+        initial_ranges
+    )
     wb.ribbon.export_button.click()
     assert controller.busy or finished, wb.status_bar.currentMessage()
     assert entered.wait(2.0)
@@ -567,7 +602,12 @@ def test_export_preferences_restore_without_saving_paths(
 ) -> None:
     state = {
         "raw": json.dumps(
-            {"format": "png", "dpi": 220, "preset": "a4_landscape", "background": "white"}
+            {
+                "format": "png",
+                "dpi": 220,
+                "preset": "a4_landscape",
+                "background": "white",
+            }
         ),
         "sync_ok": True,
     }
@@ -576,9 +616,7 @@ def test_export_preferences_restore_without_saving_paths(
         set_value=lambda _key, value: state.__setitem__("raw", value),
         sync=lambda: state["sync_ok"],
     )
-    monkeypatch.setattr(
-        "src.ui.export.workbench.AppSettings", lambda: fake_settings
-    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
     source = QWidget()
     qtbot.addWidget(source)
     service = ExportWorkbenchService.get_instance()
@@ -587,9 +625,7 @@ def test_export_preferences_restore_without_saving_paths(
     assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
     assert wb.canvas_spec.background == BackgroundMode.WHITE
 
-    wb.output_panel.dpi_combo.setCurrentIndex(
-        wb.output_panel.dpi_combo.findData(150.0)
-    )
+    wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(150.0))
     saved = json.loads(state["raw"])
     assert saved["dpi"] == 150.0
     assert saved["format"] == "png"
@@ -603,9 +639,7 @@ def test_export_preferences_restore_without_saving_paths(
     assert wb.canvas_spec.background == BackgroundMode.WHITE
 
     state["sync_ok"] = False
-    wb.output_panel.dpi_combo.setCurrentIndex(
-        wb.output_panel.dpi_combo.findData(300.0)
-    )
+    wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(300.0))
     assert "设置未能写入" in wb.status_bar.currentMessage()
 
 

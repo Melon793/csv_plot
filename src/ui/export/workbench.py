@@ -22,6 +22,7 @@ from src.core.export_models import (
     ExportSnapshot,
 )
 from src.core.settings import AppSettings, ConfigKey
+from src.ui.export.annotation_panel import AnnotationPanel
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
@@ -150,6 +151,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
         self.ribbon.source_resize_requested.connect(self.source_resize_requested.emit)
         self.ribbon.source_restore_requested.connect(self.source_restore_requested.emit)
+        self.ribbon.tool_requested.connect(self._on_tool_requested)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.actual_button.clicked.connect(self._actual_preview)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
@@ -192,8 +194,13 @@ class ExportWorkbench(QWidget):
         panel_layout.addWidget(canvas_panel)
 
         annotation_panel, annotation_layout = _panel("标注")
-        self.annotation_value = _value("七类报告标注将在 P0-B 接入")
-        annotation_layout.addWidget(self.annotation_value)
+        self.annotation_panel = AnnotationPanel(annotation_panel)
+        self.annotation_panel.changed.connect(self._on_annotation_changed)
+        self.annotation_panel.preset_requested.connect(self._on_annotation_preset)
+        self.annotation_panel.delete_requested.connect(self._delete_annotation)
+        self.annotation_panel.undo_requested.connect(self._undo_annotation)
+        self.annotation_panel.redo_requested.connect(self._redo_annotation)
+        annotation_layout.addWidget(self.annotation_panel)
         annotation_layout.addStretch(1)
         panel_layout.addWidget(annotation_panel)
 
@@ -201,7 +208,9 @@ class ExportWorkbench(QWidget):
         self.snapshot_value = _value("尚未捕获快照")
         self.output_panel = OutputPanel(output_panel)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
-        self.output_panel.location_requested.connect(self.export_location_requested.emit)
+        self.output_panel.location_requested.connect(
+            self.export_location_requested.emit
+        )
         self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
         output_layout.addWidget(self.snapshot_value)
         output_layout.addWidget(self.output_panel)
@@ -226,6 +235,7 @@ class ExportWorkbench(QWidget):
             self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
         self._update_panel_visibility()
+        self._set_preview_enabled(False)
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -264,7 +274,9 @@ class ExportWorkbench(QWidget):
             saved = {}
         self.output_panel.load_dpi(saved.get("dpi", 300.0))
         try:
-            self._initial_preset = CanvasPreset(saved.get("preset", CanvasPreset.PPT_16_9))
+            self._initial_preset = CanvasPreset(
+                saved.get("preset", CanvasPreset.PPT_16_9)
+            )
             self._initial_background = BackgroundMode(
                 saved.get("background", BackgroundMode.TRANSPARENT)
             )
@@ -307,6 +319,14 @@ class ExportWorkbench(QWidget):
     def set_export_busy(self, busy: bool) -> None:
         self._export_busy = busy
         self.output_panel.set_busy(busy)
+        self.annotation_panel.setEnabled(not busy)
+        for button in (
+            self.ribbon.select_button,
+            self.ribbon.text_button,
+            self.ribbon.arrow_button,
+            self.ribbon.rectangle_button,
+        ):
+            button.setEnabled(self.canvas_view is not None and not busy)
         self._refresh_export_availability()
 
     def set_last_export(self, path: str, *, succeeded: bool) -> None:
@@ -326,9 +346,63 @@ class ExportWorkbench(QWidget):
 
     @property
     def has_report_annotations(self) -> bool:
-        """P0-B 接入标注模型后改为查询真实标注；当前会话没有报告标注。"""
+        view = self.canvas_view
+        return view is not None and bool(view.annotation_controller.history.items)
 
-        return False
+    def _bind_annotations(self, view: CanvasView) -> None:
+        controller = view.annotation_controller
+        controller.changed.connect(self._on_annotations_changed)
+        controller.selection_changed.connect(self.annotation_panel.set_selection)
+        controller.message.connect(self.status_bar.showMessage)
+        self._on_annotations_changed()
+
+    def _on_annotations_changed(self) -> None:
+        view = self.canvas_view
+        if view is None:
+            return
+        controller = view.annotation_controller
+        self.annotation_panel.set_history_available(
+            undo=controller.history.undo_steps > 0,
+            redo=controller.history.redo_steps > 0,
+        )
+        self.annotation_panel.set_selection(controller.selected)
+        self._sync_tool_buttons(controller.tool)
+        self._refresh_export_availability()
+
+    def _sync_tool_buttons(self, tool: str) -> None:
+        for button, value in (
+            (self.ribbon.select_button, "select"),
+            (self.ribbon.text_button, "text"),
+            (self.ribbon.arrow_button, "arrow"),
+            (self.ribbon.rectangle_button, "rect"),
+        ):
+            button.setChecked(value == tool)
+
+    def _on_tool_requested(self, tool: str) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.set_tool(tool)
+            self._sync_tool_buttons(tool)
+            self.canvas_view.setFocus()
+
+    def _on_annotation_changed(self, values: dict) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.update_selected(**values)
+
+    def _on_annotation_preset(self, preset_id: str) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.apply_preset(preset_id)
+
+    def _delete_annotation(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.delete_selected()
+
+    def _undo_annotation(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.undo()
+
+    def _redo_annotation(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.redo()
 
     def set_source_controls(
         self,
@@ -351,7 +425,11 @@ class ExportWorkbench(QWidget):
         boundary_reasons = (
             (self.ribbon.source_minus_button, minus_enabled, "已达应用最小尺寸"),
             (self.ribbon.source_plus_button, plus_enabled, "已达屏幕边界"),
-            (self.ribbon.source_restore_button, restore_enabled, "当前已是本次会话基线"),
+            (
+                self.ribbon.source_restore_button,
+                restore_enabled,
+                "当前已是本次会话基线",
+            ),
         )
         if reason:
             for button in (
@@ -360,13 +438,17 @@ class ExportWorkbench(QWidget):
                 self.ribbon.source_restore_button,
             ):
                 button.setToolTip(
-                    f"{button.base_tooltip}；{reason}" if reason else button.base_tooltip
+                    f"{button.base_tooltip}；{reason}"
+                    if reason
+                    else button.base_tooltip
                 )
         else:
             for button, at_boundary, boundary_reason in boundary_reasons:
                 suffix = boundary_reason if not at_boundary else ""
                 button.setToolTip(
-                    f"{button.base_tooltip}；{suffix}" if suffix else button.base_tooltip
+                    f"{button.base_tooltip}；{suffix}"
+                    if suffix
+                    else button.base_tooltip
                 )
 
     def set_snapshot_state(
@@ -401,6 +483,7 @@ class ExportWorkbench(QWidget):
         if self.canvas_view is None:
             view = CanvasView(snapshot, spec, self.canvas_placeholder)
             view.frame_edited.connect(self.canvas_panel.set_frame)
+            self._bind_annotations(view)
             self.canvas_layout.insertWidget(0, view, 1)
             self.canvas_view = view
         elif self.canvas_view.snapshot is snapshot:
@@ -431,6 +514,10 @@ class ExportWorkbench(QWidget):
             self.ribbon.fit_button,
             self.ribbon.actual_button,
             self.ribbon.checker_button,
+            self.ribbon.select_button,
+            self.ribbon.text_button,
+            self.ribbon.arrow_button,
+            self.ribbon.rectangle_button,
         ):
             button.setEnabled(enabled)
 

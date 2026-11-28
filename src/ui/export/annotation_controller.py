@@ -1,0 +1,573 @@
+"""B2 标注手势、就地文字编辑、属性命令与 50 步撤销。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QFont, QFontMetricsF, QKeyEvent
+from PySide6.QtWidgets import QLineEdit
+
+from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
+from src.core.report_annotation import (
+    DEFAULT_STROKE_COLOR,
+    DEFAULT_STROKE_WIDTH_PT,
+    ReportAnnotation,
+    ReportAnnotationHistory,
+)
+
+
+PRESETS: tuple[tuple[str, dict], ...] = (
+    ("结论", {"text": "结论", "font_size_pt": 18.0, "stroke_color": "#B42318"}),
+    ("峰值", {"text": "峰值", "font_size_pt": 12.0, "stroke_color": "#1658DB"}),
+    ("重点", {"text": "重点", "stroke_width_pt": 1.5, "stroke_color": "#C98A00"}),
+    (
+        "允差",
+        {
+            "text": "允差",
+            "stroke_width_pt": 1.0,
+            "stroke_color": "#18864B",
+            "fill_color": "#18864B",
+            "fill_alpha": 32,
+        },
+    ),
+    ("目标", {"text": "目标", "stroke_width_pt": 1.2, "stroke_color": "#7A3EB1"}),
+)
+PRESET_BY_ID = {
+    f"preset-{index}": values for index, (_label, values) in enumerate(PRESETS, 1)
+}
+
+
+def _xy(point: QPointF) -> tuple[float, float]:
+    return (point.x(), point.y())
+
+
+@dataclass
+class _Gesture:
+    mode: str
+    annotation_id: str = ""
+    kind: str = ""
+    start_scene: QPointF = field(default_factory=QPointF)
+    start_position: QPointF = field(default_factory=QPointF)
+    start_points: tuple[tuple[float, float], ...] = ()
+    plot_id: str = ""
+    corner: str = ""
+
+
+class AnnotationController(QObject):
+    """只持有工作台自己的场景、图元与不可变历史，不接触源图。"""
+
+    changed = Signal()
+    selection_changed = Signal(object)
+    message = Signal(str)
+
+    def __init__(self, view, parent: QObject | None = None):
+        super().__init__(parent)
+        self.view = view
+        self.history = ReportAnnotationHistory()
+        self.tool = "select"
+        self.selected_id = ""
+        self.scene_model = None
+        self.items: dict[str, object] = {}
+        self._gesture: _Gesture | None = None
+        self.draft: tuple[str, QPointF, QPointF] | None = None
+        self._editor: QLineEdit | None = None
+        self._editor_id = ""
+        self._editor_new = False
+        self._editor_point = QPointF()
+        self._editor_plot_id = ""
+        self._editor_closing = False
+
+    @property
+    def selected(self) -> ReportAnnotation | None:
+        return next(
+            (item for item in self.history.items if item.id == self.selected_id), None
+        )
+
+    def attach_scene(self, scene_model) -> None:
+        self.cancel_gesture()
+        self.scene_model = scene_model
+        for plot in scene_model.plot_items.values():
+            plot.getViewBox().sigRangeChanged.connect(self._ranges_changed)
+        self._sync_items()
+
+    def _ranges_changed(self, *_args) -> None:
+        for item in self.items.values():
+            item.prepareGeometryChange()
+            item.update()
+        self.view.viewport().update()
+
+    def set_tool(self, tool: str) -> None:
+        if tool not in {"select", "text", "arrow", "rect"}:
+            raise ValueError(f"B2 不支持工具 {tool}")
+        if self._editor is not None:
+            self._commit_editor()
+        self.cancel_gesture()
+        self.tool = tool
+        self.message.emit(
+            f"当前工具：{ {'select': '选择', 'text': '文字', 'arrow': '箭头', 'rect': '矩形'}[tool] }"
+        )
+        self.view.viewport().update()
+
+    def _sync_items(self) -> None:
+        if self.scene_model is not None:
+            self.scene_model.set_annotations(self.history.items)
+        self.items = {
+            item.annotation.id: item
+            for item in getattr(self.scene_model, "_annotation_items", ())
+        }
+        if self.selected_id and self.selected_id not in self.items:
+            self.selected_id = ""
+            self.selection_changed.emit(None)
+        self.changed.emit()
+
+    def _data_point(self, position: QPointF) -> tuple[str, QPointF] | None:
+        if self.scene_model is None:
+            return None
+        scene_point = self.view.mapToScene(position.toPoint())
+        for plot_id, item in self.scene_model.plot_items.items():
+            if item.getViewBox().sceneBoundingRect().contains(scene_point):
+                return plot_id, item.getViewBox().mapSceneToView(scene_point)
+        return None
+
+    def _scene_point(
+        self, item: ReportAnnotation, point: tuple[float, float]
+    ) -> QPointF:
+        value = QPointF(*point)
+        if item.anchor.value == "canvas":
+            return QPointF(
+                value.x() * self.view.canvas.size.width_mm,
+                value.y() * self.view.canvas.size.height_mm,
+            )
+        view = self.scene_model.plot_items[item.plot_id].getViewBox()
+        return view.mapViewToScene(value)
+
+    def _item_scene_rect(self, item: ReportAnnotation) -> QRectF:
+        points = tuple(self._scene_point(item, point) for point in item.points)
+        if item.kind == "text":
+            font = QFont()
+            font.setPointSizeF(item.font_size_pt)
+            metrics = QFontMetricsF(font)
+            lines = item.text.splitlines() or [""]
+            width = max(metrics.horizontalAdvance(line) for line in lines)
+            px_to_mm = MM_PER_INCH / 96.0
+            line_height = item.font_size_pt * MM_PER_INCH / POINTS_PER_INCH * 1.25
+            height = metrics.height() * px_to_mm + line_height * (len(lines) - 1)
+            return QRectF(points[0].x(), points[0].y() - height, width, height)
+        rect = QRectF(points[0], points[-1]).normalized()
+        for point in points[1:-1]:
+            rect = rect.united(QRectF(point, point))
+        return rect
+
+    def hit_item(self, position: QPointF) -> ReportAnnotation | None:
+        scene_point = self.view.mapToScene(position.toPoint())
+        # 后创建的标注优先；同一位置也优先命中文字。
+        for item in reversed(self.history.items):
+            if item.visible and self._item_scene_rect(item).contains(scene_point):
+                return item
+        return None
+
+    def handle_rects(self) -> dict[str, QRectF]:
+        item = self.selected
+        if item is None or item.kind == "text":
+            return {}
+        rect = self.view.mapFromScene(self._item_scene_rect(item)).boundingRect()
+        size = 9.0
+        points = {
+            "tl": rect.topLeft(),
+            "tr": rect.topRight(),
+            "br": rect.bottomRight(),
+            "bl": rect.bottomLeft(),
+        }
+        return {
+            name: QRectF(point.x() - size / 2, point.y() - size / 2, size, size)
+            for name, point in points.items()
+        }
+
+    def hit_handle(self, position: QPointF) -> str:
+        for name, rect in self.handle_rects().items():
+            if rect.contains(position):
+                return name
+        return ""
+
+    def handle_press(self, event) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        position = event.position()
+        if self.tool == "text":
+            hit = self.hit_item(position)
+            if hit is not None and hit.kind == "text":
+                self._show_editor(hit, hit.points[0], existing=True)
+            else:
+                data = self._data_point(position)
+                if data is None:
+                    return False
+                plot_id, point = data
+                self._show_editor(None, point, existing=False, plot_id=plot_id)
+            return True
+        if self.tool in {"rect", "arrow"}:
+            data = self._data_point(position)
+            if data is None:
+                return False
+            plot_id, point = data
+            self._gesture = _Gesture(
+                "draw",
+                kind=self.tool,
+                start_scene=self.view.mapToScene(position.toPoint()),
+                start_position=point,
+                plot_id=plot_id,
+            )
+            self.draft = (self.tool, point, point)
+            return True
+        if self.tool != "select":
+            return False
+        if self.selected is not None:
+            corner = self.hit_handle(position)
+            if corner:
+                hit = self.selected
+                self._gesture = _Gesture(
+                    "resize",
+                    annotation_id=hit.id,
+                    corner=corner,
+                    start_scene=self.view.mapToScene(position.toPoint()),
+                    start_points=hit.points,
+                    plot_id=hit.plot_id,
+                )
+                return True
+        hit = self.hit_item(position)
+        if hit is None:
+            if self.selected_id:
+                self.selected_id = ""
+                self.selection_changed.emit(None)
+                self.view.viewport().update()
+            return False
+        if hit.id != self.selected_id:
+            self.selected_id = hit.id
+            self.selection_changed.emit(hit)
+            self.view.viewport().update()
+            return True
+        corner = self.hit_handle(position)
+        self._gesture = _Gesture(
+            "resize" if corner else "move",
+            annotation_id=hit.id,
+            corner=corner,
+            start_scene=self.view.mapToScene(position.toPoint()),
+            start_points=hit.points,
+            plot_id=hit.plot_id,
+        )
+        return True
+
+    def handle_move(self, event) -> bool:
+        if self._gesture is None:
+            return False
+        gesture = self._gesture
+        scene_point = self.view.mapToScene(event.position().toPoint())
+        item = next(
+            (item for item in self.history.items if item.id == gesture.annotation_id),
+            None,
+        )
+        if gesture.mode == "draw":
+            data = self._data_point(event.position())
+            if data is None or data[0] != gesture.plot_id:
+                return True
+            self.draft = (gesture.kind, gesture.start_position, data[1])
+        elif item is not None:
+            points = self._gesture_points(item, gesture, scene_point)
+            if points is not None:
+                self.history = self.history.begin_batch().update(item.id, points=points)
+                self._sync_items()
+        self.view.viewport().update()
+        return True
+
+    def _gesture_points(self, item, gesture: _Gesture, scene_point: QPointF):
+        start = gesture.start_points
+        if gesture.mode == "resize":
+            index = {"tl": 0, "tr": 1, "br": 1, "bl": 0}[gesture.corner]
+            if item.anchor.value == "canvas":
+                point = (
+                    scene_point.x() / self.view.canvas.size.width_mm,
+                    scene_point.y() / self.view.canvas.size.height_mm,
+                )
+            else:
+                point = (
+                    self.scene_model.plot_items[item.plot_id]
+                    .getViewBox()
+                    .mapSceneToView(scene_point)
+                )
+            changed = list(start)
+            changed[index] = (point.x(), point.y())
+            return tuple(changed)
+        if item.anchor.value == "canvas":
+            delta = (
+                (scene_point.x() - gesture.start_scene.x())
+                / self.view.canvas.size.width_mm,
+                (scene_point.y() - gesture.start_scene.y())
+                / self.view.canvas.size.height_mm,
+            )
+        else:
+            view = self.scene_model.plot_items[item.plot_id].getViewBox()
+            current = view.mapSceneToView(scene_point)
+            origin = view.mapSceneToView(gesture.start_scene)
+            delta = (current.x() - origin.x(), current.y() - origin.y())
+        points = tuple((x + delta[0], y + delta[1]) for x, y in start)
+        # 画布锚不允许移出 [0,1]；整组平移碰到边界时保持原手势，不产生非法 DTO。
+        if item.anchor.value == "canvas" and any(
+            not (0 <= x <= 1 and 0 <= y <= 1) for x, y in points
+        ):
+            return None
+        return points
+
+    def handle_release(self, event) -> bool:
+        gesture = self._gesture
+        if gesture is None:
+            return False
+        self._gesture = None
+        if gesture.mode in {"move", "resize"}:
+            self.history = self.history.end_batch()
+        elif gesture.mode == "draw":
+            start = self._scene_point_for_draft(gesture.plot_id, gesture.start_position)
+            end = self.view.mapToScene(event.position().toPoint())
+            self.draft = None
+            if (end - start).manhattanLength() >= 3.0:
+                data = self._data_point(event.position())
+                if data is not None and data[0] == gesture.plot_id:
+                    style = {
+                        "stroke_color": DEFAULT_STROKE_COLOR,
+                        "stroke_width_pt": DEFAULT_STROKE_WIDTH_PT,
+                    }
+                    annotation = ReportAnnotation.create(
+                        gesture.kind,
+                        (_xy(gesture.start_position), _xy(data[1])),
+                        plot_id=gesture.plot_id,
+                        **style,
+                    )
+                    self.history = self.history.add(annotation)
+                    self.selected_id = annotation.id
+                    self.selection_changed.emit(annotation)
+                    self.tool = "select"
+        self._sync_items()
+        return True
+
+    def _scene_point_for_draft(self, plot_id: str, point: QPointF) -> QPointF:
+        return self.scene_model.plot_items[plot_id].getViewBox().mapViewToScene(point)
+
+    def cancel_gesture(self) -> None:
+        if self._gesture is not None:
+            if self._gesture.mode in {"move", "resize"}:
+                self.history = self.history.cancel_batch()
+            self._gesture = None
+        self.draft = None
+        self._sync_items()
+
+    def _show_editor(
+        self, item: ReportAnnotation | None, point, *, existing: bool, plot_id: str = ""
+    ) -> None:
+        if self._editor is not None:
+            self._commit_editor()
+        self._editor_new = not existing
+        self._editor_id = item.id if item is not None else ""
+        self._editor_plot_id = plot_id or (item.plot_id if item is not None else "")
+        scene_point = (
+            self._scene_point(item, point)
+            if item is not None
+            else self._scene_point_for_draft(plot_id, point)
+        )
+        self._editor_point = scene_point
+        editor = QLineEdit(self.view.viewport())
+        editor.setMaxLength(500)
+        editor.setClearButtonEnabled(True)
+        editor.setPlaceholderText("输入标注文字；Enter 提交，Esc 取消")
+        editor.setText(item.text if item is not None else "")
+        editor.setAccessibleName("标注文字就地输入")
+        position = self.view.mapFromScene(self._editor_point)
+        editor.move(round(position.x()) + 4, round(position.y()) - 18)
+        editor.resize(220, 30)
+        editor.installEventFilter(self)
+        editor.editingFinished.connect(self._commit_editor)
+        self._editor = editor
+        editor.show()
+        editor.setFocus()
+        editor.selectAll()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is not self._editor:
+            return False
+        if event.type() == QEvent.Type.ShortcutOverride:
+            key = event.key()
+            if (
+                key
+                in {
+                    Qt.Key.Key_V,
+                    Qt.Key.Key_T,
+                    Qt.Key.Key_A,
+                    Qt.Key.Key_R,
+                    Qt.Key.Key_Delete,
+                }
+                and not event.modifiers()
+            ):
+                event.accept()
+                return True
+        if event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                event.accept()
+                self._cancel_editor()
+                return True
+            if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                event.accept()
+                self._commit_editor()
+                return True
+            # Del 在编辑器中只删除字符，不得级联删除整条标注。
+            if event.key() == Qt.Key.Key_Delete and not event.modifiers():
+                self._editor.keyPressEvent(event)
+                return True
+        return False
+
+    def _close_editor(self) -> None:
+        editor = self._editor
+        self._editor = None
+        if editor is not None:
+            editor.hide()
+            editor.deleteLater()
+        self.view.setFocus()
+
+    def _cancel_editor(self) -> None:
+        if self._editor is None:
+            return
+        self._editor_closing = True
+        try:
+            self._close_editor()
+        finally:
+            self._editor_closing = False
+        self.message.emit("已取消文字输入")
+
+    def _commit_editor(self) -> None:
+        editor = self._editor
+        if editor is None or self._editor_closing:
+            return
+        text = editor.text().strip()
+        old_id, new, plot_id, point = (
+            self._editor_id,
+            self._editor_new,
+            self._editor_plot_id,
+            self._editor_point,
+        )
+        self._editor_closing = True
+        try:
+            self._close_editor()
+        finally:
+            self._editor_closing = False
+        if text:
+            if new:
+                annotation = ReportAnnotation.create(
+                    "text",
+                    (
+                        (
+                            point.x() / self.view.canvas.size.width_mm,
+                            point.y() / self.view.canvas.size.height_mm,
+                        ),
+                    ),
+                    plot_id=plot_id,
+                    coordinate_space="canvas",
+                    text=text,
+                )
+                self.history = self.history.add(annotation)
+                self.selected_id = annotation.id
+            else:
+                self.history = self.history.update(old_id, text=text)
+            self.selection_changed.emit(self.selected)
+            self.tool = "select"
+        elif not new and old_id:
+            self.history = self.history.remove(old_id)
+            self.selected_id = ""
+            self.selection_changed.emit(None)
+        self._editor_new = False
+        self._editor_id = ""
+        self._sync_items()
+        self.message.emit("文字已提交" if text else "空文字未生成标注")
+
+    def update_selected(self, **changes) -> None:
+        if self.selected is None:
+            return
+        self.history = self.history.update(self.selected_id, **changes)
+        self._sync_items()
+        self.selection_changed.emit(self.selected)
+
+    def apply_preset(self, preset_id: str) -> None:
+        if self.selected is None or preset_id not in PRESET_BY_ID:
+            return
+        values = dict(PRESET_BY_ID[preset_id])
+        # 预设只改样式；文字内容只能通过就地输入或属性框修改。
+        values.pop("text", None)
+        if self.selected.kind == "arrow":
+            values.pop("fill_color", None)
+            values.pop("fill_alpha", None)
+        self.update_selected(**values, preset_id=preset_id)
+
+    def delete_selected(self) -> bool:
+        if self.selected is None:
+            return False
+        self.history = self.history.remove(self.selected_id)
+        self.selected_id = ""
+        self.selection_changed.emit(None)
+        self._sync_items()
+        return True
+
+    def undo(self) -> None:
+        if self._editor is not None:
+            self._cancel_editor()
+        self.cancel_gesture()
+        self.history = self.history.undo()
+        self._sync_items()
+        self.selection_changed.emit(self.selected)
+
+    def redo(self) -> None:
+        if self._editor is not None:
+            self._cancel_editor()
+        self.cancel_gesture()
+        self.history = self.history.redo()
+        self._sync_items()
+        self.selection_changed.emit(self.selected)
+
+    def key_press(self, event: QKeyEvent) -> bool:
+        if self._editor is not None:
+            return False
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if modifiers == Qt.KeyboardModifier.ControlModifier:
+            if event.key() == Qt.Key.Key_Z:
+                self.undo()
+                return True
+            if event.key() == Qt.Key.Key_Y:
+                self.redo()
+                return True
+        if (
+            modifiers
+            == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            and event.key() == Qt.Key.Key_Z
+        ):
+            self.redo()
+            return True
+        if modifiers == Qt.KeyboardModifier.NoModifier:
+            if event.key() == Qt.Key.Key_Delete or event.key() == Qt.Key.Key_Backspace:
+                if self.delete_selected():
+                    return True
+            tools = {
+                Qt.Key.Key_V: "select",
+                Qt.Key.Key_T: "text",
+                Qt.Key.Key_A: "arrow",
+                Qt.Key.Key_R: "rect",
+            }
+            if event.key() in tools:
+                self.set_tool(tools[event.key()])
+                return True
+            if event.key() == Qt.Key.Key_Escape:
+                self.cancel_gesture()
+                self.tool = "select"
+                return True
+            if (
+                event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
+                and self.selected
+                and self.selected.kind == "text"
+            ):
+                self._show_editor(self.selected, self.selected.points[0], existing=True)
+                return True
+        return False

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QGraphicsWidget,
 )
 
+from src.core.report_annotation import ReportAnnotation
 from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.export_models import (
     BrushSnapshot,
@@ -47,6 +48,8 @@ from src.core.export_models import (
     TextStyleSnapshot,
     normalize_export_view_ranges,
 )
+
+from src.ui.export.annotation_items import AnnotationItem
 
 _LINE_STYLES = {
     "solid": Qt.PenStyle.SolidLine,
@@ -293,6 +296,7 @@ class SnapshotScene:
         include_elements: frozenset[str] | None = None,
         plot_frames: Mapping[str, PlotFrame] | None = None,
         view_ranges: Mapping[str, tuple[float, float, float, float]] | None = None,
+        annotations: tuple[ReportAnnotation, ...] = (),
     ) -> None:
         _require_gui_thread("导出快照场景构造")
         normalized_ranges = normalize_export_view_ranges(
@@ -332,6 +336,7 @@ class SnapshotScene:
             tuple[object, BrushSnapshot, Callable[[QBrush], None]]
         ] = []
         self._overlay_items: list[QGraphicsItem] = []
+        self._annotation_items: list[AnnotationItem] = []
 
         if plot_frames is None:
             if len(snapshot.plots) != 1:
@@ -352,6 +357,44 @@ class SnapshotScene:
             self.plot_items[plot.plot_id] = item
 
         self._apply_xlinks()
+        self.set_annotations(annotations)
+
+    def set_annotations(self, annotations: tuple[ReportAnnotation, ...]) -> None:
+        """增量更新报告标注层；冻结 DTO 可安全用于独立导出场景。"""
+
+        _require_gui_thread("报告标注场景更新")
+        wanted = {
+            annotation.id: annotation
+            for annotation in annotations
+            if annotation.kind in {"text", "rect", "arrow"}
+            and annotation.plot_id in self.plot_items
+        }
+        for item in tuple(self._annotation_items):
+            annotation = wanted.get(item.annotation.id)
+            if annotation is None or (
+                item.annotation.kind,
+                item.annotation.plot_id,
+                item.annotation.anchor,
+            ) != (annotation.kind, annotation.plot_id, annotation.anchor):
+                self.scene.removeItem(item)
+                self._annotation_items.remove(item)
+                continue
+            item.set_annotation(annotation)
+            del wanted[annotation.id]
+        for annotation in wanted.values():
+            parent = (
+                self.plot_items[annotation.plot_id].getViewBox().childGroup
+                if annotation.anchor.value == "data"
+                else None
+            )
+            item = AnnotationItem(annotation)
+            if parent is not None:
+                item.setParentItem(parent)
+            item.setVisible(annotation.visible)
+            if parent is None:
+                self.scene.addItem(item)
+            self._annotation_items.append(item)
+        self.scene.update()
 
     def _track_pen(
         self,
@@ -509,6 +552,7 @@ class SnapshotScene:
             item.update()
         self._axis_device_scale = None
         self._prepare_scaled_symbols(scale_x, scale_y)
+        self._prepare_annotation_devices((scale_x + scale_y) / 2.0)
 
     def prepare_preview_device(
         self, viewport_transform: QTransform, scale: float, pixel_dpr: float = 1.0
@@ -576,6 +620,16 @@ class SnapshotScene:
                 pen.setDashPattern(pattern)
                 item.update()
         self._prepare_scaled_symbols(scale, scale, pixel_dpr)
+        self._prepare_annotation_devices(scale / _PX_TO_MM)
+
+    def _prepare_annotation_devices(self, px_per_mm: float) -> None:
+        for item in self._annotation_items:
+            changed = item.device_px_per_mm is None or not math.isclose(
+                item.device_px_per_mm, px_per_mm, rel_tol=1e-7, abs_tol=1e-7
+            )
+            item.device_px_per_mm = px_per_mm
+            if changed:
+                item.update()
 
     def _prepare_scaled_symbols(
         self, scale_x: float, scale_y: float, pixel_dpr: float = 1.0

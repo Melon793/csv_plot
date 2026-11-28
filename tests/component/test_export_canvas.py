@@ -60,7 +60,9 @@ def capture_spy(monkeypatch):
 
     def capture(_source, *, revision, capture_reason):
         state["revision"] += 1
-        return make_export_snapshot(revision=revision, snapshot_id=f"snapshot-{revision}")
+        return make_export_snapshot(
+            revision=revision, snapshot_id=f"snapshot-{revision}"
+        )
 
     monkeypatch.setattr(
         "src.ui.export.export_controller.SnapshotService.capture_single",
@@ -105,7 +107,9 @@ def test_default_canvas_is_ppt_16_9_transparent_and_reports_300dpi(panel) -> Non
 
 
 def test_presets_ratio_lock_and_unit_switch_keep_physical_size(panel) -> None:
-    panel.preset_combo.setCurrentIndex(panel.preset_combo.findData(CanvasPreset.PPT_4_3))
+    panel.preset_combo.setCurrentIndex(
+        panel.preset_combo.findData(CanvasPreset.PPT_4_3)
+    )
     spec = panel.canvas_spec
     assert spec.size.width_mm == pytest.approx(254.0)
     assert spec.size.height_mm == pytest.approx(190.5)
@@ -124,7 +128,9 @@ def test_presets_ratio_lock_and_unit_switch_keep_physical_size(panel) -> None:
     before = panel.canvas_spec.size
     panel.unit_combo.setCurrentIndex(panel.unit_combo.findData(LengthUnit.CM))
     assert panel.canvas_spec.size == before
-    assert panel.width_spin.value() == pytest.approx(from_mm(before.width_mm, LengthUnit.CM))
+    assert panel.width_spin.value() == pytest.approx(
+        from_mm(before.width_mm, LengthUnit.CM)
+    )
     assert panel.width_spin.suffix() == " cm"
 
 
@@ -139,7 +145,9 @@ def test_contain_center_and_cover_have_distinct_geometry(panel) -> None:
     centered = panel.canvas_spec.plot_frame
     assert centered.width_mm == pytest.approx(contain.width_mm)
     assert centered.height_mm == pytest.approx(contain.height_mm)
-    assert centered.x_mm == pytest.approx((PPT_16_9_SIZE_MM.width_mm - centered.width_mm) / 2.0)
+    assert centered.x_mm == pytest.approx(
+        (PPT_16_9_SIZE_MM.width_mm - centered.width_mm) / 2.0
+    )
     assert "居中" in panel.mode_value.text()
 
     panel._on_layout_action("cover")
@@ -186,7 +194,9 @@ def test_view_overlays_never_enter_snapshot_scene_or_png(snapshot, qtbot) -> Non
     assert image.pixelColor(0, 0).alpha() == 0
 
 
-def test_current_ranges_normalize_inverted_axes_without_losing_direction(snapshot) -> None:
+def test_current_ranges_normalize_inverted_axes_without_losing_direction(
+    snapshot,
+) -> None:
     plot = snapshot.plots[0]
     axis = replace(plot.axis, x_inverted=True, y_inverted=True)
     inverted = replace(snapshot, plots=(replace(plot, axis=axis),))
@@ -636,7 +646,9 @@ def test_manual_frame_move_and_corner_resize_keep_aspect(snapshot, qtbot) -> Non
     assert resized.aspect == pytest.approx(moved.aspect)
 
 
-def test_refresh_replaces_preview_and_keeps_canvas_controls(qapp, qtbot, capture_spy) -> None:
+def test_refresh_replaces_preview_and_keeps_canvas_controls(
+    qapp, qtbot, capture_spy
+) -> None:
     from src.ui.export.export_workbench_service import ExportWorkbenchService
 
     ExportWorkbenchService._reset_for_tests()
@@ -653,7 +665,24 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(qapp, qtbot, capture
         assert wb.ribbon.actual_button.isEnabled()
         assert wb.ribbon.checker_button.isEnabled()
         assert wb.ribbon.export_button.isEnabled()
+        assert all(
+            button.isEnabled()
+            for button in (
+                wb.ribbon.select_button,
+                wb.ribbon.text_button,
+                wb.ribbon.arrow_button,
+                wb.ribbon.rectangle_button,
+            )
+        )
         assert not wb.ribbon.copy_button.isEnabled()
+        from src.core.report_annotation import ReportAnnotation
+
+        annotation = ReportAnnotation.create(
+            "rect", ((20, 40), (40, 60)), plot_id="plot-demo"
+        )
+        wb.canvas_view.annotation_controller.history = (
+            wb.canvas_view.annotation_controller.history.add(annotation)
+        )
 
         wb.canvas_panel.background_combo.setCurrentIndex(
             wb.canvas_panel.background_combo.findData(BackgroundMode.WHITE)
@@ -662,6 +691,7 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(qapp, qtbot, capture
         assert wb.canvas_view.scene_model is not first_scene
         assert wb.canvas_view.snapshot.revision == 2
         assert wb.canvas_spec.background == BackgroundMode.WHITE
+        assert wb.canvas_view.annotation_controller.history.items == (annotation,)
         assert wb.step_bar.current_step == 1
     finally:
         ExportWorkbenchService._reset_for_tests()
