@@ -1374,6 +1374,7 @@ class MainWindow(QMainWindow):
         # 曲线暂存区单例（懒创建）：关闭 = 隐藏，条目保留
         self._curve_shelf_dialog = None
         self._curve_shelf_hint_shown = False
+        self._export_workbench_service = None
 
         self._baseline_density: float = 0.0
         self._global_max_density: float = 0.0
@@ -1809,6 +1810,11 @@ class MainWindow(QMainWindow):
 
         self._shelf_shortcut = QShortcut(QKeySequence("Ctrl+Shift+S"), self)
         self._shelf_shortcut.activated.connect(self._toggle_curve_shelf_shortcut)
+
+        self._export_workbench_shortcut = QShortcut(QKeySequence("Ctrl+Shift+E"), self)
+        self._export_workbench_shortcut.activated.connect(
+            self._on_export_workbench_shortcut
+        )
 
         # 绘图页切换（T3）：顺序切页 + MRU 对比翻切，窗口级快捷键
         self._page_prev_shortcut = QShortcut(QKeySequence("Ctrl+PgUp"), self)
@@ -2909,6 +2915,32 @@ class MainWindow(QMainWindow):
         if handled:
             return True
         return super().eventFilter(obj, event)
+
+    def open_export_workbench(self, source=None):
+        """打开指定子图；省略 source 时取当前页第一个可见子图。"""
+        if source is None:
+            page = self.current_page
+            containers = page.visible_containers() if page is not None else []
+            source = containers[0].plot_widget if containers else None
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+        if getattr(source, "plot_widget", None) is None:
+            layout_manager = getattr(self, "layout_manager", None)
+            locator = getattr(layout_manager, "_get_plot_container", None)
+            source = locator(source) if locator is not None else source
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+
+        from src.ui.export.export_workbench_service import ExportWorkbenchService
+
+        service = ExportWorkbenchService.get_instance()
+        self._export_workbench_service = service
+        return service.open(source, main_window=self)
+
+    def _on_export_workbench_shortcut(self):
+        self.open_export_workbench()
 
     def _on_cursor_shortcut(self):
         """Ctrl+R 快捷键：切换光标显示状态"""
