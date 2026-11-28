@@ -126,8 +126,7 @@ class CanvasPainter:
         source_width = self.canvas.size.width_mm
         axes = self.scene.cooperative_axes()
         for axis in axes:
-            axis.set_cooperative_text_mode(excluded=True)
-        completed = False
+            axis.set_cooperative_mode(True)
         try:
             for top in range(0, height, strip_height):
                 if not is_current():
@@ -158,21 +157,9 @@ class CanvasPainter:
                     painter.end()
                 # 取消、刷新、关窗和延迟进度都只能在这里得到处理机会。
                 QCoreApplication.processEvents()
-            completed = True
         finally:
             for axis in axes:
-                axis.set_cooperative_text_mode()
-        if completed and is_current():
-            painter = QPainter(image)
-            try:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-                painter.scale(scale_x, scale_y)
-                self.scene.render_cooperative_axis_text(
-                    painter, self.source_rect, self.source_rect
-                )
-            finally:
-                painter.end()
+                axis.set_cooperative_mode(False)
 
     def render_preview_image(self, width_px: int, height_px: int) -> QImage:
         """生成预览图像；棋盘格等 UI 覆盖层不属于此成品层。"""

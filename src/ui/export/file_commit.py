@@ -85,9 +85,9 @@ def commit_prepared(
                 os.replace(temp, target)
             else:
                 # 硬链接把已完整校验的暂存文件原子发布为新目标；目标若被其他
-                # 进程抢先创建，link 会失败，绝不能退回复核后覆盖。
+                # 进程抢先创建，link 会失败，绝不能退回复核后覆盖。暂存链接
+                # 统一交给 finally 清理，删除失败只告警，不推翻已发布事实。
                 os.link(temp, target)
-                temp.unlink()
             result = FileCommitResult(
                 prepared.format, target, CommitStatus.COMMITTED
             )

@@ -102,6 +102,35 @@ def test_no_overwrite_commit_rejects_target_created_after_confirmation(
     assert not temp.exists()
 
 
+def test_published_target_stays_committed_when_temp_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"new")
+    prepared = PreparedFile(
+        OutputFormat.PNG, target, temp, lambda _path: None, overwrite_existing=False
+    )
+    real_unlink = Path.unlink
+
+    def fail_first_temp_unlink(path: Path) -> None:
+        if path == temp:
+            monkeypatch.setattr(Path, "unlink", real_unlink)
+            raise PermissionError("denied")
+        real_unlink(path)
+
+    monkeypatch.setattr(Path, "unlink", fail_first_temp_unlink)
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.COMMITTED
+    assert target.read_bytes() == b"new"
+    assert "PermissionError" in result.error
+    assert temp.exists()
+    cleanup_temp(temp)
+    assert not temp.exists()
+
+
 def test_validation_failure_keeps_old_target_and_cleans_temp(tmp_path: Path) -> None:
     target = tmp_path / "plot.png"
     target.write_bytes(b"old")

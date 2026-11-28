@@ -250,14 +250,10 @@ class _SnapshotAxisItem(pg.AxisItem):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._draw_specs = None
-        self._cooperative_text_excluded = False
-        self._cooperative_text_only = False
+        self._cooperative_mode = False
 
-    def set_cooperative_text_mode(
-        self, *, excluded: bool = False, only: bool = False
-    ) -> None:
-        self._cooperative_text_excluded = excluded
-        self._cooperative_text_only = only
+    def set_cooperative_mode(self, enabled: bool) -> None:
+        self._cooperative_mode = enabled
 
     def set_device_scale(self, scale_x: float, scale_y: float) -> None:
         # QPicture 仍须在预览、PNG、SVG 或不同 DPI 之间失效；设备参数
@@ -284,7 +280,7 @@ class _SnapshotAxisItem(pg.AxisItem):
                 picture_painter.end()
             self.picture = picture
 
-        if not self._cooperative_text_excluded and not self._cooperative_text_only:
+        if not self._cooperative_mode:
             self.picture.play(painter)
             return
         specs = self._draw_specs
@@ -293,29 +289,23 @@ class _SnapshotAxisItem(pg.AxisItem):
         axis_spec, tick_specs, text_specs = specs
         painter.save()
         try:
-            if self._cooperative_text_only:
-                self._draw_text(painter, text_specs)
-            else:
-                # 分带只画轴线和刻度；文字留到完整设备上补绘，避免 QPicture
-                # 的文字裁剪与带裁剪叠加后改变抗锯齿覆盖。
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-                pen, start, end = axis_spec
+            # 分带只保留设备自身裁剪，不再叠加 AxisItem 的文字边界裁剪；
+            # textSpecs 已在生成时按该边界过滤，避免嵌套裁剪改变文字抗锯齿。
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            pen, start, end = axis_spec
+            painter.setPen(pen)
+            painter.drawLine(start, end)
+            for pen, start, end in tick_specs:
                 painter.setPen(pen)
                 painter.drawLine(start, end)
-                for pen, start, end in tick_specs:
-                    painter.setPen(pen)
-                    painter.drawLine(start, end)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            if self.style["tickFont"] is not None:
+                painter.setFont(self.style["tickFont"])
+            painter.setPen(self.textPen())
+            for rect, flags, text in text_specs:
+                painter.drawText(rect, int(flags), text)
         finally:
             painter.restore()
-
-    def _draw_text(self, painter: QPainter, text_specs) -> None:
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        if self.style["tickFont"] is not None:
-            painter.setFont(self.style["tickFont"])
-        painter.setPen(self.textPen())
-        painter.setClipRect(self.boundingRect().toAlignedRect())
-        for rect, flags, text in text_specs:
-            painter.drawText(rect, int(flags), text)
 
     def boundingRect(self) -> QRectF:
         """与 pyqtgraph 0.14 一致地扩展标签边界，但像素容差先换算为 mm。"""
@@ -433,7 +423,7 @@ class SnapshotScene:
         self._device_symbols.append((item, size_px, setter))
 
     def cooperative_axes(self) -> tuple[_SnapshotAxisItem, ...]:
-        """返回需要把刻度文字留到整幅绘制的坐标轴。"""
+        """返回参与分带绘制的坐标轴。"""
 
         return tuple(
             axis
@@ -441,34 +431,6 @@ class SnapshotScene:
             for name in ("bottom", "left", "top", "right")
             if isinstance(axis := plot_item.getAxis(name), _SnapshotAxisItem)
         )
-
-    def render_cooperative_axis_text(
-        self,
-        painter: QPainter,
-        source: QRectF,
-        target: QRectF,
-    ) -> None:
-        """在完整设备坐标下补绘刻度文字，并恢复可见性与绘制模式。"""
-
-        axes = self.cooperative_axes()
-        states = [(item, item.isVisible()) for item in self.scene.items()]
-        try:
-            for axis in axes:
-                axis.set_cooperative_text_mode(only=True)
-            for item, _visible in states:
-                item.setVisible(False)
-            for axis in axes:
-                axis.setVisible(True)
-                parent = axis.parentItem()
-                while parent is not None:
-                    parent.setVisible(True)
-                    parent = parent.parentItem()
-            self.scene.render(painter, source, target)
-        finally:
-            for item, visible in states:
-                item.setVisible(visible)
-            for axis in axes:
-                axis.set_cooperative_text_mode()
 
     def prepare_device(self, scale_x: float, scale_y: float | None = None) -> None:
         """把 data-space 线宽和符号尺寸换算为当前设备的固定像素。"""

@@ -124,10 +124,21 @@ def canvas() -> CanvasSpec:
     )
 
 
+@pytest.mark.parametrize("legend_overlaps_axis", [False, True])
 def test_cooperative_tiles_match_full_render_without_seams(
-    snapshot, canvas, monkeypatch
+    snapshot, canvas, monkeypatch, legend_overlaps_axis
 ) -> None:
-    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0)
+    if legend_overlaps_axis:
+        plot = snapshot.plots[0]
+        legend = replace(plot.legend, rect_normalized=(0.08, 0.86, 0.45, 0.14))
+        snapshot = replace(snapshot, plots=(replace(plot, legend=legend),))
+        canvas = replace(canvas, background=BackgroundMode.WHITE)
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=96.0,
+        background=canvas.background,
+    )
     painter = CanvasPainter(
         SnapshotScene(snapshot, canvas, include_elements=output.include_elements),
         canvas,
