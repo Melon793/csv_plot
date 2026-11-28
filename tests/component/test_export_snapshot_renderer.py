@@ -12,7 +12,7 @@ import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QGraphicsTextItem
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 
 from src.core.export_math import (
     MM_PER_INCH,
@@ -146,6 +146,148 @@ def test_cooperative_tiles_match_full_render_without_seams(
     )
     full = painter.render_png_image()
     monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    tiled = painter.render_png_image(is_current=lambda: True)
+    restored = painter.render_png_image()
+
+    assert tiled is not None
+    assert restored is not None
+    full_rgba = full.convertToFormat(QImage.Format.Format_RGBA8888)
+    tiled_rgba = tiled.convertToFormat(QImage.Format.Format_RGBA8888)
+    restored_rgba = restored.convertToFormat(QImage.Format.Format_RGBA8888)
+    assert full_rgba.size() == tiled_rgba.size() == restored_rgba.size()
+    full_bytes = bytes(full_rgba.bits())
+    assert bytes(tiled_rgba.bits()) == full_bytes
+    assert bytes(restored_rgba.bits()) == full_bytes
+
+
+def test_cooperative_render_stops_between_bands(snapshot, canvas, monkeypatch) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0)
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    checks = 0
+
+    def is_current() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks == 1
+
+    assert painter.render_png_image(is_current=is_current) is None
+    assert checks == 3
+
+
+def test_cooperative_render_restores_item_flags_after_exception(
+    snapshot, canvas, monkeypatch
+) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0)
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    no_contents = QGraphicsItem.GraphicsItemFlag.ItemHasNoContents
+    before = tuple(bool(item.flags() & no_contents) for item in scene.scene.items())
+    original_render = scene.scene.render
+    calls = 0
+
+    def fail_lower_layer(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("draw failed")
+        return original_render(*args, **kwargs)
+
+    monkeypatch.setattr(scene.scene, "render", fail_lower_layer)
+    with pytest.raises(RuntimeError, match="draw failed"):
+        painter.render_png_image(is_current=lambda: True)
+
+    after = tuple(bool(item.flags() & no_contents) for item in scene.scene.items())
+    assert after == before
+
+
+@pytest.mark.parametrize("dpi", [150.0, 300.0, 600.0])
+def test_cooperative_tiles_match_full_render_at_high_dpi(
+    snapshot, monkeypatch, dpi
+) -> None:
+    high_resolution_canvas = CanvasSpec(
+        size=Size2D(96.0, 54.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+        margin_mm=0.0,
+        background=BackgroundMode.TRANSPARENT,
+    )
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=dpi,
+        background=high_resolution_canvas.background,
+    )
+    painter = CanvasPainter(
+        SnapshotScene(
+            snapshot,
+            high_resolution_canvas,
+            include_elements=output.include_elements,
+        ),
+        high_resolution_canvas,
+        output,
+    )
+    full = painter.render_png_image()
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    tiled = painter.render_png_image(is_current=lambda: True)
+    restored = painter.render_png_image()
+
+    assert tiled is not None
+    assert restored is not None
+    full_rgba = full.convertToFormat(QImage.Format.Format_RGBA8888)
+    tiled_rgba = tiled.convertToFormat(QImage.Format.Format_RGBA8888)
+    restored_rgba = restored.convertToFormat(QImage.Format.Format_RGBA8888)
+    assert full_rgba.size() == tiled_rgba.size() == restored_rgba.size()
+    full_bytes = bytes(full_rgba.bits())
+    assert bytes(tiled_rgba.bits()) == full_bytes
+    assert bytes(restored_rgba.bits()) == full_bytes
+
+
+def test_cooperative_tiles_match_compact_axis_with_complex_glyphs(
+    snapshot, monkeypatch
+) -> None:
+    dpi = 300.0
+    canvas_height_mm = 25.4
+    bottom_axis_ratio = 20.0 / dpi
+    compact_canvas = CanvasSpec(
+        size=Size2D(50.8, canvas_height_mm),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 50.8, canvas_height_mm),
+        margin_mm=0.0,
+        background=BackgroundMode.TRANSPARENT,
+    )
+    levels = (((0.0, "中文标注"), (50.0, "▔█▁"), (100.0, "中文标注")),)
+    plot = replace(
+        snapshot.plots[0],
+        plot_rect_normalized=(0.08, 0.08, 0.84, 0.92 - bottom_axis_ratio),
+        title="",
+        show_legend=False,
+        axis=replace(snapshot.plots[0].axis, x_tick_levels=levels),
+    )
+    changed = replace(snapshot, plots=(plot,))
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=dpi)
+    scene = SnapshotScene(
+        changed, compact_canvas, include_elements=output.include_elements
+    )
+    painter = CanvasPainter(scene, compact_canvas, output)
+    bottom_axis = scene.plot_items["speed"].getAxis("bottom")
+    bottom_space_px = (
+        (1.0 - plot.plot_rect_normalized[1] - plot.plot_rect_normalized[3])
+        * canvas_height_mm
+        * dpi
+        / MM_PER_INCH
+    )
+    assert bottom_space_px == pytest.approx(20.0)
+    assert bottom_axis.geometry().height() * dpi / MM_PER_INCH > bottom_space_px
+
+    full = painter.render_png_image()
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 64)
     tiled = painter.render_png_image(is_current=lambda: True)
     restored = painter.render_png_image()
 

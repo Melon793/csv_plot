@@ -22,11 +22,11 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPen,
-    QPicture,
     QTransform,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QGraphicsItem,
     QGraphicsTextItem,
     QGraphicsWidget,
 )
@@ -76,9 +76,7 @@ def physical_font(size_pt: float, family: str = "") -> QFont:
     return font
 
 
-def _pen(
-    spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM
-) -> QPen:
+def _pen(spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM) -> QPen:
     if not spec.visible or spec.style == "none":
         return QPen(Qt.PenStyle.NoPen)
     pen = QPen(
@@ -130,9 +128,7 @@ class _SnapshotCurveItem(PlotCurveItem):
             painter.restore()
 
 
-def _brush(
-    spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM
-) -> QBrush:
+def _brush(spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM) -> QBrush:
     if spec.style == "none":
         return QBrush(Qt.BrushStyle.NoBrush)
     if spec.style == "gradient" and spec.gradient_stops:
@@ -196,7 +192,9 @@ def _restore_axis_style(axis: pg.AxisItem, entries) -> None:
         except (ValueError, SyntaxError) as exc:
             raise ValueError(f"轴样式 {key} 无法解析") from exc
         if key in {"tickTextWidth", "tickTextHeight", "maxTickLevel", "maxTextLevel"}:
-            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            valid = (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            )
         elif key in {"autoExpandTextSpace", "autoReduceTextSpace"}:
             valid = isinstance(value, bool)
         elif key == "hideOverlappingLabels":
@@ -247,65 +245,14 @@ class _SnapshotAxisItem(pg.AxisItem):
     都在 mm 空间参与密度判断。最终设备缩放只由 CanvasPainter 应用一次。
     """
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._draw_specs = None
-        self._cooperative_mode = False
-
-    def set_cooperative_mode(self, enabled: bool) -> None:
-        self._cooperative_mode = enabled
-
     def set_device_scale(self, scale_x: float, scale_y: float) -> None:
         # QPicture 仍须在预览、PNG、SVG 或不同 DPI 之间失效；设备参数
         # 不参与逻辑刻度选择，避免同一快照出现不同刻度/文字集合。
         self.picture = None
-        self._draw_specs = None
         self.update()
 
     def deviceTransform_(self):
         return QTransform()
-
-    def paint(self, painter: QPainter, _option, _widget=None) -> None:
-        if self.picture is None:
-            try:
-                picture = QPicture()
-                picture_painter = QPainter(picture)
-                if self.style["tickFont"]:
-                    picture_painter.setFont(self.style["tickFont"])
-                specs = self.generateDrawSpecs(picture_painter)
-                self._draw_specs = specs
-                if specs is not None:
-                    self.drawPicture(picture_painter, *specs)
-            finally:
-                picture_painter.end()
-            self.picture = picture
-
-        if not self._cooperative_mode:
-            self.picture.play(painter)
-            return
-        specs = self._draw_specs
-        if specs is None:
-            return
-        axis_spec, tick_specs, text_specs = specs
-        painter.save()
-        try:
-            # 分带只保留设备自身裁剪，不再叠加 AxisItem 的文字边界裁剪；
-            # textSpecs 已在生成时按该边界过滤，避免嵌套裁剪改变文字抗锯齿。
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
-            pen, start, end = axis_spec
-            painter.setPen(pen)
-            painter.drawLine(start, end)
-            for pen, start, end in tick_specs:
-                painter.setPen(pen)
-                painter.drawLine(start, end)
-            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-            if self.style["tickFont"] is not None:
-                painter.setFont(self.style["tickFont"])
-            painter.setPen(self.textPen())
-            for rect, flags, text in text_specs:
-                painter.drawText(rect, int(flags), text)
-        finally:
-            painter.restore()
 
     def boundingRect(self) -> QRectF:
         """与 pyqtgraph 0.14 一致地扩展标签边界，但像素容差先换算为 mm。"""
@@ -384,6 +331,7 @@ class SnapshotScene:
         self._device_symbol_brushes: list[
             tuple[object, BrushSnapshot, Callable[[QBrush], None]]
         ] = []
+        self._overlay_items: list[QGraphicsItem] = []
 
         if plot_frames is None:
             if len(snapshot.plots) != 1:
@@ -423,7 +371,7 @@ class SnapshotScene:
         self._device_symbols.append((item, size_px, setter))
 
     def cooperative_axes(self) -> tuple[_SnapshotAxisItem, ...]:
-        """返回参与分带绘制的坐标轴。"""
+        """返回快照重建的坐标轴。"""
 
         return tuple(
             axis
@@ -431,6 +379,92 @@ class SnapshotScene:
             for name in ("bottom", "left", "top", "right")
             if isinstance(axis := plot_item.getAxis(name), _SnapshotAxisItem)
         )
+
+    def cooperative_overlays(self) -> tuple[QGraphicsItem, ...]:
+        """返回绘制在坐标轴之上的图例、标题和游标标签。"""
+
+        return tuple(self._overlay_items)
+
+    def cooperative_foreground_items(self) -> tuple[QGraphicsItem, ...]:
+        """返回轴层与覆盖层的全部图元，供分带绘制暂时排除。"""
+
+        return tuple(
+            item
+            for root in (*self.cooperative_axes(), *self.cooperative_overlays())
+            for item in self._item_family(root)
+        )
+
+    @staticmethod
+    def _item_family(item: QGraphicsItem) -> set[QGraphicsItem]:
+        family = {item}
+        for child in item.childItems():
+            family.update(SnapshotScene._item_family(child))
+        return family
+
+    def _render_protected(
+        self,
+        painter: QPainter,
+        source: QRectF,
+        target: QRectF,
+        roots: tuple[QGraphicsItem, ...],
+    ) -> None:
+        """只绘制指定图层；保留其父子项参与 BSP、裁剪和坐标变换。"""
+
+        if not roots:
+            return
+        protected: set[QGraphicsItem] = set()
+        for root in roots:
+            protected.update(self._item_family(root))
+            parent = root.parentItem()
+            while parent is not None:
+                protected.add(parent)
+                parent = parent.parentItem()
+        no_contents = QGraphicsItem.GraphicsItemFlag.ItemHasNoContents
+        states = [(item, item.flags() & no_contents) for item in self.scene.items()]
+        painter.save()
+        try:
+            for item, _disabled in states:
+                if item not in protected:
+                    item.setFlag(no_contents, True)
+            self.scene.render(painter, source, target)
+        finally:
+            painter.restore()
+            for item, disabled in states:
+                item.setFlag(no_contents, bool(disabled))
+
+    def render_axes(
+        self,
+        painter: QPainter,
+        source: QRectF,
+        target: QRectF,
+        axes: tuple[_SnapshotAxisItem, ...] | None = None,
+    ) -> None:
+        """用原生场景绘制轴层；保留 PlotItem/ViewBox 参与 BSP 与裁剪。"""
+
+        visible_axes = (
+            tuple(axis for axis in self.cooperative_axes() if axis.isVisible())
+            if axes is None
+            else axes
+        )
+        if not visible_axes:
+            return
+        for axis in visible_axes:
+            # QPicture 的首次回放与缓存回放存在 clip 边缘差异；轴层每次
+            # 都重新生成，确保与整幅渲染走相同的“生成后立即回放”路径。
+            axis.picture = None
+        self._render_protected(painter, source, target, visible_axes)
+
+    def render_overlays(
+        self,
+        painter: QPainter,
+        source: QRectF,
+        target: QRectF,
+        overlays: tuple[QGraphicsItem, ...] | None = None,
+    ) -> None:
+        """绘制位于轴层之上的图例、标题和游标标签。"""
+
+        roots = self.cooperative_overlays() if overlays is None else overlays
+        self._render_protected(painter, source, target, roots)
 
     def prepare_device(self, scale_x: float, scale_y: float | None = None) -> None:
         """把 data-space 线宽和符号尺寸换算为当前设备的固定像素。"""
@@ -590,12 +624,8 @@ class SnapshotScene:
         view.invertX(plot.axis.x_inverted)
         view.invertY(plot.axis.y_inverted)
         current_ranges = self._view_ranges.get(plot.plot_id)
-        x_range = (
-            current_ranges[:2] if current_ranges is not None else plot.x_range
-        )
-        y_range = (
-            current_ranges[2:] if current_ranges is not None else plot.y_range
-        )
+        x_range = current_ranges[:2] if current_ranges is not None else plot.x_range
+        y_range = current_ranges[2:] if current_ranges is not None else plot.y_range
         view.setXRange(*x_range, padding=0.0)
         view.setYRange(*y_range, padding=0.0)
         view.updateMatrix()
@@ -630,6 +660,7 @@ class SnapshotScene:
             # QTextDocument 的 CSS 小数字号不稳定，直接设置图形场景字体，
             # 使用与轴/游标相同的 96 DPI 物理字号换算。
             title_label = item.titleLabel
+            self._overlay_items.append(title_label)
             title_label.item.setPlainText(plot.title)
             title_label.item.setDefaultTextColor(QColor(plot.title_color))
             title_label.item.setFont(
@@ -669,7 +700,9 @@ class SnapshotScene:
         item.getViewBox().updateMatrix()
         return item
 
-    def _configure_axes(self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame) -> None:
+    def _configure_axes(
+        self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame
+    ) -> None:
         axes_visible = "axes" in self.include_elements
         title_height_mm = (
             plot.title_font_size_pt * MM_PER_INCH / POINTS_PER_INCH * 1.5
@@ -687,9 +720,7 @@ class SnapshotScene:
                 axis_widths[name] = style.width_ratio * frame.width_mm
             else:
                 has_extent = (
-                    style.show_values
-                    or style.show_label
-                    or style.tick_length_px != 0
+                    style.show_values or style.show_label or style.tick_length_px != 0
                 )
                 axis_widths[name] = frame.width_mm * (0.08 if has_extent else 0.0)
         axis_heights: dict[str, float] = {}
@@ -701,9 +732,7 @@ class SnapshotScene:
                 axis_heights[name] = style.height_ratio * frame.height_mm
             else:
                 has_extent = (
-                    style.show_values
-                    or style.show_label
-                    or style.tick_length_px != 0
+                    style.show_values or style.show_label or style.tick_length_px != 0
                 )
                 axis_heights[name] = frame.height_mm * (0.12 if has_extent else 0.0)
         for name in ("bottom", "left", "top", "right"):
@@ -720,7 +749,9 @@ class SnapshotScene:
             axis.setStyle(
                 showValues=visible and style.show_values,
                 tickLength=int(round(style.tick_length_px * _PX_TO_MM)),
-                tickTextOffset=max(0, int(round(style.tick_text_offset_px[0] * _PX_TO_MM))),
+                tickTextOffset=max(
+                    0, int(round(style.tick_text_offset_px[0] * _PX_TO_MM))
+                ),
             )
             # pyqtgraph 0.14 setStyle 只接受整数 px；成品坐标是 mm，先通过
             # 类型检查再恢复浮点物理值，避免 5px 被错误当成 5mm。
@@ -738,9 +769,7 @@ class SnapshotScene:
                 axis.setWidth(
                     max(
                         0.0,
-                        frame.width_mm
-                        - axis_widths["left"]
-                        - axis_widths["right"],
+                        frame.width_mm - axis_widths["left"] - axis_widths["right"],
                     )
                 )
             else:
@@ -895,6 +924,7 @@ class SnapshotScene:
         clip.setZValue(20)
         self.scene.addItem(clip)
         self._owned_graphics_items.append(clip)
+        self._overlay_items.append(clip)
 
         font = physical_font(legend.font_size_pt, legend.font_family)
         font.setWeight(
@@ -1099,8 +1129,11 @@ class SnapshotScene:
             text.setPos(spec.x_value, spec.y_value)
         text.setZValue(32)
         self.scene.addItem(text)
+        self._overlay_items.append(text)
 
-    def _create_text_item(self, text_value: str, style: TextStyleSnapshot) -> pg.TextItem:
+    def _create_text_item(
+        self, text_value: str, style: TextStyleSnapshot
+    ) -> pg.TextItem:
         text = pg.TextItem(
             html=html.escape(text_value),
             color=QColor(style.color),
@@ -1133,9 +1166,7 @@ class SnapshotScene:
         )
         for line in item.lines:
             line.setMovable(False)
-            self._track_pen(
-                line, region.pen, lambda item=line: item.pen
-            )
+            self._track_pen(line, region.pen, lambda item=line: item.pen)
         item.setZValue(1)
         return item
 
