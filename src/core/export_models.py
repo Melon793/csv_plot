@@ -6,8 +6,9 @@ QGraphicsItem、ViewBox、PlotPage、manager 或定时器。
 
 from __future__ import annotations
 
+import hashlib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -68,6 +69,13 @@ class CommitStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+def _finite_number(value: float, name: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{name} 必须是有限数")
+    return number
+
+
 def _positive(value: float, name: str) -> float:
     number = float(value)
     if not math.isfinite(number) or number <= 0:
@@ -82,14 +90,25 @@ def _nonnegative(value: float, name: str) -> float:
     return number
 
 
+def _immutable_sequence(value):
+    """递归冻结列表/元组，避免外层 tuple 内仍残留可变 list。"""
+
+    if isinstance(value, (list, tuple)):
+        return tuple(_immutable_sequence(item) for item in value)
+    return value
+
+
 def _frozen_array(values: np.ndarray, name: str) -> np.ndarray:
     array = np.array(values, copy=True, order="C")
     if array.ndim != 1 or array.size == 0:
         raise ValueError(f"{name} 必须是非空一维数组")
     if array.dtype.kind not in "biuf":
         raise ValueError(f"{name} 必须是实数数组")
-    array.setflags(write=False)
-    return array
+    # 自身拥有内存的 ndarray 可用 setflags(write=True) 重新解锁；改为只读
+    # 字节缓冲视图，调用方无法解锁，同时保留原 dtype/一维形状和零拷贝读取。
+    immutable = np.frombuffer(array.tobytes(order="C"), dtype=array.dtype)
+    immutable.setflags(write=False)
+    return immutable
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +149,69 @@ class PlotFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class PenSnapshot:
+    """源 Qt / pyqtgraph 线型的纯数据描述；宽度保留源逻辑像素。"""
+
+    color: str = "#FF000000"
+    width_px: float = 1.0
+    style: str = "solid"
+    visible: bool = True
+    dash_pattern: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "width_px", _nonnegative(self.width_px, "线宽"))
+        object.__setattr__(self, "dash_pattern", _immutable_sequence(self.dash_pattern))
+
+
+@dataclass(frozen=True, slots=True)
+class BrushSnapshot:
+    """纯色或线性渐变填充；不持有 QBrush。"""
+
+    style: str = "solid"
+    color: str = "#00000000"
+    gradient_start_px: tuple[float, float] = (0.0, 0.0)
+    gradient_end_px: tuple[float, float] = (1.0, 0.0)
+    gradient_stops: tuple[tuple[float, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "gradient_start_px", _immutable_sequence(self.gradient_start_px)
+        )
+        object.__setattr__(self, "gradient_end_px", _immutable_sequence(self.gradient_end_px))
+        object.__setattr__(self, "gradient_stops", _immutable_sequence(self.gradient_stops))
+
+
+@dataclass(frozen=True, slots=True)
+class TextStyleSnapshot:
+    """游标等 TextItem 的完整样式；字号以 pt 保存。"""
+
+    font_family: str = ""
+    font_size_pt: float = 9.0
+    color: str = "#FF000000"
+    fill: BrushSnapshot = field(default_factory=BrushSnapshot)
+    border: PenSnapshot = field(default_factory=PenSnapshot)
+    anchor: tuple[float, float] = (0.0, 0.5)
+    opacity: float = 1.0
+    angle: float = 0.0
+    document_left_margin_px: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "font_size_pt", _positive(self.font_size_pt, "文字字号")
+        )
+        object.__setattr__(self, "anchor", _immutable_sequence(self.anchor))
+        opacity = float(self.opacity)
+        if not math.isfinite(opacity) or not 0.0 <= opacity <= 1.0:
+            raise ValueError("文字不透明度必须在 0 到 1 之间")
+        object.__setattr__(self, "opacity", opacity)
+        object.__setattr__(
+            self,
+            "document_left_margin_px",
+            _nonnegative(self.document_left_margin_px, "文字左边距"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class CurveSnapshot:
     curve_id: str
     var_name: str
@@ -138,12 +220,21 @@ class CurveSnapshot:
     color: str = "#1658DB"
     line_width: float = 1.0
     line_style: str = "solid"
+    step_mode: str | None = None
+    connect: str = "finite"
     symbol: str | None = None
     symbol_size: float = 5.0
     visible: bool = True
     display_name: str = ""
     unit: str = ""
-    original_index: int = 0
+    has_pen: bool = True
+    symbol_pen: PenSnapshot = field(default_factory=PenSnapshot)
+    symbol_brush: BrushSnapshot = field(
+        default_factory=lambda: BrushSnapshot(color="#00000000")
+    )
+    # pxMode 只控制散点尺寸/坐标空间；主线宽始终按源逻辑像素捕获。
+    px_mode: bool = True
+    dash_pattern: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.curve_id or not self.var_name:
@@ -156,6 +247,7 @@ class CurveSnapshot:
         object.__setattr__(self, "y_data", y_data)
         object.__setattr__(self, "line_width", _positive(self.line_width, "线宽"))
         object.__setattr__(self, "symbol_size", _positive(self.symbol_size, "点大小"))
+        object.__setattr__(self, "dash_pattern", _immutable_sequence(self.dash_pattern))
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,21 +257,116 @@ class LegendEntrySnapshot:
     color: str
     line_style: str = "solid"
     symbol: str | None = None
+    visible: bool = True
+    line_width: float = 1.0
+    symbol_size: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
 class LegendSnapshot:
     entries: tuple[LegendEntrySnapshot, ...] = ()
     visible: bool = True
-    position: str = "top-left"
+    position: str = "bottom-left"
     font_family: str = ""
     font_size_pt: float = 9.0
+    wrap_width_px: float = 0.0
+    wrap_width_ratio: float = 0.0
+    line_height_px: float = 0.0
+    text_alignment: str = "left"
+    html: str = ""
+    rect_normalized: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.12)
+    document_margin_px: float = 1.0
+    scroll_value_px: float = 0.0
+    scroll_value_ratio: float = 0.0
+    font_weight: int = 400
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "entries", tuple(self.entries))
+        object.__setattr__(self, "entries", _immutable_sequence(self.entries))
         object.__setattr__(
             self, "font_size_pt", _positive(self.font_size_pt, "图例字号")
         )
+        object.__setattr__(
+            self, "wrap_width_px", _nonnegative(self.wrap_width_px, "图例换行宽度")
+        )
+        object.__setattr__(
+            self,
+            "wrap_width_ratio",
+            _nonnegative(self.wrap_width_ratio, "图例相对换行宽度"),
+        )
+        if self.wrap_width_ratio > 1.0 + 1e-9:
+            raise ValueError("图例相对换行宽度不能超过内容框")
+        object.__setattr__(
+            self, "line_height_px", _nonnegative(self.line_height_px, "图例行高")
+        )
+        object.__setattr__(
+            self, "rect_normalized", _immutable_sequence(self.rect_normalized)
+        )
+        if len(self.rect_normalized) != 4 or any(
+            not math.isfinite(float(value)) for value in self.rect_normalized
+        ):
+            raise ValueError("图例矩形必须是四个有限数")
+        object.__setattr__(
+            self,
+            "document_margin_px",
+            _nonnegative(self.document_margin_px, "图例文档边距"),
+        )
+        object.__setattr__(
+            self,
+            "scroll_value_px",
+            _nonnegative(self.scroll_value_px, "图例滚动位置"),
+        )
+        object.__setattr__(
+            self,
+            "scroll_value_ratio",
+            _nonnegative(self.scroll_value_ratio, "图例相对滚动位置"),
+        )
+        if self.text_alignment not in {"left", "center", "right"}:
+            raise ValueError("图例对齐方式非法")
+
+
+@dataclass(frozen=True, slots=True)
+class AxisStyleSnapshot:
+    visible: bool = True
+    show_label: bool = True
+    show_values: bool = True
+    tick_length_px: float = 5.0
+    tick_text_offset_px: tuple[float, float] = (5.0, 2.0)
+    font_family: str = ""
+    font_size_pt: float = 9.0
+    pen: PenSnapshot = field(default_factory=PenSnapshot)
+    text_pen: PenSnapshot = field(default_factory=PenSnapshot)
+    tick_pen: PenSnapshot = field(default_factory=PenSnapshot)
+    label_font_family: str = ""
+    label_font_size_pt: float = 9.0
+    label_angle: float = 0.0
+    label_style: tuple[tuple[str, str], ...] = ()
+    fixed_width_px: float | None = None
+    fixed_height_px: float | None = None
+    width_ratio: float | None = None
+    height_ratio: float | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "tick_length_px", _finite_number(self.tick_length_px, "刻度长度")
+        )
+        offset = tuple(_nonnegative(value, "刻度文字偏移") for value in self.tick_text_offset_px)
+        if len(offset) != 2:
+            raise ValueError("刻度文字偏移必须包含两个数")
+        object.__setattr__(self, "tick_text_offset_px", offset)
+        object.__setattr__(
+            self, "font_size_pt", _positive(self.font_size_pt, "轴刻度字号")
+        )
+        object.__setattr__(
+            self, "label_font_size_pt", _positive(self.label_font_size_pt, "轴标题字号")
+        )
+        object.__setattr__(self, "label_style", _immutable_sequence(self.label_style))
+        for name in ("width_ratio", "height_ratio"):
+            value = getattr(self, name)
+            if value is not None:
+                number = _nonnegative(value, "轴尺寸比例")
+                if number > 1.0 + 1e-9:
+                    raise ValueError("轴尺寸比例不能大于 1")
+                object.__setattr__(self, name, number)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +383,26 @@ class AxisSnapshot:
     y_inverted: bool = False
     show_grid: bool = True
     grid_alpha: float = 0.25
+    x_show_grid: bool | None = None
+    y_show_grid: bool | None = None
+    grid_alpha_x: float | None = None
+    grid_alpha_y: float | None = None
+    x_auto_si_prefix: bool = True
+    y_auto_si_prefix: bool = True
+    x_tick_levels: tuple[tuple[tuple[float, str], ...], ...] = ()
+    y_tick_levels: tuple[tuple[tuple[float, str], ...], ...] = ()
+    bottom: AxisStyleSnapshot = field(default_factory=AxisStyleSnapshot)
+    left: AxisStyleSnapshot = field(default_factory=AxisStyleSnapshot)
+    top: AxisStyleSnapshot = field(
+        default_factory=lambda: AxisStyleSnapshot(
+            show_label=False, show_values=False, tick_length_px=0.0
+        )
+    )
+    right: AxisStyleSnapshot = field(
+        default_factory=lambda: AxisStyleSnapshot(
+            show_label=False, show_values=False, tick_length_px=0.0
+        )
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -205,22 +412,97 @@ class AxisSnapshot:
         if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
             raise ValueError("网格透明度必须在 0 到 1 之间")
         object.__setattr__(self, "grid_alpha", alpha)
+        for name in ("grid_alpha_x", "grid_alpha_y"):
+            value = getattr(self, name)
+            if value is not None:
+                value = float(value)
+                if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                    raise ValueError("分轴网格透明度必须在 0 到 1 之间")
+                object.__setattr__(self, name, value)
+        object.__setattr__(self, "x_tick_levels", _immutable_sequence(self.x_tick_levels))
+        object.__setattr__(self, "y_tick_levels", _immutable_sequence(self.y_tick_levels))
+
+
+@dataclass(frozen=True, slots=True)
+class CursorLabelSnapshot:
+    curve_id: str
+    text: str
+    x_value: float
+    y_value: float
+    color: str = "#FF000000"
+    style: TextStyleSnapshot = field(default_factory=TextStyleSnapshot)
+
+
+@dataclass(frozen=True, slots=True)
+class CursorTextSnapshot:
+    text: str
+    x_value: float
+    y_value: float
+    space: str = "plot"
+    style: TextStyleSnapshot = field(default_factory=TextStyleSnapshot)
+
+
+@dataclass(frozen=True, slots=True)
+class CursorPointSnapshot:
+    curve_id: str
+    x_value: float
+    y_value: float
+    symbol: str = "o"
+    size_px: float = 8.0
+    px_mode: bool = True
+    pen: PenSnapshot = field(default_factory=PenSnapshot)
+    brush: BrushSnapshot = field(default_factory=BrushSnapshot)
+
+
+@dataclass(frozen=True, slots=True)
+class CursorLeaderSnapshot:
+    curve_id: str
+    points: tuple[tuple[float, float], ...]
+    pen: PenSnapshot = field(default_factory=PenSnapshot)
+
+    def __post_init__(self) -> None:
+        points = tuple(
+            tuple(float(value) for value in point) for point in self.points
+        )
+        if any(
+            len(point) != 2 or not all(math.isfinite(value) for value in point)
+            for point in points
+        ):
+            raise ValueError("游标引导线坐标必须是有限的二维点")
+        object.__setattr__(self, "points", points)
 
 
 @dataclass(frozen=True, slots=True)
 class CursorSnapshot:
+    slot: str
     x_value: float
-    y_value: float
-    label: str = ""
+    y_value: float = 0.0
+    x_label: str = ""
+    labels: tuple[CursorLabelSnapshot, ...] = ()
     color: str = "#C62828"
     visible: bool = True
     line_width: float = 1.0
+    line_style: str = "solid"
+    x_label_item: CursorTextSnapshot | None = None
+    points: tuple[CursorPointSnapshot, ...] = ()
+    leaders: tuple[CursorLeaderSnapshot, ...] = ()
 
     def __post_init__(self) -> None:
+        if not self.slot:
+            raise ValueError("游标槽位不能为空")
         if not math.isfinite(float(self.x_value)) or not math.isfinite(
             float(self.y_value)
         ):
             raise ValueError("游标坐标必须是有限数")
+        if any(
+            not math.isfinite(float(label.x_value))
+            or not math.isfinite(float(label.y_value))
+            for label in self.labels
+        ):
+            raise ValueError("游标标签坐标必须是有限数")
+        object.__setattr__(self, "labels", _immutable_sequence(self.labels))
+        object.__setattr__(self, "points", _immutable_sequence(self.points))
+        object.__setattr__(self, "leaders", _immutable_sequence(self.leaders))
         object.__setattr__(self, "line_width", _positive(self.line_width, "游标线宽"))
 
 
@@ -231,6 +513,7 @@ class RegionSnapshot:
     color: str = "#F9A825"
     alpha: float = 0.18
     visible: bool = True
+    pen: PenSnapshot = field(default_factory=PenSnapshot)
 
     def __post_init__(self) -> None:
         if not all(math.isfinite(float(v)) for v in (self.x_min, self.x_max)):
@@ -258,21 +541,47 @@ class PlotSnapshot:
     x_linked: bool = False
     show_title: bool = True
     show_axis_labels: bool = True
+    x_show_axis_label: bool = True
+    y_show_axis_label: bool = True
     show_legend: bool = True
     show_grid: bool = True
     show_cursors: bool = True
     show_regions: bool = True
+    title_font_family: str = ""
+    title_font_size_pt: float = 11.0
+    title_color: str = "#FF000000"
+    # PlotItem 在“全部可见内容”框中的归一化位置；默认手工快照无外溢内容。
+    plot_rect_normalized: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
 
     def __post_init__(self) -> None:
         if not self.plot_id:
             raise ValueError("plot_id 不能为空")
-        object.__setattr__(self, "curves", tuple(self.curves))
-        object.__setattr__(self, "cursors", tuple(self.cursors))
-        object.__setattr__(self, "regions", tuple(self.regions))
-        for name, values in (("x_range", self.x_range), ("y_range", self.y_range)):
-            if len(values) != 2 or not all(math.isfinite(float(v)) for v in values):
+        object.__setattr__(self, "curves", _immutable_sequence(self.curves))
+        object.__setattr__(self, "cursors", _immutable_sequence(self.cursors))
+        object.__setattr__(self, "regions", _immutable_sequence(self.regions))
+        object.__setattr__(
+            self,
+            "plot_rect_normalized",
+            tuple(float(value) for value in self.plot_rect_normalized),
+        )
+        if len(self.plot_rect_normalized) != 4 or any(
+            not math.isfinite(value) for value in self.plot_rect_normalized
+        ):
+            raise ValueError("子图版框必须是四个有限数")
+        x, y, width, height = self.plot_rect_normalized
+        if x < 0.0 or y < 0.0 or width <= 0.0 or height <= 0.0:
+            raise ValueError("子图版框必须具有正尺寸")
+        if x + width > 1.000001 or y + height > 1.000001:
+            raise ValueError("子图版框不能超出全部可见内容框")
+        object.__setattr__(
+            self, "title_font_size_pt", _positive(self.title_font_size_pt, "标题字号")
+        )
+        for name in ("x_range", "y_range"):
+            values = tuple(float(value) for value in getattr(self, name))
+            object.__setattr__(self, name, values)
+            if len(values) != 2 or not all(math.isfinite(value) for value in values):
                 raise ValueError(f"{name} 必须是两个有限数")
-            if float(values[1]) <= float(values[0]):
+            if values[1] <= values[0]:
                 raise ValueError(f"{name} 终点必须大于起点")
         if not self.curves:
             raise ValueError("空子图不能进入导出快照")
@@ -295,7 +604,7 @@ class LayoutSnapshot:
         if any(not math.isfinite(float(v)) or float(v) <= 0 for v in self.row_weights):
             raise ValueError("行高权重必须是有限正数")
         object.__setattr__(self, "row_weights", tuple(float(v) for v in self.row_weights))
-        object.__setattr__(self, "plot_ids", tuple(self.plot_ids))
+        object.__setattr__(self, "plot_ids", _immutable_sequence(self.plot_ids))
         if not self.plot_ids:
             raise ValueError("布局至少需要一个子图")
 
@@ -304,14 +613,75 @@ class LayoutSnapshot:
 class SourceSignature:
     data_version: int
     curve_tokens: tuple[str, ...]
-    view_ranges: tuple[tuple[float, float, float, float], ...]
+    view_ranges: tuple[tuple[str, float, float, float, float], ...]
     layout: tuple[int, int, tuple[float, ...]]
     window_size: tuple[int, int]
+    content_fingerprint: str = ""
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "curve_tokens", tuple(self.curve_tokens))
-        object.__setattr__(self, "view_ranges", tuple(self.view_ranges))
-        object.__setattr__(self, "layout", tuple(self.layout))
+        object.__setattr__(self, "curve_tokens", _immutable_sequence(self.curve_tokens))
+        object.__setattr__(self, "view_ranges", _immutable_sequence(self.view_ranges))
+        object.__setattr__(self, "layout", _immutable_sequence(self.layout))
+        window_size = tuple(int(value) for value in self.window_size)
+        if len(window_size) != 2 or any(value < 0 for value in window_size):
+            raise ValueError("源窗口尺寸必须是非负宽高")
+        object.__setattr__(self, "window_size", window_size)
+        for entry in self.view_ranges:
+            if len(entry) != 5 or not entry[0]:
+                raise ValueError("视图范围必须包含 plot_id 和四个坐标")
+            if not all(math.isfinite(float(value)) for value in entry[1:]):
+                raise ValueError("视图范围必须是有限数")
+
+
+def _feed_fingerprint(digest, value) -> None:
+    """把纯 DTO 稳定写入 SHA-256；数组不复制额外字节。"""
+
+    if is_dataclass(value) and not isinstance(value, type):
+        for item in fields(value):
+            if item.name != "content_fingerprint":
+                digest.update(item.name.encode("utf-8"))
+                _feed_fingerprint(digest, getattr(value, item.name))
+    elif isinstance(value, np.ndarray):
+        digest.update(b"ndarray")
+        digest.update(repr(value.dtype.str).encode("ascii"))
+        digest.update(repr(value.shape).encode("ascii"))
+        digest.update(memoryview(value).cast("B"))
+    elif isinstance(value, dict):
+        for key in sorted(value, key=lambda item: repr(item)):
+            _feed_fingerprint(digest, key)
+            _feed_fingerprint(digest, value[key])
+    elif isinstance(value, (set, frozenset)):
+        for item in sorted(value, key=lambda item: repr(item)):
+            _feed_fingerprint(digest, item)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            _feed_fingerprint(digest, item)
+    elif isinstance(value, StrEnum):
+        digest.update(value.value.encode("utf-8"))
+    elif isinstance(value, Path):
+        digest.update(str(value).encode("utf-8"))
+    elif isinstance(value, (bytes, bytearray, memoryview)):
+        digest.update(bytes(value))
+    else:
+        digest.update(repr(value).encode("utf-8"))
+    digest.update(b"\x1f")
+
+
+def compute_export_fingerprint(
+    *,
+    data_version: int,
+    scope: ExportScope,
+    plots: tuple[PlotSnapshot, ...],
+    layout: LayoutSnapshot,
+    source_signature: SourceSignature,
+) -> str:
+    digest = hashlib.sha256()
+    _feed_fingerprint(digest, data_version)
+    _feed_fingerprint(digest, scope)
+    _feed_fingerprint(digest, tuple(plots))
+    _feed_fingerprint(digest, layout)
+    _feed_fingerprint(digest, source_signature)
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,12 +699,28 @@ class ExportSnapshot:
     def __post_init__(self) -> None:
         if self.revision < 1 or self.data_version < 0:
             raise ValueError("快照版本非法")
-        object.__setattr__(self, "plots", tuple(self.plots))
+        object.__setattr__(self, "plots", _immutable_sequence(self.plots))
         ids = [plot.plot_id for plot in self.plots]
         if len(ids) != len(set(ids)):
             raise ValueError("快照中的 plot_id 不能重复")
         if tuple(ids) != self.layout.plot_ids:
             raise ValueError("布局顺序必须与快照子图顺序一致")
+        # 指纹是内容派生值，不信任调用方缓存的旧值；dataclasses.replace
+        # 修改任一语义字段后也必须自动重算。签名另建副本，避免反向修改
+        # 调用方传入的 frozen SourceSignature。
+        fingerprint = compute_export_fingerprint(
+            data_version=self.data_version,
+            scope=self.scope,
+            plots=self.plots,
+            layout=self.layout,
+            source_signature=self.source_signature,
+        )
+        object.__setattr__(self, "content_fingerprint", fingerprint)
+        object.__setattr__(
+            self,
+            "source_signature",
+            replace(self.source_signature, content_fingerprint=fingerprint),
+        )
 
 
 @dataclass(frozen=True, slots=True)
