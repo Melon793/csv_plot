@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 from shiboken6 import delete, isValid
@@ -291,12 +292,13 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     view.scene_model.plot_items["plot-demo"].getViewBox().setXRange(0.5, 1.5)
     view.scene_model.plot_items["plot-demo"].getViewBox().setYRange(0.75, 1.75)
     expected_ranges = view.current_ranges()
-    target = tmp_path / "Demo.png"
+    selected = tmp_path / "Demo"
+    target = selected.with_suffix(".png")
     dialogs = []
 
     def save_dialog(_parent, _title, initial, _filter):
         dialogs.append(initial)
-        return str(target), "PNG 图像 (*.png)"
+        return str(selected), "PNG 图像 (*.png)"
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(save_dialog))
     finished = []
@@ -310,7 +312,11 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     assert len(started) == 1
     task = started[0]
     assert task.output.background is BackgroundMode.WHITE
+    assert task.output.overwrite_existing is False
     assert dialogs and dialogs[0].endswith(".png")
+    assert Path(dialogs[0]).parent == Path(
+        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    )
     assert "CSVPlot_" in dialogs[0]
     values = expected_ranges["plot-demo"]
     assert f"X{values[0]:g}-{values[1]:g}" in dialogs[0]
@@ -365,15 +371,64 @@ def test_export_declined_overwrite_keeps_existing_file(
         "getSaveFileName",
         staticmethod(lambda *_args: (str(target), "PNG")),
     )
+    questions = []
     monkeypatch.setattr(
         QMessageBox,
         "question",
-        staticmethod(lambda *_args, **_kwargs: QMessageBox.StandardButton.No),
+        staticmethod(
+            lambda *args, **kwargs: questions.append((args, kwargs))
+            or QMessageBox.StandardButton.No
+        ),
     )
     wb.ribbon.export_button.click()
+    assert len(questions) == 1
+    assert questions[0][0][4] is QMessageBox.StandardButton.No
     assert target.read_bytes() == b"old-png"
     assert not service.controller.busy
     assert wb.output_panel.open_button.isHidden()
+
+
+def test_export_refuses_target_created_after_confirmation(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    import threading
+
+    from src.ui.export import export_worker
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    target = tmp_path / "Demo.png"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG")),
+    )
+    finished = []
+    service.controller.task_finished.connect(finished.append)
+    wb.ribbon.export_button.click()
+    assert entered.wait(2.0)
+    target.write_bytes(b"concurrent")
+    release.set()
+
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status is CommitStatus.FAILED
+    assert "FileExistsError" in finished[0][0].error
+    assert target.read_bytes() == b"concurrent"
+    assert not list(tmp_path.glob(".Demo.*.tmp"))
+    assert wb.output_panel.open_button.isHidden()
+    assert wb.ribbon.export_button.isEnabled()
 
 
 def test_export_dialog_cancel_does_not_start_task(
@@ -446,18 +501,80 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
     assert not list(tmp_path.glob(".cancelled.*.tmp"))
 
 
+def test_slow_render_shows_real_timer_progress_and_can_cancel_before_worker(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    from src.ui.export.export_controller import _TaskLifetime
+    from src.ui.export.snapshot_scene import SnapshotScene
+
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    target = tmp_path / "slow.png"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG")),
+    )
+    real_render = SnapshotScene.render
+    rendered_devices = []
+
+    def slow_first_tile(scene, painter, *args, **kwargs):
+        if isinstance(painter.device(), QImage):
+            rendered_devices.append(painter.device())
+            if len(rendered_devices) == 1:
+                time.sleep(1.1)
+        return real_render(scene, painter, *args, **kwargs)
+
+    monkeypatch.setattr(SnapshotScene, "render", slow_first_tile)
+    worker_starts = []
+    monkeypatch.setattr(
+        _TaskLifetime,
+        "start",
+        lambda _lifetime, _request: worker_starts.append(_request),
+    )
+    finished = []
+    service.controller.task_finished.connect(finished.append)
+    observed = {}
+    deadline = time.monotonic() + 3.0
+
+    def cancel_when_progress_visible():
+        button = service._cancel_export_button
+        if button is None:
+            if time.monotonic() < deadline:
+                QTimer.singleShot(5, cancel_when_progress_visible)
+            else:
+                observed["missed"] = True
+            return
+        observed["clicked"] = True
+        button.click()
+
+    QTimer.singleShot(0, cancel_when_progress_visible)
+    wb.ribbon.export_button.click()
+
+    assert observed.get("clicked") and not observed.get("missed")
+    assert len(finished) == 1
+    assert finished[0][0].status is CommitStatus.CANCELLED
+    assert not worker_starts
+    assert not service.controller.busy
+    assert not target.exists()
+    assert wb.ribbon.export_button.isEnabled()
+
+
 def test_export_preferences_restore_without_saving_paths(
     qapp, qtbot, monkeypatch, capture_spy
 ) -> None:
     state = {
         "raw": json.dumps(
             {"format": "png", "dpi": 220, "preset": "a4_landscape", "background": "white"}
-        )
+        ),
+        "sync_ok": True,
     }
     fake_settings = SimpleNamespace(
         get_value=lambda _key, default=None: state["raw"] or default,
         set_value=lambda _key, value: state.__setitem__("raw", value),
-        sync=lambda: None,
+        sync=lambda: state["sync_ok"],
     )
     monkeypatch.setattr(
         "src.ui.export.workbench.AppSettings", lambda: fake_settings
@@ -484,6 +601,12 @@ def test_export_preferences_restore_without_saving_paths(
     assert wb.output_panel.dpi == 150.0
     assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
     assert wb.canvas_spec.background == BackgroundMode.WHITE
+
+    state["sync_ok"] = False
+    wb.output_panel.dpi_combo.setCurrentIndex(
+        wb.output_panel.dpi_combo.findData(300.0)
+    )
+    assert "设置未能写入" in wb.status_bar.currentMessage()
 
 
 def test_open_uses_first_visible_container(qapp, monkeypatch):

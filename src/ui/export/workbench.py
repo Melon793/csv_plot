@@ -277,7 +277,8 @@ class ExportWorkbench(QWidget):
         if spec is None:
             return
         # JSON 单值避免 QSettings ini 的容器类型跨进程漂移；仅存偏好，不存路径。
-        AppSettings().set_value(
+        settings = AppSettings()
+        settings.set_value(
             ConfigKey.EXPORT_WORKBENCH_PREFERENCES,
             json.dumps(
                 {
@@ -289,7 +290,8 @@ class ExportWorkbench(QWidget):
                 ensure_ascii=True,
             ),
         )
-        AppSettings().sync()
+        if settings.sync() is False:
+            self.status_bar.showMessage("设置未能写入；本次修改仅在当前会话生效")
 
     def _on_output_dpi_changed(self, _dpi: float) -> None:
         self._save_export_preferences()

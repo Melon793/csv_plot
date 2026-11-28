@@ -17,6 +17,7 @@ class PreparedFile:
     target_path: Path
     temp_path: Path
     validator: Callable[[Path], None] = field(repr=False, compare=False)
+    overwrite_existing: bool = True
 
 
 def create_temp_file(target_path: Path) -> Path:
@@ -80,7 +81,13 @@ def commit_prepared(
             raise FileNotFoundError("临时文件不存在")
         else:
             prepared.validator(temp)
-            os.replace(temp, target)
+            if prepared.overwrite_existing:
+                os.replace(temp, target)
+            else:
+                # 硬链接把已完整校验的暂存文件原子发布为新目标；目标若被其他
+                # 进程抢先创建，link 会失败，绝不能退回复核后覆盖。
+                os.link(temp, target)
+                temp.unlink()
             result = FileCommitResult(
                 prepared.format, target, CommitStatus.COMMITTED
             )

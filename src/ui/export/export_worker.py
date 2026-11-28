@@ -74,6 +74,7 @@ class ExportWorker(QObject):
                     request.target_path,
                     temp_path,
                     _validate_png,
+                    request.output.overwrite_existing,
                 )
             )
             write_temp_bytes(temp_path, data)

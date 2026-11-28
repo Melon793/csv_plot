@@ -379,7 +379,8 @@ class ExportWorkbenchService(QObject):
         target = Path(selected)
         if target.suffix.lower() != ".png":
             target = target.with_suffix(".png")
-        if target.exists():
+        target_exists = target.exists()
+        if target_exists:
             answer = QMessageBox.question(
                 self._workbench,
                 "覆盖已有文件",
@@ -395,6 +396,7 @@ class ExportWorkbenchService(QObject):
             dpi=self._workbench.output_panel.dpi,
             target_path=target,
             background=canvas.background,
+            overwrite_existing=target_exists,
         )
         self._workbench.set_export_busy(True)
         self._workbench.status_bar.showMessage("正在准备 PNG 绘制…")

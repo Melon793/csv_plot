@@ -68,6 +68,40 @@ def test_commit_replaces_target_only_after_validation(tmp_path: Path) -> None:
     assert not temp.exists()
 
 
+def test_no_overwrite_commit_atomically_publishes_new_target(tmp_path: Path) -> None:
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"new")
+    prepared = PreparedFile(
+        OutputFormat.PNG, target, temp, lambda _path: None, overwrite_existing=False
+    )
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.COMMITTED
+    assert target.read_bytes() == b"new"
+    assert not temp.exists()
+
+
+def test_no_overwrite_commit_rejects_target_created_after_confirmation(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"exported")
+    target.write_bytes(b"concurrent")
+    prepared = PreparedFile(
+        OutputFormat.PNG, target, temp, lambda _path: None, overwrite_existing=False
+    )
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.FAILED
+    assert "FileExistsError" in result.error
+    assert target.read_bytes() == b"concurrent"
+    assert not temp.exists()
+
+
 def test_validation_failure_keeps_old_target_and_cleans_temp(tmp_path: Path) -> None:
     target = tmp_path / "plot.png"
     target.write_bytes(b"old")

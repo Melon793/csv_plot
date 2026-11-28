@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QSettings
+
 from src.core.settings import AppSettings, ConfigKey
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -51,6 +53,17 @@ class TestGetSetRoundtrip:
 
     def test_get_value_default(self, app_settings):
         assert app_settings.get_value("nonexistent/key", "fallback") == "fallback"
+
+    def test_sync_reports_qsettings_failure(self, app_settings, monkeypatch):
+        class FailedSettings:
+            def sync(self):
+                return None
+
+            def status(self):
+                return QSettings.Status.AccessError
+
+        monkeypatch.setattr(app_settings, "_settings", FailedSettings())
+        assert app_settings.sync() is False
 
 
 class TestBlfDbNotes:

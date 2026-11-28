@@ -185,8 +185,9 @@ class AppSettings:
     def set_value(self, key: str | ConfigKey, value: Any) -> None:
         self._settings.setValue(key, value)
 
-    def sync(self) -> None:
+    def sync(self) -> bool:
         self._settings.sync()
+        return self._settings.status() == QSettings.Status.NoError
 
     def get_font_cache_version(self) -> int:
         return self._settings.value(ConfigKey.FONT_CACHE_VERSION, 0, type=int)

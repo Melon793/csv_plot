@@ -776,6 +776,8 @@ class OutputSpec:
     )
     budget: RasterBudget = field(default_factory=RasterBudget)
     target_path: Path | None = None
+    # 仅确认覆盖已存在目标时为真；否则提交必须原子地拒绝并发新目标。
+    overwrite_existing: bool = True
 
     def __post_init__(self) -> None:
         dpi = _positive(self.dpi, "DPI")
@@ -783,6 +785,7 @@ class OutputSpec:
             raise ValueError("DPI 不能超过 2400")
         object.__setattr__(self, "dpi", dpi)
         object.__setattr__(self, "include_elements", frozenset(self.include_elements))
+        object.__setattr__(self, "overwrite_existing", bool(self.overwrite_existing))
         if self.action == ExportAction.CLIPBOARD and self.format != OutputFormat.PNG:
             raise ValueError("剪贴板动作固定使用 PNG")
         if self.format == OutputFormat.JPEG and self.background == BackgroundMode.TRANSPARENT:
