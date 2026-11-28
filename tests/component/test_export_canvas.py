@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QWheelEvent
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QGraphicsWidget
 
 from src.core.export_math import (
     DEFAULT_DPI,
@@ -25,10 +28,12 @@ from src.core.export_models import (
     OutputFormat,
     OutputSpec,
     PlotFrame,
+    Size2D,
 )
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.renderer import CanvasPainter
+from src.ui.export.snapshot_scene import SnapshotScene
 from tests.fixtures.data_factory import make_export_snapshot
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -175,6 +180,131 @@ def test_fixed_x_only_disables_horizontal_mouse_axes(snapshot, qtbot) -> None:
     assert box.state["mouseEnabled"] == [True, True]
     view.set_fixed_x(True)
     assert box.state["mouseEnabled"] == [False, True]
+
+
+def test_fixed_x_keeps_vertical_wheel_zoom(snapshot, qtbot) -> None:
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    before_x, before_y = box.viewRange()
+    center = view.mapFromScene(view.canvas_scene_rect().center())
+    event = QWheelEvent(
+        QPointF(center),
+        QPointF(view.viewport().mapToGlobal(center)),
+        QPoint(0, 0),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(view.viewport(), event)
+    after_x, after_y = box.viewRange()
+    assert after_x == pytest.approx(before_x)
+    assert after_y[1] - after_y[0] < before_y[1] - before_y[0]
+
+
+def test_actual_preview_and_png_share_physical_curve_width(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    curve = replace(
+        plot.curves[0],
+        x_data=np.array([0.0, 100.0]),
+        y_data=np.array([50.0, 50.0]),
+        line_width=4.0,
+    )
+    snapshot = replace(
+        snapshot,
+        plots=(replace(plot, curves=(curve,), show_title=False),),
+    )
+    canvas = replace(
+        _canvas(snapshot),
+        size=Size2D(25.4, 25.4),
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(500, 500)
+    view.show()
+    view.actual_size()
+    qtbot.waitExposed(view)
+    data_item = next(
+        item for item in view.scene_model.items() if hasattr(item, "curve")
+    )
+    preview_pen = data_item.curve.opts["pen"]
+    assert not preview_pen.isCosmetic()
+
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=300.0,
+        include_elements=view.scene_model.include_elements,
+    )
+    image = CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
+    x = 100
+
+    def curve_coverage(target: QImage, sample_x: int) -> float:
+        coverage = 0.0
+        for y in range(target.height()):
+            color = target.pixelColor(sample_x, y)
+            if color.blue() > 150 and color.red() < 100 and color.green() < 180:
+                coverage += color.alpha() / 255.0
+        return coverage
+
+    preview = view.viewport().grab().toImage()
+    scene_point = data_item.curve.mapToScene(QPointF(50.0, 50.0))
+    preview_point = view.mapFromScene(scene_point)
+    preview_coverage = curve_coverage(preview, round(preview_point.x()))
+    png_coverage = curve_coverage(image, x)
+    assert preview_coverage == pytest.approx(12.5, abs=1.5)
+    assert png_coverage == pytest.approx(12.5, abs=0.8)
+    # 输出会切换画笔语义；下一次预览重绘必须恢复，且不能改变场景数据。
+    view.viewport().update()
+    QApplication.processEvents()
+    assert not data_item.curve.opts["pen"].isCosmetic()
+
+
+def test_small_frame_geometry_is_not_expanded_by_plot_layout(snapshot) -> None:
+    canvas = replace(_canvas(snapshot), plot_frame=PlotFrame(45.0, 45.0, 10.0, 10.0))
+    scene = SnapshotScene(snapshot, canvas)
+    item = scene.plot_items["plot-demo"]
+    assert item.geometry() == QRectF(45.0, 45.0, 10.0, 10.0)
+    assert item.sceneBoundingRect() == item.geometry()
+    assert item.flags() & QGraphicsWidget.GraphicsItemFlag.ItemClipsChildrenToShape
+
+    elements = frozenset({"curves", "axes", "grid"})
+    scene = SnapshotScene(snapshot, canvas, include_elements=elements)
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
+    image = CanvasPainter(
+        scene, canvas, replace(output, include_elements=elements)
+    ).render_png_image()
+    scale = image.width() / canvas.size.width_mm
+    just_outside = round(
+        (canvas.plot_frame.x_mm + canvas.plot_frame.width_mm + 1) * scale
+    )
+    middle_y = round((canvas.plot_frame.y_mm + canvas.plot_frame.height_mm / 2) * scale)
+    assert image.pixelColor(just_outside, middle_y).alpha() == 0
+
+
+@pytest.mark.parametrize("corner", ["tl", "tr", "bl", "br"])
+def test_corner_resize_stays_inside_canvas(snapshot, qtbot, corner) -> None:
+    canvas = replace(
+        _canvas(snapshot),
+        plot_frame=PlotFrame(30.0, 20.0, 200.0, 150.0),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view._drag_start_frame = canvas.plot_frame
+    view._drag_corner = corner
+    frame = view._resized_frame(QPointF(1000.0, 1000.0))
+    assert frame.x_mm >= -1e-9
+    assert frame.y_mm >= -1e-9
+    assert frame.x_mm + frame.width_mm <= canvas.size.width_mm + 1e-9
+    assert frame.y_mm + frame.height_mm <= canvas.size.height_mm + 1e-9
+    assert frame.aspect == pytest.approx(canvas.plot_frame.aspect)
 
 
 def test_canvas_background_change_preserves_ranges_and_actual_size_is_idempotent(

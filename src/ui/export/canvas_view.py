@@ -127,6 +127,7 @@ class CanvasView(QGraphicsView):
     def fit_canvas(self) -> None:
         self.zoom_mode = "fit"
         self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._prepare_preview_device()
         self.viewport().update()
 
     def actual_size(self) -> None:
@@ -136,7 +137,27 @@ class CanvasView(QGraphicsView):
         transform.scale(scale, scale)
         self.setTransform(transform)
         self.centerOn(self.canvas_scene_rect().center())
+        self._prepare_preview_device()
         self.viewport().update()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.zoom_mode == "fit":
+            self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self._prepare_preview_device()
+
+    def _prepare_preview_device(self) -> None:
+        if self.scene_model is not None:
+            scale = self.transform().m11() * self.devicePixelRatioF()
+            self.scene_model.prepare_preview_device(
+                self.viewportTransform(), max(scale, 1e-6)
+            )
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        # 导出会临时把画笔切回 cosmetic 输出语义；每次重绘都恢复预览
+        # 语义，且范围/平移改变后按完整子项变换重新反算物理宽度。
+        self._prepare_preview_device()
+        super().paintEvent(event)
 
     def center_frame(self) -> None:
         frame = self.canvas.plot_frame
@@ -337,9 +358,31 @@ class CanvasView(QGraphicsView):
         }[opposite]
         dx = point.x() - anchor.x()
         dy = point.y() - anchor.y()
-        denominator = start.width_mm * start.width_mm + start.height_mm * start.height_mm
+        denominator = (
+            start.width_mm * start.width_mm + start.height_mm * start.height_mm
+        )
         scale = (dx * start.width_mm + dy * start.height_mm) / denominator
-        scale = max(10.0 / start.width_mm, 10.0 / start.height_mm, min(4.0, scale))
+        minimum_scale = max(10.0 / start.width_mm, 10.0 / start.height_mm)
+        maximum_scale = 4.0
+        size = self.canvas.size
+        starts_inside = (
+            start.x_mm >= -1e-9
+            and start.y_mm >= -1e-9
+            and start.x_mm + start.width_mm <= size.width_mm + 1e-9
+            and start.y_mm + start.height_mm <= size.height_mm + 1e-9
+        )
+        if starts_inside:
+            # 普通版框以对角点为固定锚，按拖动方向计算不越界的最大比例。
+            # cover 允许负坐标裁切，保留单独的越界规则。
+            if dx > 1e-9:
+                maximum_scale = min(maximum_scale, (size.width_mm - anchor.x()) / dx)
+            elif dx < -1e-9:
+                maximum_scale = min(maximum_scale, -anchor.x() / dx)
+            if dy > 1e-9:
+                maximum_scale = min(maximum_scale, (size.height_mm - anchor.y()) / dy)
+            elif dy < -1e-9:
+                maximum_scale = min(maximum_scale, -anchor.y() / dy)
+        scale = max(minimum_scale, min(maximum_scale, scale))
         width = start.width_mm * scale
         height = start.height_mm * scale
         to_right = corner in {"tr", "br"}

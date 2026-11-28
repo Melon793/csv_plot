@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import html
+import math
 import re
 from collections.abc import Callable, Mapping
 
@@ -257,7 +258,9 @@ class SnapshotScene:
         self.snapshot = snapshot
         self.canvas = canvas
         self.include_elements = (
-            _DEFAULT_ELEMENTS if include_elements is None else frozenset(include_elements)
+            _DEFAULT_ELEMENTS
+            if include_elements is None
+            else frozenset(include_elements)
         )
         self.scene.setSceneRect(
             QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
@@ -270,8 +273,10 @@ class SnapshotScene:
         # data-space 图元用 cosmetic pen/pxMode symbol，绘制前按设备
         # px/mm 换算；不能把源 px 宽度当 data 或 mm 后受 ViewBox 缩放。
         self._device_pens: list[
-            tuple[object, PenSnapshot, Callable[[], QPen | None]]
+            tuple[object, PenSnapshot, Callable[[], QPen | None], bool]
         ] = []
+        self._axis_device_scale: tuple[float, float] | None = None
+        self._symbol_device_scale: tuple[float, float] | None = None
         self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
         self._device_symbol_brushes: list[
             tuple[object, BrushSnapshot, Callable[[QBrush], None]]
@@ -302,10 +307,12 @@ class SnapshotScene:
         item,
         spec: PenSnapshot,
         get_pen: Callable[[], QPen | None],
+        *,
+        px_mode: bool = False,
     ) -> None:
         # 挂入 ViewBox 后 pyqtgraph 可能替换子项 opts 中的 QPen；绘制前
         # 读取当前值，不能长期持有构造阶段的旧副本。
-        self._device_pens.append((item, spec, get_pen))
+        self._device_pens.append((item, spec, get_pen, px_mode))
 
     def _track_symbol(
         self, item, size_px: float, setter: Callable[[float], None]
@@ -320,23 +327,91 @@ class SnapshotScene:
             scale_y = scale_x
         if not (scale_x > 0.0 and scale_y > 0.0):
             raise ValueError("设备缩放必须为正")
-        px_to_device = _PX_TO_MM * scale_x
-        for item, spec, get_pen in self._device_pens:
+        for item, spec, get_pen, px_mode in self._device_pens:
             pen = get_pen()
             if pen is None:
                 continue
-            pen.setWidthF(max(0.01, spec.width_px * px_to_device))
-            pen.setDashPattern([value * px_to_device for value in spec.dash_pattern])
+            coordinate_scale = scale_x if px_mode else _PX_TO_MM * scale_x
+            # prepare_device 已把源 px 换算成当前设备宽度；QGraphicsScene.render
+            # 不应对 cosmetic 笔再乘一次输出 scale。直接改成非 cosmetic 则会被
+            # ViewBox 的数据变换再次缩放，导致 PNG 线宽随数据范围变化。
+            pen.setCosmetic(True)
+            pen.setWidthF(max(0.01, spec.width_px * coordinate_scale))
+            pen.setDashPattern(
+                [value * coordinate_scale for value in spec.dash_pattern]
+            )
             item.update()
-        for item, size_px, set_size in self._device_symbols:
-            set_size(size_px * px_to_device)
-        for item, spec, set_brush in self._device_symbol_brushes:
-            # pxMode 散点在 paint 中重置变换，渐变坐标必须和设备 px 同单位；
-            # data-space 散点则保留原始坐标，由 ViewBox 正常缩放。
-            set_brush(_brush(spec, gradient_scale=px_to_device))
-            item.update()
+        self._axis_device_scale = None
+        self._prepare_scaled_symbols(scale_x, scale_y)
+
+    def prepare_preview_device(
+        self, viewport_transform: QTransform, scale: float
+    ) -> None:
+        """让屏幕预览呈现成品的物理线宽，不改变统一输出路径。
+
+        QGraphicsView 会把 cosmetic 笔强制画成 1 个屏幕像素。这里仅为
+        data-space 笔临时改为非 cosmetic，并按子项到 viewport 的完整变换
+        反算场景宽度；pxMode 散点与导出路径继续使用设备像素语义。
+        """
+
+        _require_gui_thread("预览场景设备准备")
+        if not scale > 0.0:
+            raise ValueError("设备缩放必须为正")
+        px_to_device = _PX_TO_MM * scale
+        for item, spec, get_pen, px_mode in self._device_pens:
+            pen = get_pen()
+            if pen is None:
+                continue
+            if px_mode:
+                width = max(0.01, spec.width_px)
+                changed = not pen.isCosmetic() or not math.isclose(
+                    pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
+                )
+                pen.setCosmetic(True)
+                pen.setWidthF(width)
+                pattern = list(spec.dash_pattern)
+            else:
+                transform = item.deviceTransform(viewport_transform)
+                # 笔画厚度取变换的最大轴向缩放；水平线由 Y 轴缩放决定，
+                # 用 det 的几何平均会把 300 DPI 预览线宽算小一倍。
+                effective_scale = max(
+                    math.hypot(transform.m11(), transform.m12()),
+                    math.hypot(transform.m21(), transform.m22()),
+                )
+                if effective_scale < 1e-12:
+                    continue
+                width = max(0.01, spec.width_px * px_to_device / effective_scale)
+                pattern = [
+                    value * px_to_device / effective_scale
+                    for value in spec.dash_pattern
+                ]
+                changed = pen.isCosmetic() or not math.isclose(
+                    pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
+                )
+                pen.setCosmetic(False)
+                pen.setWidthF(width)
+            if changed or pen.dashPattern() != pattern:
+                pen.setDashPattern(pattern)
+                item.update()
+        self._prepare_scaled_symbols(scale, scale)
+
+    def _prepare_scaled_symbols(self, scale_x: float, scale_y: float) -> None:
+        device_scale = (scale_x, scale_y)
+        if self._symbol_device_scale != device_scale:
+            self._symbol_device_scale = device_scale
+            px_to_device = _PX_TO_MM * scale_x
+            for item, size_px, set_size in self._device_symbols:
+                set_size(size_px * px_to_device)
+            for item, spec, set_brush in self._device_symbol_brushes:
+                # pxMode 散点在 paint 中重置变换，渐变坐标必须和设备 px 同单位；
+                # data-space 散点则保留原始坐标，由 ViewBox 正常缩放。
+                set_brush(_brush(spec, gradient_scale=px_to_device))
+                item.update()
         # AxisItem 把按设备像素计算的刻度/文字缓存为 QPicture；同一快照
         # 从预览切到 PNG/SVG 或切换 DPI 时必须重算，不能复用旧设备结果。
+        if self._axis_device_scale == device_scale:
+            return
+        self._axis_device_scale = device_scale
         for plot_item in self.plot_items.values():
             for name in ("bottom", "left", "top", "right"):
                 axis = plot_item.getAxis(name)
@@ -365,7 +440,6 @@ class SnapshotScene:
         view.setMenuEnabled(False)
         view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         view.disableAutoRange()
-        view.wheelEvent = lambda _event: None
 
         self._configure_axes(plot, item, frame)
         item.layout.activate()
@@ -441,6 +515,15 @@ class SnapshotScene:
                     region_item.setParentItem(view.childGroup)
                     item.addItem(region_item, ignoreBounds=True)
         item.layout.activate()
+        # 版框是权威几何；QGraphicsGridLayout 的 preferred/minimum 会把
+        # 10mm 小框悄悄撑大。最后固定 PlotItem 尺寸并恢复请求 geometry。
+        # 轴刻度文字自身仍有最小尺寸，必须由版框裁切，不能溢出到画布。
+        item.setFlag(QGraphicsWidget.GraphicsItemFlag.ItemClipsChildrenToShape, True)
+        item.setFixedWidth(frame.width_mm)
+        item.setFixedHeight(frame.height_mm)
+        item.setGeometry(
+            QRectF(frame.x_mm, frame.y_mm, frame.width_mm, frame.height_mm)
+        )
         item.getViewBox().updateMatrix()
         return item
 
@@ -628,6 +711,7 @@ class SnapshotScene:
                 item.scatter,
                 curve.symbol_pen,
                 lambda: item.scatter.opts.get("pen"),
+                px_mode=True,
             )
         if symbol is not None and curve.px_mode:
             self._track_symbol(item, curve.symbol_size, item.setSymbolSize)
