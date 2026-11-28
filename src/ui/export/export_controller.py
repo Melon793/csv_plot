@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -22,6 +23,7 @@ from src.core.export_models import (
     FileCommitResult,
     OutputFormat,
     OutputSpec,
+    normalize_export_view_ranges,
 )
 from src.ui.export.export_worker import ExportWorker, PngExportRequest
 from src.ui.export.file_commit import cleanup_temp_best_effort, commit_prepared_many
@@ -189,7 +191,13 @@ class ExportController(QObject):
             raise SnapshotCaptureError("源子图已不可用，无法刷新；旧快照仍可导出")
         return self.capture(source, capture_reason=CaptureReason.MANUAL_REFRESH)
 
-    def start_export(self, canvas: CanvasSpec, output: OutputSpec) -> ExportTask:
+    def start_export(
+        self,
+        canvas: CanvasSpec,
+        output: OutputSpec,
+        *,
+        view_ranges: Mapping[str, tuple[float, float, float, float]] | None = None,
+    ) -> ExportTask:
         """GUI 绘制后启动 worker；只允许一个当前任务，retired 任务仍会清理。"""
 
         _require_gui_thread("导出任务启动")
@@ -206,14 +214,23 @@ class ExportController(QObject):
         if output.target_path is None:
             raise ValueError("PNG 文件导出必须指定目标路径")
 
+        normalized_ranges = normalize_export_view_ranges(
+            tuple(plot.plot_id for plot in self._snapshot.plots), view_ranges
+        )
         task = ExportTask(
             task_id=uuid4().hex,
             generation=self._generation,
             snapshot_id=self._snapshot.snapshot_id,
             canvas=canvas,
             output=output,
+            view_ranges=normalized_ranges,
         )
-        scene = SnapshotScene(self._snapshot, canvas, include_elements=output.include_elements)
+        scene = SnapshotScene(
+            self._snapshot,
+            canvas,
+            include_elements=output.include_elements,
+            view_ranges=view_ranges,
+        )
         image = CanvasPainter(scene, canvas, output).render_png_image()
         if self._closed or self._generation != task.generation:
             raise RuntimeError("绘制期间快照已刷新或会话已关闭")

@@ -44,6 +44,7 @@ from src.core.export_models import (
     PlotSnapshot,
     RegionSnapshot,
     TextStyleSnapshot,
+    normalize_export_view_ranges,
 )
 
 _LINE_STYLES = {
@@ -292,8 +293,16 @@ class SnapshotScene:
         *,
         include_elements: frozenset[str] | None = None,
         plot_frames: Mapping[str, PlotFrame] | None = None,
+        view_ranges: Mapping[str, tuple[float, float, float, float]] | None = None,
     ) -> None:
         _require_gui_thread("导出快照场景构造")
+        normalized_ranges = normalize_export_view_ranges(
+            tuple(plot.plot_id for plot in snapshot.plots), view_ranges
+        )
+        self._view_ranges = {
+            plot_id: (x_min, x_max, y_min, y_max)
+            for plot_id, x_min, x_max, y_min, y_max in normalized_ranges
+        }
         # pyqtgraph 的 TextItem/InfiniteLine 依赖 GraphicsScene 的绘制生命周期
         # 信号；这里仍是完全独立的新场景，不复用源场景。
         self.scene = pg.GraphicsScene()
@@ -518,8 +527,15 @@ class SnapshotScene:
         view.setLogMode("y", plot.axis.y_log)
         view.invertX(plot.axis.x_inverted)
         view.invertY(plot.axis.y_inverted)
-        view.setXRange(*plot.x_range, padding=0.0)
-        view.setYRange(*plot.y_range, padding=0.0)
+        current_ranges = self._view_ranges.get(plot.plot_id)
+        x_range = (
+            current_ranges[:2] if current_ranges is not None else plot.x_range
+        )
+        y_range = (
+            current_ranges[2:] if current_ranges is not None else plot.y_range
+        )
+        view.setXRange(*x_range, padding=0.0)
+        view.setYRange(*y_range, padding=0.0)
         view.updateMatrix()
 
         show_grid = "grid" in self.include_elements and plot.show_grid

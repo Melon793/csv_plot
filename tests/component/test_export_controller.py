@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 from PySide6.QtCore import QThread
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QWidget
 from shiboken6 import delete, isValid
 
@@ -35,6 +36,8 @@ from src.core.export_models import (
 from src.core.export_png import parse_png
 from src.ui.export import export_worker
 from src.ui.export.export_controller import ExportController
+from src.ui.export.renderer import CanvasPainter
+from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.export.snapshot_service import SnapshotCaptureError
 
 
@@ -169,6 +172,98 @@ def test_export_runs_worker_off_gui_thread_and_commits_valid_png(
     assert worker_threads and worker_threads[0] is not QApplication.instance().thread()
     assert commit_threads == [QApplication.instance().thread()]
     _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_export_freezes_preview_ranges_and_renders_them_to_png(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    canvas = _canvas()
+    target = tmp_path / "current-view.png"
+    output = _output(target)
+    ranges = {"plot-1": (0.5, 1.5, 0.75, 1.75)}
+    expected_scene = SnapshotScene(
+        controller.snapshot,
+        canvas,
+        include_elements=output.include_elements,
+        view_ranges=ranges,
+    )
+    expected = CanvasPainter(expected_scene, canvas, output).render_png_image()
+    x_range, y_range = expected_scene.plot_items["plot-1"].getViewBox().viewRange()
+    assert x_range == pytest.approx(ranges["plot-1"][:2])
+    assert y_range == pytest.approx(ranges["plot-1"][2:])
+    original = CanvasPainter(
+        SnapshotScene(
+            controller.snapshot, canvas, include_elements=output.include_elements
+        ),
+        canvas,
+        output,
+    ).render_png_image()
+    assert expected != original, "测试范围必须产生不同的画面"
+
+    rendered = []
+    real_render = CanvasPainter.render_png_image
+
+    def record_render(painter):
+        image = real_render(painter)
+        rendered.append(image)
+        return image
+
+    monkeypatch.setattr(CanvasPainter, "render_png_image", record_render)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    task = controller.start_export(canvas, output, view_ranges=ranges)
+    ranges["plot-1"] = (0.0, 2.0, 0.0, 3.0)
+    assert task.view_ranges == (("plot-1", 0.5, 1.5, 0.75, 1.75),)
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.COMMITTED
+
+    actual = QImage()
+    assert actual.loadFromData(target.read_bytes())
+    assert len(rendered) == 1
+    # QImage.loadFromData 会附带解码色彩空间等元数据，QImage.__eq__ 不等同
+    # 像素相等；统一转换格式后按 ARGB 字节验证 PNG 未改变绘制结果。
+    actual_rgba = actual.convertToFormat(QImage.Format.Format_RGBA8888)
+    rendered_rgba = rendered[0].convertToFormat(QImage.Format.Format_RGBA8888)
+    actual_pixels = np.frombuffer(
+        actual_rgba.bits(), dtype=np.uint8
+    ).reshape(actual_rgba.height(), actual_rgba.bytesPerLine())
+    rendered_pixels = np.frombuffer(
+        rendered_rgba.bits(), dtype=np.uint8
+    ).reshape(rendered_rgba.height(), rendered_rgba.bytesPerLine())
+    assert np.array_equal(
+        actual_pixels[:, : actual_rgba.width() * 4],
+        rendered_pixels[:, : rendered_rgba.width() * 4],
+    ), "原子提交不得改变 GUI 绘制的 PNG 像素"
+    assert rendered[0] != original, "导出不能退回快照打开时的旧范围"
+    controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [
+        {},
+        {"plot-1": (0.0, 2.0, 0.0, 3.0), "plot-extra": (0.0, 1.0, 0.0, 1.0)},
+        {"plot-1": (float("nan"), 2.0, 0.0, 3.0)},
+        {"plot-1": (2.0, 0.0, 0.0, 3.0)},
+        {"plot-1": (0.0, 2.0, 3.0, 0.0)},
+        {"plot-1": (0.0, 2.0, 0.0)},
+    ],
+)
+def test_invalid_preview_ranges_are_rejected_before_export(
+    qtbot, tmp_path, monkeypatch, make_controller, ranges
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "invalid.png"
+    with pytest.raises(ValueError, match="预览范围"):
+        controller.start_export(_canvas(), _output(target), view_ranges=ranges)
+    assert not controller.busy
+    assert not target.exists()
     controller.shutdown()
 
 

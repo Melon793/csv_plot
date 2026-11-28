@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -783,6 +784,27 @@ class OutputSpec:
             raise ValueError("JPEG 不支持透明背景")
 
 
+def normalize_export_view_ranges(
+    plot_ids: tuple[str, ...],
+    view_ranges: Mapping[str, tuple[float, float, float, float]] | None,
+) -> tuple[tuple[str, float, float, float, float], ...]:
+    """按快照顺序冻结预览范围；拒绝缺项/多项，避免静默导错视图。"""
+
+    if view_ranges is None:
+        return ()
+    if len(set(plot_ids)) != len(plot_ids) or set(view_ranges) != set(plot_ids):
+        raise ValueError("预览范围必须与快照子图一一对应")
+    normalized: list[tuple[str, float, float, float, float]] = []
+    for plot_id in plot_ids:
+        values = tuple(float(value) for value in view_ranges[plot_id])
+        if len(values) != 4 or not all(math.isfinite(value) for value in values):
+            raise ValueError("预览范围必须是四个有限数")
+        if values[2] <= values[0] or values[3] <= values[1]:
+            raise ValueError("预览范围终点必须大于起点")
+        normalized.append((plot_id, *values))
+    return tuple(normalized)
+
+
 @dataclass(frozen=True, slots=True)
 class ExportTask:
     task_id: str
@@ -790,6 +812,23 @@ class ExportTask:
     snapshot_id: str
     canvas: CanvasSpec
     output: OutputSpec
+    # 本次成品实际使用的预览范围；空值表示沿用快照打开时范围。
+    view_ranges: tuple[tuple[str, float, float, float, float], ...] = ()
+
+    def __post_init__(self) -> None:
+        normalized: list[tuple[str, float, float, float, float]] = []
+        seen: set[str] = set()
+        for entry in self.view_ranges:
+            if len(entry) != 5 or not entry[0] or entry[0] in seen:
+                raise ValueError("导出视图范围必须包含唯一 plot_id 和四个坐标")
+            values = tuple(float(value) for value in entry[1:])
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError("导出视图范围必须是有限数")
+            if values[2] <= values[0] or values[3] <= values[1]:
+                raise ValueError("导出视图范围终点必须大于起点")
+            seen.add(entry[0])
+            normalized.append((entry[0], *values))
+        object.__setattr__(self, "view_ranges", tuple(normalized))
 
 
 @dataclass(frozen=True, slots=True)
