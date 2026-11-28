@@ -46,6 +46,16 @@ def test_factory_uses_text_canvas_and_geometry_data_defaults() -> None:
     assert text.id != arrow.id
 
 
+@pytest.mark.parametrize("invalid", ("", 0, False))
+def test_explicit_invalid_coordinate_space_is_not_replaced_by_default(
+    invalid: object,
+) -> None:
+    with pytest.raises(ValueError, match="坐标空间"):
+        ReportAnnotation.create(
+            "rect", [(0.2, 0.3), (0.8, 0.9)], plot_id="plot-1", coordinate_space=invalid
+        )
+
+
 @pytest.mark.parametrize("kind", ANNOTATION_KINDS)
 def test_all_seven_kinds_round_trip_as_plain_json(kind: str) -> None:
     item = ReportAnnotation.from_dict(_payload(kind=kind, points=_points(kind)))

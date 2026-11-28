@@ -235,7 +235,11 @@ class ReportAnnotation:
 
         if kind not in ANNOTATION_KINDS:
             raise ValueError("未知标注类型")
-        space = coordinate_space or ("canvas" if kind == "text" else "data")
+        space = (
+            ("canvas" if kind == "text" else "data")
+            if coordinate_space is None
+            else coordinate_space
+        )
         anchor = style.pop("anchor", space)
         return cls(
             id=style.pop("id", new_annotation_id()),

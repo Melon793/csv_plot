@@ -142,11 +142,17 @@ def test_load_append_respects_per_plot_limit_and_duplicate_ids() -> None:
     baseline = ReportAnnotationHistory(
         tuple(_item(index) for index in range(MAX_ANNOTATIONS_PER_PLOT - 1))
     )
+    duplicate = _item(0).to_dict() | {"text": "first duplicate wins"}
     loaded = baseline.load(
-        [_item(0).to_dict(), _item(99).to_dict(), _item(100).to_dict()], append=True
+        [duplicate, _item(99).to_dict(), _item(100).to_dict()], append=True
     )
     assert len(loaded.items) == MAX_ANNOTATIONS_PER_PLOT
     assert len({item.id for item in loaded.items}) == MAX_ANNOTATIONS_PER_PLOT
+    assert loaded.items[-1].text == "first duplicate wins"
+    assert loaded.items[-1].id not in {item.id for item in baseline.items}
+    assert loaded.items[:-1] == baseline.items
+    assert sum(item.id == "annotation-plot-1-99" for item in loaded.items) == 1
+    assert sum(item.id == "annotation-plot-1-100" for item in loaded.items) == 1
 
 
 def test_unrecorded_replace_establishes_new_undo_baseline() -> None:
