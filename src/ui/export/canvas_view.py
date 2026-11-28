@@ -152,7 +152,9 @@ class CanvasView(QGraphicsView):
             # 提前乘 DPR 会让高 DPI 屏幕上的线宽和符号边框翻倍。
             scale = self.transform().m11()
             self.scene_model.prepare_preview_device(
-                self.viewportTransform(), max(scale, 1e-6)
+                self.viewportTransform(),
+                max(scale, 1e-6),
+                self.viewport().devicePixelRatioF(),
             )
 
     def paintEvent(self, event) -> None:  # noqa: N802

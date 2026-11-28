@@ -318,7 +318,7 @@ class SnapshotScene:
             tuple[object, PenSnapshot, Callable[[], QPen | None], bool]
         ] = []
         self._axis_device_scale: tuple[float, float] | None = None
-        self._symbol_device_scale: tuple[float, float] | None = None
+        self._symbol_device_scale: tuple[float, float, float] | None = None
         self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
         self._device_symbol_brushes: list[
             tuple[object, BrushSnapshot, Callable[[QBrush], None]]
@@ -390,7 +390,7 @@ class SnapshotScene:
         self._prepare_scaled_symbols(scale_x, scale_y)
 
     def prepare_preview_device(
-        self, viewport_transform: QTransform, scale: float
+        self, viewport_transform: QTransform, scale: float, pixel_dpr: float = 1.0
     ) -> None:
         """让屏幕预览呈现成品的物理线宽，不改变统一输出路径。
 
@@ -400,7 +400,7 @@ class SnapshotScene:
         """
 
         _require_gui_thread("预览场景设备准备")
-        if not scale > 0.0:
+        if not scale > 0.0 or not pixel_dpr > 0.0:
             raise ValueError("设备缩放必须为正")
         px_to_device = _PX_TO_MM * scale
         for item, spec, get_pen, px_mode in self._device_pens:
@@ -423,6 +423,10 @@ class SnapshotScene:
                     item.update()
                 continue
             if px_mode:
+                # pyqtgraph 的 pxMode paint 会先按含 DPR 的 painter transform
+                # 映射坐标，再 resetTransform；随后按设备像素画符号。因此这里
+                # 必须显式补回 DPR，不能依赖 QGraphicsView 的默认缩放。
+                width = max(0.01, spec.width_px * px_to_device * pixel_dpr)
                 changed = not pen.isCosmetic() or not math.isclose(
                     pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
                 )
@@ -434,7 +438,7 @@ class SnapshotScene:
                 scale_y = math.hypot(transform.m21(), transform.m22())
                 if isinstance(item, pg.InfiniteLine):
                     # 标靶固定 pt 尺寸；轴向标线按自身方向选择设备缩放。
-                    vertical = abs(math.sin(math.radians(item.angle()))) > 0.5
+                    vertical = abs(math.sin(math.radians(item.angle))) > 0.5
                     effective_scale = scale_x if vertical else scale_y
                 else:
                     effective_scale = max(scale_x, scale_y)
@@ -450,13 +454,15 @@ class SnapshotScene:
             if changed or pen.dashPattern() != pattern:
                 pen.setDashPattern(pattern)
                 item.update()
-        self._prepare_scaled_symbols(scale, scale)
+        self._prepare_scaled_symbols(scale, scale, pixel_dpr)
 
-    def _prepare_scaled_symbols(self, scale_x: float, scale_y: float) -> None:
-        device_scale = (scale_x, scale_y)
+    def _prepare_scaled_symbols(
+        self, scale_x: float, scale_y: float, pixel_dpr: float = 1.0
+    ) -> None:
+        device_scale = (scale_x, scale_y, pixel_dpr)
         if self._symbol_device_scale != device_scale:
             self._symbol_device_scale = device_scale
-            px_to_device = _PX_TO_MM * scale_x
+            px_to_device = _PX_TO_MM * scale_x * pixel_dpr
             for item, size_px, set_size in self._device_symbols:
                 set_size(size_px * px_to_device)
             for item, spec, set_brush in self._device_symbol_brushes:
@@ -466,9 +472,10 @@ class SnapshotScene:
                 item.update()
         # AxisItem 把按设备像素计算的刻度/文字缓存为 QPicture；同一快照
         # 从预览切到 PNG/SVG 或切换 DPI 时必须重算，不能复用旧设备结果。
-        if self._axis_device_scale == device_scale:
+        axis_device_scale = (scale_x, scale_y)
+        if self._axis_device_scale == axis_device_scale:
             return
-        self._axis_device_scale = device_scale
+        self._axis_device_scale = axis_device_scale
         for plot_item in self.plot_items.values():
             for name in ("bottom", "left", "top", "right"):
                 axis = plot_item.getAxis(name)
@@ -959,7 +966,10 @@ class SnapshotScene:
             attach(point_item, 30.5)
             if point.px_mode:
                 self._track_pen(
-                    point_item, point.pen, lambda item=point_item: item.opts.get("pen")
+                    point_item,
+                    point.pen,
+                    lambda item=point_item: item.opts.get("pen"),
+                    px_mode=True,
                 )
                 self._track_symbol(point_item, point.size_px, point_item.setSize)
                 self._device_symbol_brushes.append(

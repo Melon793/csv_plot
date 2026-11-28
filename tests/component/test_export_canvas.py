@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QWheelEvent
@@ -28,12 +29,15 @@ from src.core.export_models import (
     BrushSnapshot,
     CanvasPreset,
     CanvasSpec,
+    CursorPointSnapshot,
+    CursorSnapshot,
     ExportAction,
     LengthUnit,
     OutputFormat,
     OutputSpec,
     PenSnapshot,
     PlotFrame,
+    RegionSnapshot,
     Size2D,
 )
 from src.ui.export.canvas_panel import CanvasPanel
@@ -70,6 +74,12 @@ def panel(snapshot):
     widget = CanvasPanel()
     widget.sync_snapshot(snapshot)
     return widget
+
+
+def _assert_expected_dpr(image: QImage) -> None:
+    expected = os.environ.get("EXPORT_CANVAS_EXPECT_DPR")
+    if expected is not None:
+        assert image.devicePixelRatio() == pytest.approx(float(expected))
 
 
 def _canvas(snapshot) -> CanvasSpec:
@@ -261,6 +271,7 @@ def test_actual_preview_and_png_share_physical_curve_width(
         return coverage
 
     preview = view.viewport().grab().toImage()
+    _assert_expected_dpr(preview)
     dpr = preview.devicePixelRatio()
     scene_point = data_item.curve.mapToScene(QPointF(50.0, 50.0))
     preview_point = view.mapFromScene(scene_point)
@@ -295,13 +306,20 @@ def test_dpr2_preview_does_not_double_physical_curve_width() -> None:
     env.update(
         QT_QPA_PLATFORM="offscreen",
         QT_SCALE_FACTOR="2",
+        EXPORT_CANVAS_EXPECT_DPR="2",
     )
-    node_id = (
+    node_ids = [
         "tests/component/test_export_canvas.py::"
-        "test_actual_preview_and_png_share_physical_curve_width[False]"
-    )
+        "test_actual_preview_and_png_share_physical_curve_width[False]",
+        "tests/component/test_export_canvas.py::"
+        "test_dashed_curve_keeps_device_period_in_preview_and_png",
+        "tests/component/test_export_canvas.py::"
+        "test_pixel_mode_symbol_border_scales_in_preview_and_png[curve]",
+        "tests/component/test_export_canvas.py::"
+        "test_pixel_mode_symbol_border_scales_in_preview_and_png[cursor]",
+    ]
     completed = subprocess.run(
-        [sys.executable, "-m", "pytest", node_id, "-q", "-n", "0"],
+        [sys.executable, "-m", "pytest", *node_ids, "-q", "-n", "0"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -371,32 +389,56 @@ def test_dashed_curve_keeps_device_period_in_preview_and_png(snapshot, qtbot) ->
         return float(np.mean(np.diff(boundaries)))
 
     preview = view.viewport().grab().toImage()
-    preview_period = dash_period(preview, round(point.y()))
+    _assert_expected_dpr(preview)
+    dpr = preview.devicePixelRatio()
+    preview_period = dash_period(preview, round(point.y() * dpr))
     output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
     image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
     png_point = view.mapToScene(point)
     png_row = round(png_point.y() * image.width() / canvas.size.width_mm)
     png_period = dash_period(image, png_row)
-    assert preview_period == pytest.approx(112.5, abs=2.0)
+    assert preview_period == pytest.approx(112.5 * dpr, abs=2.0 * dpr)
     assert png_period == pytest.approx(112.5, abs=2.0)
 
 
-def test_pixel_mode_symbol_border_scales_in_preview_and_png(snapshot, qtbot) -> None:
+@pytest.mark.parametrize("kind", ["curve", "cursor"])
+def test_pixel_mode_symbol_border_scales_in_preview_and_png(
+    snapshot, qtbot, kind
+) -> None:
     plot = snapshot.plots[0]
-    curve = replace(
-        plot.curves[0],
-        x_data=np.array([50.0]),
-        y_data=np.array([50.0]),
-        has_pen=False,
-        symbol="o",
-        symbol_size=5.0,
-        symbol_pen=PenSnapshot(color="#FFE53935", width_px=4.0),
-        symbol_brush=BrushSnapshot(color="#00000000"),
-        px_mode=True,
-    )
-    snapshot = replace(
-        snapshot, plots=(replace(plot, curves=(curve,), show_title=False),)
-    )
+    if kind == "curve":
+        curve = replace(
+            plot.curves[0],
+            x_data=np.array([50.0]),
+            y_data=np.array([50.0]),
+            has_pen=False,
+            symbol="o",
+            symbol_size=5.0,
+            symbol_pen=PenSnapshot(color="#FFE53935", width_px=4.0),
+            symbol_brush=BrushSnapshot(color="#00000000"),
+            px_mode=True,
+        )
+        plot = replace(plot, curves=(curve,), show_title=False)
+    else:
+        point = CursorPointSnapshot(
+            "curve-demo",
+            50.0,
+            50.0,
+            symbol="o",
+            size_px=5.0,
+            px_mode=True,
+            pen=PenSnapshot(color="#FFE53935", width_px=4.0),
+            brush=BrushSnapshot(color="#00000000"),
+        )
+        plot = replace(
+            plot,
+            curves=(replace(plot.curves[0], visible=False),),
+            show_title=False,
+            cursors=(
+                CursorSnapshot("cursor-a", 50.0, color="#1658DB", points=(point,)),
+            ),
+        )
+    snapshot = replace(snapshot, plots=(plot,))
     canvas = replace(
         _canvas(snapshot),
         size=Size2D(25.4, 25.4),
@@ -408,10 +450,20 @@ def test_pixel_mode_symbol_border_scales_in_preview_and_png(snapshot, qtbot) -> 
     view.show()
     view.actual_size()
     qtbot.waitExposed(view)
-    data_item = next(
-        item for item in view.scene_model.items() if hasattr(item, "curve")
-    )
-    point = view.mapFromScene(data_item.scatter.mapToScene(QPointF(50.0, 50.0)))
+    if kind == "curve":
+        data_item = next(
+            item for item in view.scene_model.items() if hasattr(item, "curve")
+        )
+        scatter = data_item.scatter
+    else:
+        scatter = next(
+            item
+            for item in view.scene_model.items()
+            if isinstance(item, pg.ScatterPlotItem)
+            and item.isVisible()
+            and item.opts["pen"].color().name() == "#e53935"
+        )
+    point = view.mapFromScene(scatter.mapToScene(QPointF(50.0, 50.0)))
 
     def border_coverage(target: QImage, row: int) -> float:
         coverage = 0.0
@@ -421,19 +473,44 @@ def test_pixel_mode_symbol_border_scales_in_preview_and_png(snapshot, qtbot) -> 
                 coverage += color.alpha() / 255.0
         return coverage
 
-    assert data_item.scatter.opts["pen"].widthF() == pytest.approx(12.5)
-    assert data_item.scatter.opts["size"] == pytest.approx(15.625)
     preview = view.viewport().grab().toImage()
-    preview_coverage = border_coverage(preview, round(point.y()))
+    _assert_expected_dpr(preview)
+    dpr = preview.devicePixelRatio()
+    assert scatter.opts["pen"].widthF() == pytest.approx(12.5 * dpr)
+    assert scatter.opts["size"] == pytest.approx(15.625 * dpr)
+    preview_coverage = border_coverage(preview, round(point.y() * dpr))
     output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
     image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
-    assert data_item.scatter.opts["pen"].widthF() == pytest.approx(12.5)
-    assert data_item.scatter.opts["size"] == pytest.approx(15.625)
+    assert scatter.opts["pen"].widthF() == pytest.approx(12.5)
+    assert scatter.opts["size"] == pytest.approx(15.625)
     png_point = view.mapToScene(point)
     png_row = round(png_point.y() * image.width() / canvas.size.width_mm)
     png_coverage = border_coverage(image, png_row)
-    assert preview_coverage == pytest.approx(25.0, abs=2.0)
+    assert preview_coverage == pytest.approx(25.0 * dpr, abs=2.0 * dpr)
     assert png_coverage == pytest.approx(25.0, abs=2.0)
+
+
+@pytest.mark.parametrize("kind", ["cursor", "region"])
+def test_axis_aligned_overlays_prepare_preview(snapshot, qtbot, kind) -> None:
+    plot = snapshot.plots[0]
+    if kind == "cursor":
+        plot = replace(
+            plot,
+            cursors=(CursorSnapshot("cursor-a", 50.0, line_width=2.0),),
+        )
+    else:
+        plot = replace(
+            plot,
+            regions=(RegionSnapshot(20.0, 30.0, pen=PenSnapshot(width_px=2.0)),),
+        )
+    snapshot = replace(snapshot, plots=(plot,))
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(500, 500)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    assert view.scene_model is not None
 
 
 def test_small_frame_geometry_is_not_expanded_by_plot_layout(snapshot) -> None:
