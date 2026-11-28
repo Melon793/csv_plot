@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QCoreApplication, QRectF, QThread, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPicture
-from PySide6.QtWidgets import QApplication, QGraphicsItem
+from PySide6.QtWidgets import QApplication
 
 from src.core.export_math import estimate_raster
 from src.core.export_models import BackgroundMode, CanvasSpec, OutputSpec
@@ -128,41 +128,44 @@ class CanvasPainter:
         strip_height = max(1, min(PNG_RENDER_TILE_PX, PNG_RENDER_TILE_PIXELS // width))
         color = self._background_color()
         source_width = self.canvas.size.width_mm
-        axes = self.scene.cooperative_axes()
-        visible_axes = tuple(axis for axis in axes if axis.isVisible())
-        overlays = self.scene.cooperative_overlays()
-        no_contents = QGraphicsItem.GraphicsItemFlag.ItemHasNoContents
-        foreground_item_states = [
-            (item, bool(item.flags() & no_contents))
-            for item in self.scene.cooperative_foreground_items()
-        ]
-        # 轴/网格实际位于 ViewBox 内容之上，图例、标题和游标标签再位于
-        # 轴层之上。先在完整设备坐标中录制这三层，再平移到各带回放；
-        # 窄 clip 下重新生成 AxisItem 的 QPicture 会改变网格与轴字边的
-        # 抗锯齿。QPicture 只保存前景层，内存不随输出尺寸增长。
-        foreground_picture = QPicture()
-        if visible_axes or overlays:
-            picture_painter = QPainter(foreground_picture)
-            try:
-                picture_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                picture_painter.setRenderHint(
-                    QPainter.RenderHint.TextAntialiasing, True
-                )
-                picture_painter.scale(scale_x, scale_y)
-                self.scene.render_axes(
-                    picture_painter,
-                    self.source_rect,
-                    self.source_rect,
-                    visible_axes,
-                )
-                self.scene.render_overlays(
-                    picture_painter,
-                    self.source_rect,
-                    self.source_rect,
-                    overlays,
-                )
-            finally:
-                picture_painter.end()
+        units = self.scene.cooperative_units()
+        foreground_roots = tuple(
+            self.scene.cooperative_foreground_roots(unit) for unit in units
+        )
+        # 先在完整设备坐标中录制每个 stacking unit 的前景。顶层 PlotItem
+        # 子树之间必须保持原生 BSP 顺序，不能把所有子图标题统一提到最后。
+        # 窄 clip 下重新生成 AxisItem 的 QPicture 会改变边缘抗锯齿，因此
+        # 每棵子图只录制一次；QPicture 不保存曲线，内存不随输出尺寸增长。
+        foreground_pictures: list[QPicture] = []
+        for roots in foreground_roots:
+            picture = QPicture()
+            if roots:
+                picture_painter = QPainter(picture)
+                try:
+                    picture_painter.setRenderHint(
+                        QPainter.RenderHint.Antialiasing, True
+                    )
+                    picture_painter.setRenderHint(
+                        QPainter.RenderHint.TextAntialiasing, True
+                    )
+                    picture_painter.scale(scale_x, scale_y)
+                    self.scene.render_foreground(
+                        picture_painter,
+                        self.source_rect,
+                        self.source_rect,
+                        roots,
+                    )
+                finally:
+                    picture_painter.end()
+            foreground_pictures.append(picture)
+
+        # 所有带复用同一张窄设备，避免下一带先分配、上一带才释放造成
+        # 瞬时两张带图。每带从透明底重建，再按 unit 顺序绘制内容与前景。
+        band = QImage(
+            width,
+            min(height, strip_height + 2 * PNG_RENDER_OVERLAP_PX),
+            QImage.Format.Format_ARGB32_Premultiplied,
+        )
         for top in range(0, height, strip_height):
             if not is_current():
                 return
@@ -174,12 +177,13 @@ class CanvasPainter:
             tile_top_mm = tile_top / scale_y
             target = QRectF(0.0, tile_top_mm, source_width, tile_height_mm)
 
+            # 内容层直接绘在完整设备上，保持既有分带抗锯齿语义；每个
+            # unit 的前景再借用窄设备回放，并在下一棵子树绘制前合成回去。
             painter = QPainter(image)
             try:
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
                 painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
                 painter.scale(scale_x, scale_y)
-                # 相邻带重叠区先清空再绘制，保证半透明图元只合成一次。
                 painter.setCompositionMode(
                     QPainter.CompositionMode.CompositionMode_Source
                 )
@@ -189,50 +193,45 @@ class CanvasPainter:
                 )
                 if color is not None:
                     painter.fillRect(target, color)
-                # 先画 ViewBox 内容与背景；轴/网格和图例等前景层随后
-                # 按完整设备坐标回放，保持场景真实的父子层叠顺序。
-                for item, _disabled in foreground_item_states:
-                    item.setFlag(no_contents, True)
-                try:
-                    self.scene.render(painter, target, target)
-                finally:
-                    for item, disabled in foreground_item_states:
-                        item.setFlag(no_contents, disabled)
             finally:
                 painter.end()
-            if visible_axes or overlays:
-                # 每条带只保留一张窄小的前景设备。先把目标带原样复制
-                # 进去，再直接回放前景；网格与曲线因此在同一设备上按真实
-                # 顺序合成，不经过“透明前景图再 SourceOver”的二次舍入。
-                band = QImage(
-                    width, tile_height, QImage.Format.Format_ARGB32_Premultiplied
-                )
-                band.fill(Qt.GlobalColor.transparent)
-                copy_painter = QPainter(band)
+            for unit, roots, picture in zip(
+                units, foreground_roots, foreground_pictures, strict=True
+            ):
+                painter = QPainter(image)
                 try:
-                    copy_painter.setCompositionMode(
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                    painter.scale(scale_x, scale_y)
+                    self.scene.render_content(painter, target, target, unit, roots)
+                finally:
+                    painter.end()
+                if not roots:
+                    continue
+                # 先把当前目标带原样复制进窄设备，再在同一设备上回放
+                # 前景；不经过“透明前景图再 SourceOver”的二次预乘舍入。
+                band.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(band)
+                try:
+                    painter.setCompositionMode(
                         QPainter.CompositionMode.CompositionMode_Source
                     )
-                    copy_painter.drawImage(0, 0, image, 0, tile_top, width, tile_height)
+                    painter.drawImage(0, 0, image, 0, tile_top, width, tile_height)
                 finally:
-                    copy_painter.end()
-                foreground_painter = QPainter(band)
+                    painter.end()
+                painter = QPainter(band)
                 try:
-                    foreground_painter.setRenderHint(
-                        QPainter.RenderHint.Antialiasing, True
-                    )
-                    foreground_painter.setRenderHint(
-                        QPainter.RenderHint.TextAntialiasing, True
-                    )
-                    foreground_painter.drawPicture(0, -tile_top, foreground_picture)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+                    painter.drawPicture(0.0, -tile_top, picture)
                 finally:
-                    foreground_painter.end()
+                    painter.end()
                 painter = QPainter(image)
                 try:
                     painter.setCompositionMode(
                         QPainter.CompositionMode.CompositionMode_Source
                     )
-                    painter.drawImage(0, tile_top, band)
+                    painter.drawImage(0, tile_top, band, 0, 0, width, tile_height)
                 finally:
                     painter.end()
             # 取消、刷新、关窗和延迟进度都只能在这里得到处理机会。

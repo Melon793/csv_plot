@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import struct
+import weakref
 import zlib
 
 import numpy as np
@@ -47,6 +48,7 @@ from src.core.export_models import (
     SourceSignature,
 )
 from src.core.export_png import canonicalize_png, parse_png
+from src.ui.export import renderer as renderer_module
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
 from tests.fixtures.data_factory import make_timeseries
@@ -158,6 +160,99 @@ def test_cooperative_tiles_match_full_render_without_seams(
     full_bytes = bytes(full_rgba.bits())
     assert bytes(tiled_rgba.bits()) == full_bytes
     assert bytes(restored_rgba.bits()) == full_bytes
+
+
+@pytest.mark.parametrize("overlay_first", [False, True])
+def test_cooperative_tiles_preserve_overlapping_plot_stacking(
+    snapshot, canvas, monkeypatch, overlay_first
+) -> None:
+    plot = snapshot.plots[0]
+    hidden_curve = replace(
+        plot.curves[0], curve_id="curve-hidden", visible=False
+    )
+    overlay = replace(
+        plot,
+        plot_id="rpm",
+        curves=(hidden_curve,),
+        legend=replace(plot.legend, entries=()),
+        title="",
+        show_legend=False,
+        show_grid=False,
+        regions=(RegionSnapshot(10.0, 90.0, color="#00AA00", alpha=0.65),),
+    )
+    plots = (overlay, plot) if overlay_first else (plot, overlay)
+    snapshot = replace(
+        snapshot,
+        plots=plots,
+        layout=replace(
+            snapshot.layout,
+            cols=2,
+            plot_ids=tuple(item.plot_id for item in plots),
+        ),
+    )
+    include_elements = frozenset({"curves", "title", "regions"})
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=96.0,
+        include_elements=include_elements,
+    )
+    scene = SnapshotScene(
+        snapshot,
+        canvas,
+        plot_frames={item.plot_id: canvas.plot_frame for item in plots},
+        include_elements=include_elements,
+    )
+    plot_units = tuple(
+        unit for unit in scene.cooperative_units() if isinstance(unit, pg.PlotItem)
+    )
+    assert plot_units == tuple(scene.plot_items[item.plot_id] for item in plots)
+    painter = CanvasPainter(scene, canvas, output)
+    full = painter.render_png_image()
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 128)
+    tiled = painter.render_png_image(is_current=lambda: True)
+    restored = painter.render_png_image()
+
+    assert tiled is not None
+    assert restored is not None
+    full_rgba = full.convertToFormat(QImage.Format.Format_RGBA8888)
+    tiled_rgba = tiled.convertToFormat(QImage.Format.Format_RGBA8888)
+    restored_rgba = restored.convertToFormat(QImage.Format.Format_RGBA8888)
+    full_bytes = bytes(full_rgba.bits())
+    assert bytes(tiled_rgba.bits()) == full_bytes
+    assert bytes(restored_rgba.bits()) == full_bytes
+
+
+def test_cooperative_render_reuses_one_band_image(
+    snapshot, canvas, monkeypatch
+) -> None:
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0)
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    image = QImage(640, 480, QImage.Format.Format_ARGB32_Premultiplied)
+    scale_x = image.width() / canvas.size.width_mm
+    scale_y = image.height() / canvas.size.height_mm
+    scene.prepare_device(scale_x, scale_y)
+    monkeypatch.setattr("src.ui.export.renderer.PNG_RENDER_TILE_PX", 64)
+    real_qimage = renderer_module.QImage
+    allocated: list[weakref.ReferenceType[QImage]] = []
+    peak_live = 0
+
+    def tracked_qimage(*args, **kwargs):
+        nonlocal peak_live
+        created = real_qimage(*args, **kwargs)
+        allocated.append(weakref.ref(created))
+        peak_live = max(
+            peak_live, sum(reference() is not None for reference in allocated)
+        )
+        return created
+
+    tracked_qimage.Format = real_qimage.Format
+    monkeypatch.setattr(renderer_module, "QImage", tracked_qimage)
+    painter._paint_cooperative(image, scale_x, scale_y, lambda: True)
+
+    assert len(allocated) == 1
+    assert peak_live == 1
 
 
 def test_cooperative_render_stops_between_bands(snapshot, canvas, monkeypatch) -> None:

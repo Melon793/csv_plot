@@ -380,19 +380,35 @@ class SnapshotScene:
             if isinstance(axis := plot_item.getAxis(name), _SnapshotAxisItem)
         )
 
-    def cooperative_overlays(self) -> tuple[QGraphicsItem, ...]:
-        """返回绘制在坐标轴之上的图例、标题和游标标签。"""
+    def cooperative_units(self) -> tuple[QGraphicsItem, ...]:
+        """按原生 stacking order 返回参与分带的顶层图元子树。"""
 
-        return tuple(self._overlay_items)
+        roots = tuple(
+            item
+            for item in self.scene.items()
+            if item.parentItem() is None and item.isVisible()
+        )
+        # QGraphicsScene.items() 对同 Z 值返回自上而下顺序；绘制顺序相反。
+        return tuple(sorted(reversed(roots), key=lambda item: item.zValue()))
 
-    def cooperative_foreground_items(self) -> tuple[QGraphicsItem, ...]:
-        """返回轴层与覆盖层的全部图元，供分带绘制暂时排除。"""
+    def cooperative_foreground_roots(
+        self, unit: QGraphicsItem
+    ) -> tuple[QGraphicsItem, ...]:
+        """返回一个 stacking unit 内位于内容之上的轴、标题或覆盖层。"""
 
         return tuple(
-            item
-            for root in (*self.cooperative_axes(), *self.cooperative_overlays())
-            for item in self._item_family(root)
+            root
+            for root in (*self.cooperative_axes(), *self._overlay_items)
+            if root.isVisible() and self._belongs_to(root, unit)
         )
+
+    @classmethod
+    def _belongs_to(cls, item: QGraphicsItem, unit: QGraphicsItem) -> bool:
+        while item is not None:
+            if item is unit:
+                return True
+            item = item.parentItem()
+        return False
 
     @staticmethod
     def _item_family(item: QGraphicsItem) -> set[QGraphicsItem]:
@@ -401,12 +417,13 @@ class SnapshotScene:
             family.update(SnapshotScene._item_family(child))
         return family
 
-    def _render_protected(
+    def _render_selected(
         self,
         painter: QPainter,
         source: QRectF,
         target: QRectF,
         roots: tuple[QGraphicsItem, ...],
+        excluded: frozenset[QGraphicsItem] = frozenset(),
     ) -> None:
         """只绘制指定图层；保留其父子项参与 BSP、裁剪和坐标变换。"""
 
@@ -419,6 +436,7 @@ class SnapshotScene:
             while parent is not None:
                 protected.add(parent)
                 parent = parent.parentItem()
+        protected.difference_update(excluded)
         no_contents = QGraphicsItem.GraphicsItemFlag.ItemHasNoContents
         states = [(item, item.flags() & no_contents) for item in self.scene.items()]
         painter.save()
@@ -426,45 +444,43 @@ class SnapshotScene:
             for item, _disabled in states:
                 if item not in protected:
                     item.setFlag(no_contents, True)
-            self.scene.render(painter, source, target)
+            self.render(painter, source, target)
         finally:
             painter.restore()
             for item, disabled in states:
                 item.setFlag(no_contents, bool(disabled))
 
-    def render_axes(
+    def render_content(
         self,
         painter: QPainter,
         source: QRectF,
         target: QRectF,
-        axes: tuple[_SnapshotAxisItem, ...] | None = None,
+        unit: QGraphicsItem,
+        foreground: tuple[QGraphicsItem, ...],
     ) -> None:
-        """用原生场景绘制轴层；保留 PlotItem/ViewBox 参与 BSP 与裁剪。"""
+        """绘制一个 stacking unit 的内容层，排除稍后回放的前景层。"""
 
-        visible_axes = (
-            tuple(axis for axis in self.cooperative_axes() if axis.isVisible())
-            if axes is None
-            else axes
-        )
-        if not visible_axes:
+        excluded = {item for root in foreground for item in self._item_family(root)}
+        roots = tuple(item for item in self._item_family(unit) if item not in excluded)
+        self._render_selected(painter, source, target, roots, frozenset(excluded))
+
+    def render_foreground(
+        self,
+        painter: QPainter,
+        source: QRectF,
+        target: QRectF,
+        roots: tuple[QGraphicsItem, ...],
+    ) -> None:
+        """用原生场景绘制一个 unit 的前景层，保留父子 BSP 与裁剪。"""
+
+        if not roots:
             return
-        for axis in visible_axes:
-            # QPicture 的首次回放与缓存回放存在 clip 边缘差异；轴层每次
-            # 都重新生成，确保与整幅渲染走相同的“生成后立即回放”路径。
-            axis.picture = None
-        self._render_protected(painter, source, target, visible_axes)
-
-    def render_overlays(
-        self,
-        painter: QPainter,
-        source: QRectF,
-        target: QRectF,
-        overlays: tuple[QGraphicsItem, ...] | None = None,
-    ) -> None:
-        """绘制位于轴层之上的图例、标题和游标标签。"""
-
-        roots = self.cooperative_overlays() if overlays is None else overlays
-        self._render_protected(painter, source, target, roots)
+        for root in roots:
+            if isinstance(root, _SnapshotAxisItem):
+                # QPicture 的首次回放与缓存回放存在 clip 边缘差异；轴层每次
+                # 都重新生成，确保与整幅渲染走相同的“生成后立即回放”路径。
+                root.picture = None
+        self._render_selected(painter, source, target, roots)
 
     def prepare_device(self, scale_x: float, scale_y: float | None = None) -> None:
         """把 data-space 线宽和符号尺寸换算为当前设备的固定像素。"""
