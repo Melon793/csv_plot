@@ -7,6 +7,7 @@ PlotContainerWidget —— 包装单个 Plot，负责显示拖拽提示
 
 from __future__ import annotations
 from typing import Any
+from uuid import uuid4
 from PySide6.QtWidgets import QWidget, QSizePolicy, QVBoxLayout
 from PySide6.QtCore import QMargins
 
@@ -19,6 +20,8 @@ class PlotContainerWidget(QWidget):
     def __init__(self, plot_widget: Any, parent=None):
         super().__init__(parent)
         self.plot_widget = plot_widget
+        # 导出身份只跟容器生命周期绑定，不随页签索引或首曲线变化。
+        self.export_plot_id = uuid4().hex
         # 设置容器的大小策略，允许拉伸
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)

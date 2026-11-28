@@ -48,6 +48,8 @@ class LabelLayout:
     up: bool = False      # pinned 方向：交点在上方/下方视口外
     w: float = 0.0        # 标签渲染宽度（像素，含内边距与 ▲/▼ 前缀）
     first_col: bool = False  # 是否「该侧最内列」（左右各一列，用直线引导线）
+    var_name: str = ""       # 导出快照读取的稳定曲线身份
+    cursor_id: int = 0       # 导出快照读取的游标槽位序号
 
 
 class CursorManager:
@@ -201,26 +203,31 @@ class CursorManager:
             return self.pw.plot_context.cursor_mode
         return "1 free cursor"
 
-    def _get_cursor_x_positions(self) -> list:
-        """获取光标的 x 位置列表"""
+    def _get_cursor_x_slots(self) -> list[tuple[int, float]]:
+        """返回固定游标槽位与 x 位置；可见性过滤不能压缩槽位编号。"""
         mode = self._get_cursor_mode()
         if mode == "2 anchored cursor":
-            if self.pinned_x_values and len(self.pinned_x_values) >= 2:
-                return list(self.pinned_x_values[:2])
             positions = []
-            if hasattr(self.pw, "vline") and self.pw.vline.isVisible():
-                positions.append(self.pw.vline.value())
-            if hasattr(self.pw, "vline2") and self.pw.vline2.isVisible():
-                positions.append(self.pw.vline2.value())
+            pinned = self.pinned_x_values
+            for slot, line_name in enumerate(("vline", "vline2")):
+                line = getattr(self.pw, line_name, None)
+                if line is None or not line.isVisible():
+                    continue
+                value = pinned[slot] if slot < len(pinned) else line.value()
+                positions.append((slot, float(value)))
             return positions
         if mode == "1 anchored cursor":
             if self.pinned_x_values:
-                return [self.pinned_x_values[0]]
+                return [(0, float(self.pinned_x_values[0]))]
             if self.pinned_x_value is not None:
-                return [self.pinned_x_value]
+                return [(0, float(self.pinned_x_value))]
         if hasattr(self.pw, "vline"):
-            return [self.pw.vline.value()]
+            return [(0, float(self.pw.vline.value()))]
         return []
+
+    def _get_cursor_x_positions(self) -> list:
+        """获取光标的 x 位置列表（保留原有仅数值调用契约）。"""
+        return [x for _slot, x in self._get_cursor_x_slots()]
 
     def _set_vline_visibility_for_mode(self, visible: bool, mode: str):
         """根据模式设置 vline 可见性"""
@@ -627,8 +634,8 @@ class CursorManager:
         if not self.pw.curves:
             return
 
-        x_positions = self._get_cursor_x_positions()
-        if not x_positions:
+        x_slots = self._get_cursor_x_slots()
+        if not x_slots:
             return
 
         try:
@@ -664,10 +671,10 @@ class CursorManager:
                 logger.debug(
                     "[CURSOR] update_cursor_label: 处理曲线数=%d, x_positions=%s",
                     len(curves_to_process),
-                    [f"{x:.4f}" for x in x_positions[:3]],
+                    [f"{x:.4f}" for _slot, x in x_slots[:3]],
                 )
 
-            for cursor_id, x in enumerate(x_positions):
+            for cursor_id, x in x_slots:
                 # anchored cursor 的 x 位置是用户固定的，不应因 view range
                 # 变化而被过滤（例如添加 item 后触发的 auto-range 会改变 view）。
                 # 数据范围的有效性已由下方的 CurveInfo.x_min/x_max 检查保证。
@@ -754,6 +761,8 @@ class CursorManager:
                         pen = pg.mkPen(color, width=1.5)
                         circle.setPen(pen)
                         circle._cached_color = color
+                    circle._export_var_name = var_name
+                    circle._export_cursor_id = cursor_id
                     circle.setVisible(True)
                     circle.setZValue(200)
                     pw.multi_cursor_items.append(circle)
@@ -762,13 +771,13 @@ class CursorManager:
                 cursor_values, x_min, x_max, y_min, y_max
             )
 
-            for idx, x in enumerate(x_positions):
+            for cursor_id, x in x_slots:
                 # anchored cursor 的 x 位置是用户固定的，不因为 view range 变化而被过滤
                 if mode not in ("1 anchored cursor", "2 anchored cursor"):
                     if x < x_min or x > x_max:
                         continue
                 x_str = format_fixed_trim(float(x), self._x_decimals())
-                x_info_item = self._get_x_label_from_pool(idx)
+                x_info_item = self._get_x_label_from_pool(cursor_id)
                 # 先加入 scene，再设置属性（Qt 规范顺序）
                 x_scene = x_info_item.scene()
                 if x_scene != plot_scene:
@@ -776,6 +785,7 @@ class CursorManager:
                         x_scene.removeItem(x_info_item)
                     plot_scene.addItem(x_info_item)
                 x_info_item.setText(x_str)
+                x_info_item._export_cursor_id = cursor_id
                 x_info_item.setVisible(True)
                 view_rect = pw.plot_item.vb.sceneBoundingRect()
                 scene_point = pw.plot_item.vb.mapViewToScene(pg.Point(x, y_min))
@@ -1149,10 +1159,6 @@ class CursorManager:
             item['_label_w'] = w
 
         max_label_width_px = max(label_widths_pixels)
-
-        # 获取 y 轴占用宽度
-        view_width_pixels = max(1, view_box.width())
-        view_height_pixels = max(1, view_box.height())
 
         # Scene 坐标边界。mapViewToScene(x_min) 已是 ViewBox 左界（轴区在
         # ViewBox 之外），不能再叠加左轴宽度——重复计入会让左侧可用宽
@@ -1574,6 +1580,8 @@ class CursorManager:
                 y_value=label['y_value'], color=label['color'],
                 pinned=label.get('pinned', False), up=label.get('up', False),
                 w=label.get('_label_w', 0.0), first_col=first_col,
+                var_name=label.get('var_name', ''),
+                cursor_id=label.get('cursor_id', 0),
             )]
 
         # 多标签：PAV 等渗回归直解（最小位移 + 最小间距）。
@@ -1598,6 +1606,8 @@ class CursorManager:
                 y_value=label['y_value'], color=label['color'],
                 pinned=label.get('pinned', False), up=label.get('up', False),
                 w=label.get('_label_w', 0.0), first_col=first_col,
+                var_name=label.get('var_name', ''),
+                cursor_id=label.get('cursor_id', 0),
             )
             for i, label in enumerate(labels)
         ]
@@ -1700,6 +1710,9 @@ class CursorManager:
                 text_width = MAX_LABEL_WIDTH_PIXELS
 
             text_item.setText(display_text)
+            # 只写轻量身份元数据；导出捕获不读取布局池，也不触发新的 UI 创建。
+            text_item._export_var_name = layout.var_name
+            text_item._export_cursor_id = layout.cursor_id
 
             # 色条(4px)与文字留 3px 间隙。setPlainText 会重置 root frame 边距，
             # 故每次 setText 后重设（默认 4 + 3 = 7）；只加左 margin，不改高度。
@@ -1773,6 +1786,8 @@ class CursorManager:
                 leader.setData(
                     [pt.x() for pt in view_pts], [pt.y() for pt in view_pts]
                 )
+                leader._export_var_name = layout.var_name
+                leader._export_cursor_id = layout.cursor_id
                 lc = pg.mkColor(layout.color)
                 lc.setAlpha(200)
                 leader.setPen(pg.mkPen(lc, width=1.25))
@@ -1789,12 +1804,12 @@ class CursorManager:
             if not self._has_visible_curve_data():
                 self._clear_cursor_items()
                 return
-            x_positions = (
-                x_positions
+            x_slots = (
+                list(enumerate(float(x) for x in x_positions))
                 if x_positions is not None
-                else self._get_cursor_x_positions()
+                else self._get_cursor_x_slots()
             )
-            if not x_positions:
+            if not x_slots:
                 return
 
             pw = self.pw
@@ -1805,13 +1820,13 @@ class CursorManager:
             self._clear_cursor_items()
 
             show_x_mode = self._get_cursor_mode()
-            for idx, x in enumerate(x_positions):
+            for cursor_id, x in x_slots:
                 # anchored cursor 的 x 位置是用户固定的，不因为 view range 变化而被过滤
                 if show_x_mode not in ("1 anchored cursor", "2 anchored cursor"):
                     if x < x_min or x > x_max:
                         continue
                 x_str = format_fixed_trim(float(x), self._x_decimals())
-                x_info_item = self._get_x_label_from_pool(idx)
+                x_info_item = self._get_x_label_from_pool(cursor_id)
                 # 先加入 scene，再设置属性（Qt 规范顺序）
                 x_scene = x_info_item.scene()
                 if x_scene != plot_scene:
@@ -1819,6 +1834,7 @@ class CursorManager:
                         x_scene.removeItem(x_info_item)
                     plot_scene.addItem(x_info_item)
                 x_info_item.setText(x_str)
+                x_info_item._export_cursor_id = cursor_id
                 x_info_item.setVisible(True)
 
                 view_rect = pw.plot_item.vb.sceneBoundingRect()

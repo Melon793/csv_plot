@@ -1,0 +1,674 @@
+"""GUI 线程内的单子图快照捕获。
+
+只读取当前可见状态并复制成纯数据；不缓存源控件，也不修改源对象。
+"""
+
+from __future__ import annotations
+
+import math
+from uuid import uuid4
+
+import numpy as np
+from PySide6.QtCore import QRectF, QThread, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient
+from PySide6.QtWidgets import QApplication
+
+from src.core.config import widget_alive
+from src.core.export_models import (
+    AxisSnapshot,
+    AxisStyleSnapshot,
+    BrushSnapshot,
+    CaptureReason,
+    CursorLabelSnapshot,
+    CursorLeaderSnapshot,
+    CursorPointSnapshot,
+    CursorSnapshot,
+    CursorTextSnapshot,
+    CurveSnapshot,
+    ExportScope,
+    ExportSnapshot,
+    LayoutSnapshot,
+    LegendEntrySnapshot,
+    LegendSnapshot,
+    PenSnapshot,
+    PlotSnapshot,
+    RegionSnapshot,
+    SourceSignature,
+    TextStyleSnapshot,
+)
+
+
+class SnapshotCaptureError(RuntimeError):
+    """源状态不适合生成导出快照。"""
+
+
+def _font_size_pt(font: QFont | None) -> float:
+    if font is None:
+        return 9.0
+    size = font.pointSizeF()
+    if size > 0:
+        return size
+    size = font.pointSize()
+    if size > 0:
+        return float(size)
+    pixels = font.pixelSize()
+    return max(1.0, pixels * 72.0 / 96.0) if pixels > 0 else 9.0
+
+
+def _color_name(value) -> str:
+    if isinstance(value, QColor):
+        return value.name(QColor.NameFormat.HexArgb).upper()
+    if isinstance(value, (tuple, list)) and len(value) in (3, 4):
+        return QColor(*value).name(QColor.NameFormat.HexArgb).upper()
+    return QColor(str(value)).name(QColor.NameFormat.HexArgb).upper()
+
+
+def _pen_style(pen) -> str:
+    if pen is None or pen.style() == Qt.PenStyle.NoPen:
+        return "none" if pen is not None else "solid"
+    styles = {
+        Qt.PenStyle.DashLine: "dash",
+        Qt.PenStyle.DotLine: "dot",
+        Qt.PenStyle.DashDotLine: "dash_dot",
+        Qt.PenStyle.DashDotDotLine: "dash_dot_dot",
+    }
+    return styles.get(pen.style(), "solid")
+
+
+def _pen_snapshot(pen, *, width_fallback: float = 1.0) -> PenSnapshot:
+    if pen is None:
+        return PenSnapshot(width_px=width_fallback, visible=False)
+    return PenSnapshot(
+        color=_color_name(pen.color()),
+        width_px=float(pen.widthF()),
+        style=_pen_style(pen),
+        visible=pen.style() != Qt.PenStyle.NoPen,
+        dash_pattern=tuple(float(value) for value in pen.dashPattern()),
+    )
+
+
+def _brush_snapshot(brush) -> BrushSnapshot:
+    if brush is None or brush.style() == Qt.BrushStyle.NoBrush:
+        return BrushSnapshot(style="none")
+    gradient = brush.gradient()
+    if brush.style() == Qt.BrushStyle.LinearGradientPattern and isinstance(
+        gradient, QLinearGradient
+    ):
+        return BrushSnapshot(
+            style="gradient",
+            gradient_start_px=(gradient.start().x(), gradient.start().y()),
+            gradient_end_px=(gradient.finalStop().x(), gradient.finalStop().y()),
+            gradient_stops=tuple(
+                (float(position), _color_name(color))
+                for position, color in gradient.stops()
+            ),
+        )
+    return BrushSnapshot(color=_color_name(brush.color()))
+
+
+def _text_style_snapshot(item, fallback_color: str = "#FF000000") -> TextStyleSnapshot:
+    text_item = item.textItem
+    document = text_item.document()
+    frame = document.rootFrame()
+    return TextStyleSnapshot(
+        font_family=text_item.font().family(),
+        font_size_pt=_font_size_pt(text_item.font()),
+        color=_color_name(getattr(item, "color", fallback_color)),
+        fill=_brush_snapshot(getattr(item, "fill", None)),
+        border=_pen_snapshot(getattr(item, "border", None)),
+        anchor=tuple(float(value) for value in getattr(item, "anchor", (0.0, 0.5))),
+        opacity=float(item.opacity()),
+        angle=float(item.rotation()),
+        document_left_margin_px=float(frame.frameFormat().leftMargin()),
+    )
+
+
+def _axis_style_snapshot(axis, plot_item) -> AxisStyleSnapshot:
+    style = axis.style
+    # sceneBoundingRect 包含旋转标签等子项，不能代表布局分配给轴的空间；
+    # 左轴旋转后尤其会把整图高度误算成轴宽，重建布局时撑爆画布。
+    plot_size = plot_item.geometry().size()
+    axis_size = axis.geometry().size()
+    width_ratio = (
+        axis_size.width() / plot_size.width() if plot_size.width() > 0 else None
+    )
+    height_ratio = (
+        axis_size.height() / plot_size.height() if plot_size.height() > 0 else None
+    )
+    label_font = axis.label.font()
+    tick_text_offset = style.get("tickTextOffset", (5.0, 2.0))
+    if not isinstance(tick_text_offset, (tuple, list)) or len(tick_text_offset) != 2:
+        tick_text_offset = (5.0, 2.0)
+    return AxisStyleSnapshot(
+        visible=bool(axis.isVisible()),
+        show_label=bool(axis.label.isVisible()),
+        show_values=bool(style.get("showValues", True)),
+        tick_length_px=float(style.get("tickLength", 5.0)),
+        tick_text_offset_px=(float(tick_text_offset[0]), float(tick_text_offset[1])),
+        font_family=(style.get("tickFont") or axis.font()).family(),
+        font_size_pt=_font_size_pt(style.get("tickFont") or axis.font()),
+        pen=_pen_snapshot(axis.pen()),
+        text_pen=_pen_snapshot(axis.textPen()),
+        tick_pen=_pen_snapshot(axis.tickPen()),
+        label_font_family=label_font.family(),
+        label_font_size_pt=_font_size_pt(label_font),
+        label_angle=float(axis.label.rotation()),
+        label_style=tuple(
+            (str(key), str(value))
+            for key, value in style.items()
+            # tickFont 的 repr 含对象地址且已由独立字体字段捕获，不能进入
+            # 语义签名；其余允许项均为可稳定序列化的纯样式值。
+            if key != "tickFont"
+        ),
+        fixed_width_px=float(axis.fixedWidth) if axis.fixedWidth else None,
+        fixed_height_px=float(axis.fixedHeight) if axis.fixedHeight else None,
+        width_ratio=width_ratio,
+        height_ratio=height_ratio,
+    )
+
+
+def _normal_range(values: tuple[float, float] | list[float]) -> tuple[float, float]:
+    low, high = (float(values[0]), float(values[1]))
+    return (low, high) if low <= high else (high, low)
+
+
+def _cursor_y(curve: CurveSnapshot, x_value: float) -> float:
+    finite = np.isfinite(curve.x_data) & np.isfinite(curve.y_data)
+    if not finite.any():
+        return 0.0
+    xs = curve.x_data[finite]
+    ys = curve.y_data[finite]
+    index = int(np.searchsorted(xs, x_value))
+    if index <= 0:
+        return float(ys[0])
+    if index >= len(xs):
+        return float(ys[-1])
+    left, right = xs[index - 1], xs[index]
+    if right <= left:
+        return float(ys[index])
+    ratio = (x_value - left) / (right - left)
+    return float(ys[index - 1] + (ys[index] - ys[index - 1]) * ratio)
+
+
+def _grid_alpha(axis) -> float:
+    value = axis.grid
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return min(1.0, max(0.0, float(value) / 255.0))
+    return 0.25
+
+
+def _tick_levels(axis) -> tuple[tuple[tuple[float, str], ...], ...]:
+    levels: list[tuple[tuple[float, str], ...]] = []
+    for level in getattr(axis, "_tickLevels", ()) or ():
+        ticks: list[tuple[float, str]] = []
+        for tick in level:
+            if len(tick) < 2 or not math.isfinite(float(tick[0])):
+                continue
+            ticks.append((float(tick[0]), str(tick[1])))
+        levels.append(tuple(ticks))
+    return tuple(levels)
+
+
+def _text_alignment(value) -> str:
+    alignment = int(value) & int(Qt.AlignmentFlag.AlignHorizontal_Mask)
+    if alignment == int(Qt.AlignmentFlag.AlignHCenter):
+        return "center"
+    if alignment == int(Qt.AlignmentFlag.AlignRight):
+        return "right"
+    return "left"
+
+
+def _plot_layout_rect(plot_item) -> QRectF:
+    # sceneBoundingRect 会包含图例、旋转轴标签等外溢子项；快照归一化必须
+    # 以 PlotItem 分配的版框为基准，避免重建后图例被裁到画布外。
+    return plot_item.mapRectToScene(plot_item.geometry())
+
+
+def _normalized_rect(rect: QRectF, base_rect: QRectF) -> tuple[float, float, float, float]:
+    if base_rect.width() <= 0.0 or base_rect.height() <= 0.0:
+        return (0.0, 0.0, 1.0, 0.12)
+    x = (rect.left() - base_rect.left()) / base_rect.width()
+    y = (rect.top() - base_rect.top()) / base_rect.height()
+    return (
+        x,
+        y,
+        rect.width() / base_rect.width(),
+        rect.height() / base_rect.height(),
+    )
+
+
+def _item_text(item) -> str:
+    to_plain_text = getattr(item, "toPlainText", None)
+    if to_plain_text is not None:
+        return str(to_plain_text())
+    return str(getattr(item, "text", "") or "")
+
+
+def _curve_id(plot_id: str, var_name: str) -> str:
+    return f"{plot_id}::{var_name}"
+
+
+def _curve_by_var(curves: list[CurveSnapshot]) -> dict[str, CurveSnapshot]:
+    return {curve.var_name: curve for curve in curves}
+
+
+def _cursor_points(
+    pool, cursor_index: int, plot_id: str, curves
+) -> tuple[CursorPointSnapshot, ...]:
+    points: list[CursorPointSnapshot] = []
+    known = _curve_by_var(curves)
+    for item in pool.get("circles", ()):
+        if (
+            not item.isVisible()
+            or item.scene() is None
+            or int(getattr(item, "_export_cursor_id", -1)) != cursor_index
+        ):
+            continue
+        var_name = getattr(item, "_export_var_name", "")
+        if var_name not in known:
+            continue
+        x_data, y_data = item.getData()
+        opts = item.opts
+        points.append(
+            CursorPointSnapshot(
+                curve_id=_curve_id(plot_id, var_name),
+                x_value=float(x_data[0]),
+                y_value=float(y_data[0]),
+                symbol=str(opts.get("symbol") or "o"),
+                size_px=float(opts.get("size") or 8.0),
+                px_mode=bool(opts.get("pxMode", True)),
+                pen=_pen_snapshot(opts.get("pen")),
+                brush=_brush_snapshot(opts.get("brush")),
+            )
+        )
+    return tuple(points)
+
+
+def _cursor_leaders(pool, cursor_index: int, plot_id: str, curves) -> tuple:
+    leaders = []
+    known = _curve_by_var(curves)
+    for item in pool.get("leaders", ()):
+        if (
+            not item.isVisible()
+            or item.scene() is None
+            or int(getattr(item, "_export_cursor_id", -1)) != cursor_index
+        ):
+            continue
+        var_name = getattr(item, "_export_var_name", "")
+        if var_name not in known:
+            continue
+        x_data, y_data = item.getData()
+        leaders.append(
+            CursorLeaderSnapshot(
+                curve_id=_curve_id(plot_id, var_name),
+                points=tuple(
+                    (float(x), float(y)) for x, y in zip(x_data, y_data, strict=True)
+                ),
+                pen=_pen_snapshot(item.opts.get("pen")),
+            )
+        )
+    return tuple(leaders)
+
+
+class SnapshotService:
+    """无状态捕获服务；不缓存源控件，也不修改源对象。"""
+
+    @staticmethod
+    def capture_single(
+        container,
+        *,
+        data_version: int | None = None,
+        revision: int = 1,
+        capture_reason: CaptureReason = CaptureReason.OPENED,
+    ) -> ExportSnapshot:
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() is not app.thread():
+            raise SnapshotCaptureError("导出快照必须在 GUI 线程捕获")
+        pw = getattr(container, "plot_widget", None)
+        if pw is None or not widget_alive(pw):
+            raise SnapshotCaptureError("源子图已不可用")
+        if getattr(pw, "_is_being_destroyed", False) or getattr(
+            pw, "_is_updating_data", False
+        ):
+            raise SnapshotCaptureError("源子图正在更新或销毁")
+        source_window = container.window()
+        if getattr(source_window, "_reload_in_progress", False) or getattr(
+            source_window, "_is_loading_new_data", False
+        ):
+            raise SnapshotCaptureError("数据正在重载，请稍后再捕获")
+        if data_version is None:
+            data_version = getattr(getattr(pw, "plot_context", None), "_data_version", None)
+        if data_version is None:
+            data_version = getattr(source_window, "_data_version", None)
+        if data_version is None:
+            raise SnapshotCaptureError("源数据版本不可用")
+        data_version = int(data_version)
+
+        plot_item = getattr(pw, "plot_item", None)
+        view_box = getattr(pw, "view_box", None)
+        if plot_item is None or view_box is None:
+            raise SnapshotCaptureError("源子图缺少绘图对象")
+        if not getattr(pw, "curves", None):
+            raise SnapshotCaptureError("当前子图没有可导出的曲线")
+
+        plot_id = str(
+            getattr(container, "export_plot_id", "")
+            or f"container-{id(container):x}"
+        )
+        units = getattr(pw, "units", {}) or {}
+        curves: list[CurveSnapshot] = []
+        curve_ids: dict[str, str] = {}
+        for var_name, info in pw.curves.items():
+            curve_item = info.curve
+            try:
+                x_display, y_display = curve_item.getData()
+            except (RuntimeError, ValueError, TypeError) as exc:
+                raise SnapshotCaptureError("曲线显示数据不可用") from exc
+            if x_display is None or y_display is None:
+                raise SnapshotCaptureError("曲线显示数据为空")
+            opts = curve_item.opts
+            pen = opts.get("pen")
+            visible = bool(getattr(info, "visible", True) and curve_item.isVisible())
+            unit = str(units.get(var_name, ""))
+            display_name = str(getattr(info, "display_name", "") or "")
+            if not display_name:
+                display_name = f"{var_name} ({unit})" if unit else var_name
+            connect = opts.get("connect", "finite")
+            if not isinstance(connect, str):
+                raise SnapshotCaptureError("逐点 connect 曲线暂不支持导出")
+            curve_id = _curve_id(plot_id, var_name)
+            curve_ids[var_name] = curve_id
+            curves.append(
+                CurveSnapshot(
+                    curve_id=curve_id,
+                    var_name=str(var_name),
+                    x_data=np.asarray(x_display),
+                    y_data=np.asarray(y_display),
+                    color=_color_name(
+                        pen.color()
+                        if pen is not None
+                        else getattr(info, "color", "blue")
+                    ),
+                    has_pen=(
+                        pen is not None and pen.style() != Qt.PenStyle.NoPen
+                    ),
+                    line_width=(
+                        float(pen.widthF())
+                        if pen is not None and pen.widthF() > 0
+                        else 1.0
+                    ),
+                    line_style=_pen_style(pen),
+                    dash_pattern=(
+                        tuple(float(value) for value in pen.dashPattern())
+                        if pen is not None
+                        else ()
+                    ),
+                    px_mode=bool(opts.get("pxMode", True)),
+                    symbol_pen=_pen_snapshot(opts.get("symbolPen")),
+                    symbol_brush=_brush_snapshot(opts.get("symbolBrush")),
+                    step_mode=opts.get("stepMode"),
+                    connect=connect,
+                    symbol=opts.get("symbol"),
+                    symbol_size=float(opts.get("symbolSize") or 5.0),
+                    visible=visible,
+                    display_name=display_name,
+                    unit=unit,
+                )
+            )
+        if not any(curve.visible for curve in curves):
+            raise SnapshotCaptureError("当前子图没有可见曲线")
+        if not any(
+            curve.visible
+            and bool((np.isfinite(curve.x_data) & np.isfinite(curve.y_data)).any())
+            for curve in curves
+        ):
+            raise SnapshotCaptureError("可见曲线没有有效的有限坐标点")
+
+        legend_label = getattr(pw, "legend_label", None)
+        legend_proxy = getattr(pw, "_legend_proxy", None)
+        legend_font = (
+            legend_label.document().defaultFont()
+            if legend_label is not None and widget_alive(legend_label)
+            else None
+        )
+        document = legend_label.document() if legend_font is not None else None
+        wrap_width = 0.0
+        line_height = 0.0
+        alignment = "left"
+        if document is not None:
+            wrap_width = max(0.0, float(document.textWidth()))
+            if wrap_width <= 0.0:
+                wrap_width = max(0.0, float(legend_label.viewport().width()))
+            block = document.firstBlock()
+            if block.isValid():
+                line_height = max(0.0, float(block.layout().lineAt(0).height()))
+            if line_height <= 0.0 and legend_font is not None:
+                line_height = float(QFontMetrics(legend_font).height())
+            alignment = _text_alignment(document.defaultTextOption().alignment())
+        legend_visible = bool(
+            (legend_proxy is None or legend_proxy.isVisible()) and curves
+        )
+        layout_rect = _plot_layout_rect(plot_item)
+        legend_scene_rect = (
+            legend_proxy.mapRectToScene(legend_proxy.geometry())
+            if legend_proxy is not None and legend_visible
+            else layout_rect
+        )
+        # 默认图例位于 PlotItem 版框外。以两者并集为“全部可见内容”，
+        # 同时记录 PlotItem 在其中的位置；重建时为外溢图例预留真实空间。
+        content_rect = layout_rect.united(legend_scene_rect)
+        legend_rect = _normalized_rect(legend_scene_rect, content_rect)
+        plot_rect_normalized = _normalized_rect(layout_rect, content_rect)
+        scrollbar = getattr(legend_label, "verticalScrollBar", lambda: None)()
+        scroll_value = float(scrollbar.value()) if scrollbar is not None else 0.0
+        wrap_width_ratio = (
+            wrap_width / content_rect.width() if content_rect.width() > 0 else 0.0
+        )
+        scroll_value_ratio = (
+            scroll_value / legend_scene_rect.height()
+            if legend_scene_rect.height() > 0
+            else 0.0
+        )
+        legend = LegendSnapshot(
+            entries=tuple(
+                LegendEntrySnapshot(
+                    curve.curve_id,
+                    curve.display_name,
+                    curve.color,
+                    curve.line_style,
+                    curve.symbol,
+                    curve.visible,
+                    curve.line_width,
+                    curve.symbol_size,
+                )
+                for curve in curves
+            ),
+            visible=legend_visible,
+            html=str(legend_label.toHtml()) if document is not None else "",
+            rect_normalized=legend_rect,
+            document_margin_px=(
+                float(document.rootFrame().frameFormat().leftMargin())
+                if document is not None
+                else 1.0
+            ),
+            scroll_value_px=scroll_value,
+            scroll_value_ratio=scroll_value_ratio,
+            font_family=legend_font.family() if legend_font is not None else "",
+            font_size_pt=_font_size_pt(legend_font),
+            font_weight=int(legend_font.weight()) if legend_font is not None else 400,
+            wrap_width_px=wrap_width,
+            wrap_width_ratio=wrap_width_ratio,
+            line_height_px=line_height,
+            text_alignment=alignment,
+        )
+
+        x_range = _normal_range(view_box.viewRange()[0])
+        y_range = _normal_range(view_box.viewRange()[1])
+        state = view_box.state
+        bottom = plot_item.getAxis("bottom")
+        left = plot_item.getAxis("left")
+        axis_font = bottom.style.get("tickFont") or bottom.label.font()
+        axis = AxisSnapshot(
+            x_label=str(bottom.labelText or ""),
+            y_label=str(left.labelText or ""),
+            x_unit=str(bottom.labelUnits or ""),
+            y_unit=str(left.labelUnits or ""),
+            font_family=axis_font.family(),
+            font_size_pt=_font_size_pt(axis_font),
+            bottom=_axis_style_snapshot(bottom, plot_item),
+            left=_axis_style_snapshot(left, plot_item),
+            top=_axis_style_snapshot(plot_item.getAxis("top"), plot_item),
+            right=_axis_style_snapshot(plot_item.getAxis("right"), plot_item),
+            x_log=bool(state["logMode"][0]),
+            y_log=bool(state["logMode"][1]),
+            x_inverted=bool(state["xInverted"]),
+            y_inverted=bool(state["yInverted"]),
+            show_grid=bottom.grid is not False or left.grid is not False,
+            grid_alpha=min(_grid_alpha(bottom), _grid_alpha(left)),
+            x_show_grid=bottom.grid is not False,
+            y_show_grid=left.grid is not False,
+            grid_alpha_x=_grid_alpha(bottom),
+            grid_alpha_y=_grid_alpha(left),
+            x_auto_si_prefix=bool(bottom.autoSIPrefix),
+            y_auto_si_prefix=bool(left.autoSIPrefix),
+            x_tick_levels=_tick_levels(bottom),
+            y_tick_levels=_tick_levels(left),
+        )
+
+        pool = getattr(pw, "_cursor_item_pool", {}) or {}
+        visible_labels = [
+            item
+            for item in pool.get("labels", ())
+            if item.isVisible() and item.scene() is not None
+        ]
+        visible_x_labels = [
+            item
+            for item in pool.get("x_labels", ())
+            if item.isVisible() and item.scene() is not None
+        ]
+        visible_curves = [curve for curve in curves if curve.visible]
+        known_curves = _curve_by_var(curves)
+        cursors: list[CursorSnapshot] = []
+        plot_rect = _plot_layout_rect(plot_item)
+        for cursor_index, line_name in enumerate(("vline", "vline2")):
+            line = getattr(pw, line_name, None)
+            if line is None or not line.isVisible():
+                continue
+            x_value = float(line.value())
+            pen = line.pen
+            labels = tuple(
+                CursorLabelSnapshot(
+                    curve_id=curve_ids[var_name],
+                    text=_item_text(item),
+                    x_value=float(item.pos().x()),
+                    y_value=float(item.pos().y()),
+                    color=known_curves[var_name].color,
+                    style=_text_style_snapshot(item, known_curves[var_name].color),
+                )
+                for item in visible_labels
+                if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                and (var_name := getattr(item, "_export_var_name", "")) in curve_ids
+                and known_curves[var_name].visible
+            )
+            x_label_item = next(
+                (
+                    CursorTextSnapshot(
+                        text=_item_text(item),
+                        x_value=(item.pos().x() - plot_rect.left()) / plot_rect.width(),
+                        y_value=(item.pos().y() - plot_rect.top()) / plot_rect.height(),
+                        space="plot",
+                        style=_text_style_snapshot(item, "#FFFFFFFF"),
+                    )
+                    for item in visible_x_labels
+                    if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                ),
+                None,
+            )
+            primary_y = labels[0].y_value if labels else _cursor_y(visible_curves[0], x_value)
+            cursors.append(
+                CursorSnapshot(
+                    slot=line_name,
+                    x_value=x_value,
+                    y_value=primary_y,
+                    x_label=x_label_item.text if x_label_item is not None else "",
+                    labels=labels,
+                    color=_color_name(pen.color()),
+                    line_width=max(0.01, pen.widthF()),
+                    line_style=_pen_style(pen),
+                    x_label_item=x_label_item,
+                    points=_cursor_points(pool, cursor_index, plot_id, curves),
+                    leaders=_cursor_leaders(pool, cursor_index, plot_id, curves),
+                )
+            )
+
+        regions: list[RegionSnapshot] = []
+        region = getattr(pw, "mark_region", None)
+        if region is not None and region.isVisible():
+            low, high = _normal_range(region.getRegion())
+            color = region.brush.color()
+            regions.append(
+                RegionSnapshot(
+                    x_min=low,
+                    x_max=high,
+                    color=_color_name(color),
+                    alpha=color.alphaF(),
+                    pen=_pen_snapshot(region.lines[0].pen) if region.lines else PenSnapshot(),
+                )
+            )
+
+        title_label = getattr(plot_item, "titleLabel", None)
+        title = str(getattr(title_label, "text", "") or "")
+        plot = PlotSnapshot(
+            plot_id=plot_id,
+            curves=tuple(curves),
+            x_range=x_range,
+            y_range=y_range,
+            axis=axis,
+            legend=legend,
+            cursors=tuple(cursors),
+            regions=tuple(regions),
+            title=title,
+            show_title=title_label is not None and title_label.isVisible(),
+            x_show_axis_label=bool(bottom.label.isVisible()),
+            y_show_axis_label=bool(left.label.isVisible()),
+            show_axis_labels=bottom.label.isVisible() or left.label.isVisible(),
+            title_font_family=title_label.font().family() if title_label is not None else "",
+            title_font_size_pt=(
+                _font_size_pt(title_label.font()) if title_label is not None else 11.0
+            ),
+            title_color=(
+                _color_name(title_label.opts.get("color") or "#000000")
+                if title_label is not None
+                else "#FF000000"
+            ),
+            plot_rect_normalized=plot_rect_normalized,
+            show_legend=legend.visible,
+            show_grid=axis.show_grid,
+            show_cursors=bool(cursors),
+            show_regions=bool(regions),
+        )
+        signature = SourceSignature(
+            data_version=data_version,
+            curve_tokens=tuple(curve.curve_id for curve in curves),
+            view_ranges=((plot_id, *x_range, *y_range),),
+            layout=(1, 1, (1.0,)),
+            window_size=(int(source_window.width()), int(source_window.height())),
+        )
+        layout = LayoutSnapshot(
+            rows=1,
+            cols=1,
+            row_weights=(1.0,),
+            plot_ids=(plot_id,),
+            source_width_px=float(pw.width()),
+            source_height_px=float(pw.height()),
+        )
+        return ExportSnapshot(
+            snapshot_id=uuid4().hex,
+            revision=int(revision),
+            data_version=data_version,
+            scope=ExportScope.CURRENT_PLOT,
+            plots=(plot,),
+            layout=layout,
+            source_signature=signature,
+            capture_reason=capture_reason,
+        )
