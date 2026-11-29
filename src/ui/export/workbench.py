@@ -231,6 +231,10 @@ class ExportWorkbench(QWidget):
 
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(False)
+        self.style_notice = QLabel("样式与当前视图一致，版式按导出画布重新排版")
+        self.style_notice.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.style_notice.setAccessibleName(self.style_notice.text())
+        self.status_bar.addWidget(self.style_notice)
         for button in (
             self.ribbon.source_minus_button,
             self.ribbon.source_plus_button,

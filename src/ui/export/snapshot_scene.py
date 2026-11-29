@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPen,
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.report_annotation import ANNOTATION_KINDS, ReportAnnotation
-from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
+from src.core.export_math import MM_PER_INCH
 from src.core.export_models import (
     BrushSnapshot,
     CanvasSpec,
@@ -50,6 +51,19 @@ from src.core.export_models import (
 )
 
 from src.ui.export.annotation_items import AnnotationItem, CanvasAnnotationGroup
+from src.ui.export.style_parity import (
+    CaptureStyleError,
+    StyleParityError,
+    assert_style_equal,
+    brush_style_dict,
+    curve_style_from_snapshot,
+    extract_curve_style,
+    extract_text_style,
+    pen_style_dict,
+    text_style_from_snapshot,
+    uses_custom_dash,
+    validate_curve_domain,
+)
 
 _LINE_STYLES = {
     "solid": Qt.PenStyle.SolidLine,
@@ -59,6 +73,7 @@ _LINE_STYLES = {
     "dashdot": Qt.PenStyle.DashDotLine,
     "dash_dot_dot": Qt.PenStyle.DashDotDotLine,
     "dashdotdot": Qt.PenStyle.DashDotDotLine,
+    "custom": Qt.PenStyle.SolidLine,
     "dashed": Qt.PenStyle.DashLine,
     "dotted": Qt.PenStyle.DotLine,
     "none": Qt.PenStyle.NoPen,
@@ -79,6 +94,11 @@ def physical_font(size_pt: float, family: str = "") -> QFont:
     return font
 
 
+def _title_height_mm(plot: PlotSnapshot) -> float:
+    font = physical_font(plot.title_font_size_pt, plot.title_font_family)
+    return float(QFontMetricsF(font).height())
+
+
 def _pen(spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM) -> QPen:
     if not spec.visible or spec.style == "none":
         return QPen(Qt.PenStyle.NoPen)
@@ -87,11 +107,71 @@ def _pen(spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM) -> QPen:
         max(0.0, spec.width_px * coordinate_scale),
         _LINE_STYLES.get(spec.style, Qt.PenStyle.SolidLine),
     )
-    if spec.dash_pattern:
+    if spec.dash_pattern and (
+        spec.style == "custom" or uses_custom_dash(spec.style, spec.dash_pattern)
+    ):
         # QPen 的 dashPattern 是笔宽倍数，不是设备像素长度；线宽缩放后
         # 保留倍数，才能让成品中的实线段/空白段按同一物理比例放大。
         pen.setDashPattern(list(spec.dash_pattern))
+    pen.setCapStyle(
+        {
+            "flat": Qt.PenCapStyle.FlatCap,
+            "square": Qt.PenCapStyle.SquareCap,
+            "round": Qt.PenCapStyle.RoundCap,
+        }[spec.cap]
+    )
+    pen.setJoinStyle(
+        {
+            "bevel": Qt.PenJoinStyle.BevelJoin,
+            "miter": Qt.PenJoinStyle.MiterJoin,
+            "round": Qt.PenJoinStyle.RoundJoin,
+        }[spec.join]
+    )
+    pen.setDashOffset(spec.dash_offset)
     return pen
+
+
+def _restore_pen_style(pen: QPen, spec: PenSnapshot) -> bool:
+    before = (
+        pen.style(),
+        tuple(pen.dashPattern()),
+        pen.capStyle(),
+        pen.joinStyle(),
+        pen.dashOffset(),
+    )
+    pen.setCapStyle(
+        {
+            "flat": Qt.PenCapStyle.FlatCap,
+            "square": Qt.PenCapStyle.SquareCap,
+            "round": Qt.PenCapStyle.RoundCap,
+        }[spec.cap]
+    )
+    pen.setJoinStyle(
+        {
+            "bevel": Qt.PenJoinStyle.BevelJoin,
+            "miter": Qt.PenJoinStyle.MiterJoin,
+            "round": Qt.PenJoinStyle.RoundJoin,
+        }[spec.join]
+    )
+    pen.setDashOffset(spec.dash_offset)
+    if not spec.visible or spec.style == "none":
+        pen.setDashPattern(())
+        pen.setStyle(Qt.PenStyle.NoPen)
+    elif spec.dash_pattern and (
+        spec.style == "custom" or uses_custom_dash(spec.style, spec.dash_pattern)
+    ):
+        pen.setDashPattern(list(spec.dash_pattern))
+    else:
+        pen.setDashPattern(())
+        pen.setStyle(_LINE_STYLES[spec.style])
+    after = (
+        pen.style(),
+        tuple(pen.dashPattern()),
+        pen.capStyle(),
+        pen.joinStyle(),
+        pen.dashOffset(),
+    )
+    return before != after
 
 
 def _data_pen(spec: PenSnapshot) -> QPen:
@@ -124,7 +204,8 @@ class _SnapshotCurveItem(PlotCurveItem):
             pen = QPen(pen)
             pen.setCosmetic(False)
             pen.setWidthF(self.preview_width_px)
-            pen.setDashPattern(list(self.preview_dash_pattern))
+            if self.preview_dash_pattern:
+                pen.setDashPattern(list(self.preview_dash_pattern))
             painter.setPen(pen)
             painter.drawPath(logical_transform.map(self.getPath()))
         finally:
@@ -321,6 +402,9 @@ class SnapshotScene:
         )
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
         self.plot_items: dict[str, pg.PlotItem] = {}
+        self.curve_items: dict[str, pg.PlotDataItem] = {}
+        self.cursor_items: dict[tuple[str, str], dict[str, list[object]]] = {}
+        self.cursor_x_items: dict[tuple[str, str], pg.TextItem] = {}
         self.plot_frames: dict[str, PlotFrame] = {}
         # PySide 下部分直接挂在 ItemGroup 上的文本包装器需要 Python 强引用。
         self._owned_graphics_items: list[object] = []
@@ -330,6 +414,8 @@ class SnapshotScene:
             tuple[object, PenSnapshot, Callable[[], QPen | None], bool]
         ] = []
         self._axis_device_scale: tuple[float, float] | None = None
+        self._device_style_scale = _PX_TO_MM
+        self._device_prepared = False
         self._symbol_device_scale: tuple[float, float, float] | None = None
         self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
         self._device_symbol_brushes: list[
@@ -361,7 +447,174 @@ class SnapshotScene:
             self.plot_items[plot.plot_id] = item
 
         self._apply_xlinks()
+        self._restore_curve_child_state()
         self.set_annotations(annotations)
+        self.verify_style_parity()
+
+    def verify_style_parity(self) -> None:
+        """从实际绘制子项反向提取样式，并与不可变源快照逐字段比较。"""
+
+        _require_gui_thread("导出样式一致性校验")
+        if "curves" in self.include_elements:
+            for plot in self.snapshot.plots:
+                for curve in plot.curves:
+                    item = self.curve_items.get(curve.curve_id)
+                    if item is None:
+                        raise StyleParityError(f"曲线 {curve.var_name}: 成品图元缺失")
+                    try:
+                        validate_curve_domain(item, curve_type=_SnapshotCurveItem)
+                    except CaptureStyleError as exc:
+                        raise StyleParityError(
+                            f"曲线 {curve.var_name}: 成品样式超出闭合域：{exc}"
+                        ) from exc
+                    symbol_scale = (
+                        self._device_style_scale
+                        if curve.px_mode and self._device_prepared
+                        else 1.0
+                    )
+                    actual = extract_curve_style(
+                        item,
+                        logical_scale=self._device_style_scale,
+                        symbol_scale=(
+                            self._device_style_scale if curve.px_mode else 1.0
+                        ),
+                        symbol_size_scale=symbol_scale,
+                    )
+                    assert_style_equal(
+                        curve_style_from_snapshot(curve),
+                        actual,
+                        f"曲线 {curve.var_name}",
+                    )
+        if "cursors" not in self.include_elements:
+            return
+        role_priority = ("line", "point", "leader", "label", "x_label")
+        for plot in self.snapshot.plots:
+            for cursor in plot.cursors:
+                if not cursor.visible or not plot.show_cursors:
+                    continue
+                self._verify_cursor_style(plot.plot_id, cursor, role_priority)
+
+    def _verify_cursor_style(
+        self,
+        plot_id: str,
+        cursor: CursorSnapshot,
+        role_priority: tuple[str, ...],
+    ) -> None:
+        key = (plot_id, cursor.slot)
+        roles = self.cursor_items.get(key)
+        if roles is None:
+            raise StyleParityError(f"游标 {cursor.slot}: 成品图元缺失")
+        x_label = self.cursor_x_items.get(key)
+        expected_counts = {
+            "line": 1,
+            "point": len(cursor.points),
+            "leader": len(cursor.leaders),
+            "label": len(cursor.labels),
+            "x_label": int(cursor.x_label_item is not None or bool(cursor.x_label)),
+        }
+        for role, count in expected_counts.items():
+            actual_count = (
+                1 if role == "x_label" and x_label is not None else len(roles[role])
+            )
+            if actual_count != count:
+                raise StyleParityError(
+                    f"游标 {cursor.slot}.{role}: 源数量 {count}，成品数量 {actual_count}"
+                )
+        expected_order = [
+            role for role in cursor.layer_order if expected_counts[role] > 0
+        ]
+        expected_order.extend(
+            role
+            for role in role_priority
+            if expected_counts[role] > 0 and role not in expected_order
+        )
+        actual_roles = [role for role in role_priority if expected_counts[role] > 0]
+        actual_order = sorted(
+            actual_roles,
+            key=lambda role: (
+                float(x_label.zValue())
+                if role == "x_label" and x_label is not None
+                else min(float(item.zValue()) for item in roles[role]),
+                role_priority.index(role),
+            ),
+        )
+        assert_style_equal(
+            tuple(expected_order),
+            tuple(actual_order),
+            f"游标 {cursor.slot}.layer_order",
+        )
+        line_spec = PenSnapshot(
+            color=cursor.color,
+            width_px=cursor.line_width,
+            style=cursor.line_style,
+            visible=cursor.line_style != "none",
+            dash_pattern=cursor.dash_pattern,
+            cap=cursor.line_cap,
+            join=cursor.line_join,
+            dash_offset=cursor.dash_offset,
+        )
+        assert_style_equal(
+            pen_style_dict(line_spec),
+            pen_style_dict(
+                roles["line"][0].pen, logical_scale=self._device_style_scale
+            ),
+            f"游标 {cursor.slot}.line",
+        )
+        for index, (expected, actual) in enumerate(zip(cursor.points, roles["point"])):
+            symbol_scale = (
+                self._device_style_scale
+                if expected.px_mode and self._device_prepared
+                else 1.0
+            )
+            assert_style_equal(
+                {
+                    "symbol": expected.symbol,
+                    "size_px": float(expected.size_px),
+                    "px_mode": bool(expected.px_mode),
+                    "pen": pen_style_dict(expected.pen),
+                    "brush": brush_style_dict(expected.brush),
+                },
+                {
+                    "symbol": actual.opts.get("symbol"),
+                    "size_px": float(actual.opts.get("size", 0.0)) / symbol_scale,
+                    "px_mode": bool(actual.opts.get("pxMode", True)),
+                    "pen": pen_style_dict(
+                        actual.opts.get("pen"),
+                        logical_scale=self._device_style_scale
+                        if expected.px_mode
+                        else 1.0,
+                    ),
+                    "brush": brush_style_dict(
+                        actual.opts.get("brush"),
+                        logical_scale=(
+                            self._device_style_scale if expected.px_mode else 1.0
+                        ),
+                    ),
+                },
+                f"游标 {cursor.slot}.point[{index}]",
+            )
+        for index, (expected, actual) in enumerate(
+            zip(cursor.leaders, roles["leader"])
+        ):
+            assert_style_equal(
+                pen_style_dict(expected.pen),
+                pen_style_dict(
+                    actual.opts.get("pen"), logical_scale=self._device_style_scale
+                ),
+                f"游标 {cursor.slot}.leader[{index}]",
+            )
+        for index, (expected, actual) in enumerate(zip(cursor.labels, roles["label"])):
+            assert_style_equal(
+                text_style_from_snapshot(expected.style),
+                extract_text_style(actual, logical_scale=_PX_TO_MM),
+                f"游标 {cursor.slot}.label[{index}]",
+            )
+        if cursor.x_label_item is not None and x_label is not None:
+            assert_style_equal(
+                text_style_from_snapshot(cursor.x_label_item.style),
+                extract_text_style(x_label, logical_scale=_PX_TO_MM),
+                f"游标 {cursor.slot}.x_label",
+            )
 
     def set_annotations(self, annotations: tuple[ReportAnnotation, ...]) -> None:
         """增量更新报告标注层；冻结 DTO 可安全用于独立导出场景。"""
@@ -557,13 +810,22 @@ class SnapshotScene:
             scale_y = scale_x
         if not (scale_x > 0.0 and scale_y > 0.0):
             raise ValueError("设备缩放必须为正")
+        self._device_style_scale = _PX_TO_MM * scale_x
+        self._device_prepared = True
+        self._axis_device_scale = None
+        self._prepare_scaled_symbols(scale_x, scale_y)
+        self._restore_curve_child_state()
         for item, spec, get_pen, px_mode in self._device_pens:
-            pen = get_pen()
-            if pen is None:
+            current_pen = get_pen()
+            if current_pen is None:
                 continue
+            # SymbolAtlas 以 QPen 对象身份缓存位图；设备缩放必须换一个新对象，
+            # 原地改宽会让缓存继续回放准备阶段生成的旧符号。
+            pen = QPen(current_pen)
             # 源线宽/符号边框均按 96 DPI 逻辑像素捕获；pxMode 只改变散点
             # 坐标与尺寸空间，不豁免输出 DPI 换算。
             coordinate_scale = _PX_TO_MM * scale_x
+            item.prepareGeometryChange()
             if isinstance(item, _SnapshotCurveItem):
                 item.preview_width_px = None
                 item.preview_dash_pattern = ()
@@ -572,14 +834,27 @@ class SnapshotScene:
             # ViewBox 的数据变换再次缩放，导致 PNG 线宽随数据范围变化。
             pen.setCosmetic(True)
             pen.setWidthF(max(0.01, spec.width_px * coordinate_scale))
-            pen.setDashPattern(list(spec.dash_pattern))
+            # dashPattern/dashOffset 以线宽为单位；线宽已按设备缩放。
+            _restore_pen_style(pen, spec)
+            item.setPen(pen)
             item.update()
-        self._axis_device_scale = None
-        self._prepare_scaled_symbols(scale_x, scale_y)
+        for item in self.scene.items():
+            if (
+                isinstance(item, pg.ScatterPlotItem)
+                and item.opts.get("pxMode")
+                and item.opts.get("useCache")
+            ):
+                # QGraphicsScene.render 不传 widget，pyqtgraph 不会把预览留下
+                # 的高 DPR 图集恢复成输出设备的 DPR1。
+                item.fragmentAtlas.setDevicePixelRatio(1.0)
+                item.fragmentAtlas.clear()
+                item.data["sourceRect"] = 0
+                item.updateSpots()
         self._prepare_annotation_devices(
             (scale_x + scale_y) / 2.0,
             QTransform.fromScale(scale_x, scale_y),
         )
+        self.verify_style_parity()
 
     def prepare_preview_device(
         self, viewport_transform: QTransform, scale: float, pixel_dpr: float = 1.0
@@ -595,32 +870,39 @@ class SnapshotScene:
         if not scale > 0.0 or not pixel_dpr > 0.0:
             raise ValueError("设备缩放必须为正")
         px_to_device = _PX_TO_MM * scale
+        self._prepare_scaled_symbols(scale, scale, pixel_dpr)
+        self._restore_curve_child_state()
         for item, spec, get_pen, px_mode in self._device_pens:
-            pen = get_pen()
-            if pen is None:
+            current_pen = get_pen()
+            if current_pen is None:
                 continue
+            pen = QPen(current_pen)
             width = max(0.01, spec.width_px * px_to_device)
-            pattern = list(spec.dash_pattern)
+            style_changed = _restore_pen_style(pen, spec)
             if isinstance(item, _SnapshotCurveItem):
                 changed = (
-                    item.preview_width_px is None
+                    style_changed
+                    or item.preview_width_px is None
                     or not math.isclose(
                         item.preview_width_px, width, rel_tol=1e-7, abs_tol=1e-7
                     )
-                    or item.preview_dash_pattern != tuple(pattern)
+                    or item.preview_dash_pattern != tuple(spec.dash_pattern)
                 )
                 item.preview_width_px = width
-                item.preview_dash_pattern = tuple(pattern)
+                item.preview_dash_pattern = tuple(spec.dash_pattern)
                 if changed:
                     item.update()
                 continue
+            changed = style_changed
             if px_mode:
                 # pyqtgraph 的 pxMode paint 会先按含 DPR 的 painter transform
                 # 映射坐标，再 resetTransform；随后按设备像素画符号。因此这里
                 # 必须显式补回 DPR，不能依赖 QGraphicsView 的默认缩放。
                 width = max(0.01, spec.width_px * px_to_device * pixel_dpr)
-                changed = not pen.isCosmetic() or not math.isclose(
-                    pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
+                changed = (
+                    changed
+                    or not pen.isCosmetic()
+                    or not math.isclose(pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7)
                 )
                 pen.setCosmetic(True)
                 pen.setWidthF(width)
@@ -637,16 +919,16 @@ class SnapshotScene:
                 if effective_scale < 1e-12:
                     continue
                 width = max(0.01, spec.width_px * px_to_device / effective_scale)
-                pattern = list(spec.dash_pattern)
-                changed = pen.isCosmetic() or not math.isclose(
-                    pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7
+                changed = (
+                    changed
+                    or pen.isCosmetic()
+                    or not math.isclose(pen.widthF(), width, rel_tol=1e-7, abs_tol=1e-7)
                 )
                 pen.setCosmetic(False)
                 pen.setWidthF(width)
-            if changed or pen.dashPattern() != pattern:
-                pen.setDashPattern(pattern)
+            if changed:
+                item.setPen(pen)
                 item.update()
-        self._prepare_scaled_symbols(scale, scale, pixel_dpr)
         self._prepare_annotation_devices(scale, viewport_transform, pixel_dpr)
 
     def _prepare_annotation_devices(
@@ -682,6 +964,7 @@ class SnapshotScene:
             self._symbol_device_scale = device_scale
             px_to_device = _PX_TO_MM * scale_x * pixel_dpr
             for item, size_px, set_size in self._device_symbols:
+                item.prepareGeometryChange()
                 set_size(size_px * px_to_device)
             for item, spec, set_brush in self._device_symbol_brushes:
                 # pxMode 散点在 paint 中重置变换，渐变坐标必须和设备 px 同单位；
@@ -727,7 +1010,9 @@ class SnapshotScene:
         item.layout.activate()
         if "curves" in self.include_elements:
             for curve in plot.curves:
-                item.addItem(self._create_curve(curve))
+                curve_item = self._create_curve(curve)
+                self.curve_items[curve.curve_id] = curve_item
+                item.addItem(curve_item)
         # 新 PlotItem 先保持线性态添加全部曲线；随后才设 log，
         # 最后应用 post-map 范围。禁止调用 PlotItem.setLogMode()。
         item.getAxis("bottom").setLogMode(plot.axis.x_log)
@@ -764,8 +1049,7 @@ class SnapshotScene:
         if show_y_grid and plot.axis.grid_alpha_y is not None:
             item.getAxis("left").setGrid(plot.axis.grid_alpha_y * 255)
         if plot.title and plot.show_title and "title" in self.include_elements:
-            title_mm = plot.title_font_size_pt * MM_PER_INCH / POINTS_PER_INCH
-            title_height = title_mm * 1.5
+            title_height = _title_height_mm(plot)
             # LabelItem 默认带 11pt CSS，会覆盖 QFont；先移除再直接设置
             # 图形场景字体，避免不同 Qt 版本对 CSS 小数字号的解释差异。
             item.titleLabel.opts.pop("size", None)
@@ -775,11 +1059,15 @@ class SnapshotScene:
             title_label = item.titleLabel
             self._overlay_items.append(title_label)
             title_label.item.setPlainText(plot.title)
+            title_label.item.document().setDocumentMargin(0.0)
             title_label.item.setDefaultTextColor(QColor(plot.title_color))
             title_label.item.setFont(
                 physical_font(plot.title_font_size_pt, plot.title_font_family)
             )
             title_label.updateMin()
+            title_height = max(
+                title_height, float(title_label.item.boundingRect().height())
+            )
             title_label.resizeEvent(None)
             title_label.updateGeometry()
             item.layout.setRowFixedHeight(0, title_height)
@@ -790,8 +1078,10 @@ class SnapshotScene:
         if "cursors" in self.include_elements and plot.show_cursors:
             for cursor in plot.cursors:
                 if cursor.visible:
-                    self._create_cursor(cursor, item)
-                    self._create_cursor_x_label(cursor, item, frame)
+                    self._create_cursor(cursor, item, plot.plot_id)
+                    x_label = self._create_cursor_x_label(cursor, item, frame)
+                    if x_label is not None:
+                        self.cursor_x_items[(plot.plot_id, cursor.slot)] = x_label
         if "regions" in self.include_elements and plot.show_regions:
             for region in plot.regions:
                 if region.visible:
@@ -811,6 +1101,8 @@ class SnapshotScene:
             QRectF(frame.x_mm, frame.y_mm, frame.width_mm, frame.height_mm)
         )
         item.getViewBox().updateMatrix()
+        if item.titleLabel.isVisible():
+            item.titleLabel.resizeEvent(None)
         return item
 
     def _configure_axes(
@@ -818,7 +1110,7 @@ class SnapshotScene:
     ) -> None:
         axes_visible = "axes" in self.include_elements
         title_height_mm = (
-            plot.title_font_size_pt * MM_PER_INCH / POINTS_PER_INCH * 1.5
+            _title_height_mm(plot)
             if plot.title and plot.show_title and "title" in self.include_elements
             else 0.0
         )
@@ -954,6 +1246,19 @@ class SnapshotScene:
                 axis.setTickPen(no_pen)
                 axis.setVisible(False)
 
+    def _restore_curve_child_state(self) -> None:
+        for plot in self.snapshot.plots:
+            for curve in plot.curves:
+                item = self.curve_items.get(curve.curve_id)
+                if item is None:
+                    continue
+                if curve.symbol is None or curve.symbol == "None":
+                    item.scatter.setSymbol(None, update=False)
+                item.curve.setVisible(curve.curve_visible)
+                item.scatter.setVisible(curve.scatter_visible)
+                item.curve.setZValue(curve.curve_z_value)
+                item.scatter.setZValue(curve.scatter_z_value)
+
     def _create_curve(self, curve: CurveSnapshot) -> pg.PlotDataItem:
         symbol = curve.symbol if curve.symbol and curve.symbol != "None" else None
         pen_spec = PenSnapshot(
@@ -962,8 +1267,11 @@ class SnapshotScene:
             style=curve.line_style,
             visible=curve.has_pen,
             dash_pattern=curve.dash_pattern,
+            cap=curve.pen_cap,
+            join=curve.pen_join,
+            dash_offset=curve.dash_offset,
         )
-        pen = _data_pen(pen_spec) if curve.has_pen else None
+        pen = _data_pen(pen_spec) if curve.has_pen or curve.curve_visible else None
         symbol_brush = _brush(
             curve.symbol_brush,
             gradient_scale=1.0 if not curve.px_mode else _PX_TO_MM,
@@ -976,6 +1284,14 @@ class SnapshotScene:
         if default_curve.parentItem() is item:
             default_curve.setParentItem(None)
         default_curve.deleteLater()
+        default_scatter = item.scatter
+        item.scatter = pg.ScatterPlotItem()
+        item.scatter.setParentItem(item)
+        item.scatter.sigClicked.connect(item.scatterClicked)
+        item.scatter.sigHovered.connect(item.sigPointsHovered)
+        if default_scatter.parentItem() is item:
+            default_scatter.setParentItem(None)
+        default_scatter.deleteLater()
         item.setData(
             curve.x_data,
             curve.y_data,
@@ -987,9 +1303,7 @@ class SnapshotScene:
             else _pen(curve.symbol_pen, coordinate_scale=1.0),
             symbolBrush=symbol_brush,
             pxMode=curve.px_mode,
-            # pxMode 会在 paint 前按设备像素重置变换；关闭图集缓存，确保
-            # 每次 DPI 切换后缓存尺寸不会复用上一设备的符号。
-            useCache=False,
+            useCache=curve.scatter_use_cache,
             connect=curve.connect,
             stepMode=curve.step_mode,
             autoDownsample=False,
@@ -1010,9 +1324,15 @@ class SnapshotScene:
             self._device_symbol_brushes.append(
                 (item.scatter, curve.symbol_brush, item.scatter.setBrush)
             )
+        if symbol is None:
+            item.scatter.setSymbol(None, update=False)
+        item.curve.setVisible(curve.curve_visible)
+        item.scatter.setVisible(curve.scatter_visible)
+        item.curve.setZValue(curve.curve_z_value)
+        item.scatter.setZValue(curve.scatter_z_value)
         item.setVisible(curve.visible)
         item.setCurveClickable(False)
-        item.setZValue(5)
+        item.setZValue(curve.z_value)
         return item
 
     def _create_legend(
@@ -1139,21 +1459,40 @@ class SnapshotScene:
                 )
         return " | ".join(parts)
 
-    def _create_cursor(self, cursor: CursorSnapshot, item: pg.PlotItem) -> None:
+    def _create_cursor(
+        self, cursor: CursorSnapshot, item: pg.PlotItem, plot_id: str
+    ) -> None:
         view = item.getViewBox()
+        roles: dict[str, list[object]] = {
+            "line": [],
+            "label": [],
+            "point": [],
+            "leader": [],
+            "x_label": [],
+        }
+        self.cursor_items[(plot_id, cursor.slot)] = roles
+        z_values = {
+            role: 30.0 + index * 0.1 for index, role in enumerate(cursor.layer_order)
+        }
 
-        def attach(child, z_value: float) -> None:
+        def attach(child, role: str) -> None:
             # 这些图元的 boundingRect 依赖 ViewBox。先建立父子关系，再走
             # PlotItem.addItem，避免 Qt 兼容分支在未挂载时缓存空边界。
             child.setParentItem(view.childGroup)
-            child.setZValue(z_value)
+            child.setZValue(z_values.get(role, 30.0))
             item.addItem(child, ignoreBounds=True)
+            roles[role].append(child)
             return child
 
         line_spec = PenSnapshot(
             color=cursor.color,
             width_px=cursor.line_width,
             style=cursor.line_style,
+            visible=cursor.line_style != "none",
+            dash_pattern=cursor.dash_pattern,
+            cap=cursor.line_cap,
+            join=cursor.line_join,
+            dash_offset=cursor.dash_offset,
         )
         line = pg.InfiniteLine(
             pos=cursor.x_value,
@@ -1161,12 +1500,12 @@ class SnapshotScene:
             movable=False,
             pen=_data_pen(line_spec),
         )
-        attach(line, 30)
+        attach(line, "line")
         self._track_pen(line, line_spec, lambda: line.pen)
         for label in cursor.labels:
             text = self._create_text_item(label.text, label.style)
             text.setPos(label.x_value, label.y_value)
-            attach(text, 31)
+            attach(text, "label")
         for point in cursor.points:
             point_brush = _brush(
                 point.brush,
@@ -1184,7 +1523,7 @@ class SnapshotScene:
                 brush=point_brush,
                 useCache=False,
             )
-            attach(point_item, 30.5)
+            attach(point_item, "point")
             if point.px_mode:
                 self._track_pen(
                     point_item,
@@ -1203,7 +1542,7 @@ class SnapshotScene:
                 pen=_data_pen(leader.pen),
                 connect="finite",
             )
-            attach(leader_item, 30.2)
+            attach(leader_item, "leader")
             self._track_pen(
                 leader_item, leader.pen, lambda item=leader_item: item.opts.get("pen")
             )
@@ -1213,7 +1552,7 @@ class SnapshotScene:
         cursor: CursorSnapshot,
         item: pg.PlotItem,
         frame: PlotFrame,
-    ) -> None:
+    ) -> pg.TextItem | None:
         spec = cursor.x_label_item
         if spec is None:
             if not cursor.x_label:
@@ -1240,9 +1579,15 @@ class SnapshotScene:
             )
         else:
             text.setPos(spec.x_value, spec.y_value)
-        text.setZValue(32)
+        x_label_rank = (
+            cursor.layer_order.index("x_label")
+            if "x_label" in cursor.layer_order
+            else len(cursor.layer_order)
+        )
+        text.setZValue(30.0 + x_label_rank * 0.1)
         self.scene.addItem(text)
         self._overlay_items.append(text)
+        return text
 
     def _create_text_item(
         self, text_value: str, style: TextStyleSnapshot
@@ -1255,15 +1600,15 @@ class SnapshotScene:
             anchor=style.anchor,
         )
         self._owned_graphics_items.append(text)
+        text.textItem.setDefaultTextColor(QColor(style.color))
         text.setFont(_style_font(style))
         text.setOpacity(style.opacity)
         text.setRotation(style.angle)
         margin = style.document_left_margin_px * _PX_TO_MM
-        if margin:
-            document = text.textItem.document()
-            frame_format = document.rootFrame().frameFormat()
-            frame_format.setLeftMargin(margin)
-            document.rootFrame().setFrameFormat(frame_format)
+        document = text.textItem.document()
+        frame_format = document.rootFrame().frameFormat()
+        frame_format.setLeftMargin(margin)
+        document.rootFrame().setFrameFormat(frame_format)
         return text
 
     def _create_region(self, region: RegionSnapshot) -> pg.LinearRegionItem:

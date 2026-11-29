@@ -158,10 +158,34 @@ class PenSnapshot:
     style: str = "solid"
     visible: bool = True
     dash_pattern: tuple[float, ...] = ()
+    cap: str = "flat"
+    join: str = "bevel"
+    dash_offset: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "width_px", _nonnegative(self.width_px, "线宽"))
-        object.__setattr__(self, "dash_pattern", _immutable_sequence(self.dash_pattern))
+        object.__setattr__(
+            self,
+            "dash_pattern",
+            tuple(float(value) for value in self.dash_pattern),
+        )
+        if self.style not in {
+            "solid",
+            "dash",
+            "dot",
+            "dash_dot",
+            "dash_dot_dot",
+            "custom",
+            "none",
+        }:
+            raise ValueError("画笔线型非法")
+        if self.cap not in {"flat", "square", "round"}:
+            raise ValueError("画笔端点样式非法")
+        if self.join not in {"bevel", "miter", "round"}:
+            raise ValueError("画笔连接样式非法")
+        object.__setattr__(
+            self, "dash_offset", _finite_number(self.dash_offset, "虚线偏移")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,8 +202,14 @@ class BrushSnapshot:
         object.__setattr__(
             self, "gradient_start_px", _immutable_sequence(self.gradient_start_px)
         )
-        object.__setattr__(self, "gradient_end_px", _immutable_sequence(self.gradient_end_px))
-        object.__setattr__(self, "gradient_stops", _immutable_sequence(self.gradient_stops))
+        object.__setattr__(
+            self, "gradient_end_px", _immutable_sequence(self.gradient_end_px)
+        )
+        object.__setattr__(
+            self, "gradient_stops", _immutable_sequence(self.gradient_stops)
+        )
+        if self.style not in {"none", "solid", "gradient"}:
+            raise ValueError("填充样式非法")
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +265,16 @@ class CurveSnapshot:
     )
     # pxMode 只控制散点尺寸/坐标空间；主线宽始终按源逻辑像素捕获。
     px_mode: bool = True
+    scatter_use_cache: bool = True
     dash_pattern: tuple[float, ...] = ()
+    pen_cap: str = "flat"
+    pen_join: str = "bevel"
+    dash_offset: float = 0.0
+    z_value: float = 0.0
+    curve_visible: bool = True
+    scatter_visible: bool = True
+    curve_z_value: float = 0.0
+    scatter_z_value: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.curve_id or not self.var_name:
@@ -248,7 +287,41 @@ class CurveSnapshot:
         object.__setattr__(self, "y_data", y_data)
         object.__setattr__(self, "line_width", _positive(self.line_width, "线宽"))
         object.__setattr__(self, "symbol_size", _positive(self.symbol_size, "点大小"))
-        object.__setattr__(self, "dash_pattern", _immutable_sequence(self.dash_pattern))
+        object.__setattr__(
+            self,
+            "dash_pattern",
+            tuple(float(value) for value in self.dash_pattern),
+        )
+        if self.line_style not in {
+            "solid",
+            "dash",
+            "dot",
+            "dash_dot",
+            "dash_dot_dot",
+            "custom",
+            "none",
+        }:
+            raise ValueError("曲线线型非法")
+        if self.pen_cap not in {"flat", "square", "round"}:
+            raise ValueError("曲线画笔端点样式非法")
+        if self.pen_join not in {"bevel", "miter", "round"}:
+            raise ValueError("曲线画笔连接样式非法")
+        if self.step_mode not in {None, "left", "right"}:
+            raise ValueError("曲线阶梯模式非法")
+        if self.connect not in {"auto", "finite", "all", "pairs"}:
+            raise ValueError("曲线连接模式非法")
+        if self.symbol is not None and not isinstance(self.symbol, str):
+            raise ValueError("曲线符号必须是受支持名称")
+        object.__setattr__(
+            self, "dash_offset", _finite_number(self.dash_offset, "虚线偏移")
+        )
+        object.__setattr__(self, "z_value", _finite_number(self.z_value, "曲线层序"))
+        object.__setattr__(
+            self, "curve_z_value", _finite_number(self.curve_z_value, "主线层序")
+        )
+        object.__setattr__(
+            self, "scatter_z_value", _finite_number(self.scatter_z_value, "散点层序")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,7 +423,9 @@ class AxisStyleSnapshot:
         object.__setattr__(
             self, "tick_length_px", _finite_number(self.tick_length_px, "刻度长度")
         )
-        offset = tuple(_nonnegative(value, "刻度文字偏移") for value in self.tick_text_offset_px)
+        offset = tuple(
+            _nonnegative(value, "刻度文字偏移") for value in self.tick_text_offset_px
+        )
         if len(offset) != 2:
             raise ValueError("刻度文字偏移必须包含两个数")
         object.__setattr__(self, "tick_text_offset_px", offset)
@@ -406,9 +481,7 @@ class AxisSnapshot:
     )
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "font_size_pt", _positive(self.font_size_pt, "轴字号")
-        )
+        object.__setattr__(self, "font_size_pt", _positive(self.font_size_pt, "轴字号"))
         alpha = float(self.grid_alpha)
         if not math.isfinite(alpha) or not 0.0 <= alpha <= 1.0:
             raise ValueError("网格透明度必须在 0 到 1 之间")
@@ -420,8 +493,12 @@ class AxisSnapshot:
                 if not math.isfinite(value) or not 0.0 <= value <= 1.0:
                     raise ValueError("分轴网格透明度必须在 0 到 1 之间")
                 object.__setattr__(self, name, value)
-        object.__setattr__(self, "x_tick_levels", _immutable_sequence(self.x_tick_levels))
-        object.__setattr__(self, "y_tick_levels", _immutable_sequence(self.y_tick_levels))
+        object.__setattr__(
+            self, "x_tick_levels", _immutable_sequence(self.x_tick_levels)
+        )
+        object.__setattr__(
+            self, "y_tick_levels", _immutable_sequence(self.y_tick_levels)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,9 +539,7 @@ class CursorLeaderSnapshot:
     pen: PenSnapshot = field(default_factory=PenSnapshot)
 
     def __post_init__(self) -> None:
-        points = tuple(
-            tuple(float(value) for value in point) for point in self.points
-        )
+        points = tuple(tuple(float(value) for value in point) for point in self.points)
         if any(
             len(point) != 2 or not all(math.isfinite(value) for value in point)
             for point in points
@@ -484,6 +559,11 @@ class CursorSnapshot:
     visible: bool = True
     line_width: float = 1.0
     line_style: str = "solid"
+    dash_pattern: tuple[float, ...] = ()
+    line_cap: str = "flat"
+    line_join: str = "bevel"
+    dash_offset: float = 0.0
+    layer_order: tuple[str, ...] = ("line", "point", "leader", "label", "x_label")
     x_label_item: CursorTextSnapshot | None = None
     points: tuple[CursorPointSnapshot, ...] = ()
     leaders: tuple[CursorLeaderSnapshot, ...] = ()
@@ -505,6 +585,34 @@ class CursorSnapshot:
         object.__setattr__(self, "points", _immutable_sequence(self.points))
         object.__setattr__(self, "leaders", _immutable_sequence(self.leaders))
         object.__setattr__(self, "line_width", _positive(self.line_width, "游标线宽"))
+        object.__setattr__(
+            self,
+            "dash_pattern",
+            tuple(float(value) for value in self.dash_pattern),
+        )
+        if self.line_style not in {
+            "solid",
+            "dash",
+            "dot",
+            "dash_dot",
+            "dash_dot_dot",
+            "custom",
+            "none",
+        }:
+            raise ValueError("游标线型非法")
+        if self.line_cap not in {"flat", "square", "round"}:
+            raise ValueError("游标画笔端点样式非法")
+        if self.line_join not in {"bevel", "miter", "round"}:
+            raise ValueError("游标画笔连接样式非法")
+        if len(self.layer_order) != len(set(self.layer_order)):
+            raise ValueError("游标层序角色重复")
+        if not set(self.layer_order).issubset(
+            {"line", "point", "leader", "label", "x_label"}
+        ):
+            raise ValueError("游标层序包含未知角色")
+        object.__setattr__(
+            self, "dash_offset", _finite_number(self.dash_offset, "游标虚线偏移")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -604,7 +712,9 @@ class LayoutSnapshot:
             raise ValueError("行高权重数量必须与行数一致")
         if any(not math.isfinite(float(v)) or float(v) <= 0 for v in self.row_weights):
             raise ValueError("行高权重必须是有限正数")
-        object.__setattr__(self, "row_weights", tuple(float(v) for v in self.row_weights))
+        object.__setattr__(
+            self, "row_weights", tuple(float(v) for v in self.row_weights)
+        )
         object.__setattr__(self, "plot_ids", _immutable_sequence(self.plot_ids))
         if not self.plot_ids:
             raise ValueError("布局至少需要一个子图")
@@ -743,9 +853,7 @@ class CanvasSpec:
         object.__setattr__(self, "background", BackgroundMode(self.background))
         # 铺满画布允许版框超出边界并由渲染器裁切；含入/居中模式由布局算法
         # 保证版框在画布内。模型层不再重复限制，避免拒绝合法的铺满态。
-        object.__setattr__(
-            self, "margin_mm", _nonnegative(self.margin_mm, "画布边距")
-        )
+        object.__setattr__(self, "margin_mm", _nonnegative(self.margin_mm, "画布边距"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -788,7 +896,10 @@ class OutputSpec:
         object.__setattr__(self, "overwrite_existing", bool(self.overwrite_existing))
         if self.action == ExportAction.CLIPBOARD and self.format != OutputFormat.PNG:
             raise ValueError("剪贴板动作固定使用 PNG")
-        if self.format == OutputFormat.JPEG and self.background == BackgroundMode.TRANSPARENT:
+        if (
+            self.format == OutputFormat.JPEG
+            and self.background == BackgroundMode.TRANSPARENT
+        ):
             raise ValueError("JPEG 不支持透明背景")
 
 

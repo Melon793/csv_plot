@@ -9,9 +9,8 @@ import math
 from uuid import uuid4
 
 import numpy as np
-import pyqtgraph as pg
 from PySide6.QtCore import QRectF, QThread, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPen
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
@@ -37,6 +36,14 @@ from src.core.export_models import (
     SourceSignature,
     TextStyleSnapshot,
 )
+from src.ui.export.style_parity import (
+    CaptureStyleError,
+    brush_snapshot as _normalize_brush_snapshot,
+    color_name,
+    pen_snapshot as _normalize_pen_snapshot,
+    pen_style as _normalize_pen_style,
+    validate_curve_domain,
+)
 
 
 class SnapshotCaptureError(RuntimeError):
@@ -57,80 +64,28 @@ def _font_size_pt(font: QFont | None) -> float:
 
 
 def _color_name(value) -> str:
-    if isinstance(value, QColor):
-        return value.name(QColor.NameFormat.HexArgb).upper()
-    if isinstance(value, (tuple, list)) and len(value) in (3, 4):
-        return QColor(*value).name(QColor.NameFormat.HexArgb).upper()
-    return QColor(str(value)).name(QColor.NameFormat.HexArgb).upper()
-
-
-def _as_pen(value) -> QPen | None:
-    """按 pyqtgraph 自己的规则规范化 opts；其默认画笔是 RGB 元组。"""
-
-    if value is None or isinstance(value, QPen):
-        return value
-    try:
-        return pg.mkPen(value)
-    except Exception as exc:
-        raise SnapshotCaptureError("曲线画笔格式无法解析") from exc
-
-
-def _as_brush(value) -> QBrush | None:
-    if value is None or isinstance(value, QBrush):
-        return value
-    try:
-        return pg.mkBrush(value)
-    except Exception as exc:
-        raise SnapshotCaptureError("曲线填充格式无法解析") from exc
+    return color_name(value)
 
 
 def _pen_style(pen) -> str:
-    if pen is None or pen.style() == Qt.PenStyle.NoPen:
-        return "none" if pen is not None else "solid"
-    styles = {
-        Qt.PenStyle.DashLine: "dash",
-        Qt.PenStyle.DotLine: "dot",
-        Qt.PenStyle.DashDotLine: "dash_dot",
-        Qt.PenStyle.DashDotDotLine: "dash_dot_dot",
-    }
-    return styles.get(pen.style(), "solid")
+    try:
+        return _normalize_pen_style(pen)
+    except CaptureStyleError as exc:
+        raise SnapshotCaptureError(str(exc)) from exc
 
 
 def _pen_snapshot(pen, *, width_fallback: float = 1.0) -> PenSnapshot:
-    if pen is None:
-        return PenSnapshot(width_px=width_fallback, visible=False)
-    pen = _as_pen(pen)
-    if pen is None:
-        return PenSnapshot(width_px=width_fallback, visible=False)
-    return PenSnapshot(
-        color=_color_name(pen.color()),
-        width_px=float(pen.widthF()),
-        style=_pen_style(pen),
-        visible=pen.style() != Qt.PenStyle.NoPen,
-        dash_pattern=tuple(float(value) for value in pen.dashPattern()),
-    )
+    try:
+        return _normalize_pen_snapshot(pen, width_fallback=width_fallback)
+    except CaptureStyleError as exc:
+        raise SnapshotCaptureError(str(exc)) from exc
 
 
 def _brush_snapshot(brush) -> BrushSnapshot:
-    if brush is None:
-        return BrushSnapshot(style="none")
-    brush = _as_brush(brush)
-    if brush is None or brush.style() == Qt.BrushStyle.NoBrush:
-        return BrushSnapshot(style="none")
-    gradient = brush.gradient()
-    if brush.style() == Qt.BrushStyle.LinearGradientPattern and isinstance(
-        gradient, QLinearGradient
-    ):
-        return BrushSnapshot(
-            style="gradient",
-            gradient_start_px=(gradient.start().x(), gradient.start().y()),
-            gradient_end_px=(gradient.finalStop().x(), gradient.finalStop().y()),
-            gradient_stops=tuple(
-                (float(position), _color_name(color))
-                for position, color in gradient.stops()
-            ),
-        )
-    return BrushSnapshot(color=_color_name(brush.color()))
+    try:
+        return _normalize_brush_snapshot(brush)
+    except CaptureStyleError as exc:
+        raise SnapshotCaptureError(str(exc)) from exc
 
 
 def _text_style_snapshot(item, fallback_color: str = "#FF000000") -> TextStyleSnapshot:
@@ -251,7 +206,9 @@ def _plot_layout_rect(plot_item) -> QRectF:
     return plot_item.mapRectToScene(plot_item.geometry())
 
 
-def _normalized_rect(rect: QRectF, base_rect: QRectF) -> tuple[float, float, float, float]:
+def _normalized_rect(
+    rect: QRectF, base_rect: QRectF
+) -> tuple[float, float, float, float]:
     if base_rect.width() <= 0.0 or base_rect.height() <= 0.0:
         return (0.0, 0.0, 1.0, 0.12)
     x = (rect.left() - base_rect.left()) / base_rect.width()
@@ -364,7 +321,9 @@ class SnapshotService:
         ):
             raise SnapshotCaptureError("数据正在重载，请稍后再捕获")
         if data_version is None:
-            data_version = getattr(getattr(pw, "plot_context", None), "_data_version", None)
+            data_version = getattr(
+                getattr(pw, "plot_context", None), "_data_version", None
+            )
         if data_version is None:
             data_version = getattr(source_window, "_data_version", None)
         if data_version is None:
@@ -379,32 +338,58 @@ class SnapshotService:
             raise SnapshotCaptureError("当前子图没有可导出的曲线")
 
         plot_id = str(
-            getattr(container, "export_plot_id", "")
-            or f"container-{id(container):x}"
+            getattr(container, "export_plot_id", "") or f"container-{id(container):x}"
         )
         units = getattr(pw, "units", {}) or {}
         curves: list[CurveSnapshot] = []
         curve_ids: dict[str, str] = {}
         for var_name, info in pw.curves.items():
             curve_item = info.curve
+            curve_opts = curve_item.curve.opts
+            scatter_opts = curve_item.scatter.opts
+            source_visible = bool(
+                getattr(info, "visible", True) and curve_item.isVisible()
+            )
+            curve_visible = bool(source_visible and curve_item.curve.isVisible())
+            scatter_visible = bool(source_visible and curve_item.scatter.isVisible())
+            symbol = scatter_opts.get("symbol") if scatter_visible else None
+            if not symbol or symbol == "None":
+                symbol = None
+            visible = bool(scatter_visible and symbol is not None)
+            px_mode = bool(scatter_opts.get("pxMode", True))
+            scatter_use_cache = bool(scatter_opts.get("useCache", True))
+            symbol_size = float(scatter_opts.get("size") or 5.0)
+            step_mode = curve_opts.get("stepMode")
+            connect = curve_opts.get("connect", "finite")
+            skip_finite_check = bool(curve_opts.get("skipFiniteCheck"))
+            z_value = float(curve_item.zValue())
+            curve_z_value = float(curve_item.curve.zValue())
+            scatter_z_value = float(curve_item.scatter.zValue())
+            try:
+                pen, symbol_pen, symbol_brush = validate_curve_domain(curve_item)
+            except CaptureStyleError as exc:
+                raise SnapshotCaptureError(str(exc)) from exc
+            has_pen = bool(
+                curve_visible and pen is not None and pen.style() != Qt.PenStyle.NoPen
+            )
+            visible = bool(has_pen or visible)
             try:
                 x_display, y_display = curve_item.getData()
             except (RuntimeError, ValueError, TypeError) as exc:
                 raise SnapshotCaptureError("曲线显示数据不可用") from exc
             if x_display is None or y_display is None:
                 raise SnapshotCaptureError("曲线显示数据为空")
-            opts = curve_item.opts
-            pen = _as_pen(opts.get("pen"))
-            visible = bool(getattr(info, "visible", True) and curve_item.isVisible())
+            if skip_finite_check and not (
+                np.isfinite(x_display).all() and np.isfinite(y_display).all()
+            ):
+                raise SnapshotCaptureError("曲线跳过非有限值检查，暂不支持导出")
             unit = str(units.get(var_name, ""))
             display_name = str(getattr(info, "display_name", "") or "")
             if not display_name:
                 display_name = f"{var_name} ({unit})" if unit else var_name
-            connect = opts.get("connect", "finite")
-            if not isinstance(connect, str):
-                raise SnapshotCaptureError("逐点 connect 曲线暂不支持导出")
             curve_id = _curve_id(plot_id, var_name)
             curve_ids[var_name] = curve_id
+            pen_spec = _pen_snapshot(pen)
             curves.append(
                 CurveSnapshot(
                     curve_id=curve_id,
@@ -416,27 +401,32 @@ class SnapshotService:
                         if pen is not None
                         else getattr(info, "color", "blue")
                     ),
-                    has_pen=(
-                        pen is not None and pen.style() != Qt.PenStyle.NoPen
-                    ),
+                    has_pen=has_pen,
                     line_width=(
                         float(pen.widthF())
                         if pen is not None and pen.widthF() > 0
                         else 1.0
                     ),
                     line_style=_pen_style(pen),
-                    dash_pattern=(
-                        tuple(float(value) for value in pen.dashPattern())
-                        if pen is not None
-                        else ()
-                    ),
-                    px_mode=bool(opts.get("pxMode", True)),
-                    symbol_pen=_pen_snapshot(opts.get("symbolPen")),
-                    symbol_brush=_brush_snapshot(opts.get("symbolBrush")),
-                    step_mode=opts.get("stepMode"),
+                    dash_pattern=tuple(float(value) for value in pen.dashPattern())
+                    if pen is not None
+                    else (),
+                    pen_cap=pen_spec.cap,
+                    pen_join=pen_spec.join,
+                    dash_offset=pen_spec.dash_offset,
+                    z_value=z_value,
+                    curve_visible=curve_visible,
+                    scatter_visible=scatter_visible,
+                    curve_z_value=curve_z_value,
+                    scatter_z_value=scatter_z_value,
+                    px_mode=px_mode,
+                    scatter_use_cache=scatter_use_cache,
+                    symbol_pen=_pen_snapshot(symbol_pen),
+                    symbol_brush=_brush_snapshot(symbol_brush),
+                    step_mode=step_mode,
                     connect=connect,
-                    symbol=opts.get("symbol"),
-                    symbol_size=float(opts.get("symbolSize") or 5.0),
+                    symbol=symbol,
+                    symbol_size=symbol_size,
                     visible=visible,
                     display_name=display_name,
                     unit=unit,
@@ -573,6 +563,16 @@ class SnapshotService:
             for item in pool.get("x_labels", ())
             if item.isVisible() and item.scene() is not None
         ]
+        visible_circles = [
+            item
+            for item in pool.get("circles", ())
+            if item.isVisible() and item.scene() is not None
+        ]
+        visible_leaders = [
+            item
+            for item in pool.get("leaders", ())
+            if item.isVisible() and item.scene() is not None
+        ]
         visible_curves = [curve for curve in curves if curve.visible]
         known_curves = _curve_by_var(curves)
         cursors: list[CursorSnapshot] = []
@@ -611,7 +611,45 @@ class SnapshotService:
                 ),
                 None,
             )
-            primary_y = labels[0].y_value if labels else _cursor_y(visible_curves[0], x_value)
+            primary_y = (
+                labels[0].y_value if labels else _cursor_y(visible_curves[0], x_value)
+            )
+            points = _cursor_points(pool, cursor_index, plot_id, curves)
+            leaders = _cursor_leaders(pool, cursor_index, plot_id, curves)
+            role_items = {
+                "line": [line],
+                "label": [
+                    item
+                    for item in visible_labels
+                    if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                ],
+                "point": [
+                    item
+                    for item in visible_circles
+                    if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                ],
+                "leader": [
+                    item
+                    for item in visible_leaders
+                    if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                ],
+                "x_label": [
+                    item
+                    for item in visible_x_labels
+                    if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
+                ],
+            }
+            role_items = {role: items for role, items in role_items.items() if items}
+            layer_order = tuple(
+                sorted(
+                    role_items,
+                    key=lambda role: (
+                        min(float(item.zValue()) for item in role_items[role]),
+                        ("line", "point", "leader", "label", "x_label").index(role),
+                    ),
+                )
+            )
+            pen_spec = _pen_snapshot(pen)
             cursors.append(
                 CursorSnapshot(
                     slot=line_name,
@@ -622,9 +660,14 @@ class SnapshotService:
                     color=_color_name(pen.color()),
                     line_width=max(0.01, pen.widthF()),
                     line_style=_pen_style(pen),
+                    dash_pattern=pen_spec.dash_pattern,
+                    line_cap=pen_spec.cap,
+                    line_join=pen_spec.join,
+                    dash_offset=pen_spec.dash_offset,
+                    layer_order=layer_order,
                     x_label_item=x_label_item,
-                    points=_cursor_points(pool, cursor_index, plot_id, curves),
-                    leaders=_cursor_leaders(pool, cursor_index, plot_id, curves),
+                    points=points,
+                    leaders=leaders,
                 )
             )
 
@@ -639,7 +682,9 @@ class SnapshotService:
                     x_max=high,
                     color=_color_name(color),
                     alpha=color.alphaF(),
-                    pen=_pen_snapshot(region.lines[0].pen) if region.lines else PenSnapshot(),
+                    pen=_pen_snapshot(region.lines[0].pen)
+                    if region.lines
+                    else PenSnapshot(),
                 )
             )
 
@@ -659,7 +704,9 @@ class SnapshotService:
             x_show_axis_label=bool(bottom.label.isVisible()),
             y_show_axis_label=bool(left.label.isVisible()),
             show_axis_labels=bottom.label.isVisible() or left.label.isVisible(),
-            title_font_family=title_label.font().family() if title_label is not None else "",
+            title_font_family=title_label.font().family()
+            if title_label is not None
+            else "",
             title_font_size_pt=(
                 _font_size_pt(title_label.font()) if title_label is not None else 11.0
             ),

@@ -353,16 +353,23 @@ class AnnotationController(QObject):
             rect = rect.united(QRectF(point, point))
         return rect
 
-    @staticmethod
-    def _is_clipped(graphics, scene_point: QPointF) -> bool:
+    def _is_clipped(self, graphics, scene_point: QPointF) -> bool:
         """控制器命中也必须服从所有 ItemClipsChildrenToShape 祖先。"""
+        viewport = self.view.viewportTransform()
+        tolerance_x = 0.5 / max(abs(viewport.m11()), 1e-9)
+        tolerance_y = 0.5 / max(abs(viewport.m22()), 1e-9)
         parent = graphics.parentItem()
         while parent is not None:
-            if (
-                parent.flags() & QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape
-                and not parent.mapToScene(parent.shape()).contains(scene_point)
-            ):
-                return True
+            if parent.flags() & QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape:
+                # 鼠标位置是整数视口像素；逆映射可能落在可见像素中心之外
+                # 半个像素，裁剪边界需保留这一量化容差。
+                clip_rect = (
+                    parent.mapToScene(parent.shape())
+                    .boundingRect()
+                    .adjusted(-tolerance_x, -tolerance_y, tolerance_x, tolerance_y)
+                )
+                if not clip_rect.contains(scene_point):
+                    return True
             parent = parent.parentItem()
         return False
 
