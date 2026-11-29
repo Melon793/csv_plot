@@ -145,15 +145,21 @@ class AnnotationController(QObject):
     def _item_scene_rect(self, item: ReportAnnotation) -> QRectF:
         points = tuple(self._scene_point(item, point) for point in item.points)
         if item.kind == "text":
-            _lines, left, top, width, height, _line_height = annotation_text_layout(
-                item
-            )
             graphics = self.items.get(item.id)
-            if graphics is not None:
-                padding = graphics.text_padding_mm()
-            else:
-                px_per_mm = max(self.view.transform().m11(), 1e-6)
-                padding = max(1.0, 4.0 / px_per_mm)
+            px_per_mm = (
+                graphics.device_px_per_mm
+                if graphics is not None and graphics.device_px_per_mm is not None
+                else max(self.view.transform().m11(), 1e-6)
+            )
+            _lines, left, top, width, height, _line_height = annotation_text_layout(
+                item,
+                px_per_mm,
+            )
+            padding = (
+                graphics.text_padding_mm()
+                if graphics is not None and graphics.device_px_per_mm is not None
+                else max(1.0, 2.0 / px_per_mm)
+            )
             return QRectF(
                 points[0].x() + left,
                 points[0].y() + top,
@@ -171,7 +177,14 @@ class AnnotationController(QObject):
         for item in reversed(self.history.items):
             if not item.visible:
                 continue
-            rect = self._item_scene_rect(item)
+            graphics = self.items.get(item.id)
+            if graphics is not None and not graphics.has_visible_ink():
+                continue
+            rect = (
+                graphics.sceneBoundingRect()
+                if graphics is not None
+                else self._item_scene_rect(item)
+            )
             if item.anchor.value == "canvas":
                 rect = rect.intersected(
                     QRectF(

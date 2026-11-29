@@ -15,7 +15,7 @@ from src.core.export_models import (
     OutputSpec,
 )
 from src.core.report_annotation import ReportAnnotation
-from src.ui.export.annotation_items import AnnotationItem, annotation_text_layout
+from src.ui.export.annotation_items import AnnotationItem
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.renderer import CanvasPainter
 from tests.fixtures.data_factory import make_export_snapshot
@@ -61,6 +61,31 @@ def _drag(view: CanvasView, start: QPoint, end: QPoint) -> None:
     QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
     QTest.mouseMove(view.viewport(), end)
     QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+
+
+def _red_pixel_masks(
+    image: QImage,
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    support: set[tuple[int, int]] = set()
+    red: set[tuple[int, int]] = set()
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            if (
+                color.red() > 0
+                and color.green() == 0
+                and color.blue() == 0
+                and color.alpha() > 0
+            ):
+                support.add((x, y))
+            if (
+                color.red() > 200
+                and color.green() < 50
+                and color.blue() < 50
+                and color.alpha() > 20
+            ):
+                red.add((x, y))
+    return support, red
 
 
 def test_rectangle_draw_move_resize_delete_are_real_gestures(view: CanvasView) -> None:
@@ -337,6 +362,111 @@ def test_canvas_annotation_uses_normalized_canvas_position(view: CanvasView) -> 
     assert max(xs) - min(xs) + 1 == pytest.approx(image.width() * 0.1, abs=5.0)
 
 
+@pytest.mark.parametrize(
+    ("scenario", "stroke_width_pt", "dpi"),
+    [
+        ("horizontal_seam", 0.0, 72.0),
+        ("horizontal_seam", 2.0, 72.0),
+        ("horizontal_seam", 8.0, 72.0),
+        ("horizontal_above", 8.0, 72.0),
+        ("horizontal_below", 8.0, 72.0),
+        ("horizontal_head_seam", 8.0, 72.0),
+        ("vertical_seam", 8.0, 72.0),
+        ("vertical_two_seams", 8.0, 144.0),
+        ("diagonal_seam", 8.0, 72.0),
+        ("diagonal_head_seam", 8.0, 72.0),
+        ("reverse_diagonal", 8.0, 72.0),
+    ],
+)
+def test_canvas_arrow_crossing_render_band_preserves_direct_png_geometry(
+    view: CanvasView,
+    scenario: str,
+    stroke_width_pt: float,
+    dpi: float,
+) -> None:
+    width_px = round(view.canvas.size.width_mm * dpi / 25.4)
+    height_px = round(view.canvas.size.height_mm * dpi / 25.4)
+    seam_x = 512.0 / width_px
+    seam_y = 512.0 / height_px
+    lower_seam_y = 1024.0 / height_px
+    points_by_scenario = {
+        "horizontal_seam": ((0.1, seam_y), (0.9, seam_y)),
+        "horizontal_above": (
+            (0.1, seam_y - 0.25 / height_px),
+            (0.9, seam_y - 0.25 / height_px),
+        ),
+        "horizontal_below": (
+            (0.1, seam_y + 0.25 / height_px),
+            (0.9, seam_y + 0.25 / height_px),
+        ),
+        "horizontal_head_seam": ((0.1, 0.5), (seam_x, 0.5)),
+        "vertical_seam": ((0.5, 0.1), (0.5, 0.99)),
+        "vertical_two_seams": ((0.5, 100 / height_px), (0.5, 0.99)),
+        "diagonal_seam": (
+            (100 / width_px, 100 / height_px),
+            (700 / width_px, 520 / height_px),
+        ),
+        "diagonal_head_seam": (
+            (100 / width_px, 100 / height_px),
+            (seam_x, seam_y),
+        ),
+        "reverse_diagonal": (
+            (100 / width_px, 520 / height_px),
+            (700 / width_px, 100 / height_px),
+        ),
+    }
+    assert lower_seam_y < 1.0 or scenario != "vertical_two_seams"
+    item = ReportAnnotation.create(
+        "arrow",
+        points_by_scenario[scenario],
+        plot_id="plot-demo",
+        coordinate_space="canvas",
+        stroke_color="#FF0000",
+        stroke_width_pt=stroke_width_pt,
+    )
+    controller = view.annotation_controller
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=dpi)
+    painter = CanvasPainter(view.scene_model, view.canvas, output)
+    direct = painter.render_png_image()
+    banded = painter.render_png_image(is_current=lambda: True)
+    assert direct is not None and banded is not None
+
+    direct_support, direct_red = _red_pixel_masks(direct)
+    banded_support, banded_red = _red_pixel_masks(banded)
+    assert direct_support and banded_support
+    # 标注改为全幅 QPicture 前景录制：跨带不仅bbox一致，连抗锯齿支撑
+    # 与红掩膜也必须逐像素一致，不能把几何丢失解释成“允许的像素差”。
+    assert direct_support == banded_support
+    assert direct_red == banded_red
+
+
+def test_data_arrow_crossing_render_band_preserves_parent_transform(
+    view: CanvasView,
+) -> None:
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    start = box.mapSceneToView(QPointF(100.0, 100.0))
+    end = box.mapSceneToView(QPointF(500.0, 520.0))
+    item = ReportAnnotation.create(
+        "arrow",
+        ((start.x(), start.y()), (end.x(), end.y())),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        stroke_width_pt=8.0,
+    )
+    controller = view.annotation_controller
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=72.0)
+    painter = CanvasPainter(view.scene_model, view.canvas, output)
+    direct = painter.render_png_image()
+    banded = painter.render_png_image(is_current=lambda: True)
+    assert direct is not None and banded is not None
+    assert _red_pixel_masks(direct) == _red_pixel_masks(banded)
+
+
 def test_canvas_annotation_is_clipped_in_shared_scene(view: CanvasView) -> None:
     controller = view.annotation_controller
     group = view.scene_model._canvas_annotation_group
@@ -439,7 +569,303 @@ def _arrow_head_span(scale: float) -> int:
     return max(rows) - min(rows) + 1 if rows else 0
 
 
-def test_text_hit_padding_covers_pixel_font_rounding(view: CanvasView) -> None:
+def _render_red_scene_pixels(
+    view: CanvasView,
+    scale: float,
+    source: QRectF | None = None,
+) -> list[QPointF]:
+    if source is None:
+        source = QRectF(
+            0.0,
+            0.0,
+            view.canvas.size.width_mm,
+            view.canvas.size.height_mm,
+        )
+    image = QImage(
+        max(1, round(source.width() * scale)),
+        max(1, round(source.height() * scale)),
+        QImage.Format.Format_ARGB32,
+    )
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        view.scene_model.scene.render(
+            painter,
+            QRectF(0.0, 0.0, image.width(), image.height()),
+            source,
+        )
+    finally:
+        painter.end()
+    return [
+        QPointF(source.x() + (x + 0.5) / scale, source.y() + (y + 0.5) / scale)
+        for y in range(image.height())
+        for x in range(image.width())
+        if (
+            lambda color: (
+                color.red() > 200
+                and color.green() < 50
+                and color.blue() < 50
+                and color.alpha() > 20
+            )
+        )(image.pixelColor(x, y))
+    ]
+
+
+def _assert_red_annotation_pixels_are_hit_and_indexed(
+    view: CanvasView,
+    item: ReportAnnotation,
+    scale: float,
+    source: QRectF | None = None,
+) -> None:
+    visible = _render_red_scene_pixels(view, scale, source)
+    assert visible
+    controller = view.annotation_controller
+    graphics = controller.items[item.id]
+    edge_pixels = (
+        min(visible, key=lambda point: point.x()),
+        max(visible, key=lambda point: point.x()),
+        min(visible, key=lambda point: point.y()),
+        max(visible, key=lambda point: point.y()),
+    )
+    for scene_point in edge_pixels:
+        assert graphics in view.scene_model.scene.items(scene_point)
+    for scene_point in visible:
+        assert controller.hit_item(QPointF(view.mapFromScene(scene_point))) == item
+
+
+def test_text_bounds_follow_device_scale_changes(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((0.2, 0.2),),
+        plot_id="plot-demo",
+        text="gypQjÁÅ",
+        font_size_pt=18.0,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    graphics = controller.items[item.id]
+    view.scene_model.prepare_preview_device(QTransform(), 10.0, pixel_dpr=1.0)
+    large = graphics.boundingRect()
+    view.scene_model.prepare_preview_device(QTransform(), 0.5, pixel_dpr=1.0)
+    small = graphics.boundingRect()
+    assert small.width() * 0.5 < large.width() * 10.0
+    assert graphics.sceneBoundingRect() == small
+
+
+@pytest.mark.parametrize("reverse_axes", [False, True])
+def test_data_text_shape_contains_real_tail_pixel(view: CanvasView, reverse_axes: bool):
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((20.0, 40.0),),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        text="gypQjÁÅ",
+        font_size_pt=18.0,
+        stroke_color="#FF0000",
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    box = view.scene_model.plot_items[item.plot_id].getViewBox()
+    if reverse_axes:
+        box.setXRange(50, 0, padding=0.0)
+        box.setYRange(65, 35, padding=0.0)
+    scale = 1.459
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    _assert_red_annotation_pixels_are_hit_and_indexed(view, item, scale)
+
+
+@pytest.mark.parametrize("kind", ["rect", "arrow"])
+@pytest.mark.parametrize(
+    ("reverse_x", "reverse_y"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_geometry_visible_pixels_are_hit_and_indexed(
+    view: CanvasView,
+    kind: str,
+    reverse_x: bool,
+    reverse_y: bool,
+):
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        kind,
+        ((20.0, 40.0), (40.0, 58.0)),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        stroke_width_pt=2.0,
+        fill_color="#FF0000" if kind == "rect" else None,
+        fill_alpha=255,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    box = view.scene_model.plot_items[item.plot_id].getViewBox()
+    if reverse_x:
+        box.setXRange(50, 0, padding=0.0)
+    else:
+        box.setXRange(0, 50, padding=0.0)
+    if reverse_y:
+        box.setYRange(65, 35, padding=0.0)
+    else:
+        box.setYRange(35, 65, padding=0.0)
+    scale = 1.459
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    _assert_red_annotation_pixels_are_hit_and_indexed(view, item, scale)
+
+
+@pytest.mark.parametrize("delta", [0.001, 1e-9])
+@pytest.mark.parametrize("stroke_width_pt", [0.0, 8.0])
+@pytest.mark.parametrize(
+    ("reverse_x", "reverse_y"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_short_arrow_head_pixels_are_hit_and_indexed(
+    view: CanvasView,
+    delta: float,
+    stroke_width_pt: float,
+    reverse_x: bool,
+    reverse_y: bool,
+):
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "arrow",
+        ((20.0, 40.0), (20.0 + delta, 40.0 + delta)),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        stroke_width_pt=stroke_width_pt,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    box = view.scene_model.plot_items[item.plot_id].getViewBox()
+    if reverse_x:
+        box.setXRange(50, 0, padding=0.0)
+    else:
+        box.setXRange(0, 50, padding=0.0)
+    if reverse_y:
+        box.setYRange(65, 35, padding=0.0)
+    else:
+        box.setYRange(35, 65, padding=0.0)
+    scale = 10.0
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    origin = controller._scene_point(item, item.points[0])
+    source = QRectF(origin.x() - 20.0, origin.y() - 20.0, 40.0, 40.0)
+    _assert_red_annotation_pixels_are_hit_and_indexed(view, item, scale, source)
+
+
+@pytest.mark.parametrize("delta", [0.0, 1e-12])
+@pytest.mark.parametrize("stroke_width_pt", [0.0, 8.0])
+def test_zero_and_device_underflow_arrows_have_no_hit_area(
+    view: CanvasView,
+    delta: float,
+    stroke_width_pt: float,
+):
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "arrow",
+        ((20.0, 40.0), (20.0 + delta, 40.0 + delta)),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        stroke_width_pt=stroke_width_pt,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    scale = 10.0
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    origin = controller._scene_point(item, item.points[0])
+    source = QRectF(origin.x() - 20.0, origin.y() - 20.0, 40.0, 40.0)
+    assert _render_red_scene_pixels(view, scale, source) == []
+    graphics = controller.items[item.id]
+    assert graphics not in view.scene_model.scene.items(origin)
+    assert controller.hit_item(QPointF(view.mapFromScene(origin))) is None
+
+
+@pytest.mark.parametrize(
+    ("scale_x", "scale_y", "px_per_mm", "delta", "expected_ink"),
+    [
+        (10.0, 10.0, 0.1, 2e-10, True),
+        (10.0, 10.0, None, 2e-10, True),
+        (1.0, 10.0, 0.5, 2e-10, True),
+        (10.0, 1.0, 0.5, 2e-10, True),
+        (20.0, 20.0, 10.0, 2e-10, True),
+        (0.1, 0.1, 10.0, 2e-10, False),
+        (10.0, 10.0, 10.0, 0.0, False),
+        (10.0, 10.0, 10.0, 1e-12, False),
+    ],
+)
+def test_arrow_visibility_uses_the_same_full_device_transform_as_paint(
+    view: CanvasView,
+    scale_x: float,
+    scale_y: float,
+    px_per_mm: float | None,
+    delta: float,
+    expected_ink: bool,
+) -> None:
+    width_mm = view.canvas.size.width_mm
+    height_mm = view.canvas.size.height_mm
+    item = ReportAnnotation.create(
+        "arrow",
+        ((0.5, 0.5), (0.5 + delta / width_mm, 0.5 + delta / height_mm)),
+        plot_id="plot-demo",
+        coordinate_space="canvas",
+        stroke_color="#FF0000",
+        stroke_width_pt=2.0,
+    )
+    controller = view.annotation_controller
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    graphics = controller.items[item.id]
+    viewport_transform = QTransform(
+        scale_x,
+        0.0,
+        0.0,
+        scale_y,
+        10.0 - width_mm * 0.5 * scale_x,
+        10.0 - height_mm * 0.5 * scale_y,
+    )
+    view.scene_model.prepare_preview_device(
+        viewport_transform,
+        px_per_mm if px_per_mm is not None else 10.0,
+        pixel_dpr=2.0 if scale_x == 20.0 else 1.0,
+    )
+    if px_per_mm is None:
+        # 可见性只依赖完整设备变换；标量样式比例缺失时也不能推翻它。
+        graphics.device_px_per_mm = None
+    assert graphics.has_visible_ink() is expected_ink
+    assert graphics.boundingRect().isEmpty() is not expected_ink
+    assert graphics.shape().isEmpty() is not expected_ink
+
+    image = QImage(24, 24, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.setTransform(graphics.device_transform)
+        graphics.paint(painter, None)
+    finally:
+        painter.end()
+    red_pixels = sum(
+        1
+        for y in range(image.height())
+        for x in range(image.width())
+        if (
+            lambda color: (
+                color.red() > 0
+                and color.green() == 0
+                and color.blue() == 0
+                and color.alpha() > 0
+            )
+        )(image.pixelColor(x, y))
+    )
+    assert bool(red_pixels) is expected_ink
+
+
+def test_real_text_tail_pixel_is_hit(view: CanvasView) -> None:
     controller = view.annotation_controller
     item = ReportAnnotation.create(
         "text",
@@ -451,14 +877,38 @@ def test_text_hit_padding_covers_pixel_font_rounding(view: CanvasView) -> None:
     controller.history = controller.history.add(item)
     controller._sync_items()
     scale = 1.459
-    view.scene_model.prepare_preview_device(QTransform(), scale, pixel_dpr=1.0)
-    _lines, left, top, width, height, _line_height = annotation_text_layout(item)
-    origin = controller._scene_point(item, item.points[0])
-    tail = QPointF(
-        origin.x() + left + width + 2.0 / scale,
-        origin.y() + top + height / 2.0,
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    render_item = AnnotationItem(
+        item,
+        canvas_size_mm=(
+            view.canvas.size.width_mm,
+            view.canvas.size.height_mm,
+        ),
     )
-    assert controller.hit_item(QPointF(view.mapFromScene(tail))) == item
+    render_item.device_px_per_mm = scale
+    image = QImage(900, 260, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.scale(scale, scale)
+        render_item.paint(painter, None)
+    finally:
+        painter.end()
+    visible = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 20
+    ]
+    assert visible
+    tail_pixel = max(visible, key=lambda point: point[0])
+    tail_scene = QPointF(
+        (tail_pixel[0] + 0.5) / scale,
+        (tail_pixel[1] + 0.5) / scale,
+    )
+    position = QPointF(view.mapFromScene(tail_scene))
+    assert controller.hit_item(position) == item
 
 
 @pytest.mark.parametrize("font_size_pt", [8.0, 12.0, 18.0, 48.0])

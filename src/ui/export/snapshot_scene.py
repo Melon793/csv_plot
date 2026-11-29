@@ -457,7 +457,15 @@ class SnapshotScene:
 
         return tuple(
             root
-            for root in (*self.cooperative_axes(), *self._overlay_items)
+            for root in (
+                *self.cooperative_axes(),
+                *self._overlay_items,
+                *(
+                    item
+                    for item in self._annotation_items
+                    if item.isVisible() and item.has_visible_ink()
+                ),
+            )
             if root.isVisible() and self._belongs_to(root, unit)
         )
 
@@ -568,7 +576,10 @@ class SnapshotScene:
             item.update()
         self._axis_device_scale = None
         self._prepare_scaled_symbols(scale_x, scale_y)
-        self._prepare_annotation_devices((scale_x + scale_y) / 2.0)
+        self._prepare_annotation_devices(
+            (scale_x + scale_y) / 2.0,
+            QTransform.fromScale(scale_x, scale_y),
+        )
 
     def prepare_preview_device(
         self, viewport_transform: QTransform, scale: float, pixel_dpr: float = 1.0
@@ -636,17 +647,16 @@ class SnapshotScene:
                 pen.setDashPattern(pattern)
                 item.update()
         self._prepare_scaled_symbols(scale, scale, pixel_dpr)
-        self._prepare_annotation_devices(scale)
+        self._prepare_annotation_devices(scale, viewport_transform)
 
-    def _prepare_annotation_devices(self, px_per_mm: float) -> None:
+    def _prepare_annotation_devices(
+        self, px_per_mm: float, device_transform: QTransform
+    ) -> None:
         for item in self._annotation_items:
-            changed = item.device_px_per_mm is None or not math.isclose(
-                item.device_px_per_mm, px_per_mm, rel_tol=1e-7, abs_tol=1e-7
+            item.set_device_transform(
+                px_per_mm,
+                item.deviceTransform(device_transform),
             )
-            item.device_px_per_mm = px_per_mm
-            if changed:
-                item.prepareGeometryChange()
-                item.update()
 
     def _prepare_scaled_symbols(
         self, scale_x: float, scale_y: float, pixel_dpr: float = 1.0

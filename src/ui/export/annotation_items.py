@@ -26,21 +26,26 @@ PX_TO_MM = MM_PER_INCH / 96.0
 
 def annotation_text_layout(
     annotation: ReportAnnotation,
+    px_per_mm: float | None = None,
 ) -> tuple[tuple[str, ...], float, float, float, float, float]:
     """返回文字行、左/上边界、宽/高和行距，单位均为场景 mm。"""
+    device_px_per_mm = (
+        px_per_mm if px_per_mm is not None and px_per_mm > 0.0 else 1.0 / PX_TO_MM
+    )
     font = QFont()
-    font.setPointSizeF(annotation.font_size_pt)
+    font_px = max(1, round(annotation.font_size_pt * device_px_per_mm * PT_TO_MM))
+    font.setPixelSize(font_px)
     metrics = QFontMetricsF(font)
     lines = tuple(annotation.text.splitlines() or [""])
-    line_height = annotation.font_size_pt * PT_TO_MM * 1.25
+    line_height = font_px * 1.25 / device_px_per_mm
     boxes = [
-        metrics.tightBoundingRect(line).translated(0.0, index * line_height / PX_TO_MM)
+        metrics.tightBoundingRect(line).translated(0.0, index * font_px * 1.25)
         for index, line in enumerate(lines)
     ]
-    left = min(box.left() for box in boxes) * PX_TO_MM
-    top = min(box.top() for box in boxes) * PX_TO_MM
-    right = max(box.right() for box in boxes) * PX_TO_MM
-    bottom = max(box.bottom() for box in boxes) * PX_TO_MM
+    left = min(box.left() for box in boxes) / device_px_per_mm
+    top = min(box.top() for box in boxes) / device_px_per_mm
+    right = max(box.right() for box in boxes) / device_px_per_mm
+    bottom = max(box.bottom() for box in boxes) / device_px_per_mm
     return lines, left, top, right - left, bottom - top, line_height
 
 
@@ -79,6 +84,7 @@ class AnnotationItem(QGraphicsItem):
         self.annotation = annotation
         self.canvas_size_mm = canvas_size_mm
         self.device_px_per_mm: float | None = None
+        self.device_transform: QTransform | None = None
         self.setZValue(100.0 + annotation.z_order / 10000.0)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setAcceptHoverEvents(False)
@@ -91,10 +97,62 @@ class AnnotationItem(QGraphicsItem):
         self.update()
 
     def text_padding_mm(self) -> float:
-        """像素字体的 hinting/取整误差按当前设备比例留 4 px。"""
+        """像素字体的 hinting/抗锯齿误差按当前设备比例留 2 px。"""
         if self.device_px_per_mm is not None and self.device_px_per_mm > 0.0:
-            return max(1.0, 4.0 / self.device_px_per_mm)
+            return max(1.0, 2.0 / self.device_px_per_mm)
         return 2.0
+
+    def geometry_padding_mm(self) -> float:
+        """覆盖半笔宽与当前设备比例下的抗锯齿像素。"""
+        padding_pt = self.annotation.stroke_width_pt + 2.0
+        padding_mm = max(1.0, padding_pt * PT_TO_MM)
+        if self.device_px_per_mm is not None and self.device_px_per_mm > 0.0:
+            padding_mm = max(padding_mm, 2.0 / self.device_px_per_mm)
+        return padding_mm
+
+    def set_device_transform(
+        self, px_per_mm: float, device_transform: QTransform
+    ) -> None:
+        """缓存与 paint 相同的图元→设备变换，供边界和命中共用。"""
+
+        changed = self.device_transform != device_transform or (
+            self.device_px_per_mm is None
+            or not math.isclose(
+                self.device_px_per_mm, px_per_mm, rel_tol=1e-7, abs_tol=1e-7
+            )
+        )
+        if changed:
+            self.prepareGeometryChange()
+        self.device_px_per_mm = px_per_mm
+        self.device_transform = QTransform(device_transform)
+        if changed:
+            self.update()
+
+    def _geometry_device_transform(self) -> QTransform:
+        if self.device_transform is not None:
+            return self.device_transform
+        scale = self.device_px_per_mm or 1.0
+        return QTransform.fromScale(scale, scale)
+
+    @staticmethod
+    def _arrow_has_device_ink(device_points: tuple[QPointF, ...]) -> bool:
+        start, end = device_points[0], device_points[-1]
+        delta = end - start
+        return math.hypot(delta.x(), delta.y()) > 1e-9
+
+    def _arrow_has_ink(self) -> bool:
+        device_points = tuple(
+            self._geometry_device_transform().map(point) for point in self._points()
+        )
+        return self._arrow_has_device_ink(device_points)
+
+    def has_visible_ink(self) -> bool:
+        """绘制、shape 与控制器命中共用同一可见性判定。"""
+        if not self.annotation.visible:
+            return False
+        if self.annotation.kind != "arrow":
+            return True
+        return self._arrow_has_ink()
 
     def _points(self) -> tuple[QPointF, ...]:
         if self.annotation.anchor.value == "canvas" and self.canvas_size_mm is not None:
@@ -105,38 +163,68 @@ class AnnotationItem(QGraphicsItem):
         return tuple(QPointF(*point) for point in self.annotation.points)
 
     def boundingRect(self) -> QRectF:
-        points = self._points()
-        rect = QRectF(points[0], points[-1]).normalized()
-        for point in points[1:-1]:
+        if not self.has_visible_ink():
+            return QRectF()
+        scene_points = tuple(self.mapToScene(point) for point in self._points())
+        rect = QRectF(scene_points[0], scene_points[-1]).normalized()
+        for point in scene_points[1:-1]:
             rect = rect.united(QRectF(point, point))
         if self.annotation.kind == "text":
             _lines, left, top, width, height, _line_height = annotation_text_layout(
-                self.annotation
+                self.annotation,
+                self.device_px_per_mm,
             )
             rect = QRectF(
-                points[0].x() + left,
-                points[0].y() + top,
+                scene_points[0].x() + left,
+                scene_points[0].y() + top,
                 width,
                 height,
             )
-        # 文字按真实字体度量并补偿像素取整误差；其余图元只留笔宽与 5 pt 箭头头。
+        elif self.annotation.kind == "arrow" and self.has_visible_ink():
+            start, end = scene_points[0], scene_points[-1]
+            delta = end - start
+            length = math.hypot(delta.x(), delta.y())
+            if length > 0.0:
+                direction = delta / length
+                normal = QPointF(-direction.y(), direction.x())
+                head_length = (
+                    max(
+                        self.annotation.stroke_width_pt * 4.0,
+                        5.0,
+                    )
+                    * PT_TO_MM
+                )
+                head_width = head_length * 0.45
+                base = end - direction * head_length
+                vertices = (
+                    start,
+                    end,
+                    base + normal * head_width,
+                    base - normal * head_width,
+                )
+                xs = [point.x() for point in vertices]
+                ys = [point.y() for point in vertices]
+                rect = QRectF(
+                    min(xs),
+                    min(ys),
+                    max(xs) - min(xs),
+                    max(ys) - min(ys),
+                )
+        # 几何与文字边界都先在场景 mm 中生成，再经 ViewBox 逆变换回到本地；
+        # 否则 data 轴的非均匀缩放/反向轴会让 shape 与场景索引漏掉真实墨迹。
         extra = (
             self.text_padding_mm()
             if self.annotation.kind == "text"
-            else max(
-                1.0,
-                self.annotation.stroke_width_pt * PT_TO_MM + 2.0 * PT_TO_MM,
-            )
+            else self.geometry_padding_mm()
         )
-        local = self.mapFromScene(self.mapToScene(rect.topLeft()))
-        local_end = self.mapFromScene(self.mapToScene(rect.bottomRight()))
-        return (
-            QRectF(local, local_end).normalized().adjusted(-extra, -extra, extra, extra)
-        )
+        return self.mapFromScene(
+            rect.adjusted(-extra, -extra, extra, extra)
+        ).boundingRect()
 
     def shape(self) -> QPainterPath:
         path = QPainterPath()
-        path.addRect(self.boundingRect())
+        if self.has_visible_ink():
+            path.addRect(self.boundingRect())
         return path
 
     def paint(self, painter: QPainter, _option, _widget=None) -> None:
@@ -162,13 +250,12 @@ class AnnotationItem(QGraphicsItem):
             painter.setPen(pen)
             if annotation.kind == "text":
                 font = QFont(painter.font())
-                font.setPixelSize(
-                    max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
-                )
+                font_px = max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
+                font.setPixelSize(font_px)
                 painter.setFont(font)
                 painter.setPen(color)
                 lines = annotation.text.splitlines() or [""]
-                line_height = annotation.font_size_pt * px_per_mm * PT_TO_MM * 1.25
+                line_height = font_px * 1.25
                 for index, line in enumerate(lines):
                     painter.drawText(
                         QPointF(points[0].x(), points[0].y() + index * line_height),
@@ -186,21 +273,22 @@ class AnnotationItem(QGraphicsItem):
                 painter.drawRect(QRectF(points[0], points[1]).normalized())
             elif annotation.kind == "arrow":
                 start, end = points
+                if not self._arrow_has_device_ink(points):
+                    return
                 delta = end - start
                 length = math.hypot(delta.x(), delta.y())
-                if length > 1e-9:
-                    direction = delta / length
-                    normal = QPointF(-direction.y(), direction.x())
-                    head_length = max(width * 4.0, 5.0 * px_per_mm * PT_TO_MM)
-                    head_width = head_length * 0.45
-                    base = end - direction * head_length
-                    head = QPainterPath(base + normal * head_width)
-                    head.lineTo(end)
-                    head.lineTo(base - normal * head_width)
-                    head.closeSubpath()
-                    painter.drawLine(start, end)
-                    painter.setBrush(color)
-                    painter.drawPath(head)
+                direction = delta / length
+                normal = QPointF(-direction.y(), direction.x())
+                head_length = max(width * 4.0, 5.0 * px_per_mm * PT_TO_MM)
+                head_width = head_length * 0.45
+                base = end - direction * head_length
+                head = QPainterPath(base + normal * head_width)
+                head.lineTo(end)
+                head.lineTo(base - normal * head_width)
+                head.closeSubpath()
+                painter.drawLine(start, end)
+                painter.setBrush(color)
+                painter.drawPath(head)
             else:
                 raise ValueError(f"B2 标注图元不支持 {annotation.kind}")
         finally:
