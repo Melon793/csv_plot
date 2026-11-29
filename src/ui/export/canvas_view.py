@@ -9,7 +9,12 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QGraphicsView
 
-from src.core.export_math import DEFAULT_DPI, MM_PER_INCH, POINTS_PER_INCH
+from src.core.export_math import (
+    DEFAULT_DPI,
+    MM_PER_INCH,
+    POINTS_PER_INCH,
+    plot_frames_for_layout,
+)
 from src.core.export_models import CanvasSpec, ExportSnapshot, PlotFrame
 from src.core.report_annotation import DEFAULT_MARKER_SIZE_PT
 from src.ui.export.annotation_controller import AnnotationController
@@ -205,7 +210,13 @@ class CanvasView(QGraphicsView):
 
     def _rebuild_scene(self, *, preserve_ranges: bool) -> None:
         old_scene = self.scene() if self.scene_model is not None else None
-        self.scene_model = SnapshotScene(self.snapshot, self.canvas)
+        self.scene_model = SnapshotScene(
+            self.snapshot,
+            self.canvas,
+            plot_frames=plot_frames_for_layout(
+                self.snapshot.layout, self.canvas.plot_frame
+            ),
+        )
         self.setScene(self.scene_model.scene)
         if old_scene is not None:
             old_scene.deleteLater()

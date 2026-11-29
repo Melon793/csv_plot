@@ -9,6 +9,7 @@ from PySide6.QtCore import QDateTime, QEvent, QPointF, QRectF, Qt, QTimer, Signa
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QLabel,
     QLayout,
@@ -24,6 +25,7 @@ from src.core.export_models import (
     CanvasPreset,
     CanvasSpec,
     ExportSnapshot,
+    ExportScope,
 )
 from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.annotation_panel import AnnotationPanel
@@ -128,6 +130,7 @@ class ExportWorkbench(QWidget):
     export_cancel_requested = Signal()
     open_export_requested = Signal(str)
     export_location_requested = Signal(str)
+    scope_changed = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -196,14 +199,19 @@ class ExportWorkbench(QWidget):
         panel_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         canvas_panel, canvas_layout = _panel("画布")
-        self.scope_value = _value("当前子图")
+        self.scope_combo = QComboBox()
+        self.scope_combo.addItem("当前子图", ExportScope.CURRENT_PLOT)
+        self.scope_combo.addItem("当前页可见子图", ExportScope.VISIBLE_PAGE)
+        self.scope_combo.currentIndexChanged.connect(
+            lambda _index: self.scope_changed.emit(self.scope_combo.currentData())
+        )
         self.canvas_panel = CanvasPanel(canvas_panel)
         self.canvas_panel.spec_changed.connect(self._on_canvas_spec_changed)
         self.canvas_panel.fixed_x_changed.connect(self._on_fixed_x_changed)
         self.canvas_panel.restore_view_requested.connect(self._restore_opened_view)
         self.canvas_panel.preview_checker_changed.connect(self._on_checker_changed)
         self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
-        canvas_layout.addWidget(self.scope_value)
+        canvas_layout.addWidget(self.scope_combo)
         canvas_layout.addWidget(self.canvas_panel)
         canvas_layout.addStretch(1)
         panel_layout.addWidget(canvas_panel)
@@ -596,6 +604,16 @@ class ExportWorkbench(QWidget):
                     else button.base_tooltip
                 )
 
+    def set_scope(self, scope: ExportScope) -> None:
+        index = self.scope_combo.findData(scope)
+        if index < 0:
+            return
+        blocked = self.scope_combo.blockSignals(True)
+        try:
+            self.scope_combo.setCurrentIndex(index)
+        finally:
+            self.scope_combo.blockSignals(blocked)
+
     def set_snapshot_state(
         self,
         message: str,
@@ -606,11 +624,13 @@ class ExportWorkbench(QWidget):
     ) -> None:
         self.ribbon.refresh_button.setEnabled(refresh_enabled)
         if revision is None or snapshot is None:
+            self.set_scope(ExportScope.CURRENT_PLOT)
             self._clear_canvas()
             self.snapshot_value.setText("尚未捕获可导出的快照")
             self.canvas_message.setText(f"{message}\n\n刷新可重新尝试捕获。")
             self.step_bar.set_step(0)
         else:
+            self.set_scope(snapshot.scope)
             self._show_snapshot(snapshot)
             self.snapshot_value.setText(f"已捕获第 {revision} 版快照")
             self.step_bar.set_step(1)

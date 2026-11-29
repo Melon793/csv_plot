@@ -22,12 +22,14 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
+from src.core.export_math import plot_frames_for_layout
 from src.core.export_models import (
     CanvasSpec,
     CaptureReason,
     ClipboardCommitResult,
     CommitStatus,
     ExportAction,
+    ExportScope,
     ExportSnapshot,
     ExportTask,
     FileCommitResult,
@@ -185,6 +187,7 @@ class ExportController(QObject):
         source,
         *,
         capture_reason: CaptureReason = CaptureReason.OPENED,
+        scope: ExportScope = ExportScope.CURRENT_PLOT,
     ) -> ExportSnapshot:
         """捕获新快照；刷新先作废旧任务，捕获失败则保留旧快照。"""
 
@@ -203,11 +206,24 @@ class ExportController(QObject):
             if self._closed:
                 raise SnapshotCaptureError("导出会话已关闭")
             revision = self._snapshot.revision + 1 if self._snapshot is not None else 1
-            snapshot = SnapshotService.capture_single(
-                source,
-                revision=revision,
-                capture_reason=capture_reason,
-            )
+            if scope == ExportScope.CURRENT_PLOT:
+                snapshot = SnapshotService.capture_single(
+                    source,
+                    revision=revision,
+                    capture_reason=capture_reason,
+                )
+            elif scope == ExportScope.VISIBLE_PAGE:
+                pw = getattr(source, "plot_widget", source)
+                page = getattr(pw, "page", None)
+                if page is None:
+                    raise SnapshotCaptureError("无法确定子图所属页面")
+                snapshot = SnapshotService.capture_page(
+                    page,
+                    revision=revision,
+                    capture_reason=capture_reason,
+                )
+            else:
+                raise ValueError("不支持的导出范围")
             if self._closed or self._generation != generation:
                 raise SnapshotCaptureError("快照刷新已取消")
             self._snapshot = snapshot
@@ -226,7 +242,14 @@ class ExportController(QObject):
         source = self._source_ref() if self._source_ref is not None else None
         if not widget_alive(source):
             raise SnapshotCaptureError("源子图已不可用，无法刷新；旧快照仍可导出")
-        return self.capture(source, capture_reason=CaptureReason.MANUAL_REFRESH)
+        scope = (
+            self._snapshot.scope
+            if self._snapshot is not None
+            else ExportScope.CURRENT_PLOT
+        )
+        return self.capture(
+            source, capture_reason=CaptureReason.MANUAL_REFRESH, scope=scope
+        )
 
     def start_export(
         self,
@@ -289,6 +312,9 @@ class ExportController(QObject):
                 include_elements=output.include_elements,
                 view_ranges=view_ranges,
                 annotations=tuple(annotations),
+                plot_frames=plot_frames_for_layout(
+                    self._snapshot.layout, canvas.plot_frame
+                ),
             )
             painter = CanvasPainter(scene, canvas, output)
             if output.format == OutputFormat.SVG:

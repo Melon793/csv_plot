@@ -704,6 +704,7 @@ class LayoutSnapshot:
     plot_ids: tuple[str, ...]
     source_width_px: float = 0.0
     source_height_px: float = 0.0
+    grid_positions: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.rows < 1 or self.cols < 1:
@@ -718,6 +719,37 @@ class LayoutSnapshot:
         object.__setattr__(self, "plot_ids", _immutable_sequence(self.plot_ids))
         if not self.plot_ids:
             raise ValueError("布局至少需要一个子图")
+        positions = (
+            tuple(
+                (index // self.cols, index % self.cols)
+                for index in range(len(self.plot_ids))
+            )
+            if not self.grid_positions
+            else tuple(
+                tuple(int(value) for value in item) for item in self.grid_positions
+            )
+        )
+        if len(positions) != len(self.plot_ids) or any(
+            len(item) != 2
+            or item[0] < 0
+            or item[1] < 0
+            or item[0] >= self.rows
+            or item[1] >= self.cols
+            for item in positions
+        ):
+            raise ValueError("子图格位必须与 plot_ids 一一对应且位于布局内")
+        if len(set(positions)) != len(positions):
+            raise ValueError("子图格位不能重复")
+        object.__setattr__(
+            self, "grid_positions", tuple(positions) if self.grid_positions else ()
+        )
+
+    @property
+    def positions(self) -> tuple[tuple[int, int], ...]:
+        return self.grid_positions or tuple(
+            (index // self.cols, index % self.cols)
+            for index in range(len(self.plot_ids))
+        )
 
 
 @dataclass(frozen=True, slots=True)

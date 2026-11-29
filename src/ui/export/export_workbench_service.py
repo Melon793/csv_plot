@@ -32,6 +32,7 @@ from src.core.export_models import (
     ClipboardCommitResult,
     CommitStatus,
     ExportAction,
+    ExportScope,
     OutputFormat,
     OutputSpec,
 )
@@ -61,6 +62,7 @@ class ExportWorkbenchService(QObject):
         self._workbench.export_cancel_requested.connect(self.cancel_export)
         self._workbench.open_export_requested.connect(self.open_exported_file)
         self._workbench.export_location_requested.connect(self.open_export_location)
+        self._workbench.scope_changed.connect(self.change_scope)
         self._export_progress_timer = QTimer(self)
         self._export_progress_timer.setSingleShot(True)
         self._export_progress_timer.setInterval(1000)
@@ -128,6 +130,7 @@ class ExportWorkbenchService(QObject):
             return self._focus()
 
         self._end_session()
+        self._workbench.set_scope(ExportScope.CURRENT_PLOT)
         if source is not None and widget_alive(source):
             self._source_ref = weakref.ref(source)
             source.destroyed.connect(self._on_source_destroyed)
@@ -616,6 +619,58 @@ class ExportWorkbenchService(QObject):
             QMessageBox.warning(
                 self._workbench, "打开失败", "系统未能打开导出文件所在位置"
             )
+
+    @Slot(object)
+    def change_scope(self, scope) -> None:
+        controller = self._controller
+        source = self._source_ref() if self._source_ref is not None else None
+        try:
+            scope = ExportScope(scope)
+        except ValueError:
+            return
+        if (
+            controller is None
+            or controller.closed
+            or source is None
+            or not widget_alive(source)
+            or controller.snapshot is None
+            or controller.snapshot.scope == scope
+        ):
+            self._restore_scope_selection(controller)
+            return
+        if self._workbench.has_report_annotations:
+            answer = QMessageBox.question(
+                self._workbench,
+                "切换导出范围",
+                "切换范围会重新捕获快照；无法匹配的标注不会静默保留。是否继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._restore_scope_selection(controller)
+                return
+        try:
+            snapshot = controller.capture(source, scope=scope)
+        except SnapshotCaptureError as exc:
+            self._restore_scope_selection(controller)
+            self._workbench.set_snapshot_state(
+                f"范围切换失败：{exc}",
+                revision=controller.snapshot.revision,
+                refresh_enabled=controller.source_available,
+                snapshot=controller.snapshot,
+            )
+            return
+        self._workbench.set_snapshot_state(
+            f"已捕获第 {snapshot.revision} 版独立快照",
+            revision=snapshot.revision,
+            snapshot=snapshot,
+        )
+
+    def _restore_scope_selection(self, controller) -> None:
+        snapshot = controller.snapshot if controller is not None else None
+        self._workbench.set_scope(
+            snapshot.scope if snapshot is not None else ExportScope.CURRENT_PLOT
+        )
 
     @Slot()
     def refresh(self) -> None:

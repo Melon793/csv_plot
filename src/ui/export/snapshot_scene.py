@@ -1663,3 +1663,19 @@ class SnapshotScene:
             self.plot_items[plot.plot_id].setXLink(master)
         for item in self.plot_items.values():
             item.getViewBox().updateMatrix()
+        for plot in self.snapshot.plots:
+            actual = self.plot_items[plot.plot_id].getViewBox().viewRange()
+            frozen = self._view_ranges.get(plot.plot_id)
+            expected = (
+                (frozen[:2], frozen[2:])
+                if frozen is not None
+                else (plot.x_range, plot.y_range)
+            )
+            if any(
+                not math.isclose(
+                    float(value), float(target), rel_tol=1e-9, abs_tol=1e-12
+                )
+                for axis_actual, axis_expected in zip(actual, expected, strict=True)
+                for value, target in zip(axis_actual, axis_expected, strict=True)
+            ):
+                raise ValueError(f"子图 {plot.plot_id}: XLink 重建后范围发生变化")

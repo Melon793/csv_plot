@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from uuid import uuid4
 
 import numpy as np
@@ -44,6 +45,7 @@ from src.ui.export.style_parity import (
     pen_style as _normalize_pen_style,
     validate_curve_domain,
 )
+from src.ui.widgets.plot_arrange_commit import page_layout_metrics
 
 
 class SnapshotCaptureError(RuntimeError):
@@ -294,8 +296,135 @@ def _cursor_leaders(pool, cursor_index: int, plot_id: str, curves) -> tuple:
     return tuple(leaders)
 
 
+def _data_version_for_container(container, source_window) -> int:
+    pw = getattr(container, "plot_widget", None)
+    value = getattr(getattr(pw, "plot_context", None), "_data_version", None)
+    if value is None:
+        value = getattr(source_window, "_data_version", None)
+    if value is None:
+        raise SnapshotCaptureError("源数据版本不可用")
+    return int(value)
+
+
 class SnapshotService:
     """无状态捕获服务；不缓存源控件，也不修改源对象。"""
+
+    @staticmethod
+    def capture_page(
+        page,
+        *,
+        data_version: int | None = None,
+        revision: int = 1,
+        capture_reason: CaptureReason = CaptureReason.OPENED,
+    ) -> ExportSnapshot:
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() is not app.thread():
+            raise SnapshotCaptureError("导出快照必须在 GUI 线程捕获")
+        if page is None:
+            raise SnapshotCaptureError("当前页不可用，无法捕获可见子图")
+        try:
+            metrics = page_layout_metrics(page)
+        except RuntimeError as exc:
+            raise SnapshotCaptureError("页面布局正在销毁，无法捕获") from exc
+        if metrics is None:
+            raise SnapshotCaptureError("当前页尚未建立可导出的网格")
+        visible_positions = sorted(
+            (
+                (int(row), int(col), container)
+                for row, col, container in metrics["positions"]
+                if row < metrics["vis_rows"] and col < metrics["vis_cols"]
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+        populated = [
+            (row, col, container)
+            for row, col, container in visible_positions
+            if getattr(getattr(container, "plot_widget", None), "curves", None)
+        ]
+        if not populated:
+            raise SnapshotCaptureError("当前页没有可导出的曲线")
+        first_source_window = populated[0][2].window()
+        if data_version is None:
+            data_version = _data_version_for_container(
+                populated[0][2], first_source_window
+            )
+        single_snapshots: list[tuple[tuple[int, int], object, ExportSnapshot]] = []
+        for row, col, container in populated:
+            single = SnapshotService.capture_single(
+                container,
+                data_version=data_version,
+                capture_reason=capture_reason,
+            )
+            single_snapshots.append(((row, col), container, single))
+        source_window = first_source_window
+        if getattr(source_window, "_reload_in_progress", False) or getattr(
+            source_window, "_is_loading_new_data", False
+        ):
+            raise SnapshotCaptureError("数据正在重载，请稍后再捕获")
+
+        view_ids = {
+            id(getattr(getattr(container, "plot_widget", None), "view_box", None)): (
+                single.plots[0].plot_id
+            )
+            for _position, container, single in single_snapshots
+        }
+        plots: list[PlotSnapshot] = []
+        positions: list[tuple[int, int]] = []
+        for position, container, single in single_snapshots:
+            plot = single.plots[0]
+            view_box = getattr(
+                getattr(container, "plot_widget", None), "view_box", None
+            )
+            linked_view = view_box.linkedView(0) if view_box is not None else None
+            master_plot_id = view_ids.get(id(linked_view))
+            if master_plot_id == plot.plot_id:
+                master_plot_id = None
+            plots.append(
+                replace(
+                    plot,
+                    x_linked=master_plot_id is not None
+                    and master_plot_id != plot.plot_id,
+                    master_plot_id=master_plot_id,
+                )
+            )
+            positions.append(position)
+        plot_ids = tuple(plot.plot_id for plot in plots)
+        rows = max(1, int(metrics["vis_rows"]))
+        cols = max(1, int(metrics["vis_cols"]))
+        row_weights = tuple(float(value) for value in metrics["row_heights"][:rows])
+        if len(row_weights) != rows:
+            raise SnapshotCaptureError("页面行高测量结果不完整")
+        source_size = getattr(page, "widget", source_window).size()
+        layout = LayoutSnapshot(
+            rows=rows,
+            cols=cols,
+            row_weights=row_weights,
+            plot_ids=plot_ids,
+            source_width_px=float(source_size.width()),
+            source_height_px=float(source_size.height()),
+            grid_positions=tuple(positions),
+        )
+        signature = SourceSignature(
+            data_version=int(data_version),
+            curve_tokens=tuple(
+                curve.curve_id for plot in plots for curve in plot.curves
+            ),
+            view_ranges=tuple(
+                (plot.plot_id, *plot.x_range, *plot.y_range) for plot in plots
+            ),
+            layout=(rows, cols, row_weights),
+            window_size=(int(source_window.width()), int(source_window.height())),
+        )
+        return ExportSnapshot(
+            snapshot_id=uuid4().hex,
+            revision=int(revision),
+            data_version=int(data_version),
+            scope=ExportScope.VISIBLE_PAGE,
+            plots=tuple(plots),
+            layout=layout,
+            source_signature=signature,
+            capture_reason=capture_reason,
+        )
 
     @staticmethod
     def capture_single(
@@ -321,13 +450,7 @@ class SnapshotService:
         ):
             raise SnapshotCaptureError("数据正在重载，请稍后再捕获")
         if data_version is None:
-            data_version = getattr(
-                getattr(pw, "plot_context", None), "_data_version", None
-            )
-        if data_version is None:
-            data_version = getattr(source_window, "_data_version", None)
-        if data_version is None:
-            raise SnapshotCaptureError("源数据版本不可用")
+            data_version = _data_version_for_container(container, source_window)
         data_version = int(data_version)
 
         plot_item = getattr(pw, "plot_item", None)

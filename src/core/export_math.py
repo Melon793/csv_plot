@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from src.core.export_models import (
     CanvasPreset,
+    LayoutSnapshot,
     LengthUnit,
     PlotFrame,
     RasterBudget,
@@ -21,9 +22,7 @@ DEFAULT_DPI = 300.0
 PPT_16_9_SIZE_MM = Size2D(40.0 / 3.0 * MM_PER_INCH, 7.5 * MM_PER_INCH)
 PPT_4_3_SIZE_MM = Size2D(10.0 * MM_PER_INCH, 7.5 * MM_PER_INCH)
 DOC_3_2_LONG_EDGE_MM = 3200.0 / DEFAULT_DPI * MM_PER_INCH
-DOC_3_2_SIZE_MM = Size2D(
-    DOC_3_2_LONG_EDGE_MM, DOC_3_2_LONG_EDGE_MM * 2.0 / 3.0
-)
+DOC_3_2_SIZE_MM = Size2D(DOC_3_2_LONG_EDGE_MM, DOC_3_2_LONG_EDGE_MM * 2.0 / 3.0)
 A4_LANDSCAPE_SIZE_MM = Size2D(297.0, 210.0)
 
 
@@ -183,10 +182,36 @@ def cover_frame(
     )
 
 
+def plot_frames_for_layout(
+    layout: LayoutSnapshot, plot_frame: PlotFrame
+) -> dict[str, PlotFrame]:
+    total_weight = sum(layout.row_weights)
+    frames: dict[str, PlotFrame] = {}
+    y_mm = plot_frame.y_mm
+    for row, weight in enumerate(layout.row_weights):
+        height_mm = plot_frame.height_mm * weight / total_weight
+        width_mm = plot_frame.width_mm / layout.cols
+        for plot_id, (position_row, col) in zip(
+            layout.plot_ids, layout.positions, strict=True
+        ):
+            if position_row == row:
+                frames[plot_id] = PlotFrame(
+                    plot_frame.x_mm + col * width_mm,
+                    y_mm,
+                    width_mm,
+                    height_mm,
+                )
+        y_mm += height_mm
+    return frames
+
+
 def clamp_frame(frame: PlotFrame, canvas: Size2D) -> PlotFrame:
     """把不大于画布的版框限制在画布内；支持负坐标的铺满裁切版框。"""
 
-    if frame.width_mm > canvas.width_mm + 1e-9 or frame.height_mm > canvas.height_mm + 1e-9:
+    if (
+        frame.width_mm > canvas.width_mm + 1e-9
+        or frame.height_mm > canvas.height_mm + 1e-9
+    ):
         raise ValueError("版框尺寸不能大于画布")
     width = min(frame.width_mm, canvas.width_mm)
     height = min(frame.height_mm, canvas.height_mm)
