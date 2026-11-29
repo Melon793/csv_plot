@@ -129,6 +129,18 @@ class RibbonButton(QToolButton):
             painter.drawPolyline([QPointF(12, 4), QPointF(20, 4), QPointF(20, 12)])
         elif kind == "rectangle":
             painter.drawRect(QRectF(3.5, 5.5, 17, 13))
+        elif kind == "ellipse":
+            painter.drawEllipse(QRectF(3.5, 5.5, 17, 13))
+        elif kind == "line":
+            painter.drawLine(QPointF(4, 20), QPointF(20, 4))
+        elif kind == "polyline":
+            painter.drawPolyline(
+                [QPointF(3, 18), QPointF(8, 8), QPointF(14, 15), QPointF(21, 4)]
+            )
+        elif kind == "target":
+            painter.drawEllipse(QRectF(5, 5, 14, 14))
+            painter.drawLine(QPointF(12, 2), QPointF(12, 22))
+            painter.drawLine(QPointF(2, 12), QPointF(22, 12))
         elif kind == "refresh":
             path = QPainterPath()
             path.arcTo(QRectF(4, 4, 16, 16), 35.0, 275.0)
@@ -268,21 +280,49 @@ class ExportRibbon(QWidget):
             annotation_group,
             "箭头",
             "arrow",
-            "拖动绘制箭头（A）；箭头头保持固定物理尺寸",
+            "拖动绘制箭头（A）；Shift 按 45° 增量吸附方向；箭头头保持固定物理尺寸",
             large=True,
         )
         self.rectangle_button = self._button(
             annotation_group,
             "矩形",
             "rectangle",
-            "拖动绘制矩形（R）；取消拖动不生成标注",
+            "拖动绘制矩形（R）；Shift 约束正方形；取消拖动不生成标注",
             large=True,
+        )
+        self.ellipse_button = self._button(
+            annotation_group,
+            "椭圆",
+            "ellipse",
+            "拖动绘制椭圆（E）；Shift 约束等宽高；默认单次，可开启连续绘制",
+        )
+        self.line_button = self._button(
+            annotation_group,
+            "直线",
+            "line",
+            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；默认单次绘制",
+        )
+        self.polyline_button = self._button(
+            annotation_group,
+            "折线",
+            "polyline",
+            "逐点绘制折线（P）；双击或 Enter 完成；选中后双击加点、Alt+点顶点删点",
+        )
+        self.target_button = self._button(
+            annotation_group,
+            "标靶",
+            "target",
+            "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
         )
         for button, tool in (
             (self.select_button, "select"),
             (self.text_button, "text"),
             (self.arrow_button, "arrow"),
             (self.rectangle_button, "rect"),
+            (self.ellipse_button, "ellipse"),
+            (self.line_button, "line"),
+            (self.polyline_button, "polyline"),
+            (self.target_button, "target"),
         ):
             button.setCheckable(True)
             button.clicked.connect(

@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QGraphicsWidget,
 )
 
-from src.core.report_annotation import ReportAnnotation
+from src.core.report_annotation import ANNOTATION_KINDS, ReportAnnotation
 from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.export_models import (
     BrushSnapshot,
@@ -370,7 +370,7 @@ class SnapshotScene:
         wanted = {
             annotation.id: annotation
             for annotation in annotations
-            if annotation.kind in {"text", "rect", "arrow"}
+            if annotation.kind in ANNOTATION_KINDS
             and annotation.plot_id in self.plot_items
         }
         for item in tuple(self._annotation_items):

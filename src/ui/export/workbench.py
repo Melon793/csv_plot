@@ -197,6 +197,9 @@ class ExportWorkbench(QWidget):
         self.annotation_panel = AnnotationPanel(annotation_panel)
         self.annotation_panel.changed.connect(self._on_annotation_changed)
         self.annotation_panel.preset_requested.connect(self._on_annotation_preset)
+        self.annotation_panel.continuous_requested.connect(
+            self._on_continuous_requested
+        )
         self.annotation_panel.delete_requested.connect(self._delete_annotation)
         self.annotation_panel.undo_requested.connect(self._undo_annotation)
         self.annotation_panel.redo_requested.connect(self._redo_annotation)
@@ -354,6 +357,9 @@ class ExportWorkbench(QWidget):
         controller.changed.connect(self._on_annotations_changed)
         controller.selection_changed.connect(self.annotation_panel.set_selection)
         controller.message.connect(self.status_bar.showMessage)
+        self.annotation_panel.continuous_check.blockSignals(True)
+        self.annotation_panel.continuous_check.setChecked(controller.continuous)
+        self.annotation_panel.continuous_check.blockSignals(False)
         self._on_annotations_changed()
 
     def _on_annotations_changed(self) -> None:
@@ -375,6 +381,10 @@ class ExportWorkbench(QWidget):
             (self.ribbon.text_button, "text"),
             (self.ribbon.arrow_button, "arrow"),
             (self.ribbon.rectangle_button, "rect"),
+            (self.ribbon.ellipse_button, "ellipse"),
+            (self.ribbon.line_button, "line"),
+            (self.ribbon.polyline_button, "polyline"),
+            (self.ribbon.target_button, "target"),
         ):
             button.setChecked(value == tool)
 
@@ -383,6 +393,10 @@ class ExportWorkbench(QWidget):
             self.canvas_view.annotation_controller.set_tool(tool)
             self._sync_tool_buttons(tool)
             self.canvas_view.setFocus()
+
+    def _on_continuous_requested(self, enabled: bool) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.set_continuous(enabled)
 
     def _on_annotation_changed(self, values: dict) -> None:
         if self.canvas_view is not None:

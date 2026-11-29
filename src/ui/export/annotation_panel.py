@@ -18,14 +18,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.report_annotation import ReportAnnotation
-from src.ui.export.annotation_controller import PRESETS
+from src.core.report_annotation import (
+    DEFAULT_MARKER_SIZE_PT,
+    MARKER_SIZE_RANGE_PT,
+    ReportAnnotation,
+)
+from src.ui.export.annotation_controller import PRESETS, TOOL_LABELS
 from src.ui.theme import TEXT_MUTED
 
 
 class AnnotationPanel(QWidget):
     changed = Signal(dict)
     preset_requested = Signal(str)
+    continuous_requested = Signal(bool)
     delete_requested = Signal()
     undo_requested = Signal()
     redo_requested = Signal()
@@ -41,6 +46,10 @@ class AnnotationPanel(QWidget):
         self.summary.setStyleSheet(f"color: {TEXT_MUTED};")
         self.summary.setAccessibleName("当前标注")
         root.addWidget(self.summary)
+        self.continuous_check = QCheckBox("连续绘制", self)
+        self.continuous_check.setToolTip("默认单次绘制；开启后保持当前几何工具")
+        self.continuous_check.setAccessibleName("连续绘制模式")
+        root.addWidget(self.continuous_check)
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(7)
@@ -94,6 +103,18 @@ class AnnotationPanel(QWidget):
         self.alpha_spin.setAccessibleName("标注填充不透明度")
         form.addRow("填充", self.alpha_spin)
         self.alpha_label = form.labelForField(self.alpha_spin)
+        self.marker_spin = QDoubleSpinBox(self)
+        self.marker_spin.setDecimals(1)
+        self.marker_spin.setRange(*MARKER_SIZE_RANGE_PT)
+        self.marker_spin.setSingleStep(0.5)
+        self.marker_spin.setSuffix(" pt")
+        self.marker_spin.setKeyboardTracking(False)
+        self.marker_spin.setLocale(
+            QLocale(QLocale.Language.C, QLocale.Country.UnitedStates)
+        )
+        self.marker_spin.setAccessibleName("标靶固定直径")
+        form.addRow("标靶", self.marker_spin)
+        self.marker_label = form.labelForField(self.marker_spin)
         self.form = form
         root.addLayout(form)
 
@@ -109,6 +130,7 @@ class AnnotationPanel(QWidget):
         root.addStretch(1)
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset)
+        self.continuous_check.toggled.connect(self.continuous_requested.emit)
         self.text_edit.editingFinished.connect(
             lambda: self._emit({"text": self.text_edit.text()})
         )
@@ -123,6 +145,9 @@ class AnnotationPanel(QWidget):
         self.alpha_spin.valueChanged.connect(
             lambda value: self._emit({"fill_alpha": round(value)})
         )
+        self.marker_spin.valueChanged.connect(
+            lambda value: self._emit({"marker_size_pt": value})
+        )
         self.undo_button.clicked.connect(self.undo_requested.emit)
         self.redo_button.clicked.connect(self.redo_requested.emit)
         self.delete_button.clicked.connect(self.delete_requested.emit)
@@ -133,14 +158,19 @@ class AnnotationPanel(QWidget):
         self._updating = True
         try:
             enabled = item is not None
-            self.summary.setText(
-                f"{ {'text': '文字', 'rect': '矩形', 'arrow': '箭头'}.get(item.kind, item.kind) }；数据锚"
+            kind = TOOL_LABELS.get(item.kind, item.kind) if item is not None else ""
+            anchor = (
+                "数据锚"
                 if item is not None and item.anchor.value == "data"
-                else (
-                    f"{ {'text': '文字', 'rect': '矩形', 'arrow': '箭头'}.get(item.kind, item.kind) }；画布锚"
-                    if item is not None
-                    else "选择标注后编辑属性"
-                )
+                else "画布锚"
+            )
+            hint = (
+                "；双击线段加点，Alt+点顶点删点"
+                if item is not None and item.kind == "polyline"
+                else ""
+            )
+            self.summary.setText(
+                f"{kind}；{anchor}{hint}" if item is not None else "选择标注后编辑属性"
             )
             for widget in (
                 self.preset_combo,
@@ -150,11 +180,13 @@ class AnnotationPanel(QWidget):
                 self.font_spin,
                 self.fill_check,
                 self.alpha_spin,
+                self.marker_spin,
                 self.delete_button,
             ):
                 widget.setEnabled(enabled)
             is_text = item is not None and item.kind == "text"
-            is_rect = item is not None and item.kind == "rect"
+            is_rect = item is not None and item.kind in {"rect", "ellipse"}
+            is_target = item is not None and item.kind == "target"
             for widget in (
                 self.text_edit,
                 self.text_label,
@@ -164,6 +196,8 @@ class AnnotationPanel(QWidget):
                 widget.setVisible(is_text)
             for widget in (self.fill_check, self.alpha_spin, self.alpha_label):
                 widget.setVisible(is_rect)
+            for widget in (self.marker_spin, self.marker_label):
+                widget.setVisible(is_target)
             self.preset_combo.setCurrentIndex(
                 self.preset_combo.findData(item.preset_id) if item is not None else 0
             )
@@ -173,6 +207,9 @@ class AnnotationPanel(QWidget):
             self.font_spin.setValue(item.font_size_pt if item is not None else 12.0)
             self.fill_check.setChecked(item is not None and item.fill_color is not None)
             self.alpha_spin.setValue(item.fill_alpha if item is not None else 64)
+            self.marker_spin.setValue(
+                item.marker_size_pt if item is not None else DEFAULT_MARKER_SIZE_PT
+            )
         finally:
             self._updating = False
 

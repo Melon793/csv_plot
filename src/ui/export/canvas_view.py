@@ -6,11 +6,12 @@ import math
 from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QTransform
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QGraphicsView
 
-from src.core.export_math import DEFAULT_DPI, MM_PER_INCH
+from src.core.export_math import DEFAULT_DPI, MM_PER_INCH, POINTS_PER_INCH
 from src.core.export_models import CanvasSpec, ExportSnapshot, PlotFrame
+from src.core.report_annotation import DEFAULT_MARKER_SIZE_PT
 from src.ui.export.annotation_controller import AnnotationController
 from src.ui.export.renderer import canvas_background_color
 from src.ui.export.snapshot_scene import SnapshotScene
@@ -317,22 +318,40 @@ class CanvasView(QGraphicsView):
                     painter.setBrush(QColor("#FFFFFF"))
                     painter.drawRect(handle)
             if controller.draft is not None:
-                kind, start, end = controller.draft
+                kind, _start, _end = controller.draft
                 plot = (
                     self.scene_model.plot_items.get(controller._gesture.plot_id)
                     if controller._gesture
                     else None
                 )
-                if plot is not None:
-                    view = plot.getViewBox()
-                    first = QPointF(self.mapFromScene(view.mapViewToScene(start)))
-                    second = QPointF(self.mapFromScene(view.mapViewToScene(end)))
+                if plot is not None and controller._draft_points:
+                    view_box = plot.getViewBox()
+                    points = tuple(
+                        QPointF(self.mapFromScene(view_box.mapViewToScene(point)))
+                        for point in controller._draft_points
+                    )
                     painter.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     if kind == "rect":
-                        painter.drawRect(QRectF(first, second).normalized())
+                        painter.drawRect(QRectF(points[0], points[-1]).normalized())
+                    elif kind == "ellipse":
+                        painter.drawEllipse(QRectF(points[0], points[-1]).normalized())
+                    elif kind == "polyline":
+                        path = QPainterPath(points[0])
+                        for point in points[1:]:
+                            path.lineTo(point)
+                        painter.drawPath(path)
+                    elif kind == "target":
+                        radius = (
+                            DEFAULT_MARKER_SIZE_PT
+                            / 2.0
+                            * MM_PER_INCH
+                            / POINTS_PER_INCH
+                            * max(self.transform().m11(), 1e-6)
+                        )
+                        painter.drawEllipse(points[0], radius, radius)
                     else:
-                        painter.drawLine(first, second)
+                        painter.drawLine(points[0], points[-1])
         finally:
             painter.restore()
 

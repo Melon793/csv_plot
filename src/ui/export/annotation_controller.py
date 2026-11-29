@@ -1,16 +1,18 @@
-"""B2 标注手势、就地文字编辑、属性命令与 50 步撤销。"""
+"""报告标注手势、就地文字编辑、属性命令与 50 步撤销。"""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QGraphicsItem, QPlainTextEdit
 
 from src.core.report_annotation import (
     DEFAULT_STROKE_COLOR,
     DEFAULT_STROKE_WIDTH_PT,
+    MAX_POLYLINE_POINTS,
     ReportAnnotation,
     ReportAnnotationHistory,
 )
@@ -37,9 +39,51 @@ PRESET_BY_ID = {
     f"preset-{index}": values for index, (_label, values) in enumerate(PRESETS, 1)
 }
 
+TOOL_LABELS = {
+    "select": "选择",
+    "text": "文字",
+    "arrow": "箭头",
+    "rect": "矩形",
+    "ellipse": "椭圆",
+    "line": "直线",
+    "polyline": "折线",
+    "target": "标靶",
+}
+DRAW_TOOLS = frozenset({"arrow", "rect", "ellipse", "line", "target"})
+TOOL_KEYS = {
+    Qt.Key.Key_V: "select",
+    Qt.Key.Key_T: "text",
+    Qt.Key.Key_A: "arrow",
+    Qt.Key.Key_R: "rect",
+    Qt.Key.Key_E: "ellipse",
+    Qt.Key.Key_L: "line",
+    Qt.Key.Key_P: "polyline",
+    Qt.Key.Key_G: "target",
+}
+
 
 def _xy(point: QPointF) -> tuple[float, float]:
     return (point.x(), point.y())
+
+
+def _constrain_point(
+    kind: str, start: QPointF, end: QPointF, *, shift: bool
+) -> QPointF:
+    """Shift 将矩形约束为正方形、直线吸附到最近的 45° 方向。"""
+    if not shift:
+        return QPointF(end)
+    delta = end - start
+    if kind in {"rect", "ellipse"}:
+        side = max(abs(delta.x()), abs(delta.y()))
+        return start + QPointF(
+            side if delta.x() >= 0 else -side, side if delta.y() >= 0 else -side
+        )
+    if kind in {"line", "arrow", "polyline"}:
+        angle = math.atan2(delta.y(), delta.x())
+        snapped = round(angle / (math.pi / 4.0)) * (math.pi / 4.0)
+        length = math.hypot(delta.x(), delta.y())
+        return start + QPointF(math.cos(snapped) * length, math.sin(snapped) * length)
+    return QPointF(end)
 
 
 @dataclass
@@ -66,11 +110,15 @@ class AnnotationController(QObject):
         self.view = view
         self.history = ReportAnnotationHistory()
         self.tool = "select"
+        self.continuous = False
         self.selected_id = ""
         self.scene_model = None
         self.items: dict[str, object] = {}
         self._gesture: _Gesture | None = None
         self.draft: tuple[str, QPointF, QPointF] | None = None
+        self._draft_points: tuple[QPointF, ...] = ()
+        self._polyline_points: tuple[QPointF, ...] = ()
+        self._polyline_plot_id = ""
         self._editor: QPlainTextEdit | None = None
         self._editor_id = ""
         self._editor_new = False
@@ -115,16 +163,22 @@ class AnnotationController(QObject):
                 self.view.viewport().devicePixelRatioF(),
             )
 
+    def set_continuous(self, enabled: bool) -> None:
+        self.continuous = bool(enabled)
+        self.message.emit(
+            "连续绘制已开启" if self.continuous else "单次绘制：完成后回到选择"
+        )
+
     def set_tool(self, tool: str) -> None:
-        if tool not in {"select", "text", "arrow", "rect"}:
-            raise ValueError(f"B2 不支持工具 {tool}")
+        if tool not in TOOL_LABELS:
+            raise ValueError(f"不支持工具 {tool}")
         if self._editor is not None:
             self._commit_editor()
+        if self.tool == "polyline" and self._draft_points:
+            self._finish_polyline()
         self.cancel_gesture()
         self.tool = tool
-        self.message.emit(
-            f"当前工具：{ {'select': '选择', 'text': '文字', 'arrow': '箭头', 'rect': '矩形'}[tool] }"
-        )
+        self.message.emit(f"当前工具：{TOOL_LABELS[tool]}")
         self.view.viewport().update()
 
     def _sync_items(self) -> None:
@@ -140,10 +194,36 @@ class AnnotationController(QObject):
             self.selection_changed.emit(None)
         self.changed.emit()
 
+    def _viewport_to_scene(self, position: QPointF) -> QPointF:
+        """保留鼠标事件的亚像素坐标；QGraphicsView.mapToScene 只接受整数 QPoint。"""
+        inverse, ok = self.view.viewportTransform().inverted()
+        if ok:
+            return inverse.map(position)
+        return QPointF(self.view.mapToScene(position.toPoint()))
+
+    def _constrained_data_point(
+        self,
+        kind: str,
+        plot_id: str,
+        start: QPointF,
+        end: QPointF,
+        *,
+        shift: bool,
+    ) -> QPointF:
+        """在屏幕空间约束方向/比例，再逆映射回该子图的数据坐标。"""
+        if not shift:
+            return QPointF(end)
+        view_box = self.scene_model.plot_items[plot_id].getViewBox()
+        viewport_transform = self.view.viewportTransform()
+        start_screen = viewport_transform.map(view_box.mapViewToScene(start))
+        end_screen = viewport_transform.map(view_box.mapViewToScene(end))
+        constrained = _constrain_point(kind, start_screen, end_screen, shift=True)
+        return view_box.mapSceneToView(self._viewport_to_scene(constrained))
+
     def _data_point(self, position: QPointF) -> tuple[str, QPointF] | None:
         if self.scene_model is None:
             return None
-        scene_point = self.view.mapToScene(position.toPoint())
+        scene_point = self._viewport_to_scene(position)
         for plot_id, item in self.scene_model.plot_items.items():
             if item.getViewBox().sceneBoundingRect().contains(scene_point):
                 return plot_id, item.getViewBox().mapSceneToView(scene_point)
@@ -190,8 +270,21 @@ class AnnotationController(QObject):
             rect = rect.united(QRectF(point, point))
         return rect
 
+    @staticmethod
+    def _is_clipped(graphics, scene_point: QPointF) -> bool:
+        """控制器命中也必须服从所有 ItemClipsChildrenToShape 祖先。"""
+        parent = graphics.parentItem()
+        while parent is not None:
+            if (
+                parent.flags() & QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape
+                and not parent.mapToScene(parent.shape()).contains(scene_point)
+            ):
+                return True
+            parent = parent.parentItem()
+        return False
+
     def hit_item(self, position: QPointF) -> ReportAnnotation | None:
-        scene_point = self.view.mapToScene(position.toPoint())
+        scene_point = self._viewport_to_scene(position)
         # 后创建的标注优先；同一位置也优先命中文字。
         for item in reversed(self.history.items):
             if not item.visible:
@@ -204,33 +297,40 @@ class AnnotationController(QObject):
                 if graphics is not None
                 else self._item_scene_rect(item)
             )
-            if item.anchor.value == "canvas":
-                rect = rect.intersected(
-                    QRectF(
-                        0.0,
-                        0.0,
-                        self.view.canvas.size.width_mm,
-                        self.view.canvas.size.height_mm,
-                    )
-                )
-                if rect.isEmpty():
+            if not rect.contains(scene_point):
+                continue
+            if graphics is not None and self._is_clipped(graphics, scene_point):
+                continue
+            if (
+                item.kind in {"ellipse", "line", "polyline", "target"}
+                and graphics is not None
+            ):
+                if not graphics.mapToScene(graphics.shape()).contains(scene_point):
                     continue
-            if rect.contains(scene_point):
-                return item
+            return item
         return None
 
     def handle_rects(self) -> dict[str, QRectF]:
         item = self.selected
-        if item is None or item.kind == "text":
+        if item is None or item.kind in {"text", "target"}:
             return {}
         rect = self.view.mapFromScene(self._item_scene_rect(item)).boundingRect()
         size = 9.0
-        points = {
-            "tl": rect.topLeft(),
-            "tr": rect.topRight(),
-            "br": rect.bottomRight(),
-            "bl": rect.bottomLeft(),
-        }
+        points = (
+            {
+                f"vertex-{index}": self.view.mapFromScene(
+                    self._scene_point(item, point)
+                )
+                for index, point in enumerate(item.points)
+            }
+            if item.kind == "polyline"
+            else {
+                "tl": rect.topLeft(),
+                "tr": rect.topRight(),
+                "br": rect.bottomRight(),
+                "bl": rect.bottomLeft(),
+            }
+        )
         return {
             name: QRectF(point.x() - size / 2, point.y() - size / 2, size, size)
             for name, point in points.items()
@@ -257,7 +357,29 @@ class AnnotationController(QObject):
                 plot_id, point = data
                 self._show_editor(None, point, existing=False, plot_id=plot_id)
             return True
-        if self.tool in {"rect", "arrow"}:
+        if self.tool == "polyline":
+            data = self._data_point(position)
+            if data is None:
+                return False
+            plot_id, point = data
+            if self._polyline_plot_id and plot_id != self._polyline_plot_id:
+                self.message.emit("折线不能跨子图；请先按 Enter 完成")
+                return True
+            self._polyline_plot_id = plot_id
+            self._gesture = _Gesture(
+                "polyline-add",
+                kind="polyline",
+                start_position=point,
+                plot_id=plot_id,
+            )
+            self._draft_points = (*self._polyline_points, QPointF(point))
+            self.draft = (
+                "polyline",
+                self._polyline_points[0] if self._polyline_points else QPointF(point),
+                QPointF(point),
+            )
+            return True
+        if self.tool in DRAW_TOOLS:
             data = self._data_point(position)
             if data is None:
                 return False
@@ -265,10 +387,11 @@ class AnnotationController(QObject):
             self._gesture = _Gesture(
                 "draw",
                 kind=self.tool,
-                start_scene=self.view.mapToScene(position.toPoint()),
+                start_scene=self._viewport_to_scene(position),
                 start_position=point,
                 plot_id=plot_id,
             )
+            self._draft_points = (QPointF(point), QPointF(point))
             self.draft = (self.tool, point, point)
             return True
         if self.tool != "select":
@@ -277,11 +400,26 @@ class AnnotationController(QObject):
             corner = self.hit_handle(position)
             if corner:
                 hit = self.selected
+                if (
+                    hit.kind == "polyline"
+                    and corner.startswith("vertex-")
+                    and event.modifiers() & Qt.KeyboardModifier.AltModifier
+                ):
+                    index = int(corner.removeprefix("vertex-"))
+                    if len(hit.points) > 2:
+                        points = (*hit.points[:index], *hit.points[index + 1 :])
+                        self.history = self.history.update(hit.id, points=points)
+                        self._sync_items()
+                        self.selection_changed.emit(self.selected)
+                        self.message.emit("已删除折线顶点")
+                    else:
+                        self.message.emit("折线至少保留两个顶点")
+                    return True
                 self._gesture = _Gesture(
-                    "resize",
+                    "vertex" if corner.startswith("vertex-") else "resize",
                     annotation_id=hit.id,
                     corner=corner,
-                    start_scene=self.view.mapToScene(position.toPoint()),
+                    start_scene=self._viewport_to_scene(position),
                     start_points=hit.points,
                     plot_id=hit.plot_id,
                 )
@@ -303,7 +441,7 @@ class AnnotationController(QObject):
             "resize" if corner else "move",
             annotation_id=hit.id,
             corner=corner,
-            start_scene=self.view.mapToScene(position.toPoint()),
+            start_scene=self._viewport_to_scene(position),
             start_points=hit.points,
             plot_id=hit.plot_id,
         )
@@ -312,8 +450,23 @@ class AnnotationController(QObject):
     def handle_double_click(self, event) -> bool:
         if event.button() != Qt.MouseButton.LeftButton:
             return False
+        if self.tool == "polyline":
+            self._finish_polyline()
+            return True
         hit = self.hit_item(event.position())
-        if hit is None or hit.kind != "text":
+        if hit is None:
+            return False
+        if hit.kind == "polyline":
+            points = self._insert_polyline_vertex(hit, event.position())
+            if points is not None:
+                self.history = self.history.update(hit.id, points=points)
+                self.selected_id = hit.id
+                self._sync_items()
+                self.selection_changed.emit(self.selected)
+                self.message.emit("已在最近线段插入折线顶点")
+                return True
+            return False
+        if hit.kind != "text":
             return False
         self.cancel_gesture()
         self.selected_id = hit.id
@@ -322,20 +475,98 @@ class AnnotationController(QObject):
         self.view.viewport().update()
         return True
 
+    def _insert_polyline_vertex(
+        self, item: ReportAnnotation, position: QPointF
+    ) -> tuple[tuple[float, float], ...] | None:
+        if len(item.points) >= MAX_POLYLINE_POINTS:
+            self.message.emit(f"折线最多 {MAX_POLYLINE_POINTS} 个顶点，无法继续插入")
+            return None
+        scene_point = self._viewport_to_scene(position)
+        view = self.scene_model.plot_items[item.plot_id].getViewBox()
+        if item.anchor.value == "canvas":
+            current = QPointF(
+                scene_point.x() / self.view.canvas.size.width_mm,
+                scene_point.y() / self.view.canvas.size.height_mm,
+            )
+            local = [QPointF(*point) for point in item.points]
+
+            def to_scene(point: QPointF) -> QPointF:
+                return QPointF(
+                    point.x() * self.view.canvas.size.width_mm,
+                    point.y() * self.view.canvas.size.height_mm,
+                )
+
+        else:
+            current = view.mapSceneToView(scene_point)
+            local = [QPointF(*point) for point in item.points]
+            to_scene = view.mapViewToScene
+        best: tuple[float, int, QPointF] | None = None
+        for index, (start, end) in enumerate(zip(local, local[1:], strict=False)):
+            delta = end - start
+            length_sq = delta.x() ** 2 + delta.y() ** 2
+            ratio = (
+                0.0
+                if length_sq <= 1e-18
+                else (
+                    (current - start).x() * delta.x()
+                    + (current - start).y() * delta.y()
+                )
+                / length_sq
+            )
+            ratio = min(1.0, max(0.0, ratio))
+            local_nearest = start + delta * ratio
+            nearest = to_scene(local_nearest)
+            distance = (
+                QPointF(self.view.mapFromScene(nearest)) - position
+            ).manhattanLength()
+            if best is None or distance < best[0]:
+                best = (distance, index, local_nearest)
+        if best is None or best[0] > 8.0:
+            return None
+        _distance, index, point = best
+        return (*item.points[: index + 1], _xy(point), *item.points[index + 1 :])
+
     def handle_move(self, event) -> bool:
         if self._gesture is None:
             return False
         gesture = self._gesture
-        scene_point = self.view.mapToScene(event.position().toPoint())
+        scene_point = self._viewport_to_scene(event.position())
         item = next(
             (item for item in self.history.items if item.id == gesture.annotation_id),
             None,
         )
-        if gesture.mode == "draw":
+        if gesture.mode == "polyline-add":
             data = self._data_point(event.position())
             if data is None or data[0] != gesture.plot_id:
                 return True
-            self.draft = (gesture.kind, gesture.start_position, data[1])
+            current = self._constrained_data_point(
+                "polyline",
+                gesture.plot_id,
+                self._polyline_points[-1]
+                if self._polyline_points
+                else gesture.start_position,
+                data[1],
+                shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+            )
+            self._draft_points = (*self._polyline_points, current)
+            self.draft = (
+                "polyline",
+                self._polyline_points[0] if self._polyline_points else current,
+                current,
+            )
+        elif gesture.mode == "draw":
+            data = self._data_point(event.position())
+            if data is None or data[0] != gesture.plot_id:
+                return True
+            current = self._constrained_data_point(
+                gesture.kind,
+                gesture.plot_id,
+                gesture.start_position,
+                data[1],
+                shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+            )
+            self._draft_points = (gesture.start_position, current)
+            self.draft = (gesture.kind, gesture.start_position, current)
         elif item is not None:
             points = self._gesture_points(item, gesture, scene_point)
             if points is not None:
@@ -346,8 +577,11 @@ class AnnotationController(QObject):
 
     def _gesture_points(self, item, gesture: _Gesture, scene_point: QPointF):
         start = gesture.start_points
-        if gesture.mode == "resize":
-            index = {"tl": 0, "tr": 1, "br": 1, "bl": 0}[gesture.corner]
+        if gesture.mode in {"resize", "vertex"}:
+            if gesture.corner.startswith("vertex-"):
+                index = int(gesture.corner.removeprefix("vertex-"))
+            else:
+                index = {"tl": 0, "tr": 1, "br": 1, "bl": 0}[gesture.corner]
             if item.anchor.value == "canvas":
                 point = (
                     scene_point.x() / self.view.canvas.size.width_mm,
@@ -387,30 +621,100 @@ class AnnotationController(QObject):
         if gesture is None:
             return False
         self._gesture = None
-        if gesture.mode in {"move", "resize"}:
+        if gesture.mode in {"move", "resize", "vertex"}:
             self.history = self.history.end_batch()
+        elif gesture.mode == "polyline-add":
+            data = self._data_point(event.position())
+            if data is not None and data[0] == gesture.plot_id:
+                point = self._constrained_data_point(
+                    "polyline",
+                    gesture.plot_id,
+                    self._polyline_points[-1]
+                    if self._polyline_points
+                    else gesture.start_position,
+                    data[1],
+                    shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+                )
+                if (
+                    not self._polyline_points
+                    or (point - self._polyline_points[-1]).manhattanLength() > 1e-9
+                ):
+                    if len(self._polyline_points) >= MAX_POLYLINE_POINTS:
+                        self.message.emit(
+                            f"折线最多 {MAX_POLYLINE_POINTS} 个顶点，已结束"
+                        )
+                        self._finish_polyline()
+                        self._sync_items()
+                        return True
+                    self._polyline_points = (*self._polyline_points, point)
+                self._draft_points = (*self._polyline_points, point)
+                self.draft = ("polyline", self._polyline_points[0], point)
         elif gesture.mode == "draw":
-            start = self._scene_point_for_draft(gesture.plot_id, gesture.start_position)
-            end = self.view.mapToScene(event.position().toPoint())
+            data = self._data_point(event.position())
+            end = (
+                self._draft_points[-1] if self._draft_points else gesture.start_position
+            )
+            if data is not None and data[0] == gesture.plot_id:
+                end = self._constrained_data_point(
+                    gesture.kind,
+                    gesture.plot_id,
+                    gesture.start_position,
+                    data[1],
+                    shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+                )
             self.draft = None
-            if (end - start).manhattanLength() >= 3.0:
-                data = self._data_point(event.position())
-                if data is not None and data[0] == gesture.plot_id:
-                    style = {
-                        "stroke_color": DEFAULT_STROKE_COLOR,
-                        "stroke_width_pt": DEFAULT_STROKE_WIDTH_PT,
-                    }
-                    annotation = ReportAnnotation.create(
-                        gesture.kind,
-                        (_xy(gesture.start_position), _xy(data[1])),
-                        plot_id=gesture.plot_id,
-                        **style,
-                    )
-                    self.history = self.history.add(annotation)
-                    self.selected_id = annotation.id
-                    self.selection_changed.emit(annotation)
+            self._draft_points = ()
+            delta = end - gesture.start_position
+            is_target = gesture.kind == "target"
+            moved = (end - gesture.start_position).manhattanLength() >= 3.0
+            valid_area = abs(delta.x()) > 1e-9 and abs(delta.y()) > 1e-9
+            if (
+                data is not None
+                and data[0] == gesture.plot_id
+                and (
+                    is_target
+                    or (moved and (valid_area or gesture.kind in {"arrow", "line"}))
+                )
+            ):
+                annotation = ReportAnnotation.create(
+                    gesture.kind,
+                    (_xy(gesture.start_position),)
+                    if is_target
+                    else (_xy(gesture.start_position), _xy(end)),
+                    plot_id=gesture.plot_id,
+                    stroke_color=DEFAULT_STROKE_COLOR,
+                    stroke_width_pt=DEFAULT_STROKE_WIDTH_PT,
+                )
+                self.history = self.history.add(annotation)
+                self.selected_id = annotation.id
+                self.selection_changed.emit(annotation)
+                if not self.continuous:
                     self.tool = "select"
         self._sync_items()
+        return True
+
+    def _finish_polyline(self) -> bool:
+        if len(self._polyline_points) < 2:
+            self.message.emit("折线至少需要两个顶点")
+            return False
+        annotation = ReportAnnotation.create(
+            "polyline",
+            tuple(_xy(point) for point in self._polyline_points),
+            plot_id=self._polyline_plot_id,
+            stroke_color=DEFAULT_STROKE_COLOR,
+            stroke_width_pt=DEFAULT_STROKE_WIDTH_PT,
+        )
+        self.history = self.history.add(annotation)
+        self.selected_id = annotation.id
+        self.selection_changed.emit(annotation)
+        if not self.continuous:
+            self.tool = "select"
+        self._polyline_points = ()
+        self._polyline_plot_id = ""
+        self.draft = None
+        self._draft_points = ()
+        self._sync_items()
+        self.message.emit("折线已完成")
         return True
 
     def _scene_point_for_draft(self, plot_id: str, point: QPointF) -> QPointF:
@@ -418,10 +722,13 @@ class AnnotationController(QObject):
 
     def cancel_gesture(self) -> None:
         if self._gesture is not None:
-            if self._gesture.mode in {"move", "resize"}:
+            if self._gesture.mode in {"move", "resize", "vertex"}:
                 self.history = self.history.cancel_batch()
             self._gesture = None
         self.draft = None
+        self._draft_points = ()
+        self._polyline_points = ()
+        self._polyline_plot_id = ""
         self._sync_items()
 
     def _show_editor(
@@ -460,17 +767,7 @@ class AnnotationController(QObject):
             return False
         if event.type() == QEvent.Type.ShortcutOverride:
             key = event.key()
-            if (
-                key
-                in {
-                    Qt.Key.Key_V,
-                    Qt.Key.Key_T,
-                    Qt.Key.Key_A,
-                    Qt.Key.Key_R,
-                    Qt.Key.Key_Delete,
-                }
-                and not event.modifiers()
-            ):
+            if key in {*TOOL_KEYS, Qt.Key.Key_Delete} and not event.modifiers():
                 event.accept()
                 return True
         if event.type() == QEvent.Type.FocusOut:
@@ -569,7 +866,7 @@ class AnnotationController(QObject):
         values = dict(PRESET_BY_ID[preset_id])
         # 预设只改样式；文字内容只能通过就地输入或属性框修改。
         values.pop("text", None)
-        if self.selected.kind == "arrow":
+        if self.selected.kind not in {"rect", "ellipse"}:
             values.pop("fill_color", None)
             values.pop("fill_alpha", None)
         self.update_selected(**values, preset_id=preset_id)
@@ -621,14 +918,16 @@ class AnnotationController(QObject):
             if event.key() == Qt.Key.Key_Delete or event.key() == Qt.Key.Key_Backspace:
                 if self.delete_selected():
                     return True
-            tools = {
-                Qt.Key.Key_V: "select",
-                Qt.Key.Key_T: "text",
-                Qt.Key.Key_A: "arrow",
-                Qt.Key.Key_R: "rect",
-            }
+            tools = TOOL_KEYS
             if event.key() in tools:
                 self.set_tool(tools[event.key()])
+                return True
+            if (
+                event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
+                and self.tool == "polyline"
+                and self._polyline_points
+            ):
+                self._finish_polyline()
                 return True
             if event.key() == Qt.Key.Key_Escape:
                 self.cancel_gesture()

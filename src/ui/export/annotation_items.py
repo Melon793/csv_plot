@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QFontMetricsF,
     QPainter,
     QPainterPath,
+    QPainterPathStroker,
     QPen,
     QTransform,
 )
@@ -91,7 +92,7 @@ class CanvasAnnotationGroup(QGraphicsItem):
 
 
 class AnnotationItem(QGraphicsItem):
-    """文字/矩形/箭头的统一绘制层；选中装饰由 CanvasView 单独绘制。"""
+    """七类报告标注的统一绘制层；选中装饰由 CanvasView 单独绘制。"""
 
     def __init__(
         self,
@@ -189,6 +190,18 @@ class AnnotationItem(QGraphicsItem):
         delta = end - start
         return math.hypot(delta.x(), delta.y()) > 1e-9
 
+    @staticmethod
+    def _polyline_has_device_ink(device_points: tuple[QPointF, ...]) -> bool:
+        return any(
+            math.hypot((end - start).x(), (end - start).y()) > 1e-9
+            for start, end in zip(device_points, device_points[1:], strict=False)
+        )
+
+    @staticmethod
+    def _ellipse_has_device_ink(device_points: tuple[QPointF, ...]) -> bool:
+        start, end = device_points[0], device_points[-1]
+        return abs(end.x() - start.x()) > 1e-9 or abs(end.y() - start.y()) > 1e-9
+
     def _arrow_has_ink(self) -> bool:
         points = self._points()
         if self.physical_device_transform is None:
@@ -200,13 +213,28 @@ class AnnotationItem(QGraphicsItem):
         )
         return self._arrow_has_device_ink(device_points)
 
+    def _geometry_has_ink(self) -> bool:
+        points = self._points()
+        if self.physical_device_transform is None:
+            if self.annotation.kind == "ellipse":
+                return points[0] != points[1]
+            return any(start != end for start, end in zip(points, points[1:]))
+        device_points = tuple(
+            self.physical_device_transform.map(point) for point in points
+        )
+        if self.annotation.kind == "ellipse":
+            return self._ellipse_has_device_ink(device_points)
+        return self._polyline_has_device_ink(device_points)
+
     def has_visible_ink(self) -> bool:
         """绘制、shape 与控制器命中共用同一可见性判定。"""
         if not self.annotation.visible:
             return False
-        if self.annotation.kind != "arrow":
-            return True
-        return self._arrow_has_ink()
+        if self.annotation.kind == "arrow":
+            return self._arrow_has_ink()
+        if self.annotation.kind in {"ellipse", "line", "polyline"}:
+            return self._geometry_has_ink()
+        return True
 
     def _points(self) -> tuple[QPointF, ...]:
         if self.annotation.anchor.value == "canvas" and self.canvas_size_mm is not None:
@@ -224,9 +252,14 @@ class AnnotationItem(QGraphicsItem):
         device_points = tuple(transform.map(point) for point in local_points)
         px_per_mm = self._style_px_per_mm(transform)
         stroke_px = max(0.0, self.annotation.stroke_width_pt * px_per_mm * PT_TO_MM)
-        rect = QRectF(device_points[0], device_points[-1]).normalized()
-        for point in device_points[1:-1]:
-            rect = rect.united(QRectF(point, point))
+        device_xs = [point.x() for point in device_points]
+        device_ys = [point.y() for point in device_points]
+        rect = QRectF(
+            min(device_xs),
+            min(device_ys),
+            max(device_xs) - min(device_xs),
+            max(device_ys) - min(device_ys),
+        )
         if self.annotation.kind == "text":
             _lines, left, top, width, height, _line_height = (
                 annotation_text_device_layout(self.annotation, px_per_mm)
@@ -267,6 +300,19 @@ class AnnotationItem(QGraphicsItem):
                         max(xs) - min(xs),
                         max(ys) - min(ys),
                     )
+            elif self.annotation.kind in {"ellipse", "line", "polyline", "target"}:
+                # 这四类的设备墨迹只扩展到半笔宽和抗锯齿像素；不再套用
+                # B2 矩形/箭头按整设备像素预留的宽松边界。
+                padding_px = max(stroke_px, 0.01) / 2.0 + 2.0
+                if self.annotation.kind == "target":
+                    center = device_points[0]
+                    radius = self.annotation.marker_size_pt * px_per_mm * PT_TO_MM / 2.0
+                    rect = QRectF(
+                        center.x() - radius,
+                        center.y() - radius,
+                        radius * 2.0,
+                        radius * 2.0,
+                    )
         # 绘制会重置 painter 变换，因此边界必须先在逻辑设备坐标生成，
         # 再经完整 item→device 逆变换回到本地；不能先在场景 mm 中构造。
         device_rect = rect.adjusted(
@@ -279,12 +325,84 @@ class AnnotationItem(QGraphicsItem):
         if ok:
             return inverse.map(device_rect).boundingRect()
         local_rect = QRectF(local_points[0], local_points[-1]).normalized()
+        if self.annotation.kind in {"ellipse", "line", "polyline", "target"}:
+            local_xs = [point.x() for point in local_points]
+            local_ys = [point.y() for point in local_points]
+            local_rect = QRectF(
+                min(local_xs),
+                min(local_ys),
+                max(local_xs) - min(local_xs),
+                max(local_ys) - min(local_ys),
+            )
+            # 奇异视图没有可用的完整逆矩阵；按设备范围与最大轴缩放给出
+            # 局部保守边界，仍不能让 target 等固定尺寸图元退化成单点。
+            scale = max(
+                math.hypot(transform.m11(), transform.m21()),
+                math.hypot(transform.m12(), transform.m22()),
+                1e-9,
+            )
+            padding = max(device_rect.width(), device_rect.height()) / scale
+            return local_rect.adjusted(-padding, -padding, padding, padding)
         return local_rect.adjusted(-1.0, -1.0, 1.0, 1.0)
+
+    def contains(self, point: QPointF) -> bool:
+        """覆盖 QGraphicsItem 默认按 boundingRect 命中的行为。"""
+        return self.shape().contains(point)
 
     def shape(self) -> QPainterPath:
         path = QPainterPath()
-        if self.has_visible_ink():
+        if not self.has_visible_ink():
+            return path
+        if self.annotation.kind not in {"ellipse", "line", "polyline", "target"}:
             path.addRect(self.boundingRect())
+            return path
+
+        # 命中路径与实际设备墨迹一致：线段/椭圆只覆盖笔迹附近，填充椭圆
+        # 才包含内部；额外 2 px 容差兼顾细线与抗锯齿，不把整块 AABB 算作命中。
+        transform = self._geometry_device_transform()
+        points = tuple(transform.map(point) for point in self._points())
+        px_per_mm = self._style_px_per_mm(transform)
+        stroke_px = max(0.01, self.annotation.stroke_width_pt * px_per_mm * PT_TO_MM)
+        hit_width = stroke_px + 4.0
+        if self.annotation.kind in {"line", "polyline"}:
+            device_path = QPainterPath(points[0])
+            for point in points[1:]:
+                device_path.lineTo(point)
+        elif self.annotation.kind == "ellipse":
+            device_path = QPainterPath()
+            device_path.addEllipse(QRectF(points[0], points[1]).normalized())
+        else:
+            center = points[0]
+            radius = self.annotation.marker_size_pt * px_per_mm * PT_TO_MM / 2.0
+            device_path = QPainterPath()
+            device_path.addEllipse(
+                QRectF(
+                    center.x() - radius,
+                    center.y() - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                )
+            )
+            device_path.moveTo(center - QPointF(radius, 0.0))
+            device_path.lineTo(center + QPointF(radius, 0.0))
+            device_path.moveTo(center - QPointF(0.0, radius))
+            device_path.lineTo(center + QPointF(0.0, radius))
+
+        stroker = QPainterPathStroker()
+        stroker.setWidth(hit_width)
+        stroker.setCapStyle(Qt.PenCapStyle.RoundCap)
+        stroker.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        stroke_path = stroker.createStroke(device_path)
+        if (
+            self.annotation.kind == "ellipse"
+            and self.annotation.fill_color
+            and self.annotation.fill_alpha > 0
+        ):
+            stroke_path.addPath(device_path)
+        inverse, ok = transform.inverted()
+        if ok:
+            return inverse.map(stroke_path)
+        path.addRect(self.boundingRect())
         return path
 
     def paint(self, painter: QPainter, _option, _widget=None) -> None:
@@ -336,6 +454,42 @@ class AnnotationItem(QGraphicsItem):
                     fill if annotation.fill_color else Qt.BrushStyle.NoBrush
                 )
                 painter.drawRect(QRectF(points[0], points[1]).normalized())
+            elif annotation.kind == "ellipse":
+                if not self._ellipse_has_device_ink(physical_points):
+                    return
+                fill = (
+                    QColor(annotation.fill_color) if annotation.fill_color else QColor()
+                )
+                if annotation.fill_color:
+                    fill.setAlpha(annotation.fill_alpha)
+                painter.setBrush(
+                    fill if annotation.fill_color else Qt.BrushStyle.NoBrush
+                )
+                painter.drawEllipse(QRectF(points[0], points[1]).normalized())
+            elif annotation.kind in {"line", "polyline"}:
+                if not self._polyline_has_device_ink(physical_points):
+                    return
+                painter.drawPolyline(points)
+            elif annotation.kind == "target":
+                center = points[0]
+                radius = annotation.marker_size_pt * px_per_mm * PT_TO_MM / 2.0
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(
+                    QRectF(
+                        center.x() - radius,
+                        center.y() - radius,
+                        radius * 2.0,
+                        radius * 2.0,
+                    )
+                )
+                painter.drawLine(
+                    center - QPointF(radius, 0.0),
+                    center + QPointF(radius, 0.0),
+                )
+                painter.drawLine(
+                    center - QPointF(0.0, radius),
+                    center + QPointF(0.0, radius),
+                )
             elif annotation.kind == "arrow":
                 start, end = points
                 if not self._arrow_has_device_ink(physical_points):
@@ -355,6 +509,6 @@ class AnnotationItem(QGraphicsItem):
                 painter.setBrush(color)
                 painter.drawPath(head)
             else:
-                raise ValueError(f"B2 标注图元不支持 {annotation.kind}")
+                raise ValueError(f"报告标注图元不支持 {annotation.kind}")
         finally:
             painter.restore()
