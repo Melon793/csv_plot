@@ -22,6 +22,7 @@ from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.widgets.custom_viewbox import ZH_EXPORT
+from tests.fixtures.waits import pump
 
 
 @pytest.fixture(autouse=True)
@@ -236,6 +237,8 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     cursor_manager._is_interacting = False
     cursor_manager.show_values_only = False
     pw._last_cursor_update_time = 0.0
+    cursor_manager._update_multi_curve_cursor_label()
+    pump(120)
     cursor_manager._update_multi_curve_cursor_label()
     pw._mark_region_manager.add_mark_region(1.5, 2.5)
     pw.mark_region.show()

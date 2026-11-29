@@ -65,7 +65,7 @@ def reset_service(qapp, monkeypatch):
 def capture_spy(monkeypatch):
     state = SimpleNamespace(revision=0, error=None, calls=0)
 
-    def capture(_source, *, revision, capture_reason):
+    def capture(_source, *, revision, capture_reason, include_data=True):
         state.calls += 1
         if state.error is not None:
             raise state.error

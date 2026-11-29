@@ -1,0 +1,425 @@
+"""C2：源变化候选、语义签名与陈旧确认。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import QMessageBox
+
+from src.core.export_models import ExportScope
+from src.core.report_annotation import ReportAnnotation
+from src.ui.export.export_change_hub import ExportChangeHub
+from src.ui.export.export_workbench_service import ExportWorkbenchService
+from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
+from src.ui.widgets.plot_container import PlotContainerWidget
+from src.ui.widgets.plot_page import PlotPage
+from tests.fixtures.data_factory import make_timeseries
+from tests.fixtures.waits import flush_deferred_deletes, force_delete, pump, settle
+
+
+@pytest.fixture()
+def source(plot_factory, qtbot):
+    page = PlotPage(
+        parent=None,
+        title="Demo",
+        rows_max=2,
+        cols_max=2,
+        rows_current=1,
+        cols_current=2,
+        row_height_factors={0: 100, 1: 100},
+    )
+    page._built_rows = 1
+    page._built_cols = 2
+    page.widget._data_version = 7
+    x, y = make_timeseries(n=60)
+    widgets = []
+    for index in range(2):
+        pw = plot_factory(pd.DataFrame({"speed": y, "torque": -y}))
+        assert pw.add_variable_to_plot("speed", x_values=x, y_values=y)
+        assert pw.add_variable_to_plot("torque", x_values=x, y_values=-y)
+        pw.page = page
+        pw.window()._data_version = 7
+        container = PlotContainerWidget(pw)
+        page.plot_layout.addWidget(container, 0, index)
+        page.plot_widgets.append(container)
+        widgets.append(pw)
+    page.widget.resize(800, 500)
+    qtbot.addWidget(page.widget)
+    page.widget.show()
+    settle()
+    yield page, page.plot_widgets[0], widgets[0]
+    page.widget.close()
+    settle()
+
+
+@pytest.fixture(autouse=True)
+def reset_service(qapp, monkeypatch):
+    preferences = {"raw": "", "sync_ok": True}
+    settings = SimpleNamespace(
+        get_value=lambda _key, default=None: preferences["raw"] or default,
+        set_value=lambda _key, value: preferences.__setitem__("raw", value),
+        sync=lambda: preferences["sync_ok"],
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: settings)
+    ExportWorkbenchService._reset_for_tests()
+    yield
+    ExportWorkbenchService._reset_for_tests()
+    flush_deferred_deletes()
+
+
+def _wait_for_check():
+    pump(180)
+
+
+def _add_annotation(workbench):
+    controller = workbench.canvas_view.annotation_controller
+    annotation = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (40, 60)),
+        plot_id=workbench.canvas_view.snapshot.layout.plot_ids[0],
+    )
+    controller.history = controller.history.add(annotation)
+    controller._sync_items()
+    return annotation
+
+
+def test_light_and_full_capture_have_identical_source_signatures(source):
+    page, container, pw = source
+    full_single = SnapshotService.capture_single(container)
+    light_single = SnapshotService.capture_single(container, include_data=False)
+    assert (
+        full_single.source_signature.semantic_digest
+        == light_single.source_signature.semantic_digest
+    )
+    assert (
+        full_single.source_signature.structure_digest
+        == light_single.source_signature.structure_digest
+    )
+    assert full_single.plots[0].curves[0].x_data.size > 0
+    assert light_single.plots[0].curves[0].x_data.size == 1
+    full_page = SnapshotService.capture_page(page)
+    light_page = SnapshotService.capture_page(page, include_data=False)
+    assert (
+        full_page.source_signature.semantic_digest
+        == light_page.source_signature.semantic_digest
+    )
+
+
+def test_light_and_full_cursor_capture_have_identical_source_signatures(source):
+    _page, container, pw = source
+    pw.apply_cursor_mode("1 anchored cursor", [10.0])
+    for label in pw._cursor_item_pool["labels"]:
+        label.setVisible(False)
+    for circle in pw._cursor_item_pool["circles"]:
+        circle.setVisible(False)
+    full = SnapshotService.capture_single(container)
+    light = SnapshotService.capture_single(container, include_data=False)
+    assert (
+        full.source_signature.semantic_digest
+        == light.source_signature.semantic_digest
+    )
+
+
+def test_hub_debounces_and_merges_reasons_without_reporting_same_signature(
+    source, qtbot, monkeypatch
+):
+    _page, container, pw = source
+    snapshot = SnapshotService.capture_single(container)
+    hub = ExportChangeHub()
+    hub.bind(container, snapshot)
+    events = []
+    hub.changed.connect(lambda reasons, matches: events.append((reasons, matches)))
+    calls = []
+    original = SnapshotService.capture_single
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("include_data", True))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(SnapshotService, "capture_single", staticmethod(counted))
+    pw.notify_source_candidate("图例")
+    pw.notify_source_candidate("曲线")
+    _wait_for_check()
+    assert events == []
+    assert calls == [False]
+    pw.view_box.setXRange(1.0, 20.0, padding=0.0)
+    pw.view_box.setYRange(-2.0, 2.0, padding=0.0)
+    _wait_for_check()
+    assert len(events) == 1
+    assert events[0][0] == ("视图范围",)
+    assert events[0][1] is True
+    hub.unbind()
+    hub.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            lambda page, pw: (
+                setattr(pw.plot_context, "_data_version", 8),
+                pw.notify_source_candidate("数据重载"),
+            ),
+            "数据重载",
+        ),
+        (
+            lambda page, pw: pw._multi_curve_manager.apply_curve_visibility(
+                "speed", False
+            ),
+            "曲线",
+        ),
+        (
+            lambda page, pw: pw._multi_curve_manager.apply_curve_transform(
+                "speed", 2.0, 1.0
+            ),
+            "曲线",
+        ),
+        (
+            lambda page, pw: pw._multi_curve_manager.apply_curve_line_preset(
+                "speed", "dash"
+            ),
+            "曲线",
+        ),
+        (lambda page, pw: pw.remove_variable_from_plot("torque"), "曲线"),
+        (lambda page, pw: pw.view_box.setXRange(2.0, 30.0, padding=0.0), "视图范围"),
+        (lambda page, pw: pw.apply_cursor_mode("1 anchored cursor", [10.0]), "游标"),
+        (lambda page, pw: pw.add_mark_region(5.0, 15.0), "标记区域"),
+        (lambda page, pw: pw.update_legend_label("Demo legend"), "图例"),
+        (
+            lambda page, pw: (
+                pw.plot_item.getAxis("bottom").setLabel("Time (s)"),
+                pw.notify_source_candidate("轴标签"),
+            ),
+            "轴标签",
+        ),
+        (
+            lambda page, pw: (
+                setattr(page, "cols_current", 1),
+                page._notify_layout_changed(),
+            ),
+            "页面布局",
+        ),
+    ],
+)
+def test_real_source_changes_report_specific_reason(source, change, reason):
+    page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    if reason == "页面布局":
+        service.change_scope(ExportScope.VISIBLE_PAGE)
+    change(page, pw)
+    _wait_for_check()
+    assert workbench._stale is True
+    assert reason in workbench.stale_label.text()
+    assert not workbench.ribbon.export_button.isEnabled()
+    assert not workbench.ribbon.copy_button.isEnabled()
+
+
+def test_visible_page_hub_tracks_every_plot_range(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    service.change_scope(ExportScope.VISIBLE_PAGE)
+    page.plot_widgets[1].plot_widget.view_box.setYRange(
+        -200.0, 200.0, padding=0.0
+    )
+    _wait_for_check()
+    assert workbench._stale is True
+    assert "视图范围" in workbench.stale_label.text()
+
+
+def test_refresh_failure_preserves_stale_block(source, monkeypatch):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    pw.view_box.setXRange(3.0, 30.0, padding=0.0)
+    _wait_for_check()
+    assert workbench._stale
+
+    def fail_refresh(**_kwargs):
+        raise SnapshotCaptureError("模拟刷新失败")
+
+    monkeypatch.setattr(service.controller, "refresh", fail_refresh)
+    service.refresh()
+    assert workbench._stale is True
+    assert workbench.stale_bar.isVisible()
+    assert not workbench.ribbon.export_button.isEnabled()
+    assert not workbench.ribbon.copy_button.isEnabled()
+
+
+def test_changes_during_structure_confirmation_remain_stale(source, monkeypatch):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    _add_annotation(workbench)
+    assert pw.remove_variable_from_plot("torque")
+
+    def confirm_after_change(*_args, **_kwargs):
+        pw.view_box.setXRange(8.0, 18.0, padding=0.0)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(confirm_after_change))
+    service.refresh()
+    _wait_for_check()
+    assert workbench._stale is True
+    assert "视图范围" in workbench.stale_label.text()
+    assert not workbench.ribbon.export_button.isEnabled()
+
+
+def test_uncapturable_source_marks_old_snapshot_stale(source):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    old_snapshot = service.controller.snapshot
+    assert pw.remove_variable_from_plot("speed")
+    assert pw.remove_variable_from_plot("torque")
+    _wait_for_check()
+    assert service.controller.snapshot is old_snapshot
+    assert workbench._stale is True
+    assert "快照结构" in workbench.stale_label.text()
+    assert not workbench.ribbon.export_button.isEnabled()
+
+
+def test_keep_stale_restores_export_and_retains_old_snapshot_warning(source):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    old_snapshot = service.controller.snapshot
+    pw.view_box.setXRange(3.0, 30.0, padding=0.0)
+    _wait_for_check()
+    service.keep_stale_snapshot()
+    assert service.controller.snapshot is old_snapshot
+    assert workbench.ribbon.export_button.isEnabled()
+    assert workbench.ribbon.copy_button.isEnabled()
+    assert workbench.stale_bar.isVisible()
+    assert "正在使用旧快照" in workbench.stale_label.text()
+
+
+def test_refresh_keeps_matching_annotations_and_clears_stale_state(source):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    annotation = _add_annotation(workbench)
+    old_snapshot = service.controller.snapshot
+    pw.view_box.setXRange(3.0, 30.0, padding=0.0)
+    _wait_for_check()
+    service.refresh()
+    assert service.controller.snapshot is not old_snapshot
+    assert workbench.canvas_view.annotation_controller.history.items == (annotation,)
+    assert not workbench._stale
+    assert not workbench.stale_bar.isVisible()
+
+
+def test_structure_change_requires_confirmation_and_cancel_preserves_snapshot(
+    source, monkeypatch
+):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    annotation = _add_annotation(workbench)
+    old_snapshot = service.controller.snapshot
+    assert pw.remove_variable_from_plot("torque")
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.No),
+    )
+    service.refresh()
+    assert service.controller.snapshot is old_snapshot
+    assert workbench.canvas_view.annotation_controller.history.items == (annotation,)
+    assert "已取消刷新" in workbench.status_bar.currentMessage()
+
+
+def test_scope_change_prunes_unmatched_annotations_after_confirmation(
+    source, monkeypatch
+):
+    page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    annotation = ReportAnnotation.create(
+        "rect", ((20, 40), (40, 60)), plot_id="missing-plot"
+    )
+    controller = workbench.canvas_view.annotation_controller
+    controller.history = controller.history.add(annotation)
+    controller._sync_items()
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *_a, **_k: QMessageBox.StandardButton.Yes),
+    )
+    service.change_scope(ExportScope.VISIBLE_PAGE)
+    assert service.controller.snapshot.scope == ExportScope.VISIBLE_PAGE
+    assert controller.history.items == ()
+    assert page.widget._data_version == 7
+
+
+def test_source_destroyed_keeps_exportable_snapshot(source):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    snapshot = service.controller.snapshot
+    pw.deleteLater = lambda: None
+    force_delete(container)
+    settle()
+    _wait_for_check()
+    assert service.controller.snapshot is snapshot
+    assert workbench.ribbon.export_button.isEnabled()
+    assert not workbench.ribbon.refresh_button.isEnabled()
+
+
+def test_deferred_change_during_export_is_checked_after_export(source, qtbot):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    service._change_hub.defer_changes()
+    workbench.set_export_busy(True)
+    pw.view_box.setXRange(4.0, 40.0, padding=0.0)
+    workbench.set_export_busy(False)
+    service._change_hub.recheck_deferred()
+    _wait_for_check()
+    assert workbench._stale is True
+
+
+def test_window_resize_without_annotations_auto_refreshes(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container, main_window=page.widget)
+    old_snapshot = service.controller.snapshot
+    old_size = page.widget.size()
+    page.widget.resize(old_size.width() + 80, old_size.height() + 60)
+    QCoreApplication.sendEvent(page.widget, QResizeEvent(page.widget.size(), old_size))
+    pump(180)
+    assert service.controller.snapshot is not old_snapshot, workbench.stale_label.text()
+    assert service.controller.snapshot.revision == old_snapshot.revision + 1
+    assert not workbench._stale
+
+
+def test_window_resize_with_annotations_requires_choice(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container, main_window=page.widget)
+    _add_annotation(workbench)
+    old_snapshot = service.controller.snapshot
+    old_size = page.widget.size()
+    page.widget.resize(old_size.width() + 80, old_size.height() + 60)
+    QCoreApplication.sendEvent(page.widget, QResizeEvent(page.widget.size(), old_size))
+    pump(180)
+    assert service.controller.snapshot is old_snapshot
+    assert workbench._stale
+    assert "窗口尺寸" in workbench.stale_label.text()
+
+
+def test_page_switch_without_semantic_change_does_not_mark_stale(source):
+    page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    pw.page = page
+    page.rows_current = 1
+    page.cols_current = 2
+    pw.notify_source_candidate("页面布局")
+    pump(180)
+    assert not workbench._stale

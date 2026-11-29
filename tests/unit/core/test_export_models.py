@@ -29,6 +29,7 @@ from src.core.export_models import (
     RegionSnapshot,
     Size2D,
     SourceSignature,
+    compute_source_digests,
     normalize_export_view_ranges,
 )
 
@@ -122,6 +123,27 @@ def test_nested_sequences_are_recursively_immutable():
     assert isinstance(brush.gradient_stops[0], tuple)
     signature = SourceSignature(1, (), (), [1, 1, [1.0]], (800, 600))
     assert signature.layout == (1, 1, (1.0,))
+
+
+def test_source_digests_ignore_negligible_float_noise() -> None:
+    layout = LayoutSnapshot(rows=1, cols=1, row_weights=(1.0,), plot_ids=("plot-1",))
+    base = replace(
+        _plot(), cursors=(CursorSnapshot(slot="vline", x_value=1.730549898167006),)
+    )
+    noisy = replace(
+        _plot(), cursors=(CursorSnapshot(slot="vline", x_value=1.7305498981670062),)
+    )
+    moved = replace(
+        _plot(), cursors=(CursorSnapshot(slot="vline", x_value=1.730549898168),)
+    )
+
+    def digests(plot):
+        return compute_source_digests(
+            data_version=1, plots=(plot,), layout=layout, window_size=(800, 600)
+        )
+
+    assert digests(base) == digests(noisy)
+    assert digests(base) != digests(moved)
 
 
 def test_snapshot_copies_all_mutable_sequence_inputs_before_fingerprinting():

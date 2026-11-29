@@ -36,6 +36,9 @@ class _FakePlotWidget:
     def window(self):
         return self._window
 
+    def notify_source_candidate(self, _reason: str):
+        pass
+
 
 def _regions_in(plot_item):
     return [i for i in plot_item.items if isinstance(i, pg.LinearRegionItem)]
