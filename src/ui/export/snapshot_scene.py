@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.report_annotation import ANNOTATION_KINDS, ReportAnnotation
-from src.core.export_math import MM_PER_INCH
+from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.export_models import (
     BrushSnapshot,
     CanvasSpec,
@@ -227,20 +227,18 @@ def _brush(spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM) -> QBrush:
 
 
 def _physical_html(value: str) -> str:
-    """把源 QTextBrowser 的 pt CSS 字号缩放到 mm 图形场景。
-
-    QTextBrowser 的 9pt 是 12 个 96-DPI 设备像素；直接放进 mm 图形场景后，
-    Qt 会把 CSS pt 再按 96 DPI 解释，导致 9pt 变为 12mm（放大 3.78 倍）。
-    快照 DTO 保留原始 HTML，仅在重建渲染副本时换算 font-size；继续使用
-    pt 可保留浮点字号，避免 CSS px 在小字号阶段取整。
-    """
+    """把源 QTextBrowser 的 CSS 字号缩放到 mm 图形场景。"""
 
     def replace_size(match: re.Match[str]) -> str:
-        size_pt = float(match.group(2))
-        return f"{match.group(1)}{size_pt * _PX_TO_MM:g}pt"
+        size = float(match.group(2))
+        unit = match.group(3).lower()
+        scale = _PX_TO_MM
+        if unit == "px":
+            scale *= POINTS_PER_INCH / 96.0
+        return f"{match.group(1)}{size * scale:g}pt"
 
     return re.sub(
-        r"(font-size\s*:\s*)(-?(?:\d+(?:\.\d*)?|\.\d+))pt",
+        r"(font-size\s*:\s*)(-?(?:\d+(?:\.\d*)?|\.\d+))(pt|px)",
         replace_size,
         value,
         flags=re.IGNORECASE,
@@ -1635,6 +1633,23 @@ class SnapshotScene:
     def render(self, *args, **kwargs) -> None:
         _require_gui_thread("导出场景绘制")
         self.scene.render(*args, **kwargs)
+
+    def render_vector(self, *args, **kwargs) -> None:
+        """矢量设备禁用符号图集，绘制后恢复源缓存语义并复核样式。"""
+
+        cached_items = [
+            item
+            for item in self.scene.items()
+            if isinstance(item, pg.ScatterPlotItem) and item.opts.get("useCache")
+        ]
+        for item in cached_items:
+            item.opts["useCache"] = False
+        try:
+            self.scene.render(*args, **kwargs)
+        finally:
+            for item in cached_items:
+                item.opts["useCache"] = True
+        self.verify_style_parity()
 
     def _apply_xlinks(self) -> None:
         for plot in self.snapshot.plots:

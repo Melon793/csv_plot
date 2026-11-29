@@ -359,7 +359,7 @@ class ExportRibbon(QWidget):
         )
         output_group = _Group("输出")
         self.export_button = self._button(
-            output_group, "导出", "export", "按当前画布、预览范围和 DPI 导出 PNG 文件"
+            output_group, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
         )
         self.copy_button = self._button(
             output_group, "复制", "copy", "复制高清 PNG 到剪贴板；P0-B 接入"

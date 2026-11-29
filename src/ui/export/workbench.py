@@ -229,6 +229,7 @@ class ExportWorkbench(QWidget):
             self.export_location_requested.emit
         )
         self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
+        self.output_panel.format_changed.connect(self._on_output_format_changed)
         output_layout.addWidget(self.snapshot_value)
         output_layout.addWidget(self.output_panel)
         output_layout.addStretch(1)
@@ -258,7 +259,9 @@ class ExportWorkbench(QWidget):
 
         self._export_busy = False
         self._restore_canvas_preferences = True
+        self._loading_export_preferences = True
         self._load_export_preferences()
+        self._loading_export_preferences = False
         self._refresh_export_availability()
 
         self.status_bar = QStatusBar(self)
@@ -367,6 +370,7 @@ class ExportWorkbench(QWidget):
             saved = {}
         if not isinstance(saved, dict):
             saved = {}
+        self.output_panel.load_format(saved.get("format", "png"))
         self.output_panel.load_dpi(saved.get("dpi", 300.0))
         try:
             self._initial_preset = CanvasPreset(
@@ -380,6 +384,8 @@ class ExportWorkbench(QWidget):
             self._initial_background = BackgroundMode.TRANSPARENT
 
     def _save_export_preferences(self, *_args) -> None:
+        if self._loading_export_preferences:
+            return
         spec = self.canvas_spec
         if spec is None:
             return
@@ -389,7 +395,7 @@ class ExportWorkbench(QWidget):
             ConfigKey.EXPORT_WORKBENCH_PREFERENCES,
             json.dumps(
                 {
-                    "format": "png",
+                    "format": self.output_panel.format.value,
                     "dpi": self.output_panel.dpi,
                     "preset": spec.preset.value,
                     "background": spec.background.value,
@@ -401,6 +407,10 @@ class ExportWorkbench(QWidget):
             self.status_bar.showMessage("设置未能写入；本次修改仅在当前会话生效")
 
     def _on_output_dpi_changed(self, _dpi: float) -> None:
+        self._save_export_preferences()
+        self._refresh_export_availability()
+
+    def _on_output_format_changed(self, _format) -> None:
         self._save_export_preferences()
         self._refresh_export_availability()
 

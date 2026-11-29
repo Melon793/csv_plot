@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 
-from src.core.export_models import ExportTask, OutputFormat, OutputSpec
+from src.core.export_models import CanvasSpec, ExportTask, OutputFormat, OutputSpec
 from src.core.export_png import canonicalize_png, parse_png
+from src.core.export_svg import validate_svg_file
 from src.ui.export.file_commit import (
     PreparedFile,
     cleanup_temp_best_effort,
@@ -32,40 +35,41 @@ class PngExportRequest:
     target_path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class SvgExportRequest:
+    task: ExportTask
+    svg_data: bytes
+    canvas: CanvasSpec
+    output: OutputSpec
+    target_path: Path
+
+
 def _validate_png(path: Path) -> None:
     parse_png(path.read_bytes())
 
 
 class ExportWorker(QObject):
-    """在独立 QThread 中完成 PNG 编码和临时文件准备。"""
+    """在独立 QThread 中编码或写入成品、校验同目录临时文件。"""
 
     started = Signal(object)
     prepared = Signal(object, object, str)
 
     @Slot(object)
-    def run(self, request: PngExportRequest) -> None:
+    def run(self, request: PngExportRequest | SvgExportRequest) -> None:
         task = request.task
         pending: list[PreparedFile] = []
         emitted = False
         try:
             self._raise_if_cancelled()
-            if request.output.format != OutputFormat.PNG:
-                raise ValueError("当前 worker 只支持 PNG")
-            buffer = QBuffer()
-            if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-                raise RuntimeError("无法创建 PNG 编码缓冲区")
-            try:
-                if not request.image.save(buffer, "PNG"):
-                    raise RuntimeError("PNG 编码失败")
-            finally:
-                buffer.close()
-
-            data = canonicalize_png(
-                bytes(buffer.data()),
-                expected_width=request.image.width(),
-                expected_height=request.image.height(),
-                dpi=request.output.dpi,
-            )
+            if isinstance(request, PngExportRequest):
+                data, validator = self._encode_png(request)
+            elif isinstance(request, SvgExportRequest):
+                if request.output.format != OutputFormat.SVG:
+                    raise ValueError("SVG 请求格式不正确")
+                data = request.svg_data
+                validator = partial(validate_svg_file, canvas=request.canvas)
+            else:
+                raise ValueError("不支持的导出请求")
             self._raise_if_cancelled()
             temp_path = create_temp_file(request.target_path)
             pending.append(
@@ -73,13 +77,13 @@ class ExportWorker(QObject):
                     request.output.format,
                     request.target_path,
                     temp_path,
-                    _validate_png,
+                    validator,
                     request.output.overwrite_existing,
                 )
             )
             write_temp_bytes(temp_path, data)
             self._raise_if_cancelled()
-            _validate_png(temp_path)
+            validator(temp_path)
             self._raise_if_cancelled()
             self.prepared.emit(task, tuple(pending), "")
             emitted = True
@@ -101,6 +105,26 @@ class ExportWorker(QObject):
             # 成功时临时文件所有权移交给 GUI；BaseException 也必须清理。
             if not emitted:
                 self._cleanup_pending(pending)
+
+    @staticmethod
+    def _encode_png(request: PngExportRequest) -> tuple[bytes, Callable[[Path], None]]:
+        if request.output.format != OutputFormat.PNG:
+            raise ValueError("PNG 请求格式不正确")
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise RuntimeError("无法创建 PNG 编码缓冲区")
+        try:
+            if not request.image.save(buffer, "PNG"):
+                raise RuntimeError("PNG 编码失败")
+        finally:
+            buffer.close()
+        data = canonicalize_png(
+            bytes(buffer.data()),
+            expected_width=request.image.width(),
+            expected_height=request.image.height(),
+            dpi=request.output.dpi,
+        )
+        return data, _validate_png
 
     def _emit_failure(
         self,

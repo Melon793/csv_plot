@@ -4,12 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QCoreApplication, QRectF, QThread, Qt
+from PySide6.QtCore import (
+    QBuffer,
+    QCoreApplication,
+    QIODevice,
+    QRectF,
+    QSize,
+    QThread,
+    Qt,
+)
 from PySide6.QtGui import QColor, QImage, QPainter, QPicture
+from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QApplication
 
 from src.core.export_math import estimate_raster
 from src.core.export_models import BackgroundMode, CanvasSpec, OutputSpec
+from src.core.export_svg import normalize_svg_root, parse_svg
 from src.ui.export.snapshot_scene import SnapshotScene
 
 
@@ -56,7 +66,12 @@ class CanvasPainter:
         return QRectF(0.0, 0.0, self.canvas.size.width_mm, self.canvas.size.height_mm)
 
     def paint(
-        self, painter: QPainter, scale_x: float, scale_y: float | None = None
+        self,
+        painter: QPainter,
+        scale_x: float,
+        scale_y: float | None = None,
+        *,
+        vector_device: bool = False,
     ) -> None:
         """先填背景，再按画布物理尺寸绘制；调用方负责恢复 painter 状态。"""
 
@@ -72,7 +87,8 @@ class CanvasPainter:
             painter.scale(scale_x, scale_y)
             if color is not None:
                 painter.fillRect(self.source_rect, color)
-            self.scene.render(painter, self.source_rect, self.source_rect)
+            render = self.scene.render_vector if vector_device else self.scene.render
+            render(painter, self.source_rect, self.source_rect)
         finally:
             painter.restore()
 
@@ -236,6 +252,40 @@ class CanvasPainter:
                     painter.end()
             # 取消、刷新、关窗和延迟进度都只能在这里得到处理机会。
             QCoreApplication.processEvents()
+
+    def render_svg_bytes(
+        self, *, is_current: Callable[[], bool] | None = None
+    ) -> bytes | None:
+        """用同一场景与 painter 生成 SVG，并独立校验最终字节。"""
+
+        _require_gui_thread("SVG 渲染")
+        if is_current is not None and not is_current():
+            return None
+        logical_dpi = 96.0
+        width_units = max(1, round(self.canvas.size.width_mm))
+        height_units = max(1, round(self.canvas.size.height_mm))
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise RuntimeError("无法打开 SVG 编码缓冲区")
+        generator = QSvgGenerator()
+        generator.setOutputDevice(buffer)
+        generator.setSize(QSize(width_units, height_units))
+        generator.setViewBox(self.source_rect)
+        generator.setResolution(logical_dpi)
+        try:
+            painter = QPainter(generator)
+            try:
+                self.paint(painter, 1.0, vector_device=True)
+            finally:
+                painter.end()
+        finally:
+            buffer.close()
+        QCoreApplication.processEvents()
+        if is_current is not None and not is_current():
+            return None
+        normalized = normalize_svg_root(bytes(buffer.data()), self.canvas)
+        parse_svg(normalized, self.canvas)
+        return normalized
 
     def render_preview_image(self, width_px: int, height_px: int) -> QImage:
         """生成预览图像；棋盘格等 UI 覆盖层不属于此成品层。"""

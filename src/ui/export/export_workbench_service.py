@@ -59,6 +59,7 @@ class ExportWorkbenchService(QObject):
         self._export_progress_timer.setInterval(1000)
         self._export_progress_timer.timeout.connect(self._show_export_progress)
         self._cancel_export_button: QPushButton | None = None
+        self._active_export_format = OutputFormat.PNG
         self._controller: ExportController | None = None
         self._source_ref: weakref.ReferenceType | None = None
         self._host_ref: weakref.ReferenceType | None = None
@@ -421,17 +422,21 @@ class ExportWorkbenchService(QObject):
         directory = QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.DocumentsLocation
         )
+        output_format = self._workbench.output_panel.format
+        extension = output_format.value
+        format_name = output_format.value.upper()
+        initial = f"{Path(initial).stem}.{extension}"
         selected, _filter = QFileDialog.getSaveFileName(
             self._workbench,
-            "导出 PNG",
+            f"导出 {format_name}",
             str(Path(directory) / initial) if directory else initial,
-            "PNG 图像 (*.png)",
+            f"{format_name} 图像 (*.{extension})",
         )
         if not selected:
             return
         target = Path(selected)
-        if target.suffix.lower() != ".png":
-            target = target.with_suffix(".png")
+        if target.suffix.lower() != f".{extension}":
+            target = target.with_suffix(f".{extension}")
         target_exists = target.exists()
         if target_exists:
             answer = QMessageBox.question(
@@ -444,7 +449,7 @@ class ExportWorkbenchService(QObject):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         output = OutputSpec(
-            OutputFormat.PNG,
+            output_format,
             ExportAction.FILE,
             dpi=self._workbench.output_panel.dpi,
             target_path=target,
@@ -452,7 +457,8 @@ class ExportWorkbenchService(QObject):
             overwrite_existing=target_exists,
         )
         self._workbench.set_export_busy(True)
-        self._workbench.status_bar.showMessage("正在准备 PNG 绘制…")
+        self._active_export_format = output_format
+        self._workbench.status_bar.showMessage(f"正在准备 {format_name} 绘制…")
         try:
             # 文件对话框可能经历多轮事件；此刻才读取最终预览范围并冻结到任务。
             controller.start_export(
@@ -474,7 +480,8 @@ class ExportWorkbenchService(QObject):
         controller.cancel()
 
     @Slot(object)
-    def _on_export_started(self, _task) -> None:
+    def _on_export_started(self, task) -> None:
+        self._active_export_format = task.output.format
         self._workbench.set_export_busy(True)
         self._export_progress_timer.start()
 
@@ -487,7 +494,12 @@ class ExportWorkbenchService(QObject):
             button.clicked.connect(self.cancel_export)
             self._workbench.status_bar.addPermanentWidget(button)
             self._cancel_export_button = button
-        self._workbench.status_bar.showMessage("PNG 正在编码和写入；可取消")
+        message = (
+            "SVG 矢量字节已编码，正在写入并校验；可取消"
+            if self._active_export_format == OutputFormat.SVG
+            else "PNG 正在编码和写入；可取消"
+        )
+        self._workbench.status_bar.showMessage(message)
 
     @Slot(object)
     def _on_export_finished(self, results) -> None:
@@ -501,7 +513,8 @@ class ExportWorkbenchService(QObject):
         self._workbench.set_last_export(str(result.path), succeeded=succeeded)
         if succeeded:
             self._workbench.status_bar.showMessage(
-                f"PNG 已导出：{result.path.name}；可打开文件或所在位置"
+                f"{result.format.value.upper()} 已导出：{result.path.name}；"
+                "可打开文件或所在位置"
             )
         else:
             self._workbench.status_bar.showMessage(f"导出失败：{result.error}")
@@ -519,7 +532,9 @@ class ExportWorkbenchService(QObject):
     def open_exported_file(self, path: str) -> None:
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             QMessageBox.warning(
-                self._workbench, "打开失败", "系统未能打开刚导出的 PNG 文件"
+                self._workbench,
+                "打开失败",
+                f"系统未能打开刚导出的 {Path(path).suffix.lstrip('.').upper()} 文件",
             )
 
     @Slot(str)

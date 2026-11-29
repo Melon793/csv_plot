@@ -26,7 +26,11 @@ from src.core.export_models import (
     normalize_export_view_ranges,
 )
 from src.core.report_annotation import ReportAnnotation
-from src.ui.export.export_worker import ExportWorker, PngExportRequest
+from src.ui.export.export_worker import (
+    ExportWorker,
+    PngExportRequest,
+    SvgExportRequest,
+)
 from src.ui.export.file_commit import cleanup_temp_best_effort, commit_prepared_many
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
@@ -69,7 +73,7 @@ class _TaskLifetime(QObject):
         self.thread.finished.connect(self.deleteLater)
         QApplication.instance().aboutToQuit.connect(self.stop)
 
-    def start(self, request: PngExportRequest) -> None:
+    def start(self, request: PngExportRequest | SvgExportRequest) -> None:
         self.thread.start()
         self.worker.started.emit(request)
 
@@ -212,10 +216,13 @@ class ExportController(QObject):
             raise RuntimeError("尚未捕获导出快照")
         if self._active is not None:
             raise RuntimeError("已有导出任务正在进行")
-        if output.format != OutputFormat.PNG or output.action != ExportAction.FILE:
-            raise ValueError("A2.5 只支持 PNG 文件导出")
+        if (
+            output.format not in {OutputFormat.PNG, OutputFormat.SVG}
+            or output.action != ExportAction.FILE
+        ):
+            raise ValueError("当前只支持 PNG 或 SVG 文件导出")
         if output.target_path is None:
-            raise ValueError("PNG 文件导出必须指定目标路径")
+            raise ValueError("文件导出必须指定目标路径")
 
         normalized_ranges = normalize_export_view_ranges(
             tuple(plot.plot_id for plot in self._snapshot.plots), view_ranges
@@ -247,16 +254,30 @@ class ExportController(QObject):
                 view_ranges=view_ranges,
                 annotations=tuple(annotations),
             )
-            image = CanvasPainter(scene, canvas, output).render_png_image(
-                is_current=is_current
-            )
+            painter = CanvasPainter(scene, canvas, output)
+            if output.format == OutputFormat.SVG:
+                svg_data = painter.render_svg_bytes(is_current=is_current)
+                request = (
+                    SvgExportRequest(
+                        task, svg_data, canvas, output, Path(output.target_path)
+                    )
+                    if svg_data is not None and is_current()
+                    else None
+                )
+            else:
+                image = painter.render_png_image(is_current=is_current)
+                request = (
+                    PngExportRequest(task, image, output, Path(output.target_path))
+                    if image is not None and is_current()
+                    else None
+                )
         except Exception:
             if widget_alive(self):
                 active = self._active
                 if active is not None and active.task.task_id == task.task_id:
                     self._active = None
             raise
-        if image is None or not is_current():
+        if request is None or not is_current():
             return task
 
         lifetime = _TaskLifetime(self)
@@ -267,7 +288,7 @@ class ExportController(QObject):
         active.lifetime = lifetime
         self._lifetimes.append(lifetime)
         self._lifetimes_by_task[task.task_id] = lifetime
-        lifetime.start(PngExportRequest(task, image, output, Path(output.target_path)))
+        lifetime.start(request)
         return task
 
     def cancel(self) -> None:
