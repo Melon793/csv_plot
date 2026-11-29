@@ -741,6 +741,20 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         self._reset_trackpad_scroll()
         self._explicit_wheel_kind = kind
 
+    @staticmethod
+    def _wheel_input_kind(phase, delta: int) -> str | None:
+        if phase != Qt.ScrollPhase.NoScrollPhase:
+            return "trackpad"
+        if delta == 0:
+            return None
+        # macOS 无相位是 Magic Mouse/普通鼠标；Windows/Linux 无相位亚齿
+        # 保留有界连续滚动，整齿仍按鼠标逐格处理。
+        if sys.platform == "darwin":
+            return "mouse"
+        if delta % WHEEL_NOTCH_UNIT != 0:
+            return "trackpad"
+        return "mouse"
+
     def _feed_trackpad_scroll(
         self,
         dx: float,
@@ -897,11 +911,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                 super().wheelEvent(ev)
                 return
             if dx != 0 or delta != 0:
-                input_kind = (
-                    "mouse"
-                    if ev.buttons() & Qt.MouseButton.MiddleButton and delta != 0
-                    else None
-                )
+                input_kind = self._wheel_input_kind(phase, delta)
                 self._sync_explicit_wheel_kind(input_kind)
                 # 来源切换可能 flush 旧尾量并改变 X 范围，映射必须发生在 flush 之后。
                 mouse_x = vb.mapSceneToView(scene_pos).x()
