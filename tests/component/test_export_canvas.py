@@ -737,7 +737,7 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(
                 wb.ribbon.rectangle_button,
             )
         )
-        assert not wb.ribbon.copy_button.isEnabled()
+        assert wb.ribbon.copy_button.isEnabled()
         from src.core.report_annotation import ReportAnnotation
 
         annotation = ReportAnnotation.create(
@@ -755,6 +755,7 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(
         assert wb.canvas_view.snapshot.revision == 2
         assert wb.canvas_spec.background == BackgroundMode.WHITE
         assert wb.canvas_view.annotation_controller.history.items == (annotation,)
+        assert wb.ribbon.copy_button.isEnabled()
         assert wb.step_bar.current_step == 1
     finally:
         ExportWorkbenchService._reset_for_tests()
