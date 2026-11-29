@@ -469,13 +469,12 @@ class MultiCurveManager:
                 self._recreate_curve(name)
         self.update_legend()
         # 只要本次有曲线被显示就允许扩张；仅隐藏时不拉远用户视野
-        self._update_axes_for_multi_curve(
-            allow_y_expand=any(changes.values())
-        )
+        self._update_axes_for_multi_curve(allow_y_expand=any(changes.values()))
         if pw.vline.isVisible():
             pw.update_cursor_label()
         if not getattr(pw, "_batch_adding", False):
             pw.curves_changed.emit()
+            pw.notify_source_candidate("曲线显隐")
         return True
 
     def solo_curve_visibility(self, var_name: str) -> bool:
@@ -1368,7 +1367,6 @@ class MultiCurveManager:
 
     def refresh_selection_emphasis(self) -> None:
         """选择集 → 曲线加粗投影（第二投影，与 legend tint 并列）。
-
         全量迭代 + pen 缓存短路：选择变化是离散动作，未变化的曲线零开销，
         不新增逐帧成本。symbol 判定与 update_plot_style 热路径同口径
         （resolve_symbol_show + 当前可见 x 跨度）。
@@ -1386,9 +1384,8 @@ class MultiCurveManager:
         在锁清之后补刷（BL-2）。
         """
         pw = self.pw
-        if (
-            getattr(pw, "_is_updating_data", False)
-            or getattr(pw, "_is_being_destroyed", False)
+        if getattr(pw, "_is_updating_data", False) or getattr(
+            pw, "_is_being_destroyed", False
         ):
             return
         if not widget_alive(pw):
@@ -1401,6 +1398,7 @@ class MultiCurveManager:
             x_width = x_max - x_min
             for var_name, ci in pw.curves.items():
                 pw._apply_curve_style(var_name, resolve_symbol_show(ci, x_width))
+            pw.notify_source_candidate("曲线样式")
         except Exception as e:
             logger.error("刷新选中曲线加粗时出错: %s", e)
 

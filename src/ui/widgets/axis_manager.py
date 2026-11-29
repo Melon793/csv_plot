@@ -102,6 +102,7 @@ class AxisManager:
             axis.showLabel(True)
         else:
             axis.showLabel(False)
+        pw.notify_source_candidate("轴标签")
 
     def auto_range(
         self,

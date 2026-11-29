@@ -7,16 +7,19 @@ import math
 
 from PySide6.QtCore import QDateTime, QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
     QLabel,
     QLayout,
+    QPushButton,
     QScrollArea,
     QSplitter,
     QStatusBar,
     QVBoxLayout,
+    QHBoxLayout,
     QWidget,
 )
 
@@ -132,6 +135,8 @@ class ExportWorkbench(QWidget):
     export_location_requested = Signal(str)
     scope_changed = Signal(object)
 
+    stale_keep_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("导出工作台")
@@ -166,6 +171,24 @@ class ExportWorkbench(QWidget):
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
         root.addWidget(self.ribbon)
+
+        self.stale_bar = QFrame(self)
+        self.stale_bar.setFrameShape(QFrame.Shape.NoFrame)
+        stale_layout = QVBoxLayout(self.stale_bar)
+        stale_layout.setContentsMargins(12, 6, 12, 6)
+        self.stale_label = _value("源视图已变化")
+        stale_layout.addWidget(self.stale_label)
+        stale_actions = QHBoxLayout()
+        self.stale_refresh_button = QPushButton("刷新快照", self.stale_bar)
+        self.stale_refresh_button.clicked.connect(self.refresh_requested.emit)
+        self.stale_keep_button = QPushButton("保留旧快照继续导出", self.stale_bar)
+        self.stale_keep_button.clicked.connect(self.stale_keep_requested.emit)
+        stale_actions.addWidget(self.stale_refresh_button)
+        stale_actions.addWidget(self.stale_keep_button)
+        stale_actions.addStretch(1)
+        stale_layout.addLayout(stale_actions)
+        self.stale_bar.hide()
+        root.addWidget(self.stale_bar)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
@@ -273,6 +296,7 @@ class ExportWorkbench(QWidget):
         root.addWidget(self.output_panel.office_notice)
 
         self._export_busy = False
+        self._stale = False
         self._restore_canvas_preferences = True
         self._loading_export_preferences = True
         self._load_export_preferences()
@@ -439,11 +463,13 @@ class ExportWorkbench(QWidget):
         self.ribbon.copy_button.setEnabled(
             self.canvas_view is not None
             and not self._export_busy
+            and not self._stale
             and self.output_panel.can_copy
         )
         self.ribbon.export_button.setEnabled(
             self.canvas_view is not None
             and not self._export_busy
+            and not self._stale
             and self.output_panel.can_export
         )
 
@@ -622,6 +648,8 @@ class ExportWorkbench(QWidget):
         refresh_enabled: bool = True,
         snapshot: ExportSnapshot | None = None,
     ) -> None:
+        self._stale = False
+        self.stale_bar.hide()
         self.ribbon.refresh_button.setEnabled(refresh_enabled)
         if revision is None or snapshot is None:
             self.set_scope(ExportScope.CURRENT_PLOT)
@@ -635,6 +663,27 @@ class ExportWorkbench(QWidget):
             self.snapshot_value.setText(f"已捕获第 {revision} 版快照")
             self.step_bar.set_step(1)
         self.status_bar.showMessage(message)
+
+    def set_stale(self, reasons: tuple[str, ...]) -> None:
+        self._stale = True
+        self.stale_refresh_button.show()
+        self.stale_keep_button.show()
+        self.stale_label.setText(
+            f"源视图已变化（{'、'.join(reasons) or '源状态'}）。"
+            "请刷新快照，或保留旧快照继续导出。"
+        )
+        self.stale_bar.show()
+        self._refresh_export_availability()
+
+    def keep_stale_snapshot(self) -> None:
+        self._stale = False
+        self.stale_label.setText(
+            "正在使用旧快照：源视图已变化，当前预览与导出内容不会自动更新。"
+        )
+        self.stale_refresh_button.hide()
+        self.stale_keep_button.hide()
+        self.stale_bar.show()
+        self._refresh_export_availability()
 
     def _show_snapshot(self, snapshot: ExportSnapshot) -> None:
         spec = self.canvas_panel.sync_snapshot(snapshot)

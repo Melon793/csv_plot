@@ -255,6 +255,7 @@ class CursorManager:
             if hasattr(self.pw, "vline2"):
                 self.pw.vline2.setVisible(False)
             self._clear_cursor_items(hide_only=True)
+            self.pw.notify_source_candidate("游标")
             return
 
         if mode == "1 free cursor":
@@ -270,6 +271,7 @@ class CursorManager:
             if hasattr(self.pw.view_box, "is_cursor_pinned"):
                 self.pw.view_box.is_cursor_pinned = False
             self._set_vline_visibility_for_mode(True, mode)
+            self.pw.notify_source_candidate("游标")
             return
 
         if mode == "1 anchored cursor":
@@ -299,6 +301,7 @@ class CursorManager:
             if hasattr(self.pw.view_box, "is_cursor_pinned"):
                 self.pw.view_box.is_cursor_pinned = True
             self._set_vline_visibility_for_mode(True, mode)
+            self.pw.notify_source_candidate("游标")
             return
 
         if mode == "2 anchored cursor":
@@ -338,6 +341,7 @@ class CursorManager:
             if hasattr(self.pw.view_box, "is_cursor_pinned"):
                 self.pw.view_box.is_cursor_pinned = True
             self._set_vline_visibility_for_mode(True, mode)
+            self.pw.notify_source_candidate("游标")
             return
 
     def update_cursor_label(self):
@@ -367,6 +371,7 @@ class CursorManager:
             safe_qt_op(self._update_multi_curve_cursor_label)
         finally:
             self._cursor_label_busy = False
+            self.pw.notify_source_candidate("游标")
 
     def _is_cursor_update_locked(self) -> bool:
         """判断 cursor 相关回调是否需要被暂时禁用"""

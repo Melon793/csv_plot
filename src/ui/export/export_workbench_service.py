@@ -36,6 +36,8 @@ from src.core.export_models import (
     OutputFormat,
     OutputSpec,
 )
+
+from src.ui.export.export_change_hub import ExportChangeHub
 from src.ui.export.export_controller import ExportController
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from src.ui.export.workbench import ExportWorkbench
@@ -63,6 +65,9 @@ class ExportWorkbenchService(QObject):
         self._workbench.open_export_requested.connect(self.open_exported_file)
         self._workbench.export_location_requested.connect(self.open_export_location)
         self._workbench.scope_changed.connect(self.change_scope)
+        self._workbench.stale_keep_requested.connect(self.keep_stale_snapshot)
+        self._change_hub = ExportChangeHub(self)
+        self._change_hub.changed.connect(self._on_source_changed)
         self._export_progress_timer = QTimer(self)
         self._export_progress_timer.setSingleShot(True)
         self._export_progress_timer.setInterval(1000)
@@ -139,6 +144,7 @@ class ExportWorkbenchService(QObject):
         self._bind_source_window(main_window)
         self._controller = ExportController()
         self._connect_export_controller(self._controller)
+        self._change_hub.unbind()
         if source is None or not widget_alive(source):
             self._workbench.set_snapshot_state(
                 "没有可捕获的可见子图", revision=None, refresh_enabled=False
@@ -151,6 +157,7 @@ class ExportWorkbenchService(QObject):
                     f"快照捕获失败：{exc}", revision=None, refresh_enabled=True
                 )
             else:
+                self._change_hub.bind(source, snapshot)
                 self._workbench.set_snapshot_state(
                     f"已捕获第 {snapshot.revision} 版独立快照",
                     revision=snapshot.revision,
@@ -399,6 +406,8 @@ class ExportWorkbenchService(QObject):
             QEvent.Type.WindowStateChange,
         }:
             self._update_source_controls()
+            if event.type() == QEvent.Type.Resize and not self._resizing_source:
+                self._change_hub.notify("窗口尺寸")
         return super().eventFilter(obj, event)
 
     def _connect_export_controller(self, controller: ExportController) -> None:
@@ -603,6 +612,7 @@ class ExportWorkbenchService(QObject):
             self._workbench.status_bar.removeWidget(button)
             button.deleteLater()
         self._workbench.set_export_busy(False)
+        self._change_hub.recheck_deferred()
 
     @Slot(str)
     def open_exported_file(self, path: str) -> None:
@@ -665,6 +675,8 @@ class ExportWorkbenchService(QObject):
             revision=snapshot.revision,
             snapshot=snapshot,
         )
+        self._prune_unmatched_annotations(snapshot)
+        self._change_hub.update_snapshot(snapshot)
 
     def _restore_scope_selection(self, controller) -> None:
         snapshot = controller.snapshot if controller is not None else None
@@ -672,31 +684,104 @@ class ExportWorkbenchService(QObject):
             snapshot.scope if snapshot is not None else ExportScope.CURRENT_PLOT
         )
 
+    @Slot(tuple, bool)
+    def _on_source_changed(
+        self, reasons: tuple[str, ...], structure_matches: bool
+    ) -> None:
+        if self._workbench._export_busy:
+            self._change_hub.defer_changes()
+            return
+        if not structure_matches:
+            reasons = (*reasons, "快照结构")
+        if not self._workbench.has_report_annotations and reasons == ("窗口尺寸",):
+            self.refresh()
+            return
+        self._workbench.set_stale(reasons)
+        self._workbench.status_bar.showMessage(
+            f"源视图已变化（{'、'.join(reasons)}）；旧快照尚未刷新"
+        )
+
+    @Slot()
+    def keep_stale_snapshot(self) -> None:
+        self._workbench.keep_stale_snapshot()
+        self._workbench.status_bar.showMessage("已保留旧快照，可继续导出")
+
+    def _confirm_annotation_structure(self, snapshot) -> bool:
+        if not self._workbench.has_report_annotations:
+            return True
+        if self._controller.snapshot.source_signature.structure_digest == (
+            snapshot.source_signature.structure_digest
+        ):
+            return True
+        return (
+            QMessageBox.question(
+                self._workbench,
+                "快照结构已变化",
+                "子图或曲线身份已变化，旧标注无法全部匹配。刷新将丢弃无法匹配的标注，是否继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            == QMessageBox.StandardButton.Yes
+        )
+
     @Slot()
     def refresh(self) -> None:
         controller = self._controller
         if controller is None or controller.closed:
             return
+        source = self._source_ref() if self._source_ref is not None else None
+        check_structure = (
+            source is not None
+            and widget_alive(source)
+            and hasattr(getattr(source, "plot_widget", source), "view_box")
+            and self._workbench.has_report_annotations
+        )
+        self._change_hub.defer_changes()
         try:
-            snapshot = controller.refresh()
-        except SnapshotCaptureError as exc:
-            self._workbench.set_snapshot_state(
-                f"快照刷新失败：{exc}",
-                revision=(
-                    controller.snapshot.revision if controller.snapshot else None
-                ),
-                refresh_enabled=controller.source_available,
-                snapshot=controller.snapshot,
+            snapshot = controller.refresh(
+                before_commit=(
+                    self._confirm_annotation_structure if check_structure else None
+                )
             )
+        except SnapshotCaptureError as exc:
+            if "已取消刷新" in str(exc):
+                self._workbench.status_bar.showMessage(str(exc))
+                self._change_hub.recheck_deferred()
+                return
+            self._workbench.ribbon.refresh_button.setEnabled(
+                controller.source_available
+            )
+            self._workbench.status_bar.showMessage(f"快照刷新失败：{exc}")
+            self._change_hub.recheck_deferred()
             return
+        self._prune_unmatched_annotations(snapshot)
         self._workbench.set_snapshot_state(
             f"已刷新第 {snapshot.revision} 版独立快照",
             revision=snapshot.revision,
             snapshot=snapshot,
         )
+        self._change_hub.update_snapshot(snapshot)
+
+    def _prune_unmatched_annotations(self, snapshot) -> None:
+        view = self._workbench.canvas_view
+        if view is None:
+            return
+        plot_ids = set(snapshot.layout.plot_ids)
+        kept = tuple(
+            item
+            for item in view.annotation_controller.history.items
+            if item.plot_id in plot_ids
+        )
+        if kept != view.annotation_controller.history.items:
+            view.annotation_controller.history = (
+                view.annotation_controller.history.replace(kept, record=False)
+            )
+            view.annotation_controller._sync_items()
+            self._workbench.status_bar.showMessage("已刷新；无法匹配旧子图的标注已丢弃")
 
     @Slot()
     def _on_source_destroyed(self) -> None:
+        self._change_hub.unbind()
         if self._controller is None or self._controller.source_available:
             return
         revision = (
@@ -712,6 +797,7 @@ class ExportWorkbenchService(QObject):
 
     @Slot()
     def _end_session(self) -> None:
+        self._change_hub.unbind()
         source = self._source_ref() if self._source_ref is not None else None
         host = self._host_ref() if self._host_ref is not None else None
         if host is not None and widget_alive(host):

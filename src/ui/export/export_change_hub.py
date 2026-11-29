@@ -1,0 +1,174 @@
+"""事件驱动的源变化候选复核；只比较签名，不修改快照。"""
+
+from __future__ import annotations
+
+import weakref
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from src.core.config import widget_alive
+from src.core.export_models import ExportScope
+from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
+
+
+class ExportChangeHub(QObject):
+    changed = Signal(tuple, bool)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._source_ref: weakref.ReferenceType | None = None
+        self._snapshot = None
+        self._connections: list[tuple[object, object]] = []
+        self._reasons: set[str] = set()
+        self._deferred = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(140)
+        self._timer.timeout.connect(self._check)
+
+    def bind(self, source, snapshot) -> None:
+        self.unbind()
+        self._snapshot = snapshot
+        self._reasons.clear()
+        if snapshot is None or not widget_alive(source):
+            return
+        self._source_ref = weakref.ref(source)
+        self._rebind_connections()
+
+    def _rebind_connections(self) -> None:
+        self._timer.stop()
+        for signal, slot in self._connections:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._connections.clear()
+        source = self._source_ref() if self._source_ref is not None else None
+        if self._snapshot is None or not widget_alive(source):
+            return
+        pw = getattr(source, "plot_widget", source)
+        page = getattr(pw, "page", None)
+        if self._snapshot.scope == ExportScope.VISIBLE_PAGE and page is not None:
+            containers = page.visible_containers()
+        else:
+            containers = [source]
+        for container in containers:
+            other = getattr(container, "plot_widget", container)
+            self._bind_plot(other)
+        candidates = (
+            getattr(page, "plot_widgets", ())
+            if page is not None
+            else (source,)
+        )
+        for container in candidates:
+            other = getattr(container, "plot_widget", container)
+            self._connect(other, "source_candidate_changed", self._candidate)
+
+    def _bind_plot(self, pw) -> None:
+        self._connect(pw, "curves_changed", lambda: self._candidate("曲线"))
+        view_box = getattr(pw, "view_box", None)
+        if view_box is not None:
+            self._connect(
+                view_box, "sigRangeChanged", lambda *_: self._candidate("视图范围")
+            )
+        region = getattr(pw, "mark_region", None)
+        if region is not None:
+            self._connect(
+                region, "sigRegionChanged", lambda *_: self._candidate("标记区域")
+            )
+        label = getattr(pw, "legend_label", None)
+        if label is not None:
+            document = label.document()
+            self._connect(document, "contentsChanged", lambda: self._candidate("图例"))
+        for name in ("vline", "vline2"):
+            line = getattr(pw, name, None)
+            if line is not None:
+                self._connect(
+                    line, "sigPositionChanged", lambda *_: self._candidate("游标")
+                )
+
+    def update_snapshot(self, snapshot) -> None:
+        self._snapshot = snapshot
+        self._deferred = False
+        self._rebind_connections()
+        if self._reasons:
+            self._timer.start()
+        else:
+            self._timer.stop()
+
+    def defer_changes(self) -> None:
+        self._deferred = True
+        self._timer.stop()
+
+    def recheck_deferred(self) -> None:
+        if self._deferred and self.source_available:
+            self._deferred = False
+            self._timer.start()
+
+    def unbind(self) -> None:
+        self._timer.stop()
+        for signal, slot in self._connections:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._connections.clear()
+        self._source_ref = None
+        self._snapshot = None
+        self._reasons.clear()
+        self._deferred = False
+
+    def notify(self, reason: str) -> None:
+        self._candidate(reason)
+
+    def _candidate(self, reason: str) -> None:
+        if self._snapshot is None or not self.source_available:
+            return
+        self._reasons.add(reason or "源视图")
+        if not self._deferred:
+            self._timer.start()
+
+    @property
+    def source_available(self) -> bool:
+        source = self._source_ref() if self._source_ref is not None else None
+        return widget_alive(source)
+
+    def _connect(self, obj, name: str, slot) -> None:
+        signal = getattr(obj, name, None)
+        if signal is None:
+            return
+        signal.connect(slot)
+        self._connections.append((signal, slot))
+
+    def _check(self) -> None:
+        if self._deferred:
+            return
+        source = self._source_ref() if self._source_ref is not None else None
+        snapshot = self._snapshot
+        if snapshot is None or not widget_alive(source):
+            return
+        reasons = tuple(sorted(self._reasons))
+        self._reasons.clear()
+        self._rebind_connections()
+        try:
+            if snapshot.scope == ExportScope.VISIBLE_PAGE:
+                pw = getattr(source, "plot_widget", source)
+                candidate = SnapshotService.capture_page(
+                    pw.page, capture_reason=snapshot.capture_reason, include_data=False
+                )
+            else:
+                candidate = SnapshotService.capture_single(
+                    source, capture_reason=snapshot.capture_reason, include_data=False
+                )
+        except SnapshotCaptureError:
+            self.changed.emit(reasons or ("快照结构",), False)
+            return
+        before = snapshot.source_signature
+        after = candidate.source_signature
+        reasons = reasons or ("源视图",)
+        if before.window_size != after.window_size:
+            reasons = ("窗口尺寸",)
+        if before.semantic_digest != after.semantic_digest:
+            self.changed.emit(
+                reasons, before.structure_digest == after.structure_digest
+            )

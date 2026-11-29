@@ -15,6 +15,7 @@ from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
+
 from src.core.export_models import (
     AxisSnapshot,
     AxisStyleSnapshot,
@@ -36,6 +37,7 @@ from src.core.export_models import (
     RegionSnapshot,
     SourceSignature,
     TextStyleSnapshot,
+    compute_source_digests,
 )
 from src.ui.export.style_parity import (
     CaptureStyleError,
@@ -156,12 +158,13 @@ def _normal_range(values: tuple[float, float] | list[float]) -> tuple[float, flo
     return (low, high) if low <= high else (high, low)
 
 
-def _cursor_y(curve: CurveSnapshot, x_value: float) -> float:
-    finite = np.isfinite(curve.x_data) & np.isfinite(curve.y_data)
+def _cursor_y(curve_item, x_value: float) -> float:
+    x_data, y_data = curve_item.getData()
+    finite = np.isfinite(x_data) & np.isfinite(y_data)
     if not finite.any():
         return 0.0
-    xs = curve.x_data[finite]
-    ys = curve.y_data[finite]
+    xs = x_data[finite]
+    ys = y_data[finite]
     index = int(np.searchsorted(xs, x_value))
     if index <= 0:
         return float(ys[0])
@@ -316,6 +319,7 @@ class SnapshotService:
         data_version: int | None = None,
         revision: int = 1,
         capture_reason: CaptureReason = CaptureReason.OPENED,
+        include_data: bool = True,
     ) -> ExportSnapshot:
         app = QApplication.instance()
         if app is None or QThread.currentThread() is not app.thread():
@@ -354,6 +358,7 @@ class SnapshotService:
                 container,
                 data_version=data_version,
                 capture_reason=capture_reason,
+                include_data=include_data,
             )
             single_snapshots.append(((row, col), container, single))
         source_window = first_source_window
@@ -404,6 +409,12 @@ class SnapshotService:
             source_height_px=float(source_size.height()),
             grid_positions=tuple(positions),
         )
+        semantic_digest, structure_digest = compute_source_digests(
+            data_version=int(data_version),
+            plots=tuple(plots),
+            layout=layout,
+            window_size=(int(source_window.width()), int(source_window.height())),
+        )
         signature = SourceSignature(
             data_version=int(data_version),
             curve_tokens=tuple(
@@ -414,6 +425,8 @@ class SnapshotService:
             ),
             layout=(rows, cols, row_weights),
             window_size=(int(source_window.width()), int(source_window.height())),
+            semantic_digest=semantic_digest,
+            structure_digest=structure_digest,
         )
         return ExportSnapshot(
             snapshot_id=uuid4().hex,
@@ -433,6 +446,7 @@ class SnapshotService:
         data_version: int | None = None,
         revision: int = 1,
         capture_reason: CaptureReason = CaptureReason.OPENED,
+        include_data: bool = True,
     ) -> ExportSnapshot:
         app = QApplication.instance()
         if app is None or QThread.currentThread() is not app.thread():
@@ -517,8 +531,8 @@ class SnapshotService:
                 CurveSnapshot(
                     curve_id=curve_id,
                     var_name=str(var_name),
-                    x_data=np.asarray(x_display),
-                    y_data=np.asarray(y_display),
+                    x_data=np.asarray(x_display) if include_data else np.array([0.0]),
+                    y_data=np.asarray(y_display) if include_data else np.array([0.0]),
                     color=_color_name(
                         pen.color()
                         if pen is not None
@@ -542,6 +556,8 @@ class SnapshotService:
                     scatter_visible=scatter_visible,
                     curve_z_value=curve_z_value,
                     scatter_z_value=scatter_z_value,
+                    transform_factor=float(getattr(info, "factor", 1.0)),
+                    transform_offset=float(getattr(info, "offset", 0.0)),
                     px_mode=px_mode,
                     scatter_use_cache=scatter_use_cache,
                     symbol_pen=_pen_snapshot(symbol_pen),
@@ -557,7 +573,7 @@ class SnapshotService:
             )
         if not any(curve.visible for curve in curves):
             raise SnapshotCaptureError("当前子图没有可见曲线")
-        if not any(
+        if include_data and not any(
             curve.visible
             and bool((np.isfinite(curve.x_data) & np.isfinite(curve.y_data)).any())
             for curve in curves
@@ -734,11 +750,20 @@ class SnapshotService:
                 ),
                 None,
             )
-            primary_y = (
-                labels[0].y_value if labels else _cursor_y(visible_curves[0], x_value)
-            )
             points = _cursor_points(pool, cursor_index, plot_id, curves)
             leaders = _cursor_leaders(pool, cursor_index, plot_id, curves)
+            if labels:
+                primary_y = labels[0].y_value
+            else:
+                primary_curve_id = _curve_id(plot_id, visible_curves[0].var_name)
+                primary_y = next(
+                    (
+                        point.y_value
+                        for point in points
+                        if point.curve_id == primary_curve_id
+                    ),
+                    _cursor_y(pw.curves[visible_curves[0].var_name].curve, x_value),
+                )
             role_items = {
                 "line": [line],
                 "label": [
@@ -844,12 +869,27 @@ class SnapshotService:
             show_cursors=bool(cursors),
             show_regions=bool(regions),
         )
+        semantic_digest, structure_digest = compute_source_digests(
+            data_version=data_version,
+            plots=(plot,),
+            layout=LayoutSnapshot(
+                rows=1,
+                cols=1,
+                row_weights=(1.0,),
+                plot_ids=(plot_id,),
+                source_width_px=float(pw.width()),
+                source_height_px=float(pw.height()),
+            ),
+            window_size=(int(source_window.width()), int(source_window.height())),
+        )
         signature = SourceSignature(
             data_version=data_version,
             curve_tokens=tuple(curve.curve_id for curve in curves),
             view_ranges=((plot_id, *x_range, *y_range),),
             layout=(1, 1, (1.0,)),
             window_size=(int(source_window.width()), int(source_window.height())),
+            semantic_digest=semantic_digest,
+            structure_digest=structure_digest,
         )
         layout = LayoutSnapshot(
             rows=1,

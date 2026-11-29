@@ -188,6 +188,7 @@ class ExportController(QObject):
         *,
         capture_reason: CaptureReason = CaptureReason.OPENED,
         scope: ExportScope = ExportScope.CURRENT_PLOT,
+        before_commit=None,
     ) -> ExportSnapshot:
         """捕获新快照；刷新先作废旧任务，捕获失败则保留旧快照。"""
 
@@ -224,6 +225,8 @@ class ExportController(QObject):
                 )
             else:
                 raise ValueError("不支持的导出范围")
+            if before_commit is not None and not before_commit(snapshot):
+                raise SnapshotCaptureError("已取消刷新；旧快照与标注保留")
             if self._closed or self._generation != generation:
                 raise SnapshotCaptureError("快照刷新已取消")
             self._snapshot = snapshot
@@ -231,7 +234,7 @@ class ExportController(QObject):
         finally:
             self._capturing = False
 
-    def refresh(self) -> ExportSnapshot:
+    def refresh(self, *, before_commit=None) -> ExportSnapshot:
         """重新捕获当前源；源销毁后允许继续导出旧快照，但禁止刷新。"""
 
         _require_gui_thread("导出快照刷新")
@@ -248,7 +251,10 @@ class ExportController(QObject):
             else ExportScope.CURRENT_PLOT
         )
         return self.capture(
-            source, capture_reason=CaptureReason.MANUAL_REFRESH, scope=scope
+            source,
+            capture_reason=CaptureReason.MANUAL_REFRESH,
+            scope=scope,
+            before_commit=before_commit,
         )
 
     def start_export(

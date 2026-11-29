@@ -399,6 +399,13 @@ class PlotPage:
             container.setVisible(row < rows and col < cols)
         self.sync_xlink_after_visibility_change(rows, cols)
         self.adjust_stretch_and_range(rows, cols)
+        self._notify_layout_changed()
+
+    def _notify_layout_changed(self) -> None:
+        for container in self.plot_widgets:
+            pw = getattr(container, "plot_widget", None)
+            if pw is not None:
+                pw.notify_source_candidate("页面布局")
 
     def sync_xlink_after_visibility_change(self, rows: int, cols: int) -> None:
         """可见性变更后建立/断开本页 link（不跨页建 link）。"""
@@ -908,6 +915,7 @@ class PlotPage:
                 self.plot_layout.setRowStretch(candidate, max(1, pct // 25))
             else:
                 self.plot_layout.setRowStretch(candidate, 0)
+        self._notify_layout_changed()
 
     def set_all_row_height(self, percentage: int) -> None:
         for row in range(self.rows_max):

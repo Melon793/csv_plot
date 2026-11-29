@@ -276,6 +276,10 @@ class CurveSnapshot:
     curve_z_value: float = 0.0
     scatter_z_value: float = 0.0
 
+    transform_factor: float = 1.0
+
+    transform_offset: float = 0.0
+
     def __post_init__(self) -> None:
         if not self.curve_id or not self.var_name:
             raise ValueError("曲线身份和变量名不能为空")
@@ -761,6 +765,10 @@ class SourceSignature:
     window_size: tuple[int, int]
     content_fingerprint: str = ""
 
+    semantic_digest: str = ""
+
+    structure_digest: str = ""
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "curve_tokens", _immutable_sequence(self.curve_tokens))
         object.__setattr__(self, "view_ranges", _immutable_sequence(self.view_ranges))
@@ -776,14 +784,19 @@ class SourceSignature:
                 raise ValueError("视图范围必须是有限数")
 
 
-def _feed_fingerprint(digest, value) -> None:
+def _feed_fingerprint(digest, value, *, ignore_data_fields: bool = False) -> None:
     """把纯 DTO 稳定写入 SHA-256；数组不复制额外字节。"""
 
     if is_dataclass(value) and not isinstance(value, type):
         for item in fields(value):
-            if item.name != "content_fingerprint":
-                digest.update(item.name.encode("utf-8"))
-                _feed_fingerprint(digest, getattr(value, item.name))
+            if item.name == "content_fingerprint" or (
+                ignore_data_fields and item.name in {"x_data", "y_data", "y_value"}
+            ):
+                continue
+            digest.update(item.name.encode("utf-8"))
+            _feed_fingerprint(
+                digest, getattr(value, item.name), ignore_data_fields=ignore_data_fields
+            )
     elif isinstance(value, np.ndarray):
         digest.update(b"ndarray")
         digest.update(repr(value.dtype.str).encode("ascii"))
@@ -792,15 +805,17 @@ def _feed_fingerprint(digest, value) -> None:
     elif isinstance(value, dict):
         for key in sorted(value, key=lambda item: repr(item)):
             _feed_fingerprint(digest, key)
-            _feed_fingerprint(digest, value[key])
+            _feed_fingerprint(digest, value[key], ignore_data_fields=ignore_data_fields)
     elif isinstance(value, (set, frozenset)):
         for item in sorted(value, key=lambda item: repr(item)):
-            _feed_fingerprint(digest, item)
+            _feed_fingerprint(digest, item, ignore_data_fields=ignore_data_fields)
     elif isinstance(value, (tuple, list)):
         for item in value:
-            _feed_fingerprint(digest, item)
+            _feed_fingerprint(digest, item, ignore_data_fields=ignore_data_fields)
     elif isinstance(value, StrEnum):
         digest.update(value.value.encode("utf-8"))
+    elif isinstance(value, (float, np.floating)):
+        digest.update(repr(round(float(value), 12)).encode("utf-8"))
     elif isinstance(value, Path):
         digest.update(str(value).encode("utf-8"))
     elif isinstance(value, (bytes, bytearray, memoryview)):
@@ -808,6 +823,32 @@ def _feed_fingerprint(digest, value) -> None:
     else:
         digest.update(repr(value).encode("utf-8"))
     digest.update(b"\x1f")
+
+def compute_source_digests(
+    *,
+    data_version: int,
+    plots: tuple[PlotSnapshot, ...],
+    layout: LayoutSnapshot,
+    window_size: tuple[int, int],
+) -> tuple[str, str]:
+    semantic = hashlib.sha256()
+    for value in (
+        data_version,
+        plots,
+        layout.rows,
+        layout.cols,
+        layout.row_weights,
+        layout.grid_positions,
+        window_size,
+    ):
+        _feed_fingerprint(semantic, value, ignore_data_fields=True)
+    structure = hashlib.sha256()
+    for value in (
+        tuple((plot.plot_id, tuple(c.curve_id for c in plot.curves)) for plot in plots),
+        layout.grid_positions,
+    ):
+        _feed_fingerprint(structure, value)
+    return semantic.hexdigest(), structure.hexdigest()
 
 
 def compute_export_fingerprint(

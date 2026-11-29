@@ -317,7 +317,7 @@ class FileLoaderManager(MainWindowBaseManager):
         reload 期间 macOS 异步 paint (sendSpontaneousEvent) 可能遍历 BSP 树，
         访问 InfiniteLine 内部已失效的 C++ 坐标缓存导致 NULL+0x90 SIGSEGV。
         将 vline 从 scene 移除后，C++ 层不可能遍历到它。
-        
+
         注意：必须使用 PlotItem.removeItem() 而非 scene.removeItem()，
         因为 PlotItem 内部维护 items 列表，scene.removeItem() 不会清理它，
         导致后续 PlotItem.addItem() 因重复而跳过。
@@ -333,7 +333,9 @@ class FileLoaderManager(MainWindowBaseManager):
                 widget.plot_item.removeItem(vline)
             except RuntimeError:
                 # C++ 对象已销毁（预期场景），记录 debug 便于排查
-                logger.debug("移除 %s 时 C++ 对象已销毁，跳过", attr_name, exc_info=True)
+                logger.debug(
+                    "移除 %s 时 C++ 对象已销毁，跳过", attr_name, exc_info=True
+                )
             except Exception:
                 logger.debug("移除 %s 时异常", attr_name, exc_info=True)
 
@@ -2484,7 +2486,9 @@ class FileLoaderManager(MainWindowBaseManager):
         self._remember_last_open_dir(file_path)
 
         elapsed_s = max(
-            0.0, time.perf_counter() - getattr(self, "_load_started_at", time.perf_counter())
+            0.0,
+            time.perf_counter()
+            - getattr(self, "_load_started_at", time.perf_counter()),
         )
         self.mw.end_load_feedback()
         recovery_failure = None
@@ -2512,14 +2516,14 @@ class FileLoaderManager(MainWindowBaseManager):
                 if replot_result == "restored":
                     logger.info("replots_after_loading 已恢复资产，跳过自动恢复")
                 elif replot_result == "failed":
-                    recovery_failure = (
-                        "曲线恢复失败，已停止自动套用布局", "error"
-                    )
+                    recovery_failure = ("曲线恢复失败，已停止自动套用布局", "error")
                 elif replot_result == "empty":
                     current_vars = []
                     if hasattr(self.mw, "data") and self.mw.data is not None:
                         current_vars = list(self.mw.data.columns)
-                    elif hasattr(self.mw, "loader") and hasattr(self.mw.loader, "var_names"):
+                    elif hasattr(self.mw, "loader") and hasattr(
+                        self.mw.loader, "var_names"
+                    ):
                         current_vars = list(self.mw.loader.var_names)
 
                     manager = self.mw.plot_config_manager
@@ -2527,9 +2531,7 @@ class FileLoaderManager(MainWindowBaseManager):
                         current_vars, getattr(self.mw, "loader", None)
                     )
                     if decision.failed:
-                        recovery_failure = (
-                            "自动恢复失败：无法读取可用配置", "warn"
-                        )
+                        recovery_failure = ("自动恢复失败：无法读取可用配置", "warn")
                     elif decision.should:
                         success = manager.apply_config(
                             self.mw,
@@ -2544,9 +2546,7 @@ class FileLoaderManager(MainWindowBaseManager):
                                 identity_snapshot=decision.identity_snapshot,
                             )
                         else:
-                            recovery_failure = (
-                                "自动恢复失败：布局套用未完成", "warn"
-                            )
+                            recovery_failure = ("自动恢复失败：布局套用未完成", "warn")
                     else:
                         logger.info("不应用自动保存: %s", decision.reason)
         except Exception:
@@ -2558,18 +2558,30 @@ class FileLoaderManager(MainWindowBaseManager):
         fffd_fixes = getattr(self.mw.loader, "fffd_unit_fixes", 0) or 0
         disclosure = (
             f"已推断修复 {fffd_fixes} 处单位乱码（°C，源文件导出时已丢失°字符）"
-            if fffd_fixes else ""
+            if fffd_fixes
+            else ""
         )
         messages = [
-            message for message in (
+            message
+            for message in (
                 recovery_failure[0] if recovery_failure else "",
                 empty_feedback[0] if empty_feedback else "",
                 disclosure,
-            ) if message
+            )
+            if message
         ]
         if messages:
-            level = "error" if recovery_failure and recovery_failure[1] == "error" else "warn"
+            level = (
+                "error"
+                if recovery_failure and recovery_failure[1] == "error"
+                else "warn"
+            )
             self.mw._broadcast("；".join(messages), level=level)
+        for page in getattr(self.mw, "pages", ()):
+            for container in getattr(page, "plot_widgets", ()):
+                pw = getattr(container, "plot_widget", None)
+                if pw is not None:
+                    pw.notify_source_candidate("数据重载")
 
     def _announce_auto_restore(
         self, config, current_vars, *, identity_snapshot=None
