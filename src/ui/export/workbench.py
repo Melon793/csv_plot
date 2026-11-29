@@ -200,6 +200,7 @@ class ExportWorkbench(QWidget):
         self.annotation_panel.continuous_requested.connect(
             self._on_continuous_requested
         )
+        self.annotation_panel.anchor_requested.connect(self._on_anchor_requested)
         self.annotation_panel.delete_requested.connect(self._delete_annotation)
         self.annotation_panel.undo_requested.connect(self._undo_annotation)
         self.annotation_panel.redo_requested.connect(self._redo_annotation)
@@ -328,6 +329,10 @@ class ExportWorkbench(QWidget):
             self.ribbon.text_button,
             self.ribbon.arrow_button,
             self.ribbon.rectangle_button,
+            self.ribbon.ellipse_button,
+            self.ribbon.line_button,
+            self.ribbon.polyline_button,
+            self.ribbon.target_button,
         ):
             button.setEnabled(self.canvas_view is not None and not busy)
         self._refresh_export_availability()
@@ -397,6 +402,10 @@ class ExportWorkbench(QWidget):
     def _on_continuous_requested(self, enabled: bool) -> None:
         if self.canvas_view is not None:
             self.canvas_view.annotation_controller.set_continuous(enabled)
+
+    def _on_anchor_requested(self, anchor: str) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.annotation_controller.switch_anchor(anchor)
 
     def _on_annotation_changed(self, values: dict) -> None:
         if self.canvas_view is not None:
@@ -528,12 +537,19 @@ class ExportWorkbench(QWidget):
             self.ribbon.fit_button,
             self.ribbon.actual_button,
             self.ribbon.checker_button,
+        ):
+            button.setEnabled(enabled)
+        for button in (
             self.ribbon.select_button,
             self.ribbon.text_button,
             self.ribbon.arrow_button,
             self.ribbon.rectangle_button,
+            self.ribbon.ellipse_button,
+            self.ribbon.line_button,
+            self.ribbon.polyline_button,
+            self.ribbon.target_button,
         ):
-            button.setEnabled(enabled)
+            button.setEnabled(enabled and not self._export_busy)
 
     def _on_canvas_spec_changed(self, spec: CanvasSpec) -> None:
         if self.canvas_view is not None:

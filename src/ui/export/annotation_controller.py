@@ -151,6 +151,17 @@ class AnnotationController(QObject):
 
     def _transform_changed(self, *_args) -> None:
         self._prepare_devices()
+        selected = self.selected
+        if selected is not None and selected.anchor.value == "data":
+            view_box = self.scene_model.plot_items[selected.plot_id].getViewBox()
+            bounds = view_box.sceneBoundingRect()
+            if any(
+                not bounds.contains(self._scene_point(selected, point))
+                for point in selected.points
+            ):
+                self.message.emit(
+                    "数据锚标注已超出当前视图；画布锚位置不受范围变化影响"
+                )
         self.view.viewport().update()
 
     def _prepare_devices(self) -> None:
@@ -240,6 +251,78 @@ class AnnotationController(QObject):
             )
         view = self.scene_model.plot_items[item.plot_id].getViewBox()
         return view.mapViewToScene(value)
+
+    def _converted_anchor_points(
+        self, item: ReportAnnotation, anchor: str
+    ) -> tuple[tuple[tuple[float, float], ...] | None, str]:
+        """预检锚转换；目标裁剪会隐藏标注时拒绝且不写历史。"""
+
+        graphics = self.items.get(item.id)
+        bounds = (
+            graphics.sceneBoundingRect()
+            if graphics is not None
+            else self._item_scene_rect(item)
+        )
+        if anchor == "canvas":
+            width = self.view.canvas.size.width_mm
+            height = self.view.canvas.size.height_mm
+            target = QRectF(0.0, 0.0, width, height)
+            points: list[tuple[float, float]] = []
+            for point in item.points:
+                scene = self._scene_point(item, point)
+                x, y = scene.x() / width, scene.y() / height
+                if not (-1e-9 <= x <= 1.0 + 1e-9 and -1e-9 <= y <= 1.0 + 1e-9):
+                    return None, "数据锚标注超出画布，不能切换为画布锚；请先调整视图"
+                points.append((min(1.0, max(0.0, x)), min(1.0, max(0.0, y))))
+        else:
+            view_box = self.scene_model.plot_items[item.plot_id].getViewBox()
+            target = view_box.sceneBoundingRect()
+            points = [
+                _xy(view_box.mapSceneToView(self._scene_point(item, point)))
+                for point in item.points
+            ]
+        if not target.adjusted(-1e-7, -1e-7, 1e-7, 1e-7).contains(bounds):
+            return (
+                None,
+                "目标锚定区域会裁剪当前标注，不能切换；请先调整视图或版框",
+            )
+        return tuple(points), ""
+
+    def switch_anchor(self, anchor: str) -> bool:
+        """按当前画面位置切换锚定；整个点集只提交一步，失败不改历史。"""
+
+        item = self.selected
+        if item is None or anchor not in {"data", "canvas"}:
+            return False
+        if item.anchor.value == anchor:
+            if self._editor is not None:
+                self._commit_editor()
+            return True
+        points, reason = self._converted_anchor_points(item, anchor)
+        if points is None:
+            self.message.emit(reason)
+            self.selection_changed.emit(item)
+            return False
+        if self._editor is not None:
+            # 先确认目标裁剪不会隐藏标注，失败时保留未提交文字和全部历史。
+            self._commit_editor()
+            item = self.selected
+            if item is None:
+                return False
+        self.history = self.history.update(
+            item.id,
+            coordinate_space=anchor,
+            anchor=anchor,
+            points=points,
+        )
+        self._sync_items()
+        self.selection_changed.emit(self.selected)
+        self.message.emit(
+            "已切换为数据锚：跟随数据点"
+            if anchor == "data"
+            else "已切换为画布锚：固定在画布"
+        )
+        return True
 
     def _item_scene_rect(self, item: ReportAnnotation) -> QRectF:
         points = tuple(self._scene_point(item, point) for point in item.points)

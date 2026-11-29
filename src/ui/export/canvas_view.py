@@ -460,9 +460,15 @@ class CanvasView(QGraphicsView):
         if self._drag_mode is None:
             super().mouseReleaseEvent(event)
             return
+        ranges = self.current_ranges()
         self._drag_mode = None
         self._drag_corner = None
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
+        # 拖动期间 self.canvas 已先行更新，set_canvas() 会误判为无几何变化；
+        # 松手时显式重建，确保 PlotItem、数据锚和成品布局都与新版框一致。
+        self._rebuild_scene(preserve_ranges=True)
+        self._restore_ranges(ranges)
+        self.fit_canvas()
         event.accept()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802

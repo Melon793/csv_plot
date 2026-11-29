@@ -31,6 +31,7 @@ class AnnotationPanel(QWidget):
     changed = Signal(dict)
     preset_requested = Signal(str)
     continuous_requested = Signal(bool)
+    anchor_requested = Signal(str)
     delete_requested = Signal()
     undo_requested = Signal()
     redo_requested = Signal()
@@ -59,6 +60,15 @@ class AnnotationPanel(QWidget):
             self.preset_combo.addItem(label, f"preset-{index}")
         self.preset_combo.setAccessibleName("标注样式预设")
         form.addRow("预设", self.preset_combo)
+
+        self.anchor_combo = QComboBox(self)
+        self.anchor_combo.addItem("数据锚：跟随数据点", "data")
+        self.anchor_combo.addItem("画布锚：固定在画布", "canvas")
+        self.anchor_combo.setToolTip(
+            "切换时保持当前画面位置；超出画布的数据点不能转为画布锚"
+        )
+        self.anchor_combo.setAccessibleName("标注锚定方式")
+        form.addRow("锚定", self.anchor_combo)
 
         self.text_edit = QLineEdit(self)
         self.text_edit.setMaxLength(500)
@@ -130,6 +140,7 @@ class AnnotationPanel(QWidget):
         root.addStretch(1)
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset)
+        self.anchor_combo.currentIndexChanged.connect(self._on_anchor)
         self.continuous_check.toggled.connect(self.continuous_requested.emit)
         self.text_edit.editingFinished.connect(
             lambda: self._emit({"text": self.text_edit.text()})
@@ -174,6 +185,7 @@ class AnnotationPanel(QWidget):
             )
             for widget in (
                 self.preset_combo,
+                self.anchor_combo,
                 self.text_edit,
                 self.color_button,
                 self.width_spin,
@@ -200,6 +212,9 @@ class AnnotationPanel(QWidget):
                 widget.setVisible(is_target)
             self.preset_combo.setCurrentIndex(
                 self.preset_combo.findData(item.preset_id) if item is not None else 0
+            )
+            self.anchor_combo.setCurrentIndex(
+                self.anchor_combo.findData(item.anchor.value) if item is not None else 0
             )
             self.text_edit.setText(item.text if item is not None else "")
             self._set_color(item.stroke_color if item is not None else "#1658DB")
@@ -234,6 +249,10 @@ class AnnotationPanel(QWidget):
             preset_id = self.preset_combo.currentData()
             if preset_id:
                 self.preset_requested.emit(preset_id)
+
+    def _on_anchor(self, index: int) -> None:
+        if not self._updating and self._selected is not None:
+            self.anchor_requested.emit(self.anchor_combo.itemData(index))
 
     def _on_fill(self, checked: bool) -> None:
         if not self._updating:
