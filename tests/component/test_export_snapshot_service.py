@@ -463,6 +463,29 @@ def test_capture_preserves_argb_no_pen_and_symbol_styles(source_container) -> No
     assert captured.line_style == "none"
 
 
+@pytest.mark.parametrize(
+    ("symbol_pen", "symbol_brush", "expected_pen", "expected_brush"),
+    [
+        ((200, 200, 200), (50, 50, 150), "#FFC8C8C8", "#FF323296"),
+        ((1, 2, 3, 200), (4, 5, 6, 100), "#C8010203", "#64040506"),
+    ],
+)
+def test_capture_normalizes_color_tuple_symbol_styles(
+    source_container, symbol_pen, symbol_brush, expected_pen, expected_brush
+) -> None:
+    container, pw, _x, _y = source_container
+    # pyqtgraph 0.14 的 opts 默认值是 RGB 元组；setData 也允许显式 RGBA
+    # 元组。捕获层不能假定它们一定已被转成 QPen/QBrush。
+    pw.curves["speed"].curve.opts["symbolPen"] = symbol_pen
+    pw.curves["speed"].curve.opts["symbolBrush"] = symbol_brush
+
+    captured = SnapshotService.capture_single(container).plots[0].curves[0]
+    assert captured.symbol_pen.color == expected_pen
+    assert captured.symbol_pen.width_px == 1.0
+    assert captured.symbol_pen.visible is True
+    assert captured.symbol_brush.color == expected_brush
+
+
 def test_capture_preserves_all_four_axis_styles_and_region_pen(source_container) -> None:
     container, pw, _x, _y = source_container
     for index, name in enumerate(("bottom", "left", "top", "right")):

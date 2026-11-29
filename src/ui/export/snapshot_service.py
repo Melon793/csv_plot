@@ -9,8 +9,9 @@ import math
 from uuid import uuid4
 
 import numpy as np
+import pyqtgraph as pg
 from PySide6.QtCore import QRectF, QThread, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QLinearGradient, QPen
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
@@ -63,6 +64,26 @@ def _color_name(value) -> str:
     return QColor(str(value)).name(QColor.NameFormat.HexArgb).upper()
 
 
+def _as_pen(value) -> QPen | None:
+    """按 pyqtgraph 自己的规则规范化 opts；其默认画笔是 RGB 元组。"""
+
+    if value is None or isinstance(value, QPen):
+        return value
+    try:
+        return pg.mkPen(value)
+    except Exception as exc:
+        raise SnapshotCaptureError("曲线画笔格式无法解析") from exc
+
+
+def _as_brush(value) -> QBrush | None:
+    if value is None or isinstance(value, QBrush):
+        return value
+    try:
+        return pg.mkBrush(value)
+    except Exception as exc:
+        raise SnapshotCaptureError("曲线填充格式无法解析") from exc
+
+
 def _pen_style(pen) -> str:
     if pen is None or pen.style() == Qt.PenStyle.NoPen:
         return "none" if pen is not None else "solid"
@@ -78,6 +99,9 @@ def _pen_style(pen) -> str:
 def _pen_snapshot(pen, *, width_fallback: float = 1.0) -> PenSnapshot:
     if pen is None:
         return PenSnapshot(width_px=width_fallback, visible=False)
+    pen = _as_pen(pen)
+    if pen is None:
+        return PenSnapshot(width_px=width_fallback, visible=False)
     return PenSnapshot(
         color=_color_name(pen.color()),
         width_px=float(pen.widthF()),
@@ -88,6 +112,9 @@ def _pen_snapshot(pen, *, width_fallback: float = 1.0) -> PenSnapshot:
 
 
 def _brush_snapshot(brush) -> BrushSnapshot:
+    if brush is None:
+        return BrushSnapshot(style="none")
+    brush = _as_brush(brush)
     if brush is None or brush.style() == Qt.BrushStyle.NoBrush:
         return BrushSnapshot(style="none")
     gradient = brush.gradient()
@@ -367,7 +394,7 @@ class SnapshotService:
             if x_display is None or y_display is None:
                 raise SnapshotCaptureError("曲线显示数据为空")
             opts = curve_item.opts
-            pen = opts.get("pen")
+            pen = _as_pen(opts.get("pen"))
             visible = bool(getattr(info, "visible", True) and curve_item.isVisible())
             unit = str(units.get(var_name, ""))
             display_name = str(getattr(info, "display_name", "") or "")
