@@ -15,7 +15,12 @@ from src.core.export_math import (
     POINTS_PER_INCH,
     plot_frames_for_layout,
 )
-from src.core.export_models import CanvasSpec, ExportSnapshot, PlotFrame
+from src.core.export_models import (
+    DEFAULT_EXPORT_ELEMENTS,
+    CanvasSpec,
+    ExportSnapshot,
+    PlotFrame,
+)
 from src.core.report_annotation import DEFAULT_MARKER_SIZE_PT
 from src.ui.export.annotation_controller import AnnotationController
 from src.ui.export.renderer import canvas_background_color
@@ -62,6 +67,9 @@ class CanvasView(QGraphicsView):
         self.snapshot = snapshot
         self.canvas = canvas
         self.scene_model: SnapshotScene | None = None
+        self.include_elements = DEFAULT_EXPORT_ELEMENTS
+        self.hidden_cursors: frozenset[tuple[str, str]] = frozenset()
+        self.hidden_regions: frozenset[tuple[str, int]] = frozenset()
         self.fixed_x = True
         self.checker_enabled = True
         self.dark_preview = False
@@ -122,6 +130,30 @@ class CanvasView(QGraphicsView):
         self.canvas = canvas
         self._rebuild_scene(preserve_ranges=False)
         self.fit_canvas()
+
+    def set_element_visibility(
+        self,
+        include_elements: frozenset[str],
+        hidden_cursors: frozenset[tuple[str, str]],
+        hidden_regions: frozenset[tuple[str, int]],
+    ) -> None:
+        include_elements = frozenset(include_elements)
+        hidden_cursors = frozenset(hidden_cursors)
+        hidden_regions = frozenset(hidden_regions)
+        if (
+            include_elements == self.include_elements
+            and hidden_cursors == self.hidden_cursors
+            and hidden_regions == self.hidden_regions
+        ):
+            return
+        ranges = self.current_ranges()
+        self.include_elements = include_elements
+        self.hidden_cursors = hidden_cursors
+        self.hidden_regions = hidden_regions
+        self._rebuild_scene(preserve_ranges=True)
+        self._restore_ranges(ranges)
+        self._prepare_preview_device()
+        self.viewport().update()
 
     def current_ranges(self) -> dict[str, tuple[float, float, float, float]]:
         if self.scene_model is None:
@@ -213,6 +245,9 @@ class CanvasView(QGraphicsView):
         self.scene_model = SnapshotScene(
             self.snapshot,
             self.canvas,
+            include_elements=self.include_elements,
+            hidden_cursors=self.hidden_cursors,
+            hidden_regions=self.hidden_regions,
             plot_frames=plot_frames_for_layout(
                 self.snapshot.layout, self.canvas.plot_frame
             ),

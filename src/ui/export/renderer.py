@@ -57,6 +57,10 @@ class CanvasPainter:
     ) -> None:
         if scene.include_elements != frozenset(output.include_elements):
             raise ValueError("快照场景包含元素必须与输出规格一致")
+        if scene.hidden_cursors != frozenset(output.hidden_cursors):
+            raise ValueError("快照场景游标显隐必须与输出规格一致")
+        if scene.hidden_regions != frozenset(output.hidden_regions):
+            raise ValueError("快照场景区域显隐必须与输出规格一致")
         self.scene = scene
         self.canvas = canvas
         self.output = output

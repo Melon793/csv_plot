@@ -6,9 +6,11 @@ from PySide6.QtCore import QLocale, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -18,7 +20,11 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.export_math import estimate_raster
-from src.core.export_models import CanvasSpec, OutputFormat
+from src.core.export_models import (
+    CanvasSpec,
+    ExportSnapshot,
+    OutputFormat,
+)
 from src.ui.theme import TEXT_MUTED
 
 
@@ -97,14 +103,21 @@ class OutputPanel(QWidget):
 
     dpi_changed = Signal(float)
     format_changed = Signal(object)
+    elements_changed = Signal(object, object, object)
     open_requested = Signal(str)
     location_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._canvas: CanvasSpec | None = None
+        self._snapshot: ExportSnapshot | None = None
         self._busy = False
         self._last_path = ""
+        self._element_checks: dict[str, QCheckBox] = {}
+        self._cursor_checks: dict[tuple[str, str], QCheckBox] = {}
+        self._region_checks: dict[tuple[str, int], QCheckBox] = {}
+        self._hidden_cursors: set[tuple[str, str]] = set()
+        self._hidden_regions: set[tuple[str, int]] = set()
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(7)
@@ -115,7 +128,20 @@ class OutputPanel(QWidget):
         self.format_combo.addItem("PNG 图像", OutputFormat.PNG.value)
         self.format_combo.addItem("SVG 矢量图", OutputFormat.SVG.value)
         self.format_combo.setAccessibleName("导出格式")
-        form.addRow("格式", self.format_combo)
+        self.elements_button = QToolButton(self)
+        self.elements_button.setText("元素…")
+        self.elements_button.setToolTip(
+            "选择进入成品的曲线、图例、标题、轴、网格、游标和区域"
+        )
+        self.elements_button.setAccessibleName("设置导出包含元素")
+        self.elements_button.setEnabled(False)
+        self.format_row = QWidget(self)
+        format_layout = QHBoxLayout(self.format_row)
+        format_layout.setContentsMargins(0, 0, 0, 0)
+        format_layout.setSpacing(5)
+        format_layout.addWidget(self.format_combo, 1)
+        format_layout.addWidget(self.elements_button)
+        form.addRow("格式", self.format_row)
         self.dpi_combo = QComboBox(self)
         for dpi in DPI_PRESETS:
             self.dpi_combo.addItem(f"{dpi:g} DPI", dpi)
@@ -139,6 +165,45 @@ class OutputPanel(QWidget):
         self.custom_dpi_spin.hide()
         self.form.labelForField(self.custom_dpi_spin).hide()
 
+        self.elements_group = QFrame(self)
+        elements_layout = QGridLayout(self.elements_group)
+        elements_layout.setContentsMargins(0, 0, 0, 0)
+        elements_layout.setSpacing(5)
+        element_labels = (
+            ("curves", "曲线"),
+            ("legend", "图例"),
+            ("title", "标题"),
+            ("axes", "坐标轴"),
+            ("grid", "网格"),
+            ("cursors", "游标"),
+            ("regions", "标记区域"),
+        )
+        for index, (element, label) in enumerate(element_labels):
+            check = QCheckBox(label, self.elements_group)
+            check.setObjectName(f"element-{element}")
+            check.setChecked(True)
+            check.toggled.connect(self._on_element_toggled)
+            self._element_checks[element] = check
+            elements_layout.addWidget(check, index // 2, index % 2)
+
+        self.items_container = QWidget(self)
+        self.items_layout = QVBoxLayout(self.items_container)
+        self.items_layout.setContentsMargins(0, 0, 0, 0)
+        self.items_layout.setSpacing(3)
+        self.items_container.hide()
+        self.elements_dialog = QDialog(self)
+        self.elements_dialog.setWindowTitle("包含元素")
+        self.elements_dialog.setModal(False)
+        dialog_layout = QVBoxLayout(self.elements_dialog)
+        dialog_layout.setContentsMargins(10, 10, 10, 10)
+        dialog_layout.setSpacing(7)
+        hint = QLabel("取消勾选的元素不会进入预览和成品。", self.elements_dialog)
+        hint.setWordWrap(True)
+        dialog_layout.addWidget(hint)
+        dialog_layout.addWidget(self.elements_group)
+        dialog_layout.addWidget(self.items_container)
+        dialog_layout.addStretch(1)
+
         self.estimate_value = QLabel("捕获快照后估算输出资源", self)
         self.estimate_value.setWordWrap(True)
         self.estimate_value.setStyleSheet(f"color: {TEXT_MUTED};")
@@ -159,6 +224,7 @@ class OutputPanel(QWidget):
         self.dpi_combo.currentIndexChanged.connect(self._on_dpi_preset)
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         self.custom_dpi_spin.valueChanged.connect(self._on_custom_dpi)
+        self.elements_button.clicked.connect(self.elements_dialog.show)
         self.open_button.clicked.connect(self.open_last)
         self.location_button.clicked.connect(self.open_last_location)
         self._update_dpi_visibility()
@@ -171,6 +237,22 @@ class OutputPanel(QWidget):
     def dpi(self) -> float:
         preset = self.dpi_combo.currentData()
         return float(preset if preset is not None else self.custom_dpi_spin.value())
+
+    @property
+    def include_elements(self) -> frozenset[str]:
+        return frozenset(
+            element
+            for element, check in self._element_checks.items()
+            if check.isChecked()
+        )
+
+    @property
+    def hidden_cursors(self) -> frozenset[tuple[str, str]]:
+        return frozenset(self._hidden_cursors)
+
+    @property
+    def hidden_regions(self) -> frozenset[tuple[str, int]]:
+        return frozenset(self._hidden_regions)
 
     @property
     def can_copy(self) -> bool:
@@ -218,11 +300,63 @@ class OutputPanel(QWidget):
         self._canvas = canvas
         self._update_estimate()
 
+    def set_snapshot(self, snapshot: ExportSnapshot | None) -> None:
+        self._snapshot = snapshot
+        cursor_keys: list[tuple[str, str]] = []
+        region_keys: list[tuple[str, int]] = []
+        if snapshot is not None:
+            for plot in snapshot.plots:
+                if plot.show_cursors:
+                    cursor_keys.extend(
+                        (plot.plot_id, cursor.slot)
+                        for cursor in plot.cursors
+                        if cursor.visible
+                    )
+                if plot.show_regions:
+                    region_keys.extend(
+                        (plot.plot_id, index)
+                        for index, region in enumerate(plot.regions)
+                        if region.visible
+                    )
+        self._hidden_cursors.intersection_update(cursor_keys)
+        self._hidden_regions.intersection_update(region_keys)
+        while self.items_layout.count():
+            item = self.items_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._cursor_checks.clear()
+        self._region_checks.clear()
+        for key in cursor_keys:
+            plot_id, slot = key
+            check = QCheckBox(f"{plot_id} · 游标 {slot}", self.items_container)
+            check.setObjectName(f"cursor-{plot_id}-{slot}")
+            check.setChecked(key not in self._hidden_cursors)
+            check.toggled.connect(
+                lambda _checked, item_key=key: self._on_cursor_toggled(item_key)
+            )
+            self._cursor_checks[key] = check
+            self.items_layout.addWidget(check)
+        for key in region_keys:
+            plot_id, index = key
+            check = QCheckBox(f"{plot_id} · 区域 {index + 1}", self.items_container)
+            check.setObjectName(f"region-{plot_id}-{index}")
+            check.setChecked(key not in self._hidden_regions)
+            check.toggled.connect(
+                lambda _checked, item_key=key: self._on_region_toggled(item_key)
+            )
+            self._region_checks[key] = check
+            self.items_layout.addWidget(check)
+        self.items_container.setVisible(bool(cursor_keys or region_keys))
+        self._update_item_controls_enabled()
+
     def set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.dpi_combo.setEnabled(not busy)
         self.custom_dpi_spin.setEnabled(not busy)
         self.format_combo.setEnabled(not busy)
+        self.elements_group.setEnabled(not busy)
+        self._update_item_controls_enabled()
         self._update_dpi_visibility()
         self._update_estimate()
 
@@ -238,6 +372,50 @@ class OutputPanel(QWidget):
     def open_last_location(self) -> None:
         if self._last_path:
             self.location_requested.emit(self._last_path)
+
+    def _on_element_toggled(self) -> None:
+        self._update_item_controls_enabled()
+        self.elements_changed.emit(
+            self.include_elements,
+            self.hidden_cursors,
+            self.hidden_regions,
+        )
+
+    def _on_cursor_toggled(self, key: tuple[str, str]) -> None:
+        check = self._cursor_checks.get(key)
+        if check is None:
+            return
+        if check.isChecked():
+            self._hidden_cursors.discard(key)
+        else:
+            self._hidden_cursors.add(key)
+        self.elements_changed.emit(
+            self.include_elements,
+            self.hidden_cursors,
+            self.hidden_regions,
+        )
+
+    def _on_region_toggled(self, key: tuple[str, int]) -> None:
+        check = self._region_checks.get(key)
+        if check is None:
+            return
+        if check.isChecked():
+            self._hidden_regions.discard(key)
+        else:
+            self._hidden_regions.add(key)
+        self.elements_changed.emit(
+            self.include_elements,
+            self.hidden_cursors,
+            self.hidden_regions,
+        )
+
+    def _update_item_controls_enabled(self) -> None:
+        include_elements = self.include_elements
+        self.elements_button.setEnabled(self._snapshot is not None and not self._busy)
+        for check in self._cursor_checks.values():
+            check.setEnabled(not self._busy and "cursors" in include_elements)
+        for check in self._region_checks.values():
+            check.setEnabled(not self._busy and "regions" in include_elements)
 
     def _on_dpi_preset(self, index: int) -> None:
         custom = self.dpi_combo.currentData() is None

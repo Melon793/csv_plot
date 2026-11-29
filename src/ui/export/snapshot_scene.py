@@ -40,6 +40,7 @@ from src.core.export_models import (
     CursorSnapshot,
     CursorTextSnapshot,
     CurveSnapshot,
+    DEFAULT_EXPORT_ELEMENTS,
     ExportSnapshot,
     LegendEntrySnapshot,
     PenSnapshot,
@@ -79,9 +80,6 @@ _LINE_STYLES = {
     "none": Qt.PenStyle.NoPen,
 }
 _PX_TO_MM = MM_PER_INCH / 96.0
-_DEFAULT_ELEMENTS = frozenset(
-    {"curves", "legend", "title", "axes", "grid", "cursors", "regions"}
-)
 
 
 def physical_font(size_pt: float, family: str = "") -> QFont:
@@ -373,6 +371,8 @@ class SnapshotScene:
         canvas: CanvasSpec,
         *,
         include_elements: frozenset[str] | None = None,
+        hidden_cursors: frozenset[tuple[str, str]] = frozenset(),
+        hidden_regions: frozenset[tuple[str, int]] = frozenset(),
         plot_frames: Mapping[str, PlotFrame] | None = None,
         view_ranges: Mapping[str, tuple[float, float, float, float]] | None = None,
         annotations: tuple[ReportAnnotation, ...] = (),
@@ -391,10 +391,12 @@ class SnapshotScene:
         self.snapshot = snapshot
         self.canvas = canvas
         self.include_elements = (
-            _DEFAULT_ELEMENTS
+            DEFAULT_EXPORT_ELEMENTS
             if include_elements is None
             else frozenset(include_elements)
         )
+        self.hidden_cursors = frozenset(hidden_cursors)
+        self.hidden_regions = frozenset(hidden_regions)
         self.scene.setSceneRect(
             QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
         )
@@ -488,7 +490,11 @@ class SnapshotScene:
         role_priority = ("line", "point", "leader", "label", "x_label")
         for plot in self.snapshot.plots:
             for cursor in plot.cursors:
-                if not cursor.visible or not plot.show_cursors:
+                if (
+                    not cursor.visible
+                    or not plot.show_cursors
+                    or (plot.plot_id, cursor.slot) in self.hidden_cursors
+                ):
                     continue
                 self._verify_cursor_style(plot.plot_id, cursor, role_priority)
 
@@ -1075,14 +1081,17 @@ class SnapshotScene:
             self._create_legend(plot, item, content_frame)
         if "cursors" in self.include_elements and plot.show_cursors:
             for cursor in plot.cursors:
-                if cursor.visible:
+                if (
+                    cursor.visible
+                    and (plot.plot_id, cursor.slot) not in self.hidden_cursors
+                ):
                     self._create_cursor(cursor, item, plot.plot_id)
                     x_label = self._create_cursor_x_label(cursor, item, frame)
                     if x_label is not None:
                         self.cursor_x_items[(plot.plot_id, cursor.slot)] = x_label
         if "regions" in self.include_elements and plot.show_regions:
-            for region in plot.regions:
-                if region.visible:
+            for index, region in enumerate(plot.regions):
+                if region.visible and (plot.plot_id, index) not in self.hidden_regions:
                     region_item = self._create_region(region)
                     # LinearRegionItem.boundingRect() 依赖 ViewBox；先建立父子
                     # 关系，避免 ViewBox.addItem 的 Qt 兼容分支在未挂载时查询。

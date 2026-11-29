@@ -474,6 +474,9 @@ class ExportWorkbenchService(QObject):
             dpi=self._workbench.output_panel.dpi,
             target_path=target,
             background=canvas.background,
+            include_elements=self._workbench.output_panel.include_elements,
+            hidden_cursors=self._workbench.output_panel.hidden_cursors,
+            hidden_regions=self._workbench.output_panel.hidden_regions,
             overwrite_existing=target_exists,
         )
         self._workbench.set_export_busy(True)
@@ -511,6 +514,9 @@ class ExportWorkbenchService(QObject):
             ExportAction.CLIPBOARD,
             dpi=self._workbench.output_panel.dpi,
             background=canvas.background,
+            include_elements=self._workbench.output_panel.include_elements,
+            hidden_cursors=self._workbench.output_panel.hidden_cursors,
+            hidden_regions=self._workbench.output_panel.hidden_regions,
         )
         self._workbench.set_export_busy(True)
         self._active_export_format = output.format

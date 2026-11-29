@@ -70,6 +70,11 @@ class CommitStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+DEFAULT_EXPORT_ELEMENTS = frozenset(
+    {"curves", "legend", "title", "axes", "grid", "cursors", "regions"}
+)
+
+
 def _finite_number(value: float, name: str) -> float:
     number = float(value)
     if not math.isfinite(number):
@@ -824,6 +829,7 @@ def _feed_fingerprint(digest, value, *, ignore_data_fields: bool = False) -> Non
         digest.update(repr(value).encode("utf-8"))
     digest.update(b"\x1f")
 
+
 def compute_source_digests(
     *,
     data_version: int,
@@ -951,10 +957,10 @@ class OutputSpec:
     dpi: float = 300.0
     background: BackgroundMode = BackgroundMode.TRANSPARENT
     include_elements: frozenset[str] = field(
-        default_factory=lambda: frozenset(
-            {"curves", "legend", "title", "axes", "grid", "cursors", "regions"}
-        )
+        default_factory=lambda: DEFAULT_EXPORT_ELEMENTS
     )
+    hidden_cursors: frozenset[tuple[str, str]] = field(default_factory=frozenset)
+    hidden_regions: frozenset[tuple[str, int]] = field(default_factory=frozenset)
     budget: RasterBudget = field(default_factory=RasterBudget)
     target_path: Path | None = None
     # 仅确认覆盖已存在目标时为真；否则提交必须原子地拒绝并发新目标。
@@ -966,6 +972,16 @@ class OutputSpec:
             raise ValueError("DPI 不能超过 2400")
         object.__setattr__(self, "dpi", dpi)
         object.__setattr__(self, "include_elements", frozenset(self.include_elements))
+        object.__setattr__(
+            self,
+            "hidden_cursors",
+            frozenset(tuple(item) for item in self.hidden_cursors),
+        )
+        object.__setattr__(
+            self,
+            "hidden_regions",
+            frozenset(tuple(item) for item in self.hidden_regions),
+        )
         object.__setattr__(self, "overwrite_existing", bool(self.overwrite_existing))
         if self.action == ExportAction.CLIPBOARD and self.format != OutputFormat.PNG:
             raise ValueError("剪贴板动作固定使用 PNG")

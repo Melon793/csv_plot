@@ -263,6 +263,7 @@ class ExportWorkbench(QWidget):
         )
         self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
         self.output_panel.format_changed.connect(self._on_output_format_changed)
+        self.output_panel.elements_changed.connect(self._on_output_elements_changed)
         self.output_panel.office_notice.dismissed_changed.connect(
             self._save_export_preferences
         )
@@ -458,6 +459,19 @@ class ExportWorkbench(QWidget):
     def _on_output_format_changed(self, _format) -> None:
         self._save_export_preferences()
         self._refresh_export_availability()
+
+    def _on_output_elements_changed(
+        self,
+        include_elements: frozenset[str],
+        hidden_cursors: frozenset[tuple[str, str]],
+        hidden_regions: frozenset[tuple[str, int]],
+    ) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_element_visibility(
+                include_elements,
+                hidden_cursors,
+                hidden_regions,
+            )
 
     def _refresh_export_availability(self) -> None:
         self.ribbon.copy_button.setEnabled(
@@ -694,6 +708,7 @@ class ExportWorkbench(QWidget):
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec
         self.output_panel.set_canvas(spec)
+        self.output_panel.set_snapshot(snapshot)
         if self.canvas_view is None:
             view = CanvasView(snapshot, spec, self.canvas_placeholder)
             view.frame_edited.connect(self.canvas_panel.set_frame)
@@ -704,6 +719,11 @@ class ExportWorkbench(QWidget):
             self.canvas_view.set_canvas(spec)
         else:
             self.canvas_view.replace_snapshot(snapshot, spec)
+        self.canvas_view.set_element_visibility(
+            self.output_panel.include_elements,
+            self.output_panel.hidden_cursors,
+            self.output_panel.hidden_regions,
+        )
         self.canvas_message.hide()
         self._set_preview_enabled(True)
         self._on_fixed_x_changed(self.canvas_panel.fixed_x_check.isChecked())
@@ -720,6 +740,7 @@ class ExportWorkbench(QWidget):
         self.canvas_message.show()
         self.canvas_panel.clear_snapshot()
         self.output_panel.set_canvas(None)
+        self.output_panel.set_snapshot(None)
         self._set_preview_enabled(False)
         self._refresh_export_availability()
 

@@ -320,6 +320,8 @@ class ExportController(QObject):
                 self._snapshot,
                 canvas,
                 include_elements=output.include_elements,
+                hidden_cursors=output.hidden_cursors,
+                hidden_regions=output.hidden_regions,
                 view_ranges=view_ranges,
                 annotations=tuple(annotations),
                 plot_frames=plot_frames_for_layout(
