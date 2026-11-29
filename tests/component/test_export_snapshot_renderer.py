@@ -6,12 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import struct
 import weakref
+import xml.etree.ElementTree as ET
 import zlib
 
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QTimer, Qt
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 
@@ -124,6 +125,249 @@ def canvas() -> CanvasSpec:
         margin_mm=5.0,
         background=BackgroundMode.TRANSPARENT,
     )
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_svg_uses_shared_painter_and_keeps_vector_symbols(
+    snapshot, canvas, monkeypatch, use_cache
+):
+    plot = snapshot.plots[0]
+    curve = replace(plot.curves[0], symbol="o", scatter_use_cache=use_cache)
+    snapshot = replace(snapshot, plots=(replace(plot, curves=(curve,)),))
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=BackgroundMode.TRANSPARENT,
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    verifications = []
+    rendered = []
+    verify = scene.verify_style_parity
+    render = scene.scene.render
+
+    def record_render(*args, **kwargs):
+        render(*args, **kwargs)
+        rendered.append(True)
+
+    def verified():
+        if rendered:
+            verifications.append(scene.curve_items[curve.curve_id].scatter.opts["useCache"])
+        verify()
+
+    monkeypatch.setattr(scene.scene, "render", record_render)
+    monkeypatch.setattr(scene, "verify_style_parity", verified)
+    data = CanvasPainter(scene, canvas, output).render_svg_bytes()
+    root = ET.fromstring(data)
+    names = {element.tag.rsplit("}", 1)[-1] for element in root.iter()}
+    assert {"path", "text"} <= names
+    assert "image" not in names
+    assert root.get("width") == "338.666667mm"
+    assert root.get("height") == "190.5mm"
+    assert scene.curve_items[curve.curve_id].scatter.opts["useCache"] is use_cache
+    assert verifications == [use_cache]
+
+
+@pytest.mark.parametrize(
+    ("css_size", "expected_mm"),
+    [("9.75pt", 9.75 * MM_PER_INCH / 72.0), ("13px", 13.0 * MM_PER_INCH / 96.0)],
+)
+def test_svg_preserves_physical_font_sizes(snapshot, canvas, css_size, expected_mm):
+    plot = snapshot.plots[0]
+    label = "物理字号图例"
+    legend = replace(
+        plot.legend,
+        entries=(LegendEntrySnapshot("curve-a", label, "#1658DB"),),
+        html=(
+            '<html><body style="font-weight: 700; '
+            f'font-size: {css_size};">{label}</body></html>'
+        ),
+    )
+    snapshot = replace(snapshot, plots=(replace(plot, legend=legend),))
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=canvas.background,
+        include_elements=frozenset({"legend", "title"}),
+    )
+
+    data = CanvasPainter(
+        SnapshotScene(snapshot, canvas, include_elements=output.include_elements),
+        canvas,
+        output,
+    ).render_svg_bytes()
+    texts = {
+        element.text: element
+        for element in ET.fromstring(data).iter()
+        if element.tag.rsplit("}", 1)[-1] == "text"
+    }
+
+    assert float(texts[label].get("font-size")) == pytest.approx(expected_mm, abs=1e-4)
+    title_size = float(texts[plot.title].get("font-size"))
+    assert title_size == pytest.approx(
+        plot.title_font_size_pt * MM_PER_INCH / 72.0, abs=1e-4
+    )
+
+
+def test_svg_bytes_do_not_depend_on_raster_dpi(snapshot, canvas):
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=72.0,
+        background=canvas.background,
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+
+    def render(dpi):
+        return CanvasPainter(scene, canvas, replace(output, dpi=dpi)).render_svg_bytes()
+
+    assert render(72.0) == render(300.0)
+
+
+def test_svg_processes_queued_cancellation_after_drawing(snapshot, canvas):
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=canvas.background,
+    )
+    current = True
+
+    def cancel():
+        nonlocal current
+        current = False
+
+    painter = CanvasPainter(
+        SnapshotScene(snapshot, canvas, include_elements=output.include_elements),
+        canvas,
+        output,
+    )
+    QTimer.singleShot(0, cancel)
+
+    assert painter.render_svg_bytes(is_current=lambda: current) is None
+    assert not current
+
+
+def test_svg_preserves_chinese_title_and_long_legend_text(snapshot, canvas):
+    plot = snapshot.plots[0]
+    long_name = "车速传感器长图例名称，用于验证矢量文本完整保留"
+    legend = replace(
+        plot.legend,
+        entries=(LegendEntrySnapshot("curve-a", long_name, "#1658DB"),),
+    )
+    snapshot = replace(
+        snapshot,
+        plots=(replace(plot, legend=legend, title="合成曲线"),),
+    )
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=canvas.background,
+    )
+
+    data = CanvasPainter(
+        SnapshotScene(snapshot, canvas, include_elements=output.include_elements),
+        canvas,
+        output,
+    ).render_svg_bytes()
+    text = "".join(ET.fromstring(data).itertext())
+
+    assert "合成曲线" in text
+    assert long_name in text
+
+
+def test_svg_symbol_without_curve_still_produces_vector_geometry(snapshot, canvas):
+    plot = snapshot.plots[0]
+    symbol_curve = replace(
+        plot.curves[0], symbol="o", has_pen=False, scatter_use_cache=True
+    )
+    empty_curve = replace(symbol_curve, symbol=None)
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=canvas.background,
+    )
+
+    def render(curve):
+        changed = replace(snapshot, plots=(replace(plot, curves=(curve,)),))
+        scene = SnapshotScene(changed, canvas, include_elements=output.include_elements)
+        return CanvasPainter(scene, canvas, output).render_svg_bytes()
+
+    with_symbol = render(symbol_curve)
+    without_symbol = render(empty_curve)
+    symbol_paths = sum(
+        element.tag.endswith("path") for element in ET.fromstring(with_symbol).iter()
+    )
+    empty_paths = sum(
+        element.tag.endswith("path") for element in ET.fromstring(without_symbol).iter()
+    )
+    assert symbol_paths > empty_paths > 0
+
+
+def test_svg_render_restores_cache_when_scene_drawing_fails(
+    snapshot, canvas, monkeypatch
+):
+    plot = snapshot.plots[0]
+    curve = replace(plot.curves[0], symbol="o", scatter_use_cache=True)
+    snapshot = replace(snapshot, plots=(replace(plot, curves=(curve,)),))
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        background=canvas.background,
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    scatter = scene.curve_items[curve.curve_id].scatter
+    drawing_failed = []
+
+    def fail_render(*_args, **_kwargs):
+        assert scatter.opts["useCache"] is False
+        drawing_failed.append(True)
+        raise RuntimeError("绘制失败")
+
+    monkeypatch.setattr(scene.scene, "render", fail_render)
+
+    def fail_verify():
+        assert not drawing_failed, "绘制失败后不应执行样式复核"
+
+    monkeypatch.setattr(scene, "verify_style_parity", fail_verify)
+    with pytest.raises(RuntimeError, match="绘制失败"):
+        CanvasPainter(scene, canvas, output).render_svg_bytes()
+    assert scatter.opts["useCache"] is True
+
+
+def test_svg_render_honors_cancellation(snapshot, canvas, monkeypatch):
+    plot = snapshot.plots[0]
+    curve = replace(plot.curves[0], symbol="o", scatter_use_cache=True)
+    snapshot = replace(snapshot, plots=(replace(plot, curves=(curve,)),))
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=96.0,
+        background=canvas.background,
+    )
+    scene = SnapshotScene(snapshot, canvas, include_elements=output.include_elements)
+    painter = CanvasPainter(scene, canvas, output)
+    scatter = scene.curve_items[curve.curve_id].scatter
+
+    verifications = []
+    verify = scene.verify_style_parity
+
+    def verified():
+        verifications.append(scatter.opts["useCache"])
+        verify()
+
+    monkeypatch.setattr(scene, "verify_style_parity", verified)
+    assert painter.render_svg_bytes(is_current=lambda: False) is None
+    assert scatter.opts["useCache"] is True
+    assert verifications == []
+    checks = iter((True, False))
+    assert painter.render_svg_bytes(is_current=lambda: next(checks)) is None
+    assert scatter.opts["useCache"] is True
+    assert verifications and all(verifications)
 
 
 @pytest.mark.parametrize("legend_overlaps_axis", [False, True])

@@ -34,6 +34,7 @@ from src.core.export_models import (
     SourceSignature,
 )
 from src.core.export_png import parse_png
+from src.core.export_svg import parse_svg
 from src.ui.export import export_worker
 from src.ui.export.export_controller import ExportController
 from src.ui.export.renderer import CanvasPainter
@@ -83,9 +84,9 @@ def _canvas() -> CanvasSpec:
     )
 
 
-def _output(target, *, dpi: float = 96.0) -> OutputSpec:
+def _output(target, *, dpi: float = 96.0, format=OutputFormat.PNG) -> OutputSpec:
     return OutputSpec(
-        OutputFormat.PNG,
+        format,
         ExportAction.FILE,
         dpi=dpi,
         target_path=target,
@@ -175,6 +176,40 @@ def test_export_runs_worker_off_gui_thread_and_commits_valid_png(
     controller.shutdown()
 
 
+def test_export_runs_worker_off_gui_thread_and_commits_valid_svg(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.svg"
+    output = OutputSpec(
+        OutputFormat.SVG,
+        ExportAction.FILE,
+        dpi=300.0,
+        target_path=target,
+        overwrite_existing=False,
+    )
+    worker_threads = []
+    real_write = export_worker.write_temp_bytes
+
+    def record_write(path, data):
+        worker_threads.append(QThread.currentThread())
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", record_write)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), output)
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.COMMITTED
+    info = parse_svg(target.read_bytes(), _canvas())
+    assert info.has_path
+    assert worker_threads and worker_threads[0] is not QApplication.instance().thread()
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
 def test_export_freezes_preview_ranges_and_renders_them_to_png(
     qtbot, tmp_path, monkeypatch, make_controller
 ) -> None:
@@ -228,12 +263,12 @@ def test_export_freezes_preview_ranges_and_renders_them_to_png(
     # 像素相等；统一转换格式后按 ARGB 字节验证 PNG 未改变绘制结果。
     actual_rgba = actual.convertToFormat(QImage.Format.Format_RGBA8888)
     rendered_rgba = rendered[0].convertToFormat(QImage.Format.Format_RGBA8888)
-    actual_pixels = np.frombuffer(
-        actual_rgba.bits(), dtype=np.uint8
-    ).reshape(actual_rgba.height(), actual_rgba.bytesPerLine())
-    rendered_pixels = np.frombuffer(
-        rendered_rgba.bits(), dtype=np.uint8
-    ).reshape(rendered_rgba.height(), rendered_rgba.bytesPerLine())
+    actual_pixels = np.frombuffer(actual_rgba.bits(), dtype=np.uint8).reshape(
+        actual_rgba.height(), actual_rgba.bytesPerLine()
+    )
+    rendered_pixels = np.frombuffer(rendered_rgba.bits(), dtype=np.uint8).reshape(
+        rendered_rgba.height(), rendered_rgba.bytesPerLine()
+    )
     assert np.array_equal(
         actual_pixels[:, : actual_rgba.width() * 4],
         rendered_pixels[:, : rendered_rgba.width() * 4],
@@ -393,13 +428,14 @@ def test_failed_refresh_preserves_snapshot_and_invalidates_active_task(
     controller.shutdown()
 
 
+@pytest.mark.parametrize("output_format", [OutputFormat.PNG, OutputFormat.SVG])
 def test_worker_failure_preserves_old_target_and_cleans_temp(
-    qtbot, tmp_path, monkeypatch, make_controller
+    qtbot, tmp_path, monkeypatch, make_controller, output_format
 ) -> None:
     _install_capture(monkeypatch)
     controller = make_controller()
     controller.capture(QWidget())
-    target = tmp_path / "Demo.png"
+    target = tmp_path / f"Demo.{output_format.value}"
     target.write_bytes(b"old-target")
 
     def fail_write(_path, _data):
@@ -408,11 +444,34 @@ def test_worker_failure_preserves_old_target_and_cleans_temp(
     monkeypatch.setattr(export_worker, "write_temp_bytes", fail_write)
     finished = []
     controller.task_finished.connect(finished.append)
-    controller.start_export(_canvas(), _output(target))
+    controller.start_export(_canvas(), _output(target, format=output_format))
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
     results = finished[0]
     assert results[0].status == CommitStatus.FAILED
     assert "disk full" in results[0].error
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_invalid_svg_worker_validation_preserves_existing_target(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.svg"
+    target.write_bytes(b"old-target")
+    monkeypatch.setattr(
+        CanvasPainter, "render_svg_bytes", lambda *_args, **_kwargs: b"<svg/>"
+    )
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(
+        _canvas(), _output(target, format=OutputFormat.SVG)
+    )
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.FAILED
     assert target.read_bytes() == b"old-target"
     _assert_no_temp(target)
     controller.shutdown()
@@ -775,4 +834,3 @@ def test_refresh_rejects_source_whose_cpp_object_is_already_deleted(
     with pytest.raises(SnapshotCaptureError, match="旧快照仍可导出"):
         controller.refresh()
     assert controller.snapshot is snapshot
-

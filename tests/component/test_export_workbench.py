@@ -30,10 +30,12 @@ from src.core.export_models import (
     CanvasSpec,
     CommitStatus,
     LengthUnit,
+    OutputFormat,
     PlotFrame,
     Size2D,
 )
 from src.core.export_png import parse_png
+from src.core.export_svg import parse_svg
 from src.core.report_annotation import ReportAnnotation
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
@@ -45,7 +47,14 @@ from tests.fixtures.waits import flush_deferred_deletes
 
 
 @pytest.fixture(autouse=True)
-def reset_service(qapp):
+def reset_service(qapp, monkeypatch):
+    preferences = {"raw": "", "sync_ok": True}
+    settings = SimpleNamespace(
+        get_value=lambda _key, default=None: preferences["raw"] or default,
+        set_value=lambda _key, value: preferences.__setitem__("raw", value),
+        sync=lambda: preferences["sync_ok"],
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: settings)
     ExportWorkbenchService._reset_for_tests()
     yield
     ExportWorkbenchService._reset_for_tests()
@@ -639,6 +648,30 @@ def test_output_dpi_estimate_and_budget_gate(qapp) -> None:
     panel.deleteLater()
 
 
+def test_svg_format_hides_dpi_and_bypasses_raster_budget(qapp) -> None:
+    panel = OutputPanel()
+    canvas = CanvasSpec(
+        size=Size2D(10_000.0, 10_000.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=False,
+        plot_frame=PlotFrame(0, 0, 10_000.0, 10_000.0),
+        background=BackgroundMode.WHITE,
+    )
+    panel.set_canvas(canvas)
+    assert not panel.can_export
+    panel.format_combo.setCurrentIndex(
+        panel.format_combo.findData(OutputFormat.SVG.value)
+    )
+    assert panel.can_export
+    assert panel.dpi_combo.isHidden()
+    assert "不适用 DPI" in panel.estimate_value.text()
+    panel.set_busy(True)
+    assert not panel.format_combo.isEnabled()
+    assert not panel.can_export
+    panel.deleteLater()
+
+
 def test_export_button_uses_file_dialog_and_current_preview_range(
     qapp, qtbot, tmp_path, monkeypatch, capture_spy
 ) -> None:
@@ -722,6 +755,36 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     assert opened == [str(target)]
     assert locations == [str(target)]
     assert system_urls == [str(target), str(target.parent)]
+
+
+def test_export_button_uses_selected_svg_format(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    wb.output_panel.format_combo.setCurrentIndex(
+        wb.output_panel.format_combo.findData(OutputFormat.SVG.value)
+    )
+    target = tmp_path / "Demo.svg"
+    dialogs = []
+
+    def save_dialog(_parent, title, initial, selected_filter):
+        dialogs.append((title, initial, selected_filter))
+        return str(tmp_path / "Demo.png"), "SVG"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(save_dialog))
+    finished = []
+    service.controller.task_finished.connect(finished.append)
+    wb.ribbon.export_button.click()
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.COMMITTED
+    assert parse_svg(target.read_bytes(), wb.canvas_spec).has_path
+    assert dialogs[0][0] == "导出 SVG"
+    assert dialogs[0][1].endswith(".svg")
+    assert ".svg" in dialogs[0][2]
+    assert "SVG 已导出" in wb.status_bar.currentMessage()
 
 
 def test_export_declined_overwrite_keeps_existing_file(
@@ -814,8 +877,9 @@ def test_export_dialog_cancel_does_not_start_task(
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("output_format", [OutputFormat.PNG, OutputFormat.SVG])
 def test_export_progress_cancel_cleans_worker_and_restores_controls(
-    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy, output_format
 ) -> None:
     import threading
 
@@ -835,11 +899,12 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
     qtbot.addWidget(source)
     service = ExportWorkbenchService.get_instance()
     wb = service.open(source)
-    target = tmp_path / "cancelled.png"
+    wb.output_panel.load_format(output_format.value)
+    target = tmp_path / f"cancelled.{output_format.value}"
     monkeypatch.setattr(
         QFileDialog,
         "getSaveFileName",
-        staticmethod(lambda *_args: (str(target), "PNG")),
+        staticmethod(lambda *_args: (str(target), output_format.value.upper())),
     )
     finished = []
     cleaned = []
@@ -856,6 +921,12 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
     assert entered.wait(2.0)
     assert not wb.ribbon.export_button.isEnabled()
     service._show_export_progress()
+    expected_progress = (
+        "SVG 矢量字节已编码，正在写入并校验"
+        if output_format == OutputFormat.SVG
+        else "PNG 正在编码和写入"
+    )
+    assert expected_progress in wb.status_bar.currentMessage()
     button = service._cancel_export_button
     assert button is not None and not button.isHidden()
     button.click()
@@ -930,6 +1001,35 @@ def test_slow_render_shows_real_timer_progress_and_can_cancel_before_worker(
     assert wb.ribbon.export_button.isEnabled()
 
 
+def test_loading_preferences_without_snapshot_does_not_overwrite_saved_canvas(
+    qapp, qtbot, monkeypatch
+) -> None:
+    raw = json.dumps(
+        {
+            "format": "svg",
+            "dpi": 220,
+            "preset": "a4_landscape",
+            "background": "white",
+        }
+    )
+    writes = []
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: raw,
+        set_value=lambda _key, value: writes.append(value),
+        sync=lambda: True,
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
+
+    wb = ExportWorkbench()
+    qtbot.addWidget(wb)
+
+    assert wb.output_panel.format == OutputFormat.SVG
+    assert wb.output_panel.dpi == 220.0
+    assert wb._initial_preset == CanvasPreset.A4_LANDSCAPE
+    assert wb._initial_background == BackgroundMode.WHITE
+    assert writes == []
+
+
 def test_export_preferences_restore_without_saving_paths(
     qapp, qtbot, monkeypatch, capture_spy
 ) -> None:
@@ -963,11 +1063,16 @@ def test_export_preferences_restore_without_saving_paths(
     assert saved["dpi"] == 150.0
     assert saved["format"] == "png"
     assert "path" not in saved and "directory" not in saved
+    wb.output_panel.format_combo.setCurrentIndex(
+        wb.output_panel.format_combo.findData(OutputFormat.SVG.value)
+    )
+    assert json.loads(state["raw"])["format"] == "svg"
 
     ExportWorkbenchService._reset_for_tests()
     service = ExportWorkbenchService.get_instance()
     wb = service.open(source)
     assert wb.output_panel.dpi == 150.0
+    assert wb.output_panel.format == OutputFormat.SVG
     assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
     assert wb.canvas_spec.background == BackgroundMode.WHITE
 
