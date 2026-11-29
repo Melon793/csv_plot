@@ -88,14 +88,32 @@ class AnnotationController(QObject):
         self.cancel_gesture()
         self.scene_model = scene_model
         for plot in scene_model.plot_items.values():
-            plot.getViewBox().sigRangeChanged.connect(self._ranges_changed)
+            # setRange 先发轴向范围信号；invert 也只发轴向信号。
+            # updateMatrix 后另有 TransformChanged，三条路径都要刷新标注。
+            view_box = plot.getViewBox()
+            view_box.sigXRangeChanged.connect(self._axis_range_changed)
+            view_box.sigYRangeChanged.connect(self._axis_range_changed)
+            view_box.sigTransformChanged.connect(self._transform_changed)
         self._sync_items()
 
-    def _ranges_changed(self, *_args) -> None:
-        for item in self.items.values():
-            item.prepareGeometryChange()
-            item.update()
+    def _axis_range_changed(self, view_box, *_args) -> None:
+        # 轴向信号先只提交矩阵；真正的几何准备统一由 TransformChanged
+        # 执行一次，避免一次 setRange 重复遍历全部绘制项。
+        view_box.updateMatrix()
+
+    def _transform_changed(self, *_args) -> None:
+        self._prepare_devices()
         self.view.viewport().update()
+
+    def _prepare_devices(self) -> None:
+        if self.scene_model is not None:
+            # 范围回调与首次命中之间可能没有 paint；必须同步 ViewBox
+            # 父子矩阵并立即重算标注缓存，不能依赖“稍后自然会重绘”。
+            self.scene_model.prepare_preview_device(
+                self.view.viewportTransform(),
+                max(self.view.transform().m11(), 1e-6),
+                self.view.viewport().devicePixelRatioF(),
+            )
 
     def set_tool(self, tool: str) -> None:
         if tool not in {"select", "text", "arrow", "rect"}:
@@ -116,6 +134,7 @@ class AnnotationController(QObject):
             item.annotation.id: item
             for item in getattr(self.scene_model, "_annotation_items", ())
         }
+        self._prepare_devices()
         if self.selected_id and self.selected_id not in self.items:
             self.selected_id = ""
             self.selection_changed.emit(None)

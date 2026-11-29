@@ -24,6 +24,29 @@ PT_TO_MM = MM_PER_INCH / POINTS_PER_INCH
 PX_TO_MM = MM_PER_INCH / 96.0
 
 
+def annotation_text_device_layout(
+    annotation: ReportAnnotation,
+    px_per_mm: float,
+) -> tuple[tuple[str, ...], float, float, float, float, float]:
+    """返回文字行、左/上边界、宽/高和行距，单位均为逻辑设备 px。"""
+
+    font = QFont()
+    font_px = max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
+    font.setPixelSize(font_px)
+    metrics = QFontMetricsF(font)
+    lines = tuple(annotation.text.splitlines() or [""])
+    line_height = font_px * 1.25
+    boxes = [
+        metrics.tightBoundingRect(line).translated(0.0, index * line_height)
+        for index, line in enumerate(lines)
+    ]
+    left = min(box.left() for box in boxes)
+    top = min(box.top() for box in boxes)
+    right = max(box.right() for box in boxes)
+    bottom = max(box.bottom() for box in boxes)
+    return lines, left, top, right - left, bottom - top, line_height
+
+
 def annotation_text_layout(
     annotation: ReportAnnotation,
     px_per_mm: float | None = None,
@@ -32,21 +55,18 @@ def annotation_text_layout(
     device_px_per_mm = (
         px_per_mm if px_per_mm is not None and px_per_mm > 0.0 else 1.0 / PX_TO_MM
     )
-    font = QFont()
-    font_px = max(1, round(annotation.font_size_pt * device_px_per_mm * PT_TO_MM))
-    font.setPixelSize(font_px)
-    metrics = QFontMetricsF(font)
-    lines = tuple(annotation.text.splitlines() or [""])
-    line_height = font_px * 1.25 / device_px_per_mm
-    boxes = [
-        metrics.tightBoundingRect(line).translated(0.0, index * font_px * 1.25)
-        for index, line in enumerate(lines)
-    ]
-    left = min(box.left() for box in boxes) / device_px_per_mm
-    top = min(box.top() for box in boxes) / device_px_per_mm
-    right = max(box.right() for box in boxes) / device_px_per_mm
-    bottom = max(box.bottom() for box in boxes) / device_px_per_mm
-    return lines, left, top, right - left, bottom - top, line_height
+    lines, left, top, width, height, line_height = annotation_text_device_layout(
+        annotation,
+        device_px_per_mm,
+    )
+    return (
+        lines,
+        left / device_px_per_mm,
+        top / device_px_per_mm,
+        width / device_px_per_mm,
+        height / device_px_per_mm,
+        line_height / device_px_per_mm,
+    )
 
 
 class CanvasAnnotationGroup(QGraphicsItem):
@@ -85,6 +105,7 @@ class AnnotationItem(QGraphicsItem):
         self.canvas_size_mm = canvas_size_mm
         self.device_px_per_mm: float | None = None
         self.device_transform: QTransform | None = None
+        self.physical_device_transform: QTransform | None = None
         self.setZValue(100.0 + annotation.z_order / 10000.0)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
         self.setAcceptHoverEvents(False)
@@ -110,13 +131,34 @@ class AnnotationItem(QGraphicsItem):
             padding_mm = max(padding_mm, 2.0 / self.device_px_per_mm)
         return padding_mm
 
-    def set_device_transform(
-        self, px_per_mm: float, device_transform: QTransform
-    ) -> None:
-        """缓存与 paint 相同的图元→设备变换，供边界和命中共用。"""
+    @staticmethod
+    def _transform_key(transform: QTransform | None) -> tuple[float, ...] | None:
+        if transform is None:
+            return None
+        return (
+            transform.m11(),
+            transform.m12(),
+            transform.m21(),
+            transform.m22(),
+            transform.dx(),
+            transform.dy(),
+        )
 
-        changed = self.device_transform != device_transform or (
-            self.device_px_per_mm is None
+    def set_device_transform(
+        self,
+        px_per_mm: float,
+        device_transform: QTransform,
+        physical_device_transform: QTransform | None = None,
+    ) -> None:
+        """缓存逻辑绘制与含 DPR 的物理设备变换，供边界和命中共用。"""
+
+        physical = physical_device_transform or device_transform
+        changed = (
+            self._transform_key(self.device_transform)
+            != self._transform_key(device_transform)
+            or self._transform_key(self.physical_device_transform)
+            != self._transform_key(physical)
+            or self.device_px_per_mm is None
             or not math.isclose(
                 self.device_px_per_mm, px_per_mm, rel_tol=1e-7, abs_tol=1e-7
             )
@@ -125,14 +167,21 @@ class AnnotationItem(QGraphicsItem):
             self.prepareGeometryChange()
         self.device_px_per_mm = px_per_mm
         self.device_transform = QTransform(device_transform)
+        self.physical_device_transform = QTransform(physical)
         if changed:
             self.update()
 
     def _geometry_device_transform(self) -> QTransform:
         if self.device_transform is not None:
             return self.device_transform
-        scale = self.device_px_per_mm or 1.0
-        return QTransform.fromScale(scale, scale)
+        # 未准备时不猜设备缩放：identity 只用于给出确定的本地保守边界；
+        # 正式场景查询前由 SnapshotScene/AnnotationController 完成设备准备。
+        return QTransform()
+
+    def _style_px_per_mm(self, transform: QTransform) -> float:
+        if self.device_px_per_mm is not None and self.device_px_per_mm > 0.0:
+            return self.device_px_per_mm
+        return max(math.hypot(transform.m11(), transform.m21()), 1e-9)
 
     @staticmethod
     def _arrow_has_device_ink(device_points: tuple[QPointF, ...]) -> bool:
@@ -141,8 +190,13 @@ class AnnotationItem(QGraphicsItem):
         return math.hypot(delta.x(), delta.y()) > 1e-9
 
     def _arrow_has_ink(self) -> bool:
+        points = self._points()
+        if self.physical_device_transform is None:
+            # 未准备时只排除数学上的零长箭头；非零箭头先保守保留，
+            # 首次设备准备后再按真实物理设备距离收口。
+            return points[0] != points[-1]
         device_points = tuple(
-            self._geometry_device_transform().map(point) for point in self._points()
+            self.physical_device_transform.map(point) for point in points
         )
         return self._arrow_has_device_ink(device_points)
 
@@ -165,61 +219,67 @@ class AnnotationItem(QGraphicsItem):
     def boundingRect(self) -> QRectF:
         if not self.has_visible_ink():
             return QRectF()
-        scene_points = tuple(self.mapToScene(point) for point in self._points())
-        rect = QRectF(scene_points[0], scene_points[-1]).normalized()
-        for point in scene_points[1:-1]:
+        local_points = self._points()
+        transform = self._geometry_device_transform()
+        device_points = tuple(transform.map(point) for point in local_points)
+        px_per_mm = self._style_px_per_mm(transform)
+        stroke_px = max(0.0, self.annotation.stroke_width_pt * px_per_mm * PT_TO_MM)
+        rect = QRectF(device_points[0], device_points[-1]).normalized()
+        for point in device_points[1:-1]:
             rect = rect.united(QRectF(point, point))
         if self.annotation.kind == "text":
-            _lines, left, top, width, height, _line_height = annotation_text_layout(
-                self.annotation,
-                self.device_px_per_mm,
+            _lines, left, top, width, height, _line_height = (
+                annotation_text_device_layout(self.annotation, px_per_mm)
             )
             rect = QRectF(
-                scene_points[0].x() + left,
-                scene_points[0].y() + top,
+                device_points[0].x() + left,
+                device_points[0].y() + top,
                 width,
                 height,
             )
-        elif self.annotation.kind == "arrow" and self.has_visible_ink():
-            start, end = scene_points[0], scene_points[-1]
-            delta = end - start
-            length = math.hypot(delta.x(), delta.y())
-            if length > 0.0:
-                direction = delta / length
-                normal = QPointF(-direction.y(), direction.x())
-                head_length = (
-                    max(
-                        self.annotation.stroke_width_pt * 4.0,
-                        5.0,
+            padding_px = 2.0
+        else:
+            padding_px = max(px_per_mm, stroke_px + 2.0)
+            if self.annotation.kind == "arrow":
+                start, end = device_points[0], device_points[-1]
+                delta = end - start
+                length = math.hypot(delta.x(), delta.y())
+                if length > 0.0:
+                    direction = delta / length
+                    normal = QPointF(-direction.y(), direction.x())
+                    head_length = max(
+                        stroke_px * 4.0,
+                        5.0 * px_per_mm * PT_TO_MM,
                     )
-                    * PT_TO_MM
-                )
-                head_width = head_length * 0.45
-                base = end - direction * head_length
-                vertices = (
-                    start,
-                    end,
-                    base + normal * head_width,
-                    base - normal * head_width,
-                )
-                xs = [point.x() for point in vertices]
-                ys = [point.y() for point in vertices]
-                rect = QRectF(
-                    min(xs),
-                    min(ys),
-                    max(xs) - min(xs),
-                    max(ys) - min(ys),
-                )
-        # 几何与文字边界都先在场景 mm 中生成，再经 ViewBox 逆变换回到本地；
-        # 否则 data 轴的非均匀缩放/反向轴会让 shape 与场景索引漏掉真实墨迹。
-        extra = (
-            self.text_padding_mm()
-            if self.annotation.kind == "text"
-            else self.geometry_padding_mm()
+                    head_width = head_length * 0.45
+                    base = end - direction * head_length
+                    vertices = (
+                        start,
+                        end,
+                        base + normal * head_width,
+                        base - normal * head_width,
+                    )
+                    xs = [point.x() for point in vertices]
+                    ys = [point.y() for point in vertices]
+                    rect = QRectF(
+                        min(xs),
+                        min(ys),
+                        max(xs) - min(xs),
+                        max(ys) - min(ys),
+                    )
+        # 绘制会重置 painter 变换，因此边界必须先在逻辑设备坐标生成，
+        # 再经完整 item→device 逆变换回到本地；不能先在场景 mm 中构造。
+        device_rect = rect.adjusted(
+            -padding_px,
+            -padding_px,
+            padding_px,
+            padding_px,
         )
-        return self.mapFromScene(
-            rect.adjusted(-extra, -extra, extra, extra)
-        ).boundingRect()
+        inverse, ok = transform.inverted()
+        if ok:
+            return inverse.map(device_rect).boundingRect()
+        local_rect = QRectF(local_points[0], local_points[-1]).normalized()
+        return local_rect.adjusted(-1.0, -1.0, 1.0, 1.0)
 
     def shape(self) -> QPainterPath:
         path = QPainterPath()
@@ -235,9 +295,12 @@ class AnnotationItem(QGraphicsItem):
         # 先映射到设备，再重置变换。样式尺寸另由 SnapshotScene 按画布
         # mm→设备 px 设置，不能从数据轴的非均匀变换推导。
         transform = painter.worldTransform()
-        points = tuple(transform.map(point) for point in self._points())
-        fallback_scale = max(math.hypot(transform.m11(), transform.m21()), 1e-9)
-        px_per_mm = self.device_px_per_mm or fallback_scale
+        local_points = self._points()
+        points = tuple(transform.map(point) for point in local_points)
+        physical_points = tuple(
+            painter.deviceTransform().map(point) for point in local_points
+        )
+        px_per_mm = self._style_px_per_mm(transform)
         width = max(0.0, annotation.stroke_width_pt * px_per_mm * PT_TO_MM)
         color = QColor(annotation.stroke_color)
         painter.save()
@@ -250,12 +313,14 @@ class AnnotationItem(QGraphicsItem):
             painter.setPen(pen)
             if annotation.kind == "text":
                 font = QFont(painter.font())
-                font_px = max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
-                font.setPixelSize(font_px)
+                lines, _left, _top, _width, _height, line_height = (
+                    annotation_text_device_layout(annotation, px_per_mm)
+                )
+                font.setPixelSize(
+                    max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
+                )
                 painter.setFont(font)
                 painter.setPen(color)
-                lines = annotation.text.splitlines() or [""]
-                line_height = font_px * 1.25
                 for index, line in enumerate(lines):
                     painter.drawText(
                         QPointF(points[0].x(), points[0].y() + index * line_height),
@@ -273,7 +338,7 @@ class AnnotationItem(QGraphicsItem):
                 painter.drawRect(QRectF(points[0], points[1]).normalized())
             elif annotation.kind == "arrow":
                 start, end = points
-                if not self._arrow_has_device_ink(points):
+                if not self._arrow_has_device_ink(physical_points):
                     return
                 delta = end - start
                 length = math.hypot(delta.x(), delta.y())

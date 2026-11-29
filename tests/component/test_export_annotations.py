@@ -15,7 +15,10 @@ from src.core.export_models import (
     OutputSpec,
 )
 from src.core.report_annotation import ReportAnnotation
-from src.ui.export.annotation_items import AnnotationItem
+from src.ui.export.annotation_items import (
+    AnnotationItem,
+    annotation_text_device_layout,
+)
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.renderer import CanvasPainter
 from tests.fixtures.data_factory import make_export_snapshot
@@ -865,6 +868,198 @@ def test_arrow_visibility_uses_the_same_full_device_transform_as_paint(
     assert bool(red_pixels) is expected_ink
 
 
+@pytest.mark.parametrize("delta", [0.0, 2e-10])
+def test_unprepared_arrow_visibility_is_conservative(delta: float) -> None:
+    graphics = AnnotationItem(
+        ReportAnnotation.create(
+            "arrow",
+            ((0.5, 0.5), (0.5 + delta, 0.5)),
+            plot_id="plot-demo",
+            coordinate_space="canvas",
+        ),
+        canvas_size_mm=(1.0, 1.0),
+    )
+    assert graphics.device_transform is None
+    assert graphics.physical_device_transform is None
+    assert graphics.has_visible_ink() is (delta > 0.0)
+    assert graphics.boundingRect().isEmpty() is (delta == 0.0)
+    assert graphics.shape().isEmpty() is (delta == 0.0)
+
+    image = QImage(24, 24, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.scale(10.0, 10.0)
+        graphics.paint(painter, None)
+    finally:
+        painter.end()
+    red_pixels = sum(
+        image.pixelColor(x, y).alpha() > 0
+        for y in range(image.height())
+        for x in range(image.width())
+    )
+    assert bool(red_pixels) is (delta > 0.0)
+
+
+@pytest.mark.parametrize(("pixel_dpr", "expected_ink"), [(1.0, False), (2.0, True)])
+def test_arrow_visibility_uses_physical_device_distance(
+    pixel_dpr: float,
+    expected_ink: bool,
+) -> None:
+    graphics = AnnotationItem(
+        ReportAnnotation.create(
+            "arrow",
+            ((0.5, 0.5), (0.5 + 1e-9, 0.5)),
+            plot_id="plot-demo",
+            coordinate_space="canvas",
+            stroke_color="#FF0000",
+        ),
+        canvas_size_mm=(1.0, 1.0),
+    )
+    logical = QTransform().scale(0.6, 0.6)
+    physical = QTransform().scale(0.6 * pixel_dpr, 0.6 * pixel_dpr)
+    graphics.set_device_transform(1.0, logical, physical)
+    assert graphics.has_visible_ink() is expected_ink
+
+    image = QImage(24, 24, QImage.Format.Format_ARGB32)
+    image.setDevicePixelRatio(pixel_dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.setTransform(logical)
+        assert painter.deviceTransform() == physical
+        graphics.paint(painter, None)
+    finally:
+        painter.end()
+    red_pixels = sum(
+        image.pixelColor(x, y).alpha() > 0
+        for y in range(image.height())
+        for x in range(image.width())
+    )
+    assert bool(red_pixels) is expected_ink
+
+
+@pytest.mark.parametrize("kind", ["text", "rect", "arrow"])
+@pytest.mark.parametrize("reverse_axes", [False, True])
+def test_nonuniform_render_ink_is_bounded_hit_and_indexed(
+    qtbot,
+    kind: str,
+    reverse_axes: bool,
+) -> None:
+    from src.core.export_models import (
+        CanvasPreset,
+        CanvasSpec,
+        LengthUnit,
+        PlotFrame,
+        Size2D,
+    )
+
+    snapshot = make_export_snapshot(source_width_px=800.0, source_height_px=600.0)
+    spec = CanvasSpec(
+        size=Size2D(30.0, 20.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=False,
+        plot_frame=PlotFrame(1.666667, 0.0, 26.666666, 20.0),
+        background=BackgroundMode.TRANSPARENT,
+    )
+    widget = CanvasView(snapshot, spec)
+    qtbot.addWidget(widget)
+    widget.resize(900, 620)
+    widget.show()
+    widget.fit_canvas()
+    qtbot.waitExposed(widget)
+    controller = widget.annotation_controller
+    kwargs = {"text": "gypQjÁÅ", "font_size_pt": 18.0} if kind == "text" else {}
+    if kind == "rect":
+        kwargs.update(fill_color="#FF0000", fill_alpha=255)
+    points = ((20.0, 40.0),) if kind == "text" else ((20.0, 40.0), (40.0, 58.0))
+    annotation = ReportAnnotation.create(
+        kind,
+        points,
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        stroke_width_pt=8.0 if kind == "arrow" else 1.0,
+        **kwargs,
+    )
+    controller.history = controller.history.add(annotation)
+    controller._sync_items()
+    graphics = controller.items[annotation.id]
+    old_transform = graphics.device_transform
+    box = widget.scene_model.plot_items[annotation.plot_id].getViewBox()
+    # pyqtgraph 会把降序范围规范为升序；反向轴必须显式 invert。
+    box.setXRange(0, 50, padding=0.0)
+    box.setYRange(35, 65, padding=0.0)
+    if reverse_axes:
+        box.invertX(True)
+        box.invertY(True)
+    assert box.xInverted() is reverse_axes
+    assert box.yInverted() is reverse_axes
+    fresh_transform = graphics.deviceTransform(widget.viewportTransform())
+    assert fresh_transform != old_transform
+    assert (fresh_transform.m11() > 0.0) is (not reverse_axes)
+    assert (fresh_transform.m22() < 0.0) is (not reverse_axes)
+    assert graphics.device_transform == fresh_transform
+
+    # 范围变化后、下一次 paint 前，命中就必须使用新几何缓存。
+    if kind == "text":
+        _lines, left, top, width, height, _line_height = annotation_text_device_layout(
+            annotation,
+            max(widget.transform().m11(), 1e-6),
+        )
+        device_center = fresh_transform.map(QPointF(*points[0])) + QPointF(
+            left + width / 2.0,
+            top + height / 2.0,
+        )
+        inverse, ok = fresh_transform.inverted()
+        assert ok
+        local_center = inverse.map(device_center)
+    else:
+        local_center = QPointF(
+            (points[0][0] + points[-1][0]) / 2.0,
+            (points[0][1] + points[-1][1]) / 2.0,
+        )
+    immediate_scene_point = graphics.mapToScene(local_center)
+    assert (
+        controller.hit_item(QPointF(widget.mapFromScene(immediate_scene_point)))
+        == annotation
+    )
+
+    scale_x, scale_y = 1.0, 10.0
+    image = QImage(30, 200, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=72.0)
+    try:
+        CanvasPainter(widget.scene_model, widget.canvas, output).paint(
+            painter, scale_x, scale_y
+        )
+    finally:
+        painter.end()
+    red_pixels = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if (
+            lambda color: (
+                color.red() > 200
+                and color.green() < 50
+                and color.blue() < 50
+                and color.alpha() > 20
+            )
+        )(image.pixelColor(x, y))
+    ]
+    assert red_pixels
+    for x, y in red_pixels:
+        scene_point = QPointF((x + 0.5) / scale_x, (y + 0.5) / scale_y)
+        assert graphics.sceneBoundingRect().contains(scene_point)
+        assert (
+            controller.hit_item(QPointF(widget.mapFromScene(scene_point))) == annotation
+        )
+        assert graphics in widget.scene_model.scene.items(scene_point)
+
+
 def test_real_text_tail_pixel_is_hit(view: CanvasView) -> None:
     controller = view.annotation_controller
     item = ReportAnnotation.create(
@@ -886,7 +1081,7 @@ def test_real_text_tail_pixel_is_hit(view: CanvasView) -> None:
             view.canvas.size.height_mm,
         ),
     )
-    render_item.device_px_per_mm = scale
+    render_item.set_device_transform(scale, QTransform().scale(scale, scale))
     image = QImage(900, 260, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
@@ -924,12 +1119,12 @@ def test_text_bounding_rect_contains_accented_ink(font_size_pt: float, scale: fl
             font_size_pt=font_size_pt,
         )
     )
-    item.device_px_per_mm = scale
+    transform = QTransform()
+    transform.scale(scale, scale)
+    item.set_device_transform(scale, transform)
     image = QImage(900, 260, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
-    transform = QTransform()
-    transform.scale(scale, scale)
     try:
         painter.setTransform(transform)
         item.paint(painter, None)

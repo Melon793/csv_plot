@@ -647,15 +647,31 @@ class SnapshotScene:
                 pen.setDashPattern(pattern)
                 item.update()
         self._prepare_scaled_symbols(scale, scale, pixel_dpr)
-        self._prepare_annotation_devices(scale, viewport_transform)
+        self._prepare_annotation_devices(scale, viewport_transform, pixel_dpr)
 
     def _prepare_annotation_devices(
-        self, px_per_mm: float, device_transform: QTransform
+        self,
+        px_per_mm: float,
+        device_transform: QTransform,
+        pixel_dpr: float = 1.0,
     ) -> None:
+        physical_viewport = (
+            QTransform.fromScale(pixel_dpr, pixel_dpr) * device_transform
+        )
+        for plot_item in self.plot_items.values():
+            # setXRange/setYRange 与 invertX/invertY 只标记矩阵待更新；
+            # childGroup.deviceTransform() 不会代为完成这次同步。
+            view_box = plot_item.getViewBox()
+            view_box.updateMatrix()
+            view_box.mapViewToScene(QPointF())
         for item in self._annotation_items:
+            # ViewBox/childGroup 的范围可能刚变化；先强制同步场景变换，
+            # 否则 deviceTransform() 会读到上一帧的父层矩阵。
+            item.mapToScene(QPointF())
             item.set_device_transform(
                 px_per_mm,
                 item.deviceTransform(device_transform),
+                item.deviceTransform(physical_viewport),
             )
 
     def _prepare_scaled_symbols(
