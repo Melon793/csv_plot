@@ -15,7 +15,7 @@ from src.core.export_models import (
     OutputSpec,
 )
 from src.core.report_annotation import ReportAnnotation
-from src.ui.export.annotation_items import AnnotationItem
+from src.ui.export.annotation_items import AnnotationItem, annotation_text_layout
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.renderer import CanvasPainter
 from tests.fixtures.data_factory import make_export_snapshot
@@ -439,7 +439,31 @@ def _arrow_head_span(scale: float) -> int:
     return max(rows) - min(rows) + 1 if rows else 0
 
 
-def test_text_bounding_rect_contains_accented_ink() -> None:
+def test_text_hit_padding_covers_pixel_font_rounding(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((0.2, 0.2),),
+        plot_id="plot-demo",
+        text="gypQjÁÅ",
+        font_size_pt=18.0,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    scale = 1.459
+    view.scene_model.prepare_preview_device(QTransform(), scale, pixel_dpr=1.0)
+    _lines, left, top, width, height, _line_height = annotation_text_layout(item)
+    origin = controller._scene_point(item, item.points[0])
+    tail = QPointF(
+        origin.x() + left + width + 2.0 / scale,
+        origin.y() + top + height / 2.0,
+    )
+    assert controller.hit_item(QPointF(view.mapFromScene(tail))) == item
+
+
+@pytest.mark.parametrize("font_size_pt", [8.0, 12.0, 18.0, 48.0])
+@pytest.mark.parametrize("scale", [0.5, 1.459, 10.0])
+def test_text_bounding_rect_contains_accented_ink(font_size_pt: float, scale: float):
     item = AnnotationItem(
         ReportAnnotation.create(
             "text",
@@ -447,14 +471,15 @@ def test_text_bounding_rect_contains_accented_ink() -> None:
             plot_id="plot-demo",
             coordinate_space="data",
             text="gypQjÁÅ",
-            font_size_pt=48.0,
+            font_size_pt=font_size_pt,
         )
     )
-    image = QImage(1000, 320, QImage.Format.Format_ARGB32)
+    item.device_px_per_mm = scale
+    image = QImage(900, 260, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
     transform = QTransform()
-    transform.scale(10.0, 10.0)
+    transform.scale(scale, scale)
     try:
         painter.setTransform(transform)
         item.paint(painter, None)

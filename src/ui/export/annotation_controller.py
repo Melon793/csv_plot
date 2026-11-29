@@ -148,12 +148,18 @@ class AnnotationController(QObject):
             _lines, left, top, width, height, _line_height = annotation_text_layout(
                 item
             )
+            graphics = self.items.get(item.id)
+            if graphics is not None:
+                padding = graphics.text_padding_mm()
+            else:
+                px_per_mm = max(self.view.transform().m11(), 1e-6)
+                padding = max(1.0, 4.0 / px_per_mm)
             return QRectF(
                 points[0].x() + left,
                 points[0].y() + top,
                 width,
                 height,
-            )
+            ).adjusted(-padding, -padding, padding, padding)
         rect = QRectF(points[0], points[-1]).normalized()
         for point in points[1:-1]:
             rect = rect.united(QRectF(point, point))

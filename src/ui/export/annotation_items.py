@@ -90,6 +90,12 @@ class AnnotationItem(QGraphicsItem):
         self.setZValue(100.0 + annotation.z_order / 10000.0)
         self.update()
 
+    def text_padding_mm(self) -> float:
+        """像素字体的 hinting/取整误差按当前设备比例留 4 px。"""
+        if self.device_px_per_mm is not None and self.device_px_per_mm > 0.0:
+            return max(1.0, 4.0 / self.device_px_per_mm)
+        return 2.0
+
     def _points(self) -> tuple[QPointF, ...]:
         if self.annotation.anchor.value == "canvas" and self.canvas_size_mm is not None:
             width, height = self.canvas_size_mm
@@ -113,10 +119,14 @@ class AnnotationItem(QGraphicsItem):
                 width,
                 height,
             )
-        # 文字按真实字体度量留边界；其余图元只留笔宽与 5 pt 箭头头。
-        extra = max(
-            1.0,
-            self.annotation.stroke_width_pt * PT_TO_MM + 2.0 * PT_TO_MM,
+        # 文字按真实字体度量并补偿像素取整误差；其余图元只留笔宽与 5 pt 箭头头。
+        extra = (
+            self.text_padding_mm()
+            if self.annotation.kind == "text"
+            else max(
+                1.0,
+                self.annotation.stroke_width_pt * PT_TO_MM + 2.0 * PT_TO_MM,
+            )
         )
         local = self.mapFromScene(self.mapToScene(rect.topLeft()))
         local_end = self.mapFromScene(self.mapToScene(rect.bottomRight()))

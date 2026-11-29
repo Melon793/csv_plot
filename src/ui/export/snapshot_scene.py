@@ -645,6 +645,7 @@ class SnapshotScene:
             )
             item.device_px_per_mm = px_per_mm
             if changed:
+                item.prepareGeometryChange()
                 item.update()
 
     def _prepare_scaled_symbols(
