@@ -244,6 +244,19 @@ def test_output_defaults_and_constraints():
     assert output.dpi == 300.0
     assert output.background == BackgroundMode.TRANSPARENT
     assert "curves" in output.include_elements
+    assert output.hidden_cursors == frozenset()
+    assert output.hidden_regions == frozenset()
+
+    selective = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        include_elements=["curves", "legend"],
+        hidden_cursors=[("plot-1", "primary")],
+        hidden_regions=[("plot-1", 0)],
+    )
+    assert selective.include_elements == frozenset({"curves", "legend"})
+    assert selective.hidden_cursors == frozenset({("plot-1", "primary")})
+    assert selective.hidden_regions == frozenset({("plot-1", 0)})
 
     clipboard = OutputSpec(OutputFormat.PNG, ExportAction.CLIPBOARD)
     assert clipboard.action == ExportAction.CLIPBOARD
@@ -281,10 +294,7 @@ def test_export_snapshot_requires_layout_order_and_unique_ids():
     )
     assert snapshot.plots[0].plot_id == "plot-1"
     assert len(snapshot.content_fingerprint) == 64
-    assert (
-        snapshot.source_signature.content_fingerprint
-        == snapshot.content_fingerprint
-    )
+    assert snapshot.source_signature.content_fingerprint == snapshot.content_fingerprint
     changed = replace(plot, cursors=(CursorSnapshot(slot="vline", x_value=1.0),))
     changed_snapshot = replace(snapshot, plots=(changed,))
     assert changed_snapshot.content_fingerprint != snapshot.content_fingerprint
@@ -333,7 +343,9 @@ def test_output_target_path_is_not_validated_as_private_identity(tmp_path):
                 left=replace(plot.axis.left, tick_length_px=9.0),
             ),
         ),
-        lambda plot: replace(plot, cursors=(CursorSnapshot(slot="vline", x_value=1.0),)),
+        lambda plot: replace(
+            plot, cursors=(CursorSnapshot(slot="vline", x_value=1.0),)
+        ),
         lambda plot: replace(
             plot,
             regions=(RegionSnapshot(x_min=0.5, x_max=1.5),),

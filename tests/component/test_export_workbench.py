@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import time
 from types import SimpleNamespace
@@ -29,9 +30,11 @@ from src.core.export_models import (
     CanvasPreset,
     CanvasSpec,
     CommitStatus,
+    CursorSnapshot,
     LengthUnit,
     OutputFormat,
     PlotFrame,
+    RegionSnapshot,
     Size2D,
 )
 from src.core.export_png import parse_png
@@ -672,6 +675,39 @@ def test_svg_format_hides_dpi_and_bypasses_raster_budget(qapp) -> None:
     panel.deleteLater()
 
 
+def test_output_element_controls_cover_global_and_per_item_visibility(qapp) -> None:
+    snapshot = make_export_snapshot()
+    plot = replace(
+        snapshot.plots[0],
+        cursors=(
+            CursorSnapshot("primary", 20.0),
+            CursorSnapshot("secondary", 80.0),
+        ),
+        regions=(
+            RegionSnapshot(10.0, 30.0),
+            RegionSnapshot(60.0, 90.0),
+        ),
+    )
+    panel = OutputPanel()
+    panel.set_snapshot(replace(snapshot, plots=(plot,)))
+
+    assert panel.include_elements == frozenset(
+        {"curves", "legend", "title", "axes", "grid", "cursors", "regions"}
+    )
+    assert not panel.items_container.isHidden()
+    panel._element_checks["legend"].setChecked(False)
+    panel._cursor_checks[("plot-demo", "secondary")].setChecked(False)
+    panel._region_checks[("plot-demo", 1)].setChecked(False)
+
+    assert "legend" not in panel.include_elements
+    assert panel.hidden_cursors == frozenset({("plot-demo", "secondary")})
+    assert panel.hidden_regions == frozenset({("plot-demo", 1)})
+    panel.set_busy(True)
+    assert not panel.elements_button.isEnabled()
+    assert not panel._cursor_checks[("plot-demo", "primary")].isEnabled()
+    panel.deleteLater()
+
+
 def test_export_button_uses_file_dialog_and_current_preview_range(
     qapp, qtbot, tmp_path, monkeypatch, capture_spy
 ) -> None:
@@ -755,6 +791,35 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     assert opened == [str(target)]
     assert locations == [str(target)]
     assert system_urls == [str(target), str(target.parent)]
+
+
+def test_element_switch_updates_preview_and_export_spec(
+    qapp, qtbot, tmp_path, monkeypatch, capture_spy
+) -> None:
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    wb.output_panel._element_checks["legend"].setChecked(False)
+
+    assert "legend" not in wb.canvas_view.scene_model.include_elements
+    target = tmp_path / "Demo.png"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_args: (str(target), "PNG 图像 (*.png)")),
+    )
+    started = []
+    finished = []
+    service.controller.task_started.connect(started.append)
+    service.controller.task_finished.connect(finished.append)
+
+    wb.ribbon.export_button.click()
+
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert len(started) == 1
+    assert "legend" not in started[0].output.include_elements
+    assert finished[0][0].status == CommitStatus.COMMITTED
 
 
 def test_export_button_uses_selected_svg_format(
