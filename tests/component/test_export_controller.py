@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QMimeData, QThread, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QWidget
 from shiboken6 import delete, isValid
@@ -40,6 +40,7 @@ from src.ui.export.export_controller import ExportController
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.export.snapshot_service import SnapshotCaptureError
+from tests.fixtures.data_factory import make_export_snapshot
 
 
 def _snapshot(revision: int = 1) -> ExportSnapshot:
@@ -467,9 +468,7 @@ def test_invalid_svg_worker_validation_preserves_existing_target(
     )
     finished = []
     controller.task_finished.connect(finished.append)
-    controller.start_export(
-        _canvas(), _output(target, format=OutputFormat.SVG)
-    )
+    controller.start_export(_canvas(), _output(target, format=OutputFormat.SVG))
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
     assert finished[0][0].status == CommitStatus.FAILED
     assert target.read_bytes() == b"old-target"
@@ -834,3 +833,282 @@ def test_refresh_rejects_source_whose_cpp_object_is_already_deleted(
     with pytest.raises(SnapshotCaptureError, match="旧快照仍可导出"):
         controller.refresh()
     assert controller.snapshot is snapshot
+
+
+@pytest.mark.parametrize(
+    "output_format", [OutputFormat.PNG, OutputFormat.SVG, "clipboard"]
+)
+def test_gui_render_failure_finishes_once_and_releases_task(
+    qtbot, tmp_path, monkeypatch, make_controller, output_format
+) -> None:
+    snapshot = make_export_snapshot()
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(lambda _source, *, revision, capture_reason: snapshot),
+    )
+    controller = make_controller()
+    controller.capture(QWidget())
+    action = (
+        ExportAction.CLIPBOARD if output_format == "clipboard" else ExportAction.FILE
+    )
+    format = OutputFormat.PNG if output_format == "clipboard" else output_format
+    target = tmp_path / ("Demo.png" if format == OutputFormat.PNG else "Demo.svg")
+    target.write_bytes(b"old-target")
+    output = OutputSpec(
+        format,
+        action,
+        dpi=96.0,
+        target_path=None if action == ExportAction.CLIPBOARD else target,
+    )
+    previous = QMimeData()
+    previous.setData("image/png", b"previous-image")
+
+    class FakeClipboard:
+        def setMimeData(self, mime: QMimeData) -> None:
+            nonlocal previous
+            previous = mime
+
+    monkeypatch.setattr(QApplication.instance(), "clipboard", lambda: FakeClipboard())
+
+    def fail_render(*_args, **_kwargs):
+        raise OSError("render failed")
+
+    if format == OutputFormat.SVG:
+        monkeypatch.setattr(CanvasPainter, "render_svg_bytes", fail_render)
+    else:
+        monkeypatch.setattr(CanvasPainter, "render_png_image", fail_render)
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    task = controller.start_export(_canvas(), output)
+
+    assert task.task_id
+    assert len(finished) == 1
+    assert finished[0][0].status == CommitStatus.FAILED
+    assert "render failed" in finished[0][0].error
+    assert not controller.busy
+    assert target.read_bytes() == b"old-target"
+    assert bytes(previous.data("image/png")) == b"previous-image"
+    _assert_no_temp(target)
+
+
+@pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit])
+def test_gui_render_base_exception_cleans_task_before_rethrow(
+    qtbot, tmp_path, monkeypatch, make_controller, error_type
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def interrupt_render(*_args, **_kwargs):
+        raise error_type("render interrupted")
+
+    monkeypatch.setattr(CanvasPainter, "render_png_image", interrupt_render)
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    with pytest.raises(error_type, match="render interrupted"):
+        controller.start_export(_canvas(), _output(target))
+
+    assert len(finished) == 1
+    assert finished[0][0].status == CommitStatus.FAILED
+    assert error_type.__name__ in finished[0][0].error
+    assert not controller.busy
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+@pytest.mark.parametrize(
+    "output_format", [OutputFormat.PNG, OutputFormat.SVG, "clipboard"]
+)
+@pytest.mark.parametrize("phase", ["worker", "prepared", "commit"])
+def test_source_destruction_never_invalidates_frozen_snapshot_task(
+    qtbot, tmp_path, monkeypatch, make_controller, output_format, phase
+) -> None:
+    snapshot = make_export_snapshot()
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(lambda _source, *, revision, capture_reason: snapshot),
+    )
+    controller = make_controller()
+    source = QWidget()
+    controller.capture(source)
+    action = (
+        ExportAction.CLIPBOARD if output_format == "clipboard" else ExportAction.FILE
+    )
+    format = OutputFormat.PNG if output_format == "clipboard" else output_format
+    target = tmp_path / ("Demo.png" if format == OutputFormat.PNG else "Demo.svg")
+    target.write_bytes(b"old-target")
+    output = OutputSpec(
+        format,
+        action,
+        dpi=96.0,
+        target_path=None if action == ExportAction.CLIPBOARD else target,
+    )
+    previous = QMimeData()
+    previous.setData("image/png", b"previous-image")
+
+    class FakeClipboard:
+        def setMimeData(self, mime: QMimeData) -> None:
+            nonlocal previous
+            if phase == "commit":
+                delete(source)
+            previous = mime
+
+    monkeypatch.setattr(QApplication.instance(), "clipboard", lambda: FakeClipboard())
+    entered = threading.Event()
+    release = threading.Event()
+    if phase == "worker":
+        if action == ExportAction.CLIPBOARD:
+            real_encode = export_worker.ExportWorker._encode_png
+
+            def blocked_encode(worker, request):
+                entered.set()
+                assert release.wait(5.0)
+                return real_encode(request)
+
+            monkeypatch.setattr(
+                export_worker.ExportWorker, "_encode_png", blocked_encode
+            )
+        else:
+            real_write = export_worker.write_temp_bytes
+
+            def blocked_write(path, data):
+                entered.set()
+                assert release.wait(5.0)
+                real_write(path, data)
+
+            monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    elif phase == "prepared":
+        real_run = export_worker.ExportWorker.run
+
+        def completed_run(worker, request):
+            real_run(worker, request)
+            entered.set()
+
+        monkeypatch.setattr(export_worker.ExportWorker, "run", completed_run)
+    else:
+        import src.ui.export.export_controller as controller_module
+
+        real_commit = controller_module.commit_prepared_many
+
+        def delete_before_commit(files, *, is_current=None):
+            delete(source)
+            return real_commit(files, is_current=is_current)
+
+        monkeypatch.setattr(
+            controller_module, "commit_prepared_many", delete_before_commit
+        )
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    controller.start_export(_canvas(), output)
+    if phase == "worker":
+        assert entered.wait(2.0)
+        delete(source)
+        release.set()
+    elif phase == "prepared":
+        assert entered.wait(2.0)
+        delete(source)
+    qtbot.waitUntil(lambda: not controller.source_available, timeout=2000)
+    qtbot.waitUntil(lambda: len(finished) == 1, timeout=5000)
+
+    assert finished[0][0].status == CommitStatus.COMMITTED, finished[0][0].error
+    assert not controller.busy
+    with pytest.raises(SnapshotCaptureError, match="旧快照仍可导出"):
+        controller.refresh()
+    if action == ExportAction.CLIPBOARD:
+        assert bytes(previous.data("image/png")) != b"previous-image"
+    else:
+        assert target.read_bytes() != b"old-target"
+    _assert_no_temp(target)
+
+
+@pytest.mark.parametrize("output_format", [OutputFormat.PNG, OutputFormat.SVG])
+@pytest.mark.parametrize("operation", ["cancel", "refresh", "close"])
+def test_invalidation_during_gui_render_finishes_once(
+    qtbot, tmp_path, monkeypatch, make_controller, output_format, operation
+) -> None:
+    _install_capture(monkeypatch, (_snapshot(1), _snapshot(2)))
+    controller = make_controller()
+    source = QWidget()
+    first = controller.capture(source)
+    target = tmp_path / (
+        "Demo.png" if output_format == OutputFormat.PNG else "Demo.svg"
+    )
+    target.write_bytes(b"old-target")
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    if operation == "cancel":
+        QTimer.singleShot(0, controller.cancel)
+    elif operation == "refresh":
+        QTimer.singleShot(0, controller.refresh)
+    else:
+        QTimer.singleShot(0, controller.close)
+
+    controller.start_export(_canvas(), _output(target, format=output_format))
+    qtbot.waitUntil(lambda: len(finished) == 1, timeout=2000)
+
+    assert finished[0][0].status == CommitStatus.CANCELLED
+    assert not controller.busy
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    if operation == "refresh":
+        assert controller.snapshot.revision == 2
+    else:
+        assert controller.snapshot is first
+
+
+def test_worker_start_failure_finishes_once_and_releases_task(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_start(_lifetime, _request):
+        raise OSError("thread start failed")
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller._TaskLifetime.start", fail_start
+    )
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    task = controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: len(finished) == 1, timeout=2000)
+
+    assert task.task_id
+    assert finished[0][0].status == CommitStatus.FAILED
+    assert "thread start failed" in finished[0][0].error
+    assert not controller.busy
+    assert not controller._lifetimes
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+
+
+def test_task_started_reentry_cancel_finishes_once(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.task_started.connect(lambda _task: controller.cancel())
+
+    task = controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: len(finished) == 1, timeout=2000)
+
+    assert task.task_id
+    assert finished[0][0].status == CommitStatus.CANCELLED
+    assert not controller.busy
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)

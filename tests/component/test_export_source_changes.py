@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import threading
 
 import pandas as pd
 import pytest
@@ -10,10 +11,18 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QMessageBox
 
-from src.core.export_models import ExportScope
+from src.core.export_models import (
+    CommitStatus,
+    ExportAction,
+    ExportScope,
+    OutputFormat,
+    OutputSpec,
+)
 from src.core.report_annotation import ReportAnnotation
+from src.ui.export import export_worker
 from src.ui.export.export_change_hub import ExportChangeHub
 from src.ui.export.export_workbench_service import ExportWorkbenchService
+from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
 from src.ui.widgets.plot_container import PlotContainerWidget
 from src.ui.widgets.plot_page import PlotPage
@@ -119,8 +128,7 @@ def test_light_and_full_cursor_capture_have_identical_source_signatures(source):
     full = SnapshotService.capture_single(container)
     light = SnapshotService.capture_single(container, include_data=False)
     assert (
-        full.source_signature.semantic_digest
-        == light.source_signature.semantic_digest
+        full.source_signature.semantic_digest == light.source_signature.semantic_digest
     )
 
 
@@ -224,9 +232,7 @@ def test_visible_page_hub_tracks_every_plot_range(source):
     service = ExportWorkbenchService.get_instance()
     workbench = service.open(container)
     service.change_scope(ExportScope.VISIBLE_PAGE)
-    page.plot_widgets[1].plot_widget.view_box.setYRange(
-        -200.0, 200.0, padding=0.0
-    )
+    page.plot_widgets[1].plot_widget.view_box.setYRange(-200.0, 200.0, padding=0.0)
     _wait_for_check()
     assert workbench._stale is True
     assert "视图范围" in workbench.stale_label.text()
@@ -369,6 +375,81 @@ def test_source_destroyed_keeps_exportable_snapshot(source):
     assert service.controller.snapshot is snapshot
     assert workbench.ribbon.export_button.isEnabled()
     assert not workbench.ribbon.refresh_button.isEnabled()
+
+
+def test_gui_render_failure_restores_workbench_controls(source, monkeypatch):
+    _page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+
+    def fail_render(*_args, **_kwargs):
+        raise OSError("render failed")
+
+    monkeypatch.setattr(CanvasPainter, "render_png_image", fail_render)
+    service._on_copy_requested()
+
+    assert not workbench._export_busy
+    assert "复制失败" in workbench.status_bar.currentMessage()
+    assert workbench.ribbon.copy_button.isEnabled()
+    assert workbench.ribbon.export_button.isEnabled()
+
+
+def test_stale_task_started_does_not_restore_busy_ui(source):
+    _page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    controller = service.controller
+    controller.task_started.disconnect(service._on_export_started)
+    controller.task_started.connect(lambda _task: controller.cancel())
+    controller.task_started.connect(service._on_export_started)
+
+    service._on_copy_requested()
+
+    assert not controller.busy
+    assert not workbench._export_busy
+    assert workbench.ribbon.copy_button.isEnabled()
+    assert workbench.ribbon.export_button.isEnabled()
+
+
+def test_source_destruction_reason_stays_visible_after_old_snapshot_export(
+    source, qtbot, tmp_path, monkeypatch
+):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    target = tmp_path / "Demo.png"
+    entered = threading.Event()
+    release = threading.Event()
+    real_write = export_worker.write_temp_bytes
+
+    def blocked_write(path, data):
+        entered.set()
+        assert release.wait(5.0)
+        real_write(path, data)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    finished = []
+    service.controller.task_finished.connect(finished.append)
+    service.controller.start_export(
+        workbench.canvas_spec,
+        OutputSpec(
+            OutputFormat.PNG,
+            ExportAction.FILE,
+            dpi=96.0,
+            target_path=target,
+        ),
+    )
+    assert entered.wait(2.0)
+    pw.deleteLater = lambda: None
+    force_delete(container)
+    settle()
+    release.set()
+    qtbot.waitUntil(lambda: len(finished) == 1, timeout=5000)
+
+    assert finished[0][0].status == CommitStatus.COMMITTED
+    assert workbench.ribbon.export_button.isEnabled()
+    assert not workbench.ribbon.refresh_button.isEnabled()
+    assert "源子图已关闭" in workbench.snapshot_value.text()
 
 
 def test_deferred_change_during_export_is_checked_after_export(source, qtbot):
