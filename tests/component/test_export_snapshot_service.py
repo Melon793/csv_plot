@@ -53,19 +53,20 @@ def source_container(plot_factory):
 def test_capture_copies_display_arrays_and_view_state(source_container) -> None:
     _container, pw, _x, y = source_container
     pw.view_box.setXRange(10.0, 30.0, padding=0.0)
-    expected_x, expected_y = pw.curves["speed"].curve.getData()
-    expected_x = expected_x.copy()
-    expected_y = expected_y.copy()
+    assert pw.curves["speed"].curve.opts["connect"] == "auto"
     snapshot = SnapshotService.capture_single(
         _container, data_version=7, capture_reason=CaptureReason.MANUAL_REFRESH
     )
+    expected_x, expected_y = pw.curves["speed"].curve.getData()
+    expected_x = expected_x.copy()
+    expected_y = expected_y.copy()
 
     curve = snapshot.plots[0].curves[0]
     assert curve.var_name == "speed"
     assert curve.unit == "km/h"
     assert curve.display_name == "speed (km/h)"
     assert curve.curve_id == f"{snapshot.plots[0].plot_id}::speed"
-    assert curve.connect == "auto"
+    assert curve.connect == "all"
     assert snapshot.plots[0].x_range == (10.0, 30.0)
     assert snapshot.source_signature.data_version == 7
     assert snapshot.capture_reason is CaptureReason.MANUAL_REFRESH
@@ -117,9 +118,17 @@ def test_capture_preserves_curve_px_mode_and_custom_dash(
 ) -> None:
     container, pw, x, y = source_container
     pen = pg.mkPen("#123456", width=2.0)
+    symbol_pen = pg.mkPen("#654321", width=1.0)
+    symbol_pen.setCosmetic(px_mode)
     pen.setDashPattern([1.0, 2.0, 3.0, 4.0])
     pw.curves["speed"].curve.setData(
-        x, y, pen=pen, symbol="o", symbolSize=8.0, pxMode=px_mode
+        x,
+        y,
+        pen=pen,
+        symbol="o",
+        symbolSize=8.0,
+        symbolPen=symbol_pen,
+        pxMode=px_mode,
     )
     settle()
 
@@ -195,7 +204,9 @@ def test_capture_rejects_when_all_curves_are_hidden(source_container) -> None:
         SnapshotService.capture_single(container)
 
 
-def test_capture_ids_are_stable_and_container_scoped(source_container, plot_factory) -> None:
+def test_capture_ids_are_stable_and_container_scoped(
+    source_container, plot_factory
+) -> None:
     container, _pw, _x, y = source_container
     first = SnapshotService.capture_single(container)
     second = SnapshotService.capture_single(container)
@@ -216,11 +227,15 @@ def test_capture_ids_are_stable_and_container_scoped(source_container, plot_fact
     assert first.plots[0].plot_id == second.plots[0].plot_id
     assert first.plots[0].curves[0].curve_id == second.plots[0].curves[0].curve_id
     assert first.plots[0].plot_id != other_snapshot.plots[0].plot_id
-    assert first.plots[0].curves[0].curve_id != other_snapshot.plots[0].curves[0].curve_id
+    assert (
+        first.plots[0].curves[0].curve_id != other_snapshot.plots[0].curves[0].curve_id
+    )
 
 
 @pytest.mark.parametrize("x_log,y_log", [(True, False), (False, True), (True, True)])
-def test_capture_uses_post_map_log_display_arrays(source_container, x_log, y_log) -> None:
+def test_capture_uses_post_map_log_display_arrays(
+    source_container, x_log, y_log
+) -> None:
     _container, pw, x, y = source_container
     pw.plot_item.setLogMode(x_log, y_log)
     settle()
@@ -295,7 +310,9 @@ def test_capture_preserves_hidden_legend_entries_and_wrap(source_container) -> N
     assert legend.text_alignment in {"left", "center", "right"}
 
 
-def test_capture_reads_both_cursor_labels_without_creating_items(source_container) -> None:
+def test_capture_reads_both_cursor_labels_without_creating_items(
+    source_container,
+) -> None:
     container, pw, x, y = source_container
     assert pw.add_variable_to_plot("rpm", x_values=x, y_values=y * 2.0)
     pw.vline.setValue(25.0)
@@ -368,9 +385,12 @@ def test_capture_excludes_unstable_tick_font_and_restores_integer_overlap(
         plot_frame=PlotFrame(0.0, 0.0, 120.0, 90.0),
     )
     scene = SnapshotScene(first, canvas)
-    assert scene.plot_items[first.plots[0].plot_id].getAxis("bottom").style[
-        "hideOverlappingLabels"
-    ] == 7
+    assert (
+        scene.plot_items[first.plots[0].plot_id]
+        .getAxis("bottom")
+        .style["hideOverlappingLabels"]
+        == 7
+    )
 
 
 @pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf])
@@ -418,7 +438,9 @@ def test_capture_keeps_x_label_slot_when_primary_cursor_is_hidden(
     snapshot = SnapshotService.capture_single(container)
     cursors = snapshot.plots[0].cursors
     expected_ids = tuple(
-        index for index, name in enumerate(("vline", "vline2")) if name in expected_slots
+        index
+        for index, name in enumerate(("vline", "vline2"))
+        if name in expected_slots
     )
     visible_x_labels = [
         item
@@ -437,13 +459,17 @@ def test_capture_preserves_argb_no_pen_and_symbol_styles(source_container) -> No
     gradient = QLinearGradient(QPointF(0.0, 0.0), QPointF(8.0, 0.0))
     gradient.setColorAt(0.0, QColor(10, 20, 30, 40))
     gradient.setColorAt(1.0, QColor(50, 60, 70, 80))
+    line_pen = QPen(QColor(18, 52, 86, 96), 2.5)
+    line_pen.setCosmetic(True)
+    symbol_pen = QPen(QColor(1, 2, 3, 200), 1.25)
+    symbol_pen.setCosmetic(True)
     info.curve.setData(
         x,
         y,
-        pen=QPen(QColor(18, 52, 86, 96), 2.5),
+        pen=line_pen,
         symbol="s",
         symbolSize=7,
-        symbolPen=QPen(QColor(1, 2, 3, 200), 1.25),
+        symbolPen=symbol_pen,
         symbolBrush=QBrush(gradient),
     )
 
@@ -474,10 +500,11 @@ def test_capture_normalizes_color_tuple_symbol_styles(
     source_container, symbol_pen, symbol_brush, expected_pen, expected_brush
 ) -> None:
     container, pw, _x, _y = source_container
-    # pyqtgraph 0.14 的 opts 默认值是 RGB 元组；setData 也允许显式 RGBA
-    # 元组。捕获层不能假定它们一定已被转成 QPen/QBrush。
-    pw.curves["speed"].curve.opts["symbolPen"] = symbol_pen
-    pw.curves["speed"].curve.opts["symbolBrush"] = symbol_brush
+    item = pw.curves["speed"].curve
+    item.scatter.opts["pen"] = symbol_pen
+    item.scatter.opts["brush"] = symbol_brush
+    item.opts["symbolPen"] = (255, 0, 0)
+    item.opts["symbolBrush"] = (0, 255, 0)
 
     captured = SnapshotService.capture_single(container).plots[0].curves[0]
     assert captured.symbol_pen.color == expected_pen
@@ -486,7 +513,9 @@ def test_capture_normalizes_color_tuple_symbol_styles(
     assert captured.symbol_brush.color == expected_brush
 
 
-def test_capture_preserves_all_four_axis_styles_and_region_pen(source_container) -> None:
+def test_capture_preserves_all_four_axis_styles_and_region_pen(
+    source_container,
+) -> None:
     container, pw, _x, _y = source_container
     for index, name in enumerate(("bottom", "left", "top", "right")):
         axis = pw.plot_item.getAxis(name)
@@ -505,8 +534,14 @@ def test_capture_preserves_all_four_axis_styles_and_region_pen(source_container)
         assert style.show_values is True
         assert style.tick_length_px == float(index + 2)
         assert style.pen.color == f"#C8{20 + index:02X}{40 + index:02X}{60 + index:02X}"
-        assert style.text_pen.color == f"#D2{80 + index:02X}{100 + index:02X}{120 + index:02X}"
-        assert style.tick_pen.color == f"#DC{140 + index:02X}{160 + index:02X}{180 + index:02X}"
+        assert (
+            style.text_pen.color
+            == f"#D2{80 + index:02X}{100 + index:02X}{120 + index:02X}"
+        )
+        assert (
+            style.tick_pen.color
+            == f"#DC{140 + index:02X}{160 + index:02X}{180 + index:02X}"
+        )
         assert style.width_ratio is not None
         assert style.height_ratio is not None
     assert plot.regions[0].pen.color == "#B40A78E6"
@@ -547,9 +582,7 @@ def test_capture_preserves_source_legend_html_and_geometry(source_container) -> 
         for item in scene.items()
         if isinstance(item, QGraphicsTextItem) and "speed" in item.toPlainText()
     )
-    rendered_font = (
-        rendered_text.document().firstBlock().charFormat().font()
-    )
+    rendered_font = rendered_text.document().firstBlock().charFormat().font()
     expected_css_pt = legend.font_size_pt * MM_PER_INCH / 96.0
     assert rendered_font.pointSizeF() == pytest.approx(expected_css_pt)
     assert legend.wrap_width_ratio > 0.0
@@ -559,7 +592,10 @@ def test_capture_preserves_source_legend_html_and_geometry(source_container) -> 
     unconverted.setHtml(legend.html)
     # 文本宽度由源图例布局固定，且文档含块级边距；高度与字符格式
     # 才是 CSS 字号换算是否正确的独立证据。
-    assert rendered_text.boundingRect().height() < unconverted.boundingRect().height() / 2.0
+    assert (
+        rendered_text.boundingRect().height()
+        < unconverted.boundingRect().height() / 2.0
+    )
 
 
 def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) -> None:
@@ -578,14 +614,14 @@ def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) ->
 
     snapshot = SnapshotService.capture_single(container)
     legend = snapshot.plots[0].legend
-    assert legend.wrap_width_px == pytest.approx(
-        pw.legend_label.document().textWidth()
-    )
+    assert legend.wrap_width_px == pytest.approx(pw.legend_label.document().textWidth())
     assert legend.wrap_width_px < pw._legend_proxy.geometry().width()
     layout_rect = pw.plot_item.mapRectToScene(pw.plot_item.geometry())
     legend_rect = pw._legend_proxy.mapRectToScene(pw._legend_proxy.geometry())
     content_width = layout_rect.united(legend_rect).width()
-    assert legend.wrap_width_ratio == pytest.approx(legend.wrap_width_px / content_width)
+    assert legend.wrap_width_ratio == pytest.approx(
+        legend.wrap_width_px / content_width
+    )
     assert legend.scroll_value_px == pytest.approx(float(scrollbar.value()))
 
     canvas = CanvasSpec(

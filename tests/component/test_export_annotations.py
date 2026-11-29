@@ -1413,6 +1413,41 @@ def test_real_text_tail_pixel_is_hit(view: CanvasView) -> None:
     assert controller.hit_item(position) == item
 
 
+def test_clip_edge_visible_and_hidden_pixels_match_hit(view: CanvasView, qtbot) -> None:
+    controller = view.annotation_controller
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    clip = box.sceneBoundingRect()
+    first = box.mapSceneToView(QPointF(clip.center().x() - 5.0, clip.bottom() - 10.0))
+    second = box.mapSceneToView(QPointF(clip.center().x() + 5.0, clip.bottom() + 10.0))
+    annotation = ReportAnnotation.create(
+        "rect",
+        ((first.x(), first.y()), (second.x(), second.y())),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        stroke_color="#FF0000",
+        fill_color="#FF0000",
+        fill_alpha=255,
+    )
+    controller.history = controller.history.add(annotation)
+    controller._sync_items()
+    view.setTransform(QTransform().scale(2.0, 2.0))
+    view.scene_model.prepare_preview_device(view.transform(), 2.0, pixel_dpr=1.0)
+    qtbot.wait(20)
+
+    bottom_viewport = view.mapFromScene(QPointF(clip.center().x(), clip.bottom())).y()
+    column = round(view.mapFromScene(clip.center()).x())
+    image = view.viewport().grab().toImage()
+    dpr = image.devicePixelRatio()
+    for row, expected in (
+        (int(bottom_viewport // 1) - 1, annotation),
+        (int(bottom_viewport // 1) + 1, None),
+    ):
+        color = image.pixelColor(round(column * dpr), round(row * dpr))
+        visible = color.red() > 200 and color.green() < 50 and color.alpha() > 20
+        assert visible is (expected is not None)
+        assert controller.hit_item(QPointF(column, row)) == expected
+
+
 @pytest.mark.parametrize("font_size_pt", [8.0, 12.0, 18.0, 48.0])
 @pytest.mark.parametrize("scale", [0.5, 1.459, 10.0])
 def test_text_bounding_rect_contains_accented_ink(font_size_pt: float, scale: float):

@@ -421,6 +421,59 @@ def test_dashed_curve_keeps_device_period_in_preview_and_png(snapshot, qtbot) ->
     assert png_period == pytest.approx(112.5, abs=2.0)
 
 
+def test_named_dash_without_pattern_survives_preview_to_png(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    curve = replace(
+        plot.curves[0],
+        x_data=np.array([0.0, 100.0]),
+        y_data=np.array([50.0, 50.0]),
+        line_width=4.0,
+        line_style="dash",
+        dash_pattern=(),
+    )
+    snapshot = replace(
+        snapshot, plots=(replace(plot, curves=(curve,), show_title=False),)
+    )
+    canvas = replace(
+        _canvas(snapshot),
+        size=Size2D(76.2, 76.2),
+        plot_frame=PlotFrame(0.0, 0.0, 76.2, 76.2),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 900)
+    view.show()
+    view.actual_size()
+    qtbot.waitExposed(view)
+    data_item = next(
+        item for item in view.scene_model.items() if hasattr(item, "curve")
+    )
+
+    def assert_named_dash() -> None:
+        pen = data_item.curve.opts["pen"]
+        assert pen.style() == Qt.PenStyle.DashLine
+        assert tuple(pen.dashPattern()) == (4.0, 2.0)
+
+    assert_named_dash()
+    preview = view.viewport().grab().toImage()
+    _assert_expected_dpr(preview)
+    assert_named_dash()
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
+    image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
+    assert_named_dash()
+
+    point = view.mapFromScene(data_item.curve.mapToScene(QPointF(50.0, 50.0)))
+    for target in (preview, image):
+        row = round(point.y() * target.width() / view.viewport().width())
+        active = [
+            target.pixelColor(x, row).blue() > 150
+            and target.pixelColor(x, row).red() < 100
+            for x in range(target.width())
+        ]
+        assert any(active)
+        assert not all(active)
+
+
 @pytest.mark.parametrize("kind", ["curve", "cursor"])
 def test_pixel_mode_symbol_border_scales_in_preview_and_png(
     snapshot, qtbot, kind

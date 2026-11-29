@@ -81,6 +81,8 @@ def test_workbench_is_tool_nonmodal_and_reuses_same_source(qapp, qtbot, capture_
     assert host.isEnabled()
     assert capture_spy.calls == 1
     assert first_controller.snapshot.revision == 1
+    assert wb.style_notice.text() == "样式与当前视图一致，版式按导出画布重新排版"
+    assert wb.style_notice.isVisible()
 
     assert service.open(source, main_window=host) is wb
     assert service.controller is first_controller
