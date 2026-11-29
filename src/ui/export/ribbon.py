@@ -49,15 +49,20 @@ class RibbonButton(QToolButton):
         self.base_tooltip = tooltip
         self.setAccessibleName(f"{text}。{tooltip}")
 
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+    def style_option(self) -> QStyleOptionToolButton:
         option = QStyleOptionToolButton()
         option.initFrom(self)
         option.toolButtonStyle = self.toolButtonStyle()
+        option.arrowType = Qt.ArrowType.NoArrow
         option.features = QStyleOptionToolButton.ToolButtonFeature.None_
         if self.menu() is not None:
             option.features |= QStyleOptionToolButton.ToolButtonFeature.MenuButtonPopup
         if self.autoRaise():
             option.state |= QStyle.StateFlag.State_Raised
+        return option
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        option = self.style_option()
         painter = QPainter(self)
         try:
             self.style().drawComplexControl(
@@ -202,6 +207,7 @@ class _Group(QFrame):
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 3, 8, 3)
         layout.setSpacing(1)
@@ -329,7 +335,9 @@ class ExportRibbon(QWidget):
                 lambda _checked=False, value=tool: self.tool_requested.emit(value)
             )
         self.select_button.setChecked(True)
+        annotation_group.setFixedWidth(annotation_group.sizeHint().width())
         layout.addWidget(annotation_group)
+        layout.addStretch(1)
 
         small_row = QHBoxLayout()
         small_row.setContentsMargins(0, 0, 0, 0)

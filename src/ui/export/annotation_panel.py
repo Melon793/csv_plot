@@ -227,6 +227,8 @@ class AnnotationPanel(QWidget):
             )
         finally:
             self._updating = False
+            self.form.invalidate()
+            self.updateGeometry()
 
     def set_history_available(self, *, undo: bool, redo: bool) -> None:
         self.undo_button.setEnabled(undo)

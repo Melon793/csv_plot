@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 
-from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QDateTime, QEvent, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QLabel,
+    QLayout,
+    QScrollArea,
     QSplitter,
     QStatusBar,
     QVBoxLayout,
@@ -173,12 +177,21 @@ class ExportWorkbench(QWidget):
         self.canvas_view: CanvasView | None = None
         self.splitter.addWidget(self.canvas_placeholder)
 
-        self.right_panel = QFrame(self.splitter)
-        self.right_panel.setMinimumWidth(250)
+        self.right_panel = QScrollArea(self.splitter)
         self.right_panel.setFrameShape(QFrame.Shape.NoFrame)
-        panel_layout = QVBoxLayout(self.right_panel)
+        self.right_panel.setWidgetResizable(True)
+        self.right_panel.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.right_panel.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.right_content = QFrame(self.right_panel)
+        self.right_content.setFrameShape(QFrame.Shape.NoFrame)
+        panel_layout = QVBoxLayout(self.right_content)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(8)
+        panel_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         canvas_panel, canvas_layout = _panel("画布")
         self.scope_value = _value("当前子图")
@@ -220,8 +233,27 @@ class ExportWorkbench(QWidget):
         output_layout.addWidget(self.output_panel)
         output_layout.addStretch(1)
         panel_layout.addWidget(output_panel)
+        self.right_panel.setWidget(self.right_content)
+        self._right_panel_min_width = 0
+        self._right_panel_visibility_threshold = RIGHT_PANEL_MIN_WIDTH
+        self._last_window_width = -1
+        self._last_right_panel_visible = False
+        self._updating_right_panel = False
+        self._right_panel_metrics_timer = QTimer(self)
+        self._right_panel_metrics_timer.setSingleShot(True)
+        self._right_panel_metrics_timer.setInterval(0)
+        self._right_panel_metrics_timer.timeout.connect(self._update_panel_visibility)
+        QApplication.instance().fontChanged.connect(
+            self._right_panel_metrics_timer.start
+        )
+        self.right_panel.verticalScrollBar().installEventFilter(self)
+        self._refresh_right_panel_metrics()
+        minimum_width = self._right_panel_min_width
         self.splitter.addWidget(self.right_panel)
-        self.splitter.setSizes((760, 280))
+        right_width = max(minimum_width, round(self.width() * 0.27))
+        self.splitter.setSizes((max(1, self.width() - right_width), right_width))
+        self.splitter.setStretchFactor(0, 73)
+        self.splitter.setStretchFactor(1, 27)
         root.addWidget(self.splitter, 1)
 
         self._export_busy = False
@@ -269,8 +301,63 @@ class ExportWorkbench(QWidget):
         super().resizeEvent(event)
         self._update_panel_visibility()
 
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._update_panel_visibility()
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().changeEvent(event)
+        if event.type() in {
+            QEvent.Type.ApplicationFontChange,
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.LayoutRequest,
+        }:
+            self._update_panel_visibility()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if watched is self.right_panel.verticalScrollBar() and event.type() in {
+            QEvent.Type.StyleChange,
+            QEvent.Type.FontChange,
+            QEvent.Type.LayoutRequest,
+        }:
+            self._right_panel_metrics_timer.start()
+        return super().eventFilter(watched, event)
+
+    def _refresh_right_panel_metrics(self) -> bool:
+        minimum_width = (
+            self.right_content.minimumSizeHint().width()
+            + self.right_panel.verticalScrollBar().sizeHint().width()
+            + 2 * self.right_panel.frameWidth()
+        )
+        if minimum_width == self._right_panel_min_width:
+            return False
+        self._updating_right_panel = True
+        try:
+            self.right_panel.setMinimumWidth(max(250, minimum_width))
+        finally:
+            self._updating_right_panel = False
+        self._right_panel_min_width = minimum_width
+        self._right_panel_visibility_threshold = max(
+            RIGHT_PANEL_MIN_WIDTH,
+            math.ceil(minimum_width / 0.27),
+        )
+        return True
+
     def _update_panel_visibility(self) -> None:
-        self.right_panel.setVisible(self.width() >= RIGHT_PANEL_MIN_WIDTH)
+        if getattr(self, "_updating_right_panel", True):
+            return
+        metrics_changed = self._refresh_right_panel_metrics()
+        width_changed = self.width() != self._last_window_width
+        visible = self.width() >= self._right_panel_visibility_threshold
+        visibility_changed = visible != self._last_right_panel_visible
+        self.right_panel.setVisible(visible)
+        if visible and (width_changed or visibility_changed or metrics_changed):
+            width = max(1, self.splitter.width())
+            right_width = max(self._right_panel_min_width, round(width * 0.27))
+            self.splitter.setSizes((max(1, width - right_width), right_width))
+        self._last_window_width = self.width()
+        self._last_right_panel_visible = visible
 
     def _load_export_preferences(self) -> None:
         raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
