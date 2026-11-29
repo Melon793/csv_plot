@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPicture
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QApplication
 
-from src.core.export_math import estimate_raster
+from src.core.export_math import dpi_to_pixels_per_meter, estimate_raster
 from src.core.export_models import BackgroundMode, CanvasSpec, OutputSpec
 from src.core.export_svg import normalize_svg_root, parse_svg
 from src.ui.export.snapshot_scene import SnapshotScene
@@ -129,7 +129,11 @@ class CanvasPainter:
             self._paint_cooperative(image, scale_x, scale_y, is_current)
             if image.isNull() or not is_current():
                 return None
-        return image.convertToFormat(QImage.Format.Format_ARGB32)
+        image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        pixels_per_meter = dpi_to_pixels_per_meter(self.output.dpi)
+        image.setDotsPerMeterX(pixels_per_meter)
+        image.setDotsPerMeterY(pixels_per_meter)
+        return image
 
     def _paint_cooperative(
         self,

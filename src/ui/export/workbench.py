@@ -124,6 +124,7 @@ class ExportWorkbench(QWidget):
     source_resize_requested = Signal(float)
     source_restore_requested = Signal()
     export_requested = Signal()
+    copy_requested = Signal()
     export_cancel_requested = Signal()
     open_export_requested = Signal(str)
     export_location_requested = Signal(str)
@@ -160,6 +161,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.actual_button.clicked.connect(self._actual_preview)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
+        self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
         root.addWidget(self.ribbon)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -230,6 +232,9 @@ class ExportWorkbench(QWidget):
         )
         self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
         self.output_panel.format_changed.connect(self._on_output_format_changed)
+        self.output_panel.office_notice.dismissed_changed.connect(
+            self._save_export_preferences
+        )
         output_layout.addWidget(self.snapshot_value)
         output_layout.addWidget(self.output_panel)
         output_layout.addStretch(1)
@@ -256,6 +261,8 @@ class ExportWorkbench(QWidget):
         self.splitter.setStretchFactor(0, 73)
         self.splitter.setStretchFactor(1, 27)
         root.addWidget(self.splitter, 1)
+        self.output_panel.office_notice.setParent(self)
+        root.addWidget(self.output_panel.office_notice)
 
         self._export_busy = False
         self._restore_canvas_preferences = True
@@ -372,6 +379,9 @@ class ExportWorkbench(QWidget):
             saved = {}
         self.output_panel.load_format(saved.get("format", "png"))
         self.output_panel.load_dpi(saved.get("dpi", 300.0))
+        self.output_panel.office_notice.set_dismissed(
+            saved.get("office_notice_dismissed", False) is True
+        )
         try:
             self._initial_preset = CanvasPreset(
                 saved.get("preset", CanvasPreset.PPT_16_9)
@@ -399,6 +409,9 @@ class ExportWorkbench(QWidget):
                     "dpi": self.output_panel.dpi,
                     "preset": spec.preset.value,
                     "background": spec.background.value,
+                    "office_notice_dismissed": (
+                        self.output_panel.office_notice.is_dismissed
+                    ),
                 },
                 ensure_ascii=True,
             ),
@@ -415,6 +428,11 @@ class ExportWorkbench(QWidget):
         self._refresh_export_availability()
 
     def _refresh_export_availability(self) -> None:
+        self.ribbon.copy_button.setEnabled(
+            self.canvas_view is not None
+            and not self._export_busy
+            and self.output_panel.can_copy
+        )
         self.ribbon.export_button.setEnabled(
             self.canvas_view is not None
             and not self._export_busy
@@ -440,6 +458,9 @@ class ExportWorkbench(QWidget):
 
     def set_last_export(self, path: str, *, succeeded: bool) -> None:
         self.output_panel.set_last_result(path, visible=succeeded)
+
+    def show_office_notice(self) -> None:
+        self.output_panel.office_notice.show_notice()
 
     def default_export_name(self, ranges: dict[str, tuple[float, ...]]) -> str:
         stamp = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")

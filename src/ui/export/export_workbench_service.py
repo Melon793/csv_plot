@@ -28,7 +28,13 @@ from PySide6.QtWidgets import (
 
 from src.core.config import widget_alive
 from src.core.export_math import step_window_size
-from src.core.export_models import CommitStatus, ExportAction, OutputFormat, OutputSpec
+from src.core.export_models import (
+    ClipboardCommitResult,
+    CommitStatus,
+    ExportAction,
+    OutputFormat,
+    OutputSpec,
+)
 from src.ui.export.export_controller import ExportController
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from src.ui.export.workbench import ExportWorkbench
@@ -51,6 +57,7 @@ class ExportWorkbenchService(QObject):
         self._workbench.source_restore_requested.connect(self.restore_source)
         self._workbench.close_requested.connect(self._end_session)
         self._workbench.export_requested.connect(self._on_export_requested)
+        self._workbench.copy_requested.connect(self._on_copy_requested)
         self._workbench.export_cancel_requested.connect(self.cancel_export)
         self._workbench.open_export_requested.connect(self.open_exported_file)
         self._workbench.export_location_requested.connect(self.open_export_location)
@@ -60,6 +67,7 @@ class ExportWorkbenchService(QObject):
         self._export_progress_timer.timeout.connect(self._show_export_progress)
         self._cancel_export_button: QPushButton | None = None
         self._active_export_format = OutputFormat.PNG
+        self._active_export_action = ExportAction.FILE
         self._controller: ExportController | None = None
         self._source_ref: weakref.ReferenceType | None = None
         self._host_ref: weakref.ReferenceType | None = None
@@ -458,6 +466,7 @@ class ExportWorkbenchService(QObject):
         )
         self._workbench.set_export_busy(True)
         self._active_export_format = output_format
+        self._active_export_action = output.action
         self._workbench.status_bar.showMessage(f"正在准备 {format_name} 绘制…")
         try:
             # 文件对话框可能经历多轮事件；此刻才读取最终预览范围并冻结到任务。
@@ -472,16 +481,55 @@ class ExportWorkbenchService(QObject):
             self._workbench.status_bar.showMessage(f"导出未开始：{exc}")
 
     @Slot()
+    def _on_copy_requested(self) -> None:
+        controller = self._controller
+        canvas_view = self._workbench.canvas_view
+        canvas = self._workbench.canvas_spec
+        if (
+            controller is None
+            or controller.closed
+            or controller.busy
+            or canvas_view is None
+            or canvas is None
+            or not self._workbench.output_panel.can_copy
+        ):
+            return
+        output = OutputSpec(
+            OutputFormat.PNG,
+            ExportAction.CLIPBOARD,
+            dpi=self._workbench.output_panel.dpi,
+            background=canvas.background,
+        )
+        self._workbench.set_export_busy(True)
+        self._active_export_format = output.format
+        self._active_export_action = output.action
+        self._workbench.status_bar.showMessage("正在准备高清 PNG 以复制到剪贴板…")
+        try:
+            controller.start_export(
+                canvas,
+                output,
+                view_ranges=canvas_view.current_ranges(),
+                annotations=canvas_view.annotation_controller.history.items,
+            )
+        except (RuntimeError, ValueError) as exc:
+            self._finish_export_ui()
+            self._workbench.status_bar.showMessage(f"复制未开始：{exc}")
+
+    @Slot()
     def cancel_export(self) -> None:
         controller = self._controller
         if controller is None or not controller.busy:
             return
-        self._workbench.status_bar.showMessage("正在取消导出…")
+        action = (
+            "复制" if self._active_export_action == ExportAction.CLIPBOARD else "导出"
+        )
+        self._workbench.status_bar.showMessage(f"正在取消{action}…")
         controller.cancel()
 
     @Slot(object)
     def _on_export_started(self, task) -> None:
         self._active_export_format = task.output.format
+        self._active_export_action = task.output.action
         self._workbench.set_export_busy(True)
         self._export_progress_timer.start()
 
@@ -490,12 +538,19 @@ class ExportWorkbenchService(QObject):
         if controller is None or not controller.busy:
             return
         if self._cancel_export_button is None:
-            button = QPushButton("取消导出", self._workbench.status_bar)
+            action = (
+                "复制"
+                if self._active_export_action == ExportAction.CLIPBOARD
+                else "导出"
+            )
+            button = QPushButton(f"取消{action}", self._workbench.status_bar)
             button.clicked.connect(self.cancel_export)
             self._workbench.status_bar.addPermanentWidget(button)
             self._cancel_export_button = button
         message = (
-            "SVG 矢量字节已编码，正在写入并校验；可取消"
+            "高清 PNG 正在编码到剪贴板；可取消"
+            if self._active_export_action == ExportAction.CLIPBOARD
+            else "SVG 矢量字节已编码，正在写入并校验；可取消"
             if self._active_export_format == OutputFormat.SVG
             else "PNG 正在编码和写入；可取消"
         )
@@ -503,6 +558,9 @@ class ExportWorkbenchService(QObject):
 
     @Slot(object)
     def _on_export_finished(self, results) -> None:
+        controller = self._controller
+        if controller is not None and controller.busy:
+            return
         self._export_progress_timer.stop()
         if not results:
             self._finish_export_ui()
@@ -510,8 +568,23 @@ class ExportWorkbenchService(QObject):
         result = results[0]
         succeeded = result.status == CommitStatus.COMMITTED
         self._finish_export_ui()
+        if isinstance(result, ClipboardCommitResult):
+            if succeeded:
+                self._workbench.show_office_notice()
+                self._workbench.status_bar.showMessage(
+                    "高清 PNG 已复制到剪贴板；可粘贴到目标应用"
+                )
+            else:
+                action = (
+                    "复制已取消"
+                    if result.status == CommitStatus.CANCELLED
+                    else "复制失败"
+                )
+                self._workbench.status_bar.showMessage(f"{action}：{result.error}")
+            return
         self._workbench.set_last_export(str(result.path), succeeded=succeeded)
         if succeeded:
+            self._workbench.show_office_notice()
             self._workbench.status_bar.showMessage(
                 f"{result.format.value.upper()} 已导出：{result.path.name}；"
                 "可打开文件或所在位置"

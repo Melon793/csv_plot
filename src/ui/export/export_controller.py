@@ -9,13 +9,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread, Qt, Signal, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QMimeData,
+    QObject,
+    QThread,
+    Qt,
+    Signal,
+    Slot,
+)
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
 from src.core.export_models import (
     CanvasSpec,
     CaptureReason,
+    ClipboardCommitResult,
     CommitStatus,
     ExportAction,
     ExportSnapshot,
@@ -27,6 +37,8 @@ from src.core.export_models import (
 )
 from src.core.report_annotation import ReportAnnotation
 from src.ui.export.export_worker import (
+    ClipboardExportRequest,
+    ClipboardOutput,
     ExportWorker,
     PngExportRequest,
     SvgExportRequest,
@@ -67,13 +79,19 @@ class _TaskLifetime(QObject):
             self._forward_prepared,
             Qt.ConnectionType.QueuedConnection,
         )
+        self.worker.clipboard_prepared.connect(
+            self._forward_clipboard_prepared,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self.worker.started.connect(self.worker.run, Qt.ConnectionType.QueuedConnection)
         self.thread.finished.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.thread.deleteLater)
         self.thread.finished.connect(self.deleteLater)
         QApplication.instance().aboutToQuit.connect(self.stop)
 
-    def start(self, request: PngExportRequest | SvgExportRequest) -> None:
+    def start(
+        self, request: PngExportRequest | SvgExportRequest | ClipboardExportRequest
+    ) -> None:
         self.thread.start()
         self.worker.started.emit(request)
 
@@ -97,6 +115,17 @@ class _TaskLifetime(QObject):
             self.thread.quit()
             return
         controller._on_worker_prepared(task, files, error)
+
+    @Slot(object, object, str)
+    def _forward_clipboard_prepared(
+        self, task: ExportTask, output: ClipboardOutput | None, error: str
+    ) -> None:
+        controller_ref = self.controller_ref
+        controller = controller_ref() if controller_ref is not None else None
+        if controller is None:
+            self.thread.quit()
+            return
+        controller._on_clipboard_prepared(task, output, error)
 
     @Slot()
     def stop(self) -> None:
@@ -126,6 +155,8 @@ class ExportController(QObject):
         self._lifetimes: list[_TaskLifetime] = []
         self._lifetimes_by_task: dict[str, _TaskLifetime] = {}
         self._capturing = False
+        self._committing = False
+        self._commit_invalidation_reason: str | None = None
         self._closed = False
 
     @property
@@ -142,7 +173,7 @@ class ExportController(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._active is not None
+        return self._active is not None or self._committing
 
     @property
     def source_available(self) -> bool:
@@ -212,17 +243,22 @@ class ExportController(QObject):
             raise RuntimeError("导出会话已关闭")
         if self._capturing:
             raise RuntimeError("正在刷新导出快照，请稍后再导出")
+        if self._committing:
+            raise RuntimeError("正在提交导出结果，请稍后再导出")
         if self._snapshot is None:
             raise RuntimeError("尚未捕获导出快照")
         if self._active is not None:
             raise RuntimeError("已有导出任务正在进行")
-        if (
-            output.format not in {OutputFormat.PNG, OutputFormat.SVG}
-            or output.action != ExportAction.FILE
-        ):
-            raise ValueError("当前只支持 PNG 或 SVG 文件导出")
-        if output.target_path is None:
-            raise ValueError("文件导出必须指定目标路径")
+        if output.action == ExportAction.CLIPBOARD:
+            if output.format != OutputFormat.PNG or output.target_path is not None:
+                raise ValueError("剪贴板只支持无目标路径的 PNG 输出")
+        elif output.action == ExportAction.FILE:
+            if output.format not in {OutputFormat.PNG, OutputFormat.SVG}:
+                raise ValueError("当前只支持 PNG 或 SVG 文件导出")
+            if output.target_path is None:
+                raise ValueError("文件导出必须指定目标路径")
+        else:
+            raise ValueError("不支持的导出动作")
 
         normalized_ranges = normalize_export_view_ranges(
             tuple(plot.plot_id for plot in self._snapshot.plots), view_ranges
@@ -266,11 +302,15 @@ class ExportController(QObject):
                 )
             else:
                 image = painter.render_png_image(is_current=is_current)
-                request = (
-                    PngExportRequest(task, image, output, Path(output.target_path))
-                    if image is not None and is_current()
-                    else None
-                )
+                if image is not None and is_current():
+                    if output.action == ExportAction.CLIPBOARD:
+                        request = ClipboardExportRequest(task, image, output)
+                    else:
+                        request = PngExportRequest(
+                            task, image, output, Path(output.target_path)
+                        )
+                else:
+                    request = None
         except Exception:
             if widget_alive(self):
                 active = self._active
@@ -336,13 +376,22 @@ class ExportController(QObject):
         active = self._active
         if active is None:
             return
-        self._active = None
         if active.lifetime is not None:
             active.lifetime.thread.requestInterruption()
+        if self._committing:
+            self._commit_invalidation_reason = reason
+            return
+        self._active = None
         self.task_finished.emit((self._cancelled_result(active.task, reason),))
 
     @staticmethod
-    def _cancelled_result(task: ExportTask, reason: str) -> FileCommitResult:
+    def _cancelled_result(
+        task: ExportTask, reason: str
+    ) -> FileCommitResult | ClipboardCommitResult:
+        if task.output.action == ExportAction.CLIPBOARD:
+            return ClipboardCommitResult(
+                task.output.format, CommitStatus.CANCELLED, reason
+            )
         return FileCommitResult(
             task.output.format,
             Path(task.output.target_path),
@@ -386,6 +435,64 @@ class ExportController(QObject):
                 logger.warning("导出临时文件清理失败：%s", "；".join(cleanup_errors))
             elif stale:
                 self.task_cleaned.emit(task)
+            if lifetime in self._lifetimes:
+                self._lifetimes.remove(lifetime)
+            if lifetime is not None:
+                lifetime.thread.quit()
+
+    def _on_clipboard_prepared(
+        self,
+        task: ExportTask,
+        output: ClipboardOutput | None,
+        error: str,
+    ) -> None:
+        _require_gui_thread("剪贴板结果处理")
+        lifetime = self._lifetimes_by_task.pop(task.task_id, None)
+        stale = not self._is_current(task)
+        try:
+            if stale:
+                self.task_cleaned.emit(task)
+                return
+            if error:
+                result = ClipboardCommitResult(
+                    task.output.format,
+                    CommitStatus.CANCELLED
+                    if error == "任务已取消"
+                    else CommitStatus.FAILED,
+                    error,
+                )
+            else:
+                commit_error = ""
+                self._committing = True
+                self._commit_invalidation_reason = None
+                try:
+                    mime = QMimeData()
+                    mime.setImageData(output.image)
+                    mime.setData("image/png", output.png_data)
+                    QApplication.instance().clipboard().setMimeData(mime)
+                except Exception as exc:
+                    commit_error = f"{exc.__class__.__name__}: {exc}"
+                finally:
+                    self._committing = False
+                if not self._is_current(task):
+                    result = ClipboardCommitResult(
+                        task.output.format,
+                        CommitStatus.CANCELLED,
+                        self._commit_invalidation_reason or "任务已取消",
+                    )
+                elif commit_error:
+                    result = ClipboardCommitResult(
+                        task.output.format,
+                        CommitStatus.FAILED,
+                        commit_error,
+                    )
+                else:
+                    result = ClipboardCommitResult(
+                        task.output.format, CommitStatus.COMMITTED
+                    )
+            self._active = None
+            self.task_finished.emit((result,))
+        finally:
             if lifetime in self._lifetimes:
                 self._lifetimes.remove(lifetime)
             if lifetime is not None:

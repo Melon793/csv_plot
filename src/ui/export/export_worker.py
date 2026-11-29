@@ -10,7 +10,13 @@ from pathlib import Path
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 
-from src.core.export_models import CanvasSpec, ExportTask, OutputFormat, OutputSpec
+from src.core.export_models import (
+    CanvasSpec,
+    ExportAction,
+    ExportTask,
+    OutputFormat,
+    OutputSpec,
+)
 from src.core.export_png import canonicalize_png, parse_png
 from src.core.export_svg import validate_svg_file
 from src.ui.export.file_commit import (
@@ -44,6 +50,19 @@ class SvgExportRequest:
     target_path: Path
 
 
+@dataclass(frozen=True, slots=True)
+class ClipboardExportRequest:
+    task: ExportTask
+    image: QImage
+    output: OutputSpec
+
+
+@dataclass(frozen=True, slots=True)
+class ClipboardOutput:
+    image: QImage
+    png_data: bytes
+
+
 def _validate_png(path: Path) -> None:
     parse_png(path.read_bytes())
 
@@ -53,14 +72,28 @@ class ExportWorker(QObject):
 
     started = Signal(object)
     prepared = Signal(object, object, str)
+    clipboard_prepared = Signal(object, object, str)
 
     @Slot(object)
-    def run(self, request: PngExportRequest | SvgExportRequest) -> None:
+    def run(
+        self, request: PngExportRequest | SvgExportRequest | ClipboardExportRequest
+    ) -> None:
         task = request.task
         pending: list[PreparedFile] = []
         emitted = False
         try:
             self._raise_if_cancelled()
+            if isinstance(request, ClipboardExportRequest):
+                if request.output.format != OutputFormat.PNG:
+                    raise ValueError("剪贴板请求格式不正确")
+                data, _validator = self._encode_png(request)
+                parse_png(data)
+                self._raise_if_cancelled()
+                self.clipboard_prepared.emit(
+                    task, ClipboardOutput(request.image, data), ""
+                )
+                emitted = True
+                return
             if isinstance(request, PngExportRequest):
                 data, validator = self._encode_png(request)
             elif isinstance(request, SvgExportRequest):
@@ -107,7 +140,9 @@ class ExportWorker(QObject):
                 self._cleanup_pending(pending)
 
     @staticmethod
-    def _encode_png(request: PngExportRequest) -> tuple[bytes, Callable[[Path], None]]:
+    def _encode_png(
+        request: PngExportRequest | ClipboardExportRequest,
+    ) -> tuple[bytes, Callable[[Path], None]]:
         if request.output.format != OutputFormat.PNG:
             raise ValueError("PNG 请求格式不正确")
         buffer = QBuffer()
@@ -135,7 +170,10 @@ class ExportWorker(QObject):
         cleanup_errors = self._cleanup_pending(pending)
         if cleanup_errors:
             error = f"{error}；临时文件清理失败：{'；'.join(cleanup_errors)}"
-        self.prepared.emit(task, (), error)
+        if task.output.action == ExportAction.CLIPBOARD:
+            self.clipboard_prepared.emit(task, None, error)
+        else:
+            self.prepared.emit(task, (), error)
 
     @staticmethod
     def _cleanup_pending(pending: list[PreparedFile]) -> tuple[str, ...]:

@@ -956,3 +956,10 @@ class FileCommitResult:
     path: Path
     status: CommitStatus
     error: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ClipboardCommitResult:
+    format: OutputFormat
+    status: CommitStatus
+    error: str = ""
