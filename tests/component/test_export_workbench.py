@@ -211,6 +211,10 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         ribbon.checker_button,
         ribbon.export_button,
         ribbon.copy_button,
+        ribbon.ellipse_button,
+        ribbon.line_button,
+        ribbon.polyline_button,
+        ribbon.target_button,
     ):
         assert button.icon_size == SMALL_ICON_SIZE == 22
     assert ribbon.refresh_button.isEnabled()
@@ -225,6 +229,26 @@ def test_ribbon_sizes_and_stage_gates(qapp):
     )
     wb.show()
     qapp.processEvents()
+
+
+def test_geometry_ribbon_and_continuous_switch_share_controller_state(
+    qapp, capture_spy
+):
+    source = QWidget()
+    wb = ExportWorkbenchService.get_instance().open(source)
+    wb.show()
+    qapp.processEvents()
+    controller = wb.canvas_view.annotation_controller
+    wb.ribbon.ellipse_button.click()
+    assert controller.tool == "ellipse"
+    assert wb.ribbon.ellipse_button.isChecked()
+    assert not wb.ribbon.select_button.isChecked()
+    wb.annotation_panel.continuous_check.setChecked(True)
+    assert controller.continuous
+    wb.ribbon.target_button.click()
+    assert controller.tool == "target"
+    assert wb.ribbon.target_button.isChecked()
+    assert not wb.ribbon.ellipse_button.isChecked()
 
 
 def test_narrow_workbench_hides_right_panel(qapp):

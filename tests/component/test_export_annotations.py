@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QImage, QPainter, QTransform
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QImage, QMouseEvent, QPainter, QTransform
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPlainTextEdit
 
@@ -64,6 +64,43 @@ def _drag(view: CanvasView, start: QPoint, end: QPoint) -> None:
     QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
     QTest.mouseMove(view.viewport(), end)
     QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+
+
+def _send_mouse(
+    view: CanvasView,
+    event_type: QEvent.Type,
+    position: QPoint,
+    *,
+    button: Qt.MouseButton = Qt.MouseButton.LeftButton,
+    buttons: Qt.MouseButton = Qt.MouseButton.LeftButton,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
+    event = QMouseEvent(
+        event_type,
+        QPointF(position),
+        view.viewport().mapToGlobal(position),
+        button,
+        buttons,
+        modifiers,
+    )
+    QCoreApplication.sendEvent(view.viewport(), event)
+
+
+def _shift_drag(view: CanvasView, start: QPoint, end: QPoint) -> None:
+    _send_mouse(view, QEvent.Type.MouseButtonPress, start)
+    _send_mouse(
+        view,
+        QEvent.Type.MouseMove,
+        end,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        end,
+        buttons=Qt.MouseButton.NoButton,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
 
 
 def _red_pixel_masks(
@@ -170,6 +207,264 @@ class _Move:
 
     def position(self):
         return self._position
+
+    def modifiers(self):
+        return Qt.KeyboardModifier.NoModifier
+
+
+def test_ellipse_line_target_use_real_gestures_shift_and_continuous_mode(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_continuous(True)
+    controller.set_tool("ellipse")
+    start = _data_position(view, 20, 40)
+    end = _data_position(view, 35, 50)
+    _send_mouse(view, QEvent.Type.MouseButtonPress, start)
+    _send_mouse(
+        view,
+        QEvent.Type.MouseMove,
+        end,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        end,
+        buttons=Qt.MouseButton.NoButton,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    assert controller.tool == "ellipse"
+    ellipse = controller.history.items[0]
+    assert ellipse.kind == "ellipse"
+    screen_start = QPointF(
+        view.mapFromScene(controller._scene_point(ellipse, ellipse.points[0]))
+    )
+    screen_end = QPointF(
+        view.mapFromScene(controller._scene_point(ellipse, ellipse.points[1]))
+    )
+    screen_delta = screen_end - screen_start
+    assert abs(screen_delta.x()) == pytest.approx(abs(screen_delta.y()), abs=1.5)
+
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key.Key_L)
+    assert controller.tool == "line"
+    start = _data_position(view, 20, 45)
+    end = _data_position(view, 34, 46)
+    _send_mouse(view, QEvent.Type.MouseButtonPress, start)
+    assert controller._gesture is not None
+    _send_mouse(
+        view,
+        QEvent.Type.MouseMove,
+        end,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    assert controller.draft is not None and controller.draft[0] == "line"
+    draft_start = view.mapFromScene(
+        controller.scene_model.plot_items["plot-demo"]
+        .getViewBox()
+        .mapViewToScene(controller.draft[1])
+    )
+    draft_end = view.mapFromScene(
+        controller.scene_model.plot_items["plot-demo"]
+        .getViewBox()
+        .mapViewToScene(controller.draft[2])
+    )
+    assert QPointF(draft_end).y() == pytest.approx(QPointF(draft_start).y(), abs=1.5)
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        end,
+        buttons=Qt.MouseButton.NoButton,
+        modifiers=Qt.KeyboardModifier.ShiftModifier,
+    )
+    line = controller.history.items[1]
+    assert line.kind == "line" and controller.tool == "line"
+    line_start = QPointF(
+        view.mapFromScene(controller._scene_point(line, line.points[0]))
+    )
+    line_end = QPointF(view.mapFromScene(controller._scene_point(line, line.points[1])))
+    assert line_end.y() == pytest.approx(line_start.y(), abs=1.5)
+
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key.Key_G)
+    for x in (25, 45):
+        QTest.mouseClick(
+            view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, x, 50)
+        )
+    assert controller.tool == "target"
+    assert len(controller.history.items) == 4
+    assert all(len(item.points) == 1 for item in controller.history.items[2:])
+    assert controller.history.undo_steps == 4
+
+
+def test_shift_geometry_constraints_use_screen_not_data_axes(
+    view: CanvasView,
+) -> None:
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    box.setXRange(0.0, 50.0, padding=0.0)
+    box.setYRange(0.0, 100.0, padding=0.0)
+    controller = view.annotation_controller
+    controller.set_continuous(True)
+    controller.set_tool("rect")
+    _shift_drag(
+        view,
+        _data_position(view, 10.0, 40.0),
+        _data_position(view, 25.0, 55.0),
+    )
+    rect = controller.history.items[0]
+    start = QPointF(view.mapFromScene(controller._scene_point(rect, rect.points[0])))
+    end = QPointF(view.mapFromScene(controller._scene_point(rect, rect.points[1])))
+    delta = end - start
+    assert abs(delta.x()) == pytest.approx(abs(delta.y()), abs=1.5)
+    assert abs(delta.x()) > 50.0, "测试必须处于 X/Y 屏幕比例显著不同的坐标系"
+
+    controller.set_tool("arrow")
+    _shift_drag(
+        view,
+        _data_position(view, 10.0, 60.0),
+        _data_position(view, 25.0, 75.0),
+    )
+    arrow = controller.history.items[1]
+    start = QPointF(view.mapFromScene(controller._scene_point(arrow, arrow.points[0])))
+    end = QPointF(view.mapFromScene(controller._scene_point(arrow, arrow.points[1])))
+    delta = end - start
+    assert abs(delta.y()) < 1.5, "数据域 45° 在非均匀屏幕上不应再是 45°"
+    assert abs(delta.x()) > 50.0
+
+
+def test_polyline_click_vertices_insert_delete_and_cancel(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("polyline")
+    for x, y in ((20, 45), (35, 55), (50, 42)):
+        QTest.mouseClick(
+            view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, x, y)
+        )
+    assert controller.history.items == ()
+    assert len(controller._polyline_points) == 3
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    item = controller.history.items[0]
+    assert item.kind == "polyline" and len(item.points) == 3
+    assert controller.history.undo_steps == 1 and controller.tool == "select"
+    assert set(controller.handle_rects()) == {"vertex-0", "vertex-1", "vertex-2"}
+
+    handle = controller.handle_rects()["vertex-1"].center()
+    vertex_position = QPoint(round(handle.x()), round(handle.y()))
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonPress,
+        vertex_position,
+        modifiers=Qt.KeyboardModifier.AltModifier,
+    )
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        vertex_position,
+        buttons=Qt.MouseButton.NoButton,
+        modifiers=Qt.KeyboardModifier.AltModifier,
+    )
+    shortened = controller.history.items[0]
+    assert len(shortened.points) == 2 and controller.history.undo_steps == 2
+
+    first = controller._scene_point(shortened, shortened.points[0])
+    second = controller._scene_point(shortened, shortened.points[1])
+    midpoint = _position(view, (first + second) / 2.0)
+    QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=midpoint)
+    inserted = controller.history.items[0]
+    assert len(inserted.points) == 3 and controller.history.undo_steps == 3
+
+    controller.set_tool("polyline")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 25, 40)
+    )
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 40, 45)
+    )
+    before = controller.history
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert controller.history is before
+    assert controller._polyline_points == () and controller.draft is None
+
+
+def test_polyline_continuous_mode_finishes_without_leaving_tool(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_continuous(True)
+    controller.set_tool("polyline")
+    view.setFocus()
+    for expected_count in (1, 2):
+        for x, y in ((20.0, 45.0), (35.0, 55.0)):
+            QTest.mouseClick(
+                view.viewport(),
+                Qt.MouseButton.LeftButton,
+                pos=_data_position(view, x, y),
+            )
+        QTest.keyClick(view, Qt.Key.Key_Return)
+        assert len(controller.history.items) == expected_count
+        assert controller.tool == "polyline"
+        assert controller._polyline_points == () and controller.draft is None
+
+
+def test_polyline_vertex_limit_does_not_raise_or_mutate_history(
+    view: CanvasView,
+) -> None:
+    from src.core.report_annotation import MAX_POLYLINE_POINTS
+
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "polyline",
+        tuple((5.0 + index, 50.0) for index in range(MAX_POLYLINE_POINTS)),
+        plot_id="plot-demo",
+    )
+    controller.history = controller.history.add(item)
+    controller.selected_id = item.id
+    controller._sync_items()
+    before = controller.history
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    QTest.mouseDClick(
+        view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=_data_position(view, 10.5, 50.0),
+    )
+    assert controller.history is before
+    assert len(controller.history.items[0].points) == MAX_POLYLINE_POINTS
+    assert any("无法继续插入" in message for message in messages)
+
+
+def test_target_marker_size_panel_and_degenerate_draw_cancellation(
+    view: CanvasView, qtbot
+) -> None:
+    from src.ui.export.annotation_panel import AnnotationPanel
+
+    controller = view.annotation_controller
+    controller.set_tool("target")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 50)
+    )
+    item = controller.history.items[0]
+    assert controller.tool == "select", "默认单次绘制完成后回到选择"
+    panel = AnnotationPanel(view)
+    qtbot.addWidget(panel)
+    panel.show()
+    changes = []
+    continuous = []
+    panel.changed.connect(changes.append)
+    panel.continuous_requested.connect(continuous.append)
+    panel.set_selection(item)
+    assert panel.marker_spin.isVisible() and panel.marker_spin.isEnabled()
+    assert not panel.fill_check.isVisible()
+    assert panel.summary.text().startswith("标靶；数据锚")
+    panel.marker_spin.setValue(16.0)
+    assert changes == [{"marker_size_pt": 16.0}]
+    assert not panel.continuous_check.isChecked()
+    panel.continuous_check.setChecked(True)
+    assert continuous == [True]
+
+    controller.set_tool("rect")
+    _drag(view, _data_position(view, 20, 40), _data_position(view, 40, 40))
+    assert len(controller.history.items) == 1, "零面积矩形不生成半成品"
 
 
 def test_text_inline_enter_escape_outside_empty_and_shortcut_isolation(
@@ -973,7 +1268,11 @@ def test_nonuniform_render_ink_is_bounded_hit_and_indexed(
     kwargs = {"text": "gypQjÁÅ", "font_size_pt": 18.0} if kind == "text" else {}
     if kind == "rect":
         kwargs.update(fill_color="#FF0000", fill_alpha=255)
-    points = ((20.0, 40.0),) if kind == "text" else ((20.0, 40.0), (40.0, 58.0))
+    # 反向 X 轴会翻转文字伸出方向；选对称锚点，确保被测文字中心仍位于
+    # PlotItem 裁剪框内，而不是把“正确拒绝裁剪外命中”误判成回归。
+    text_x = 48.0 if reverse_axes else 2.0
+    text_y = 45.0 if reverse_axes else 55.0
+    points = ((text_x, text_y),) if kind == "text" else ((20.0, 40.0), (40.0, 58.0))
     annotation = ReportAnnotation.create(
         kind,
         points,
