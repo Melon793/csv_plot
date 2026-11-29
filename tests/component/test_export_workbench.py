@@ -8,9 +8,19 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QRect, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QImage
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
+from PySide6.QtCore import QEvent, QPoint, QRect, QStandardPaths, Qt, QTimer
+from PySide6.QtGui import QDesktopServices, QFont, QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 from shiboken6 import delete, isValid
 
 from src.core.export_math import pixels_per_meter_to_dpi
@@ -29,6 +39,7 @@ from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
 from src.ui.export.snapshot_service import SnapshotCaptureError
+from src.ui.export.workbench import ExportWorkbench
 from tests.fixtures.data_factory import make_export_snapshot
 from tests.fixtures.waits import flush_deferred_deletes
 
@@ -87,6 +98,25 @@ def test_workbench_is_tool_nonmodal_and_reuses_same_source(qapp, qtbot, capture_
     assert service.open(source, main_window=host) is wb
     assert service.controller is first_controller
     assert capture_spy.calls == 1, "同一源重复打开不得重新捕获"
+
+
+def test_early_change_event_before_panel_setup_is_ignored(qapp, qtbot, monkeypatch):
+    class EarlyChangeWorkbench(ExportWorkbench):
+        def setWindowFlags(self, flags):
+            self.changeEvent(QEvent(QEvent.Type.FontChange))
+            super().setWindowFlags(flags)
+
+    monkeypatch.setattr(
+        "src.ui.export.export_workbench_service.ExportWorkbench",
+        EarlyChangeWorkbench,
+    )
+    source = QWidget()
+    qtbot.addWidget(source)
+    wb = ExportWorkbenchService.get_instance().open(source)
+    wb.resize(1400, 900)
+    wb.show()
+    qapp.processEvents()
+    assert wb.right_panel.isVisible()
 
 
 def test_refresh_updates_snapshot_and_capture_failure_keeps_old_state(
@@ -232,6 +262,241 @@ def test_ribbon_sizes_and_stage_gates(qapp):
     )
     wb.show()
     qapp.processEvents()
+
+
+def test_ribbon_group_caption_follows_buttons_and_has_no_popup_arrow(qapp):
+    wb = ExportWorkbenchService.get_instance().workbench
+    wb.resize(1579, 896)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    group = wb.ribbon.select_button.parentWidget()
+    caption = group.findChild(QLabel)
+    buttons = group.findChildren(wb.ribbon.select_button.__class__)
+    assert caption is not None
+    assert buttons
+    assert all(
+        button.style_option().arrowType == Qt.ArrowType.NoArrow for button in buttons
+    )
+    union = QRect()
+    for button in buttons:
+        union = union.united(button.geometry())
+    assert caption.geometry().center().x() == pytest.approx(union.center().x(), abs=6)
+    assert group.width() <= union.width() + 40
+
+
+@pytest.mark.parametrize("size", [(1579, 896), (1200, 760)])
+def test_right_panel_scrolls_without_collapsing_or_overlapping_controls(
+    qapp, capture_spy, size
+):
+    source = QWidget()
+    wb = ExportWorkbenchService.get_instance().open(source)
+    wb.resize(*size)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert wb.right_panel.isVisible()
+    assert 0.25 <= wb.right_panel.width() / wb.width() <= 0.27
+    viewport = wb.right_panel.viewport()
+    content = wb.right_content
+    vertical = wb.right_panel.verticalScrollBar()
+    assert wb.right_panel.horizontalScrollBar().maximum() == 0
+    assert content.height() >= content.minimumSizeHint().height() > viewport.height()
+    assert vertical.maximum() > 0 and vertical.value() == 0
+
+    panels = (wb.canvas_panel, wb.annotation_panel, wb.output_panel)
+    for panel in panels:
+        assert panel.height() >= panel.minimumSizeHint().height() > 0
+    controls = [
+        control
+        for panel in panels
+        for control in panel.findChildren(QWidget)
+        if isinstance(control, (QComboBox, QDoubleSpinBox, QCheckBox, QPushButton))
+        and control.isVisible()
+    ]
+    assert len(controls) >= 15
+    content_rects = [
+        QRect(control.mapTo(content, QPoint(0, 0)), control.size())
+        for control in controls
+    ]
+    for index, first in enumerate(controls):
+        assert first.width() > 0 and first.height() >= 20
+        for second_rect in content_rects[index + 1 :]:
+            assert not content_rects[index].intersects(second_rect)
+
+    vertical.setValue(vertical.maximum())
+    for _ in range(4):
+        qapp.processEvents()
+    bottom = wb.output_panel.mapTo(viewport, wb.output_panel.rect().bottomRight()).y()
+    assert 0 <= bottom <= viewport.height()
+    assert wb.output_panel.dpi_combo.isVisible()
+
+
+def test_right_panel_visibility_and_scroll_adapt_to_window_height(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1600, 1200)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.right_panel.isVisible()
+    assert wb.right_panel.verticalScrollBar().maximum() == 0
+
+    wb.resize(900, 620)
+    for _ in range(4):
+        qapp.processEvents()
+    assert not wb.right_panel.isVisible()
+
+
+@pytest.mark.parametrize(
+    ("width", "visible"),
+    ((1079, False), (1080, False), (1100, True), (1180, True)),
+)
+def test_right_panel_threshold_reserves_full_content_width(
+    qapp, capture_spy, width, visible
+):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(width, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.right_panel.isVisible() is visible
+    if visible:
+        assert wb.right_panel.width() / wb.width() <= 0.27
+        assert (
+            wb.right_panel.viewport().width()
+            >= wb.right_content.minimumSizeHint().width()
+        )
+        assert wb.right_panel.horizontalScrollBar().maximum() == 0
+
+
+def test_right_panel_recomputes_minimum_width_after_font_change(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    original_font = QFont(qapp.font())
+    try:
+        larger_font = QFont(original_font)
+        larger_font.setPointSizeF(larger_font.pointSizeF() + 8.0)
+        qapp.setFont(larger_font)
+        for _ in range(8):
+            qapp.processEvents()
+        assert not wb.right_panel.isVisible()
+        wb.resize(1400, 760)
+        for _ in range(8):
+            qapp.processEvents()
+        assert wb.right_panel.isVisible()
+        assert (
+            wb.right_panel.viewport().width()
+            >= wb.right_content.minimumSizeHint().width()
+        )
+        assert wb.right_panel.horizontalScrollBar().maximum() == 0
+    finally:
+        qapp.setFont(original_font)
+        for _ in range(8):
+            qapp.processEvents()
+
+
+def test_right_panel_recomputes_minimum_width_after_scrollbar_style_change(
+    qapp, capture_spy
+):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    scrollbar = wb.right_panel.verticalScrollBar()
+    scrollbar.setStyleSheet("QScrollBar:vertical { min-width: 48px; width: 48px; }")
+    for _ in range(8):
+        qapp.processEvents()
+    assert not wb.right_panel.isVisible()
+    assert wb._right_panel_min_width >= (
+        wb.right_content.minimumSizeHint().width()
+        + scrollbar.sizeHint().width()
+        + 2 * wb.right_panel.frameWidth()
+    )
+    assert wb._right_panel_visibility_threshold >= 1208
+    wb.resize(1220, 760)
+    for _ in range(8):
+        qapp.processEvents()
+    assert wb.right_panel.isVisible()
+    assert (
+        wb.right_panel.viewport().width() >= wb.right_content.minimumSizeHint().width()
+    )
+    assert wb.right_panel.horizontalScrollBar().maximum() == 0
+    wb.resize(1100, 760)
+    for _ in range(8):
+        qapp.processEvents()
+    assert not wb.right_panel.isVisible()
+
+
+def test_height_only_resize_preserves_user_splitter_sizes(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    wb.splitter.setSizes((850, 346))
+    for _ in range(4):
+        qapp.processEvents()
+    sizes = wb.splitter.sizes()
+    wb.resize(1200, 761)
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.splitter.sizes() == sizes
+
+
+def test_annotation_selection_recomputes_scroll_content_height(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    panel = wb.annotation_panel
+    content = wb.right_content
+    vertical = wb.right_panel.verticalScrollBar()
+    panel.set_selection(None)
+    for _ in range(4):
+        qapp.processEvents()
+    empty_height = content.minimumSizeHint().height()
+    empty_range = vertical.maximum()
+
+    heights = []
+    for kind, points in (
+        ("text", ((20, 40),)),
+        ("rect", ((20, 40), (45, 55))),
+        ("target", ((25, 50),)),
+    ):
+        panel.set_selection(
+            ReportAnnotation.create(
+                kind, points, plot_id="plot-demo", coordinate_space="data"
+            )
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        heights.append(content.minimumSizeHint().height())
+        assert content.height() >= content.minimumSizeHint().height()
+        assert vertical.maximum() > 0
+        if kind == "text":
+            assert panel.text_edit.isVisible() and panel.font_spin.isVisible()
+            assert not panel.fill_check.isVisible()
+        elif kind == "rect":
+            assert panel.fill_check.isVisible() and panel.alpha_spin.isVisible()
+            assert not panel.text_edit.isVisible()
+        else:
+            assert panel.marker_spin.isVisible()
+            assert not panel.fill_check.isVisible()
+        vertical.setValue(vertical.maximum())
+        for _ in range(4):
+            qapp.processEvents()
+        bottom = wb.output_panel.mapTo(
+            wb.right_panel.viewport(), wb.output_panel.rect().bottomRight()
+        ).y()
+        assert bottom <= wb.right_panel.viewport().height()
+
+    assert heights[0] > empty_height
+    assert len(set(heights)) > 1
+    panel.set_selection(None)
+    for _ in range(4):
+        qapp.processEvents()
+    assert content.minimumSizeHint().height() == empty_height
+    assert vertical.maximum() == empty_range
 
 
 def test_geometry_ribbon_and_continuous_switch_share_controller_state(
