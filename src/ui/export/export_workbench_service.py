@@ -540,6 +540,9 @@ class ExportWorkbenchService(QObject):
 
     @Slot(object)
     def _on_export_started(self, task) -> None:
+        controller = self._controller
+        if controller is None or not controller.is_task_active(task):
+            return
         self._active_export_format = task.output.format
         self._active_export_action = task.output.action
         self._workbench.set_export_busy(True)
@@ -793,6 +796,10 @@ class ExportWorkbenchService(QObject):
             refresh_enabled=False,
             snapshot=self._controller.snapshot,
         )
+        if revision is not None:
+            self._workbench.snapshot_value.setText(
+                f"第 {revision} 版快照；源子图已关闭，不能再刷新"
+            )
         self._update_source_controls()
 
     @Slot()

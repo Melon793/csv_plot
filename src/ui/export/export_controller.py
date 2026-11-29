@@ -182,6 +182,9 @@ class ExportController(QObject):
         source = self._source_ref() if self._source_ref is not None else None
         return widget_alive(source)
 
+    def is_task_active(self, task: ExportTask) -> bool:
+        return self._is_current(task)
+
     def capture(
         self,
         source,
@@ -302,14 +305,15 @@ class ExportController(QObject):
         )
         # 先占任务号，场景布局和分带绘制期间的取消/刷新/关窗才能立即作废任务。
         self._active = _ActiveTask(task)
-        self.task_started.emit(task)
         controller_ref = weakref.ref(self)
 
         def is_current() -> bool:
             controller = controller_ref()
             return widget_alive(controller) and controller._is_current(task)
 
+        lifetime: _TaskLifetime | None = None
         try:
+            self.task_started.emit(task)
             if not is_current():
                 return task
             scene = SnapshotScene(
@@ -343,25 +347,48 @@ class ExportController(QObject):
                         )
                 else:
                     request = None
-        except Exception:
+            if request is None or not is_current():
+                return task
+
+            lifetime = _TaskLifetime(self)
+            active = self._active
+            if active is None or active.task.task_id != task.task_id:
+                lifetime.deleteLater()
+                return task
+            active.lifetime = lifetime
+            self._lifetimes.append(lifetime)
+            self._lifetimes_by_task[task.task_id] = lifetime
+            lifetime.start(request)
+            return task
+        except BaseException as exc:
+            failed_current = False
             if widget_alive(self):
                 active = self._active
                 if active is not None and active.task.task_id == task.task_id:
+                    failed_current = True
                     self._active = None
-            raise
-        if request is None or not is_current():
+            if lifetime is not None:
+                self._lifetimes_by_task.pop(task.task_id, None)
+                if lifetime in self._lifetimes:
+                    self._lifetimes.remove(lifetime)
+                lifetime.stop()
+            if failed_current and widget_alive(self):
+                error = f"{exc.__class__.__name__}: {exc}"
+                if task.output.action == ExportAction.CLIPBOARD:
+                    result = ClipboardCommitResult(
+                        task.output.format, CommitStatus.FAILED, error
+                    )
+                else:
+                    result = FileCommitResult(
+                        task.output.format,
+                        Path(task.output.target_path),
+                        CommitStatus.FAILED,
+                        error,
+                    )
+                self.task_finished.emit((result,))
+            if not isinstance(exc, Exception):
+                raise
             return task
-
-        lifetime = _TaskLifetime(self)
-        active = self._active
-        if active is None or active.task.task_id != task.task_id:
-            lifetime.deleteLater()
-            return task
-        active.lifetime = lifetime
-        self._lifetimes.append(lifetime)
-        self._lifetimes_by_task[task.task_id] = lifetime
-        lifetime.start(request)
-        return task
 
     def cancel(self) -> None:
         """立即作废当前任务；迟到的临时文件仍由回调清理。"""
