@@ -619,6 +619,9 @@ def test_manual_frame_move_and_corner_resize_keep_aspect(snapshot, qtbot) -> Non
     changes = []
     view.frame_edited.connect(changes.append)
     original = view.plot_frame
+    original_view_box = (
+        view.scene_model.plot_items["plot-demo"].getViewBox().sceneBoundingRect()
+    )
 
     top_left = view.mapFromScene(QPointF(original.x_mm, original.y_mm))
     top_right = view.mapFromScene(
@@ -634,6 +637,12 @@ def test_manual_frame_move_and_corner_resize_keep_aspect(snapshot, qtbot) -> Non
     assert moved.x_mm > original.x_mm
     assert moved.y_mm > original.y_mm
     assert moved.aspect == pytest.approx(original.aspect)
+    assert view.scene_model.canvas.plot_frame == moved
+    moved_box = (
+        view.scene_model.plot_items["plot-demo"].getViewBox().sceneBoundingRect()
+    )
+    assert moved_box.left() > original_view_box.left()
+    assert moved_box.top() > original_view_box.top()
 
     handle = view._handle_rects()["br"].center()
     handle_pos = QPoint(handle.x(), handle.y())
@@ -644,6 +653,7 @@ def test_manual_frame_move_and_corner_resize_keep_aspect(snapshot, qtbot) -> Non
     resized = changes[-1]
     assert resized.width_mm < moved.width_mm
     assert resized.aspect == pytest.approx(moved.aspect)
+    assert view.scene_model.canvas.plot_frame == resized
 
 
 def test_refresh_replaces_preview_and_keeps_canvas_controls(

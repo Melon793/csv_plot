@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QMouseEvent, QPainter, QTransform
@@ -10,15 +12,21 @@ from PySide6.QtWidgets import QPlainTextEdit
 
 from src.core.export_models import (
     BackgroundMode,
+    CanvasPreset,
+    CanvasSpec,
     ExportAction,
+    LengthUnit,
     OutputFormat,
     OutputSpec,
+    PlotFrame,
+    Size2D,
 )
 from src.core.report_annotation import ReportAnnotation
 from src.ui.export.annotation_items import (
     AnnotationItem,
     annotation_text_device_layout,
 )
+from src.ui.export.annotation_panel import AnnotationPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.renderer import CanvasPainter
 from tests.fixtures.data_factory import make_export_snapshot
@@ -1479,3 +1487,263 @@ def test_arrow_head_has_fixed_physical_size_under_device_scaling() -> None:
     large = _arrow_head_span(20.0)
     assert small > 0
     assert large == pytest.approx(small * 2, abs=2.0)
+
+
+def _select_only(view: CanvasView, item: ReportAnnotation) -> None:
+    controller = view.annotation_controller
+    controller.history = controller.history.replace((item,))
+    controller.selected_id = item.id
+    controller._sync_items()
+    controller.selection_changed.emit(item)
+
+
+def _assert_point_close(actual: QPointF, expected: QPointF) -> None:
+    assert actual.x() == pytest.approx(expected.x(), abs=1e-7)
+    assert actual.y() == pytest.approx(expected.y(), abs=1e-7)
+
+
+@pytest.mark.parametrize(
+    ("kind", "points"),
+    [
+        ("text", ((20.0, 50.0),)),
+        ("arrow", ((20.0, 45.0), (40.0, 55.0))),
+        ("rect", ((20.0, 45.0), (40.0, 55.0))),
+        ("ellipse", ((20.0, 45.0), (40.0, 55.0))),
+        ("line", ((20.0, 45.0), (40.0, 55.0))),
+        ("polyline", ((20.0, 45.0), (30.0, 55.0), (40.0, 50.0))),
+        ("target", ((20.0, 50.0),)),
+    ],
+)
+def test_anchor_switch_preserves_scene_geometry_and_is_one_undo_step(
+    view: CanvasView, kind: str, points: tuple[tuple[float, float], ...]
+) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        kind,
+        points,
+        plot_id="plot-demo",
+        coordinate_space="data",
+        text="Demo" if kind == "text" else "",
+    )
+    _select_only(view, item)
+    before_steps = controller.history.undo_steps
+    before = tuple(controller._scene_point(item, point) for point in item.points)
+
+    assert controller.switch_anchor("canvas")
+    canvas_item = controller.selected
+    assert canvas_item is not None
+    assert canvas_item.coordinate_space.value == canvas_item.anchor.value == "canvas"
+    assert controller.history.undo_steps == before_steps + 1
+    for old, point in zip(before, canvas_item.points, strict=True):
+        _assert_point_close(controller._scene_point(canvas_item, point), old)
+
+    assert controller.switch_anchor("canvas")
+    assert controller.history.undo_steps == before_steps + 1, "无变化切换不得写入历史"
+    controller.undo()
+    assert controller.selected == item
+    controller.redo()
+    assert controller.selected == canvas_item
+    assert controller.switch_anchor("data")
+    data_item = controller.selected
+    assert data_item is not None
+    assert data_item.coordinate_space.value == data_item.anchor.value == "data"
+    for old, point in zip(before, data_item.points, strict=True):
+        _assert_point_close(controller._scene_point(data_item, point), old)
+    assert controller.history.undo_steps == before_steps + 2
+
+
+def test_anchor_combo_converts_through_controller(view: CanvasView, qtbot) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "target", ((25.0, 50.0),), plot_id="plot-demo", coordinate_space="data"
+    )
+    _select_only(view, item)
+    before_steps = controller.history.undo_steps
+    panel = AnnotationPanel()
+    qtbot.addWidget(panel)
+    panel.show()
+    panel.anchor_requested.connect(controller.switch_anchor)
+    panel.set_selection(item)
+    assert panel.anchor_combo.currentData() == "data"
+
+    panel.anchor_combo.setCurrentIndex(panel.anchor_combo.findData("canvas"))
+
+    assert controller.selected is not None
+    assert controller.selected.anchor.value == "canvas"
+    assert panel.anchor_combo.currentData() == "canvas"
+    assert controller.history.undo_steps == before_steps + 1
+
+
+def test_out_of_canvas_data_anchor_switch_is_rejected_without_history(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "target", ((25.0, 50.0),), plot_id="plot-demo", coordinate_space="data"
+    )
+    _select_only(view, item)
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    box = view.scene_model.plot_items[item.plot_id].getViewBox()
+    box.setXRange(200.0, 300.0, padding=0.0)
+    box.setYRange(40.0, 60.0, padding=0.0)
+    before = controller.history
+
+    assert any("超出当前视图" in message for message in messages)
+    assert not controller.switch_anchor("canvas")
+    assert controller.history is before
+    assert controller.selected == item
+    assert any("不能切换为画布锚" in message for message in messages)
+
+
+def test_anchor_switch_rejects_target_clip_without_history(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    canvas = view.canvas
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    outside_scene = QPointF(
+        box.sceneBoundingRect().left() - 10.0,
+        box.sceneBoundingRect().center().y(),
+    )
+    item = ReportAnnotation.create(
+        "target",
+        (
+            (
+                outside_scene.x() / canvas.size.width_mm,
+                outside_scene.y() / canvas.size.height_mm,
+            ),
+        ),
+        plot_id="plot-demo",
+        coordinate_space="canvas",
+    )
+    _select_only(view, item)
+    before = controller.history
+
+    assert not controller.switch_anchor("data")
+    assert controller.history is before
+    assert controller.selected == item
+    assert controller.items[item.id].annotation.anchor.value == "canvas"
+
+
+def test_failed_anchor_switch_keeps_uncommitted_text_and_history(
+    view: CanvasView, qtbot
+) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((25.0, 50.0),),
+        plot_id="plot-demo",
+        coordinate_space="data",
+        text="old",
+    )
+    _select_only(view, item)
+    center = controller._item_scene_rect(item).center()
+    QTest.mouseDClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_position(view, center)
+    )
+    editor = controller._editor
+    assert editor is not None and editor.toPlainText() == "old"
+    editor.setPlainText("old new")
+    before = controller.history
+    box = view.scene_model.plot_items[item.plot_id].getViewBox()
+    box.setXRange(200.0, 300.0, padding=0.0)
+    box.setYRange(40.0, 60.0, padding=0.0)
+
+    assert not controller.switch_anchor("canvas")
+    assert controller._editor is editor
+    assert editor.isVisible()
+    assert editor.toPlainText() == "old new"
+    assert controller.history is before
+    assert controller.selected.text == "old"
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    qtbot.wait(1)
+
+
+def test_range_and_canvas_changes_recompute_both_anchor_spaces(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    data_item = ReportAnnotation.create(
+        "target", ((25.0, 50.0),), plot_id="plot-demo", coordinate_space="data"
+    )
+    canvas_item = ReportAnnotation.create(
+        "target", ((0.25, 0.5),), plot_id="plot-demo", coordinate_space="canvas"
+    )
+    controller.history = controller.history.replace((data_item, canvas_item))
+    controller._sync_items()
+    box = view.scene_model.plot_items[data_item.plot_id].getViewBox()
+    data_before = controller._scene_point(data_item, data_item.points[0])
+    canvas_before = controller._scene_point(canvas_item, canvas_item.points[0])
+
+    box.setXRange(0.0, 50.0, padding=0.0)
+    box.setYRange(40.0, 60.0, padding=0.0)
+
+    data_after_range = controller._scene_point(data_item, data_item.points[0])
+    canvas_after_range = controller._scene_point(canvas_item, canvas_item.points[0])
+    assert data_after_range != data_before
+    _assert_point_close(canvas_after_range, canvas_before)
+
+    view.set_canvas(
+        CanvasSpec(
+            size=Size2D(60.0, 30.0),
+            preset=CanvasPreset.CUSTOM,
+            unit=LengthUnit.MM,
+            ratio_locked=False,
+            plot_frame=PlotFrame(0.0, 0.0, 60.0, 30.0),
+            background=BackgroundMode.TRANSPARENT,
+        )
+    )
+    new_box = view.scene_model.plot_items[data_item.plot_id].getViewBox()
+    _assert_point_close(
+        new_box.mapSceneToView(controller._scene_point(data_item, data_item.points[0])),
+        QPointF(25.0, 50.0),
+    )
+    _assert_point_close(
+        controller._scene_point(canvas_item, canvas_item.points[0]), QPointF(15.0, 15.0)
+    )
+    assert controller.items[data_item.id].annotation == data_item
+    assert controller.items[canvas_item.id].annotation == canvas_item
+
+
+def _red_ink_span(image: QImage) -> int:
+    _support, red = _red_pixel_masks(image)
+    assert red
+    return max(x for x, _y in red) - min(x for x, _y in red) + 1
+
+
+@pytest.mark.parametrize("coordinate_space", ["data", "canvas"])
+def test_marker_physical_size_survives_dpi_and_canvas_resize(
+    view: CanvasView, coordinate_space: str
+) -> None:
+    point = (25.0, 50.0) if coordinate_space == "data" else (0.25, 0.5)
+    item = ReportAnnotation.create(
+        "target",
+        (point,),
+        plot_id="plot-demo",
+        coordinate_space=coordinate_space,
+        stroke_color="#FF0000",
+        stroke_width_pt=1.0,
+        marker_size_pt=8.0,
+    )
+    _select_only(view, item)
+
+    def render(dpi: float) -> QImage:
+        output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=dpi)
+        return CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
+
+    low = _red_ink_span(render(72.0))
+    high = _red_ink_span(render(144.0))
+    # 8 pt 标靶在 72/144 DPI 下直径为 8/16 px；抗锯齿与 1 pt 描边
+    # 会让强红色支持带各扩张约 1–3 px，因此同时检查绝对尺寸与 DPI 增量。
+    assert low == pytest.approx(8.0, abs=3.0)
+    assert high == pytest.approx(16.0, abs=3.0)
+    assert high - low == pytest.approx(8.0, abs=2.5)
+
+    view.set_canvas(
+        replace(
+            view.canvas,
+            size=Size2D(60.0, 30.0),
+            plot_frame=PlotFrame(0.0, 0.0, 60.0, 30.0),
+        )
+    )
+    resized = _red_ink_span(render(72.0))
+    assert resized == pytest.approx(low, abs=1.5)

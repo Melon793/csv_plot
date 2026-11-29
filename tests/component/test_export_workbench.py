@@ -24,6 +24,7 @@ from src.core.export_models import (
     Size2D,
 )
 from src.core.export_png import parse_png
+from src.core.report_annotation import ReportAnnotation
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
@@ -249,6 +250,47 @@ def test_geometry_ribbon_and_continuous_switch_share_controller_state(
     assert controller.tool == "target"
     assert wb.ribbon.target_button.isChecked()
     assert not wb.ribbon.ellipse_button.isChecked()
+
+
+def test_anchor_combo_and_export_busy_state_are_wired(qapp, capture_spy):
+    source = QWidget()
+    wb = ExportWorkbenchService.get_instance().open(source)
+    wb.show()
+    qapp.processEvents()
+    controller = wb.canvas_view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((0.2, 0.2),),
+        plot_id="plot-demo",
+        text="Demo",
+    )
+    controller.history = controller.history.add(item)
+    controller.selected_id = item.id
+    controller._sync_items()
+    panel = wb.annotation_panel
+    panel.anchor_combo.setCurrentIndex(panel.anchor_combo.findData("data"))
+    assert controller.selected.anchor.value == "data"
+
+    tools = (
+        wb.ribbon.select_button,
+        wb.ribbon.text_button,
+        wb.ribbon.arrow_button,
+        wb.ribbon.rectangle_button,
+        wb.ribbon.ellipse_button,
+        wb.ribbon.line_button,
+        wb.ribbon.polyline_button,
+        wb.ribbon.target_button,
+    )
+    wb.set_export_busy(True)
+    assert all(not button.isEnabled() for button in tools)
+    wb.set_snapshot_state(
+        "刷新中",
+        revision=wb.canvas_view.snapshot.revision,
+        snapshot=wb.canvas_view.snapshot,
+    )
+    assert all(not button.isEnabled() for button in tools), "忙碌态不得被预览刷新覆盖"
+    wb.set_export_busy(False)
+    assert all(button.isEnabled() for button in tools)
 
 
 def test_narrow_workbench_hides_right_panel(qapp):
