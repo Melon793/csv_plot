@@ -43,6 +43,7 @@ from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
 from src.ui.export.ribbon import ExportRibbon
+from src.ui.export.style_popovers import ColorPicker
 from src.ui.theme import TEXT_MUTED
 
 
@@ -107,6 +108,9 @@ class ExportWorkbench(QWidget):
         self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
         self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
         self.ribbon.style_button.clicked.connect(self._toggle_style_popover)
+        self.ribbon.style_bar.stroke_button.clicked.connect(
+            self._toggle_stroke_popover
+        )
         self.ribbon.style_bar.style_changed.connect(self._apply_style_change)
         root.addWidget(self.ribbon.top_bar)
 
@@ -187,6 +191,11 @@ class ExportWorkbench(QWidget):
         self.style_popover = Popover(self, width=320, title="标注样式")
         self.style_popover.set_content(self.annotation_panel)
 
+        self.stroke_picker = ColorPicker(self)
+        self.stroke_picker.color_chosen.connect(self._on_stroke_color_chosen)
+        self.stroke_popover = Popover(self, width=208, title="描边色")
+        self.stroke_popover.set_content(self.stroke_picker)
+
         self.output_panel = OutputPanel(self)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
         self.output_panel.location_requested.connect(
@@ -205,7 +214,12 @@ class ExportWorkbench(QWidget):
         self.export_popover.add_owned_window(dialog)
 
         self.popovers = PopoverGroup(self)
-        for popover in (self.canvas_popover, self.style_popover, self.export_popover):
+        for popover in (
+            self.canvas_popover,
+            self.style_popover,
+            self.export_popover,
+            self.stroke_popover,
+        ):
             self.popovers.add(popover)
 
         self.output_panel.office_notice.setParent(self)
@@ -338,6 +352,15 @@ class ExportWorkbench(QWidget):
             self.style_popover, self.ribbon.style_button, align="right"
         )
 
+    def _toggle_stroke_popover(self) -> None:
+        self.popovers.toggle(
+            self.stroke_popover, self.ribbon.style_bar.stroke_button
+        )
+
+    def _on_stroke_color_chosen(self, color: str) -> None:
+        self._apply_style_change({"stroke_color": color})
+        self.stroke_popover.close()
+
     def _sync_canvas_button(self) -> None:
         spec = self.canvas_panel.canvas_spec
         if self.canvas_view is None or spec is None:
@@ -365,6 +388,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.style_bar.set_style(
             shown, selected.kind if selected is not None else None
         )
+        self.stroke_picker.set_current_color(shown.stroke_color)
         # 「更多属性」入口：无快照 / 忙碌 / 无选中都禁用。
         self.ribbon.style_button.setEnabled(base and selected is not None)
         entry = self.ribbon.style_button

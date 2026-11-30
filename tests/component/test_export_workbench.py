@@ -846,6 +846,47 @@ def test_current_style_survives_canvas_rebuild(qapp, capture_spy):
     assert controller.style.stroke_width_pt == 2.0
 
 
+def test_swatch_click_sets_stroke_color(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        stroke_color="#1658DB",
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.stroke_button.click()
+    assert wb.stroke_popover.isVisible()
+    wb.stroke_picker.color_buttons["#B42318"].click()
+
+    assert controller.selected is not None
+    assert controller.selected.stroke_color == "#B42318"
+    assert controller.history.undo_steps == before + 1
+    assert not wb.stroke_popover.isVisible()
+    assert wb._annotation_style.stroke_color == "#B42318"
+    assert wb.ribbon.style_bar.stroke_button.swatch_color.name().upper() == "#B42318"
+
+
+def test_style_popovers_registered_and_mutually_exclusive(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    assert wb.stroke_popover in wb.popovers.popovers
+
+    wb.ribbon.canvas_menu_button.click()
+    assert wb.canvas_popover.isVisible()
+    wb.ribbon.style_bar.stroke_button.click()
+    assert wb.stroke_popover.isVisible()
+    assert not wb.canvas_popover.isVisible()
+
+    QTest.keyClick(wb.stroke_popover, Qt.Key.Key_Escape)
+    assert not wb.stroke_popover.isVisible()
+
+
 def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
     wb = ExportWorkbenchService.get_instance().open(QWidget())
     wb.resize(1200, 760)
