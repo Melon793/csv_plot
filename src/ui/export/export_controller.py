@@ -329,26 +329,30 @@ class ExportController(QObject):
                 ),
             )
             painter = CanvasPainter(scene, canvas, output)
-            if output.format == OutputFormat.SVG:
-                svg_data = painter.render_svg_bytes(is_current=is_current)
-                request = (
-                    SvgExportRequest(
-                        task, svg_data, canvas, output, Path(output.target_path)
-                    )
-                    if svg_data is not None and is_current()
-                    else None
-                )
-            else:
-                image = painter.render_png_image(is_current=is_current)
-                if image is not None and is_current():
-                    if output.action == ExportAction.CLIPBOARD:
-                        request = ClipboardExportRequest(task, image, output)
-                    else:
-                        request = PngExportRequest(
-                            task, image, output, Path(output.target_path)
+            try:
+                if output.format == OutputFormat.SVG:
+                    svg_data = painter.render_svg_bytes(is_current=is_current)
+                    request = (
+                        SvgExportRequest(
+                            task, svg_data, canvas, output, Path(output.target_path)
                         )
+                        if svg_data is not None and is_current()
+                        else None
+                    )
                 else:
-                    request = None
+                    image = painter.render_png_image(is_current=is_current)
+                    if image is not None and is_current():
+                        if output.action == ExportAction.CLIPBOARD:
+                            request = ClipboardExportRequest(task, image, output)
+                        else:
+                            request = PngExportRequest(
+                                task, image, output, Path(output.target_path)
+                            )
+                    else:
+                        request = None
+            finally:
+                # 规避 Windows 上已复现的快照场景与 worker 并发析构 abort。
+                scene.scene.clear()
             if request is None or not is_current():
                 return task
 

@@ -48,6 +48,7 @@ class AnnotationPanel(QWidget):
         self.summary.setAccessibleName("当前标注")
         root.addWidget(self.summary)
         self.continuous_check = QCheckBox("连续绘制", self)
+        self.continuous_check.setMinimumHeight(20)
         self.continuous_check.setToolTip("默认单次绘制；开启后保持当前几何工具")
         self.continuous_check.setAccessibleName("连续绘制模式")
         root.addWidget(self.continuous_check)
@@ -104,6 +105,7 @@ class AnnotationPanel(QWidget):
         self.font_label = form.labelForField(self.font_spin)
 
         self.fill_check = QCheckBox("允许填充", self)
+        self.fill_check.setMinimumHeight(20)
         form.addRow("", self.fill_check)
         self.alpha_spin = QDoubleSpinBox(self)
         self.alpha_spin.setDecimals(0)

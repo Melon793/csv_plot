@@ -148,6 +148,14 @@ class CanvasPanel(QWidget):
         self.preview_dark = QCheckBox("深色查看底", self)
         form.addRow("", self.preview_dark)
 
+        for check in (
+            self.ratio_check,
+            self.fixed_x_check,
+            self.preview_checker,
+            self.preview_dark,
+        ):
+            check.setMinimumHeight(20)
+
         root.addLayout(form)
 
         actions = QHBoxLayout()
