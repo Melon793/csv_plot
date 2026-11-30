@@ -100,7 +100,7 @@ class RibbonButton(QToolButton):
             self.setFixedSize(30, 30)
         self.setToolTip(tooltip)
         self.base_tooltip = tooltip
-        self.setAccessibleName(f"{text}。{tooltip}")
+        self.setAccessibleName(f"{text}。{tooltip}" if text else tooltip)
 
     # -- 尺寸与紧凑态 ---------------------------------------------------
     @property

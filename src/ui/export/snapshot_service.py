@@ -610,6 +610,13 @@ class SnapshotService:
             if legend_proxy is not None and legend_visible
             else layout_rect
         )
+        view_rect = plot_item.getViewBox().sceneBoundingRect()
+        legend_aligned = bool(
+            legend_visible
+            and legend_proxy is not None
+            and abs(legend_scene_rect.left() - view_rect.left()) <= 1.0
+            and abs(legend_scene_rect.right() - view_rect.right()) <= 1.0
+        )
         # 默认图例位于 PlotItem 版框外。以两者并集为“全部可见内容”，
         # 同时记录 PlotItem 在其中的位置；重建时为外溢图例预留真实空间。
         content_rect = layout_rect.united(legend_scene_rect)
@@ -647,6 +654,7 @@ class SnapshotService:
             visible=legend_visible,
             html=str(legend_label.toHtml()) if document is not None else "",
             rect_normalized=legend_rect,
+            align_to_viewbox=legend_aligned,
             document_margin_px=(
                 float(document.rootFrame().frameFormat().leftMargin())
                 if document is not None

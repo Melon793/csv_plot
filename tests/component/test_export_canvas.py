@@ -318,6 +318,46 @@ def test_preview_axes_stay_locked_to_snapshot(snapshot, qtbot) -> None:
     assert box.viewRange() == before
 
 
+def test_legend_offset_is_preserved_when_source_is_not_aligned(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    legend = replace(
+        plot.legend,
+        entries=(
+            LegendEntrySnapshot(
+                curve_id=plot.curves[0].curve_id,
+                label="speed",
+                color="#1658DB",
+            ),
+        ),
+        rect_normalized=(0.0, 0.0, 0.4, 0.2),
+        align_to_viewbox=False,
+    )
+    snapshot = replace(
+        snapshot, plots=(replace(plot, legend=legend, show_legend=True),)
+    )
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    scene = view.scene_model
+    plot_id = snapshot.layout.plot_ids[0]
+    clip = scene.legend_items[plot_id]
+    item = scene.plot_items[plot_id]
+    view_box = item.getViewBox()
+    view_rect = view_box.mapRectToScene(view_box.mapRectFromParent(view_box.geometry()))
+
+    assert clip.geometry().left() < view_rect.left() - 1.0
+
+
+def test_hidden_legend_creates_no_overlay_item(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    legend = replace(plot.legend, visible=False)
+    snapshot = replace(
+        snapshot, plots=(replace(plot, legend=legend, show_legend=False),)
+    )
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    assert snapshot.layout.plot_ids[0] not in view.scene_model.legend_items
+
+
 def test_ctrl_wheel_zooms_preview_but_plain_wheel_does_not(snapshot, qtbot) -> None:
     view = CanvasView(snapshot, _canvas(snapshot))
     qtbot.addWidget(view)
@@ -360,6 +400,7 @@ def test_export_legend_aligns_with_rebuilt_viewbox(snapshot, qtbot) -> None:
                 color="#1658DB",
             ),
         ),
+        align_to_viewbox=True,
     )
     snapshot = replace(
         snapshot, plots=(replace(plot, legend=legend, show_legend=True),)
@@ -392,8 +433,12 @@ def test_zoom_percent_roundtrip_and_clamps(snapshot, qtbot) -> None:
     view.actual_size()
     assert view.zoom_label() == "100%"
     assert view.current_percent() == pytest.approx(100.0, abs=0.01)
+    center_before = view.mapToScene(view.viewport().rect().center())
 
     view.zoom_by(10.0)
+    center_after = view.mapToScene(view.viewport().rect().center())
+    assert center_after.x() == pytest.approx(center_before.x(), abs=1.0)
+    assert center_after.y() == pytest.approx(center_before.y(), abs=1.0)
     assert view.current_percent() == pytest.approx(400.0, abs=0.01)
     assert labels[-1] == "400%"
 

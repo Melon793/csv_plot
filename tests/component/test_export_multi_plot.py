@@ -327,6 +327,7 @@ def test_visible_page_is_the_default_scope_and_builds_multi_plot_png(
     assert len(controller.snapshot.plots) == 3
     assert "当前页可见子图" in workbench.canvas_panel.scope_label.text()
     assert "3 子图" in workbench.canvas_panel.scope_label.text()
+    assert "可见页" in workbench.snapshot_value.text()
     assert len(workbench.canvas_view.scene_model.plot_items) == 3
     assert all(widget_alive(container.plot_widget) for container in containers)
 

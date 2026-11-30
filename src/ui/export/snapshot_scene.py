@@ -1493,10 +1493,9 @@ class SnapshotScene:
         view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
         clip_x = frame.x_mm + x_norm * frame.width_mm
         clip_width = width
-        if view_rect.width() > 0.0:
+        if legend.align_to_viewbox and view_rect.width() > 0.0:
             clip_x = view_rect.left()
             clip_width = view_rect.width()
-        width = clip_width
         clip = QGraphicsWidget()
         clip.setGeometry(
             QRectF(
@@ -1588,11 +1587,12 @@ class SnapshotScene:
             row_width = max(0.0, x - line_height)
         if row_items:
             rows.append((row_items, row_width))
+        offset_width = clip_width
         for row_items, row_width in rows:
             if legend.text_alignment == "center":
-                offset = max(0.0, (width - row_width) / 2.0)
+                offset = max(0.0, (offset_width - row_width) / 2.0)
             elif legend.text_alignment == "right":
-                offset = max(0.0, width - row_width)
+                offset = max(0.0, offset_width - row_width)
             else:
                 offset = 0.0
             for row_item in row_items:

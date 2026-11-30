@@ -362,6 +362,8 @@ class LegendSnapshot:
     scroll_value_px: float = 0.0
     scroll_value_ratio: float = 0.0
     font_weight: int = 400
+    #: 源图例是否与 viewbox 左右边界对齐（导出的横向锚点据此选择）
+    align_to_viewbox: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "entries", _immutable_sequence(self.entries))

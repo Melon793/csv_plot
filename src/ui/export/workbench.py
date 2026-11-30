@@ -211,6 +211,9 @@ class ExportWorkbench(QWidget):
 
         self._export_busy = False
         self._stale = False
+        self._refresh_enabled = True
+        self._source_control_state: dict | None = None
+        self._badge_base = "尚未捕获快照"
         self._restore_canvas_preferences = True
         self._initial_preferences = ExportPreferences()
         self._loading_export_preferences = True
@@ -243,6 +246,16 @@ class ExportWorkbench(QWidget):
         self._sync_canvas_button()
         self._sync_style_button()
         self._setup_shortcuts()
+        self._apply_narrow_layout()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_narrow_layout()
+
+    def _apply_narrow_layout(self) -> None:
+        narrow = self.width() < 720
+        self.snapshot_value.setVisible(not narrow)
+        self.source_label.setVisible(not narrow)
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -444,6 +457,11 @@ class ExportWorkbench(QWidget):
         self._export_busy = busy
         if busy:
             self.popovers.close_all()
+            self._refresh_enabled = self.ribbon.refresh_button.isEnabled()
+        self.ribbon.refresh_button.setEnabled(
+            self._refresh_enabled and not busy
+        )
+        self._apply_source_controls()
         self.ribbon.canvas_menu_button.setEnabled(not busy)
         self.ribbon.export_menu_button.setEnabled(not busy)
         self.output_panel.set_busy(busy)
@@ -538,9 +556,7 @@ class ExportWorkbench(QWidget):
         self._sync_style_button()
         self._refresh_export_availability()
 
-    def _on_annotation_selection(self, item) -> None:
-        self.annotation_panel.set_selection(item)
-        self._sync_style_button()
+    def _on_annotation_selection(self, _item) -> None:
         self._on_annotations_changed()
 
     def _sync_tool_buttons(self, tool: str) -> None:
@@ -599,6 +615,32 @@ class ExportWorkbench(QWidget):
         restore_enabled: bool,
         reason: str,
     ) -> None:
+        self._source_control_state = {
+            "enabled": enabled,
+            "minus_enabled": minus_enabled,
+            "plus_enabled": plus_enabled,
+            "restore_enabled": restore_enabled,
+            "reason": reason,
+        }
+        self._apply_source_controls()
+
+    def _apply_source_controls(self) -> None:
+        state = self._source_control_state
+        if state is None:
+            return
+        if self._export_busy:
+            for button in (
+                self.ribbon.source_minus_button,
+                self.ribbon.source_plus_button,
+                self.ribbon.source_restore_button,
+            ):
+                button.setEnabled(False)
+            return
+        enabled = state["enabled"]
+        minus_enabled = state["minus_enabled"]
+        plus_enabled = state["plus_enabled"]
+        restore_enabled = state["restore_enabled"]
+        reason = state["reason"]
         for button in (
             self.ribbon.source_minus_button,
             self.ribbon.source_plus_button,
@@ -650,15 +692,28 @@ class ExportWorkbench(QWidget):
     ) -> None:
         self._stale = False
         self.stale_bar.hide()
-        self.ribbon.refresh_button.setEnabled(refresh_enabled)
+        self._refresh_enabled = refresh_enabled
+        self.ribbon.refresh_button.setEnabled(
+            refresh_enabled and not self._export_busy
+        )
         if revision is None or snapshot is None:
             self._clear_canvas()
-            self.snapshot_value.setText("尚未捕获可导出的快照")
+            self._badge_base = "尚未捕获快照"
+            self._set_badge(self._badge_base)
             self.canvas_message.setText(f"{message}\n\n刷新可重新尝试捕获。")
         else:
             self._show_snapshot(snapshot)
-            self.snapshot_value.setText(f"已捕获第 {revision} 版快照")
+            if snapshot.scope == ExportScope.VISIBLE_PAGE:
+                self._badge_base = f"可见页 · 第 {revision} 版"
+            else:
+                self._badge_base = f"当前子图 · 第 {revision} 版"
+            self._set_badge(self._badge_base)
         self.status_bar.showMessage(message)
+
+    def _set_badge(self, text: str, *, stale: bool = False) -> None:
+        self.snapshot_value.setText(text)
+        color = "#B7791F" if stale else TEXT_MUTED
+        self.snapshot_value.setStyleSheet(f"color: {color};")
 
     def set_stale(self, reasons: tuple[str, ...]) -> None:
         self._stale = True
@@ -669,6 +724,8 @@ class ExportWorkbench(QWidget):
             "请刷新快照，或保留旧快照继续导出。"
         )
         self.stale_bar.show()
+        if self.canvas_view is not None:
+            self._set_badge(self._badge_base + " · 已过期", stale=True)
         self._refresh_export_availability()
 
     def keep_stale_snapshot(self) -> None:
@@ -679,6 +736,8 @@ class ExportWorkbench(QWidget):
         self.stale_refresh_button.hide()
         self.stale_keep_button.hide()
         self.stale_bar.show()
+        if self.canvas_view is not None:
+            self._set_badge(self._badge_base + " · 旧快照", stale=True)
         self._refresh_export_availability()
 
     def _show_snapshot(self, snapshot: ExportSnapshot) -> None:
@@ -739,6 +798,7 @@ class ExportWorkbench(QWidget):
         self._set_preview_enabled(False)
         self._sync_canvas_button()
         self._sync_style_button()
+        self._on_annotations_changed()
         self._refresh_export_availability()
 
     def _set_preview_enabled(self, enabled: bool) -> None:

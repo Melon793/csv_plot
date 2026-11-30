@@ -5,7 +5,8 @@
 1. 系统弹层（QComboBox 下拉等）或模态对话存在 → 不关；
 2. 落点在锚点 → 不关（交给按钮 toggle）；
 3. 落点在浮层自身或登记的自有窗口 → 不关；
-4. 其余（含点到别的应用时无法判定）→ 关。
+4. 点不到本进程控件（例如切到别的应用）→ 无法判定，保持打开；
+5. 其余外部点击 → 关。
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ class Popover(QDialog):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._width = width
         self._anchor_ref: weakref.ReferenceType | None = None
+        self._align = "left"
         self._owned_refs: list[weakref.ReferenceType] = []
         self._app_filter = False
         self._screen = None
@@ -108,6 +110,7 @@ class Popover(QDialog):
         self, anchor: QWidget, *, align: Literal["left", "right"] = "left"
     ) -> None:
         self._anchor_ref = weakref.ref(anchor)
+        self._align = align
         self._screen = anchor.screen() or QGuiApplication.primaryScreen()
         self._fit_to_content(self._screen)
         self._move_below(anchor, align)
@@ -147,8 +150,13 @@ class Popover(QDialog):
 
     def _apply_pending_fit(self) -> None:
         self._fit_pending = False
-        if self.isVisible():
-            self._fit_to_content()
+        if not self.isVisible():
+            return
+        self._fit_to_content()
+        anchor_ref = self._anchor_ref
+        anchor = anchor_ref() if anchor_ref is not None else None
+        if anchor is not None:
+            self._move_below(anchor, self._align)
 
     def toggle_for(
         self, anchor: QWidget, *, align: Literal["left", "right"] = "left"

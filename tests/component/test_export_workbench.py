@@ -501,7 +501,16 @@ def test_open_without_page_falls_back_to_current_plot(qapp, capture_spy):
     wb = ExportWorkbenchService.get_instance().open(source)
 
     assert wb.canvas_panel.scope_label.text() == "当前子图 · 1 子图"
+    assert wb.snapshot_value.text() == "当前子图 · 第 1 版"
     assert "不属于页面" in wb.status_bar.currentMessage()
+
+
+def test_stale_badge_turns_amber(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.set_stale(("X 范围",))
+
+    assert wb.snapshot_value.text().endswith("已过期")
+    assert "#B7791F" in wb.snapshot_value.styleSheet()
 
 
 @pytest.mark.parametrize("size", [(1579, 896), (1200, 760), (900, 620), (640, 480)])
@@ -516,6 +525,10 @@ def test_canvas_fills_width_and_three_popovers_open(qapp, capture_spy, size):
     assert wb.canvas_host.width() == wb.width()
     assert wb.canvas_view is not None
     assert wb.canvas_view.width() > 0
+    narrow = size[0] < 720
+    assert wb.snapshot_value.isVisible() is not narrow
+    assert wb.source_label.isVisible() is not narrow
+    assert wb.ribbon.top_bar.width() == wb.width()
 
     wb.ribbon.canvas_menu_button.click()
     assert wb.canvas_popover.isVisible()
@@ -617,8 +630,10 @@ def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
     wb.popovers.close_all()
 
 
-def test_export_busy_closes_and_disables_param_entries(qapp, capture_spy):
-    wb = ExportWorkbenchService.get_instance().open(QWidget())
+def test_export_busy_closes_and_disables_param_entries(qapp, qtbot, capture_spy):
+    source = QWidget()
+    qtbot.addWidget(source)
+    wb = ExportWorkbenchService.get_instance().open(source)
     wb.resize(1200, 760)
     wb.show()
     for _ in range(4):
@@ -627,6 +642,16 @@ def test_export_busy_closes_and_disables_param_entries(qapp, capture_spy):
     wb.ribbon.canvas_menu_button.click()
     assert wb.canvas_popover.isVisible()
 
+    wb.set_source_controls(
+        enabled=True,
+        minus_enabled=True,
+        plus_enabled=True,
+        restore_enabled=False,
+        reason="",
+    )
+    assert wb.ribbon.source_minus_button.isEnabled()
+    assert not wb.ribbon.source_restore_button.isEnabled()
+
     wb.set_export_busy(True)
     assert not wb.canvas_popover.isVisible()
     assert not wb.ribbon.canvas_menu_button.isEnabled()
@@ -634,10 +659,17 @@ def test_export_busy_closes_and_disables_param_entries(qapp, capture_spy):
     assert not wb.ribbon.undo_button.isEnabled()
     assert not wb.ribbon.redo_button.isEnabled()
     assert not wb.ribbon.delete_button.isEnabled()
+    assert not wb.ribbon.refresh_button.isEnabled()
+    assert not wb.ribbon.source_minus_button.isEnabled()
+    assert not wb.ribbon.source_plus_button.isEnabled()
 
     wb.set_export_busy(False)
     assert wb.ribbon.canvas_menu_button.isEnabled()
     assert wb.ribbon.export_menu_button.isEnabled()
+    assert wb.ribbon.refresh_button.isEnabled()
+    assert wb.ribbon.source_minus_button.isEnabled()
+    assert wb.ribbon.source_plus_button.isEnabled()
+    assert not wb.ribbon.source_restore_button.isEnabled()
 
 
 def test_clear_canvas_closes_style_popover_and_resets_selection(qapp, capture_spy):
