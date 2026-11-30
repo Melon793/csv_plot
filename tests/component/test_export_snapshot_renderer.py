@@ -1113,6 +1113,79 @@ def test_scene_hides_selected_cursor_and_region(snapshot, canvas) -> None:
     assert sum(isinstance(item, pg.LinearRegionItem) for item in scene.items()) == 1
 
 
+def _axis_draw_specs(axis):
+    device = QImage(1, 1, QImage.Format.Format_ARGB32)
+    painter = QPainter(device)
+    try:
+        return axis.generateDrawSpecs(painter)
+    finally:
+        painter.end()
+
+
+def test_grid_alpha_is_applied_as_integer_per_axis(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    axis = replace(
+        plot.axis,
+        show_grid=True,
+        x_show_grid=True,
+        y_show_grid=True,
+        grid_alpha=0.25,
+        grid_alpha_x=25 / 255,
+        grid_alpha_y=25 / 255,
+    )
+    scene = SnapshotScene(
+        replace(snapshot, plots=(replace(plot, axis=axis),)),
+        canvas,
+        include_elements=frozenset({"axes", "grid"}),
+    )
+    item = scene.plot_items[plot.plot_id]
+
+    assert item.getAxis("bottom").grid == 25
+    assert item.getAxis("left").grid == 25
+    assert item.getAxis("top").grid is False
+    assert item.getAxis("right").grid is False
+    # 网格线实际 alpha 不得落回 float 二次乘后的 255。
+    for name in ("bottom", "left"):
+        _axis_spec, tick_specs, _text_specs = _axis_draw_specs(item.getAxis(name))
+        assert tick_specs
+        assert max(pen.color().alpha() for pen, _p1, _p2 in tick_specs) <= 40
+
+
+def test_grid_disabled_clears_all_four_axes(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    axis = replace(plot.axis, show_grid=False)
+    scene = SnapshotScene(
+        replace(snapshot, plots=(replace(plot, axis=axis),)),
+        canvas,
+        include_elements=frozenset({"axes", "grid"}),
+    )
+    item = scene.plot_items[plot.plot_id]
+    for name in ("bottom", "left", "top", "right"):
+        assert item.getAxis(name).grid is False
+
+
+def test_top_right_axes_have_no_ticks_even_with_stop_axis_at_tick(
+    snapshot, canvas
+) -> None:
+    plot = snapshot.plots[0]
+    style = replace(
+        plot.axis.top, label_style=(("stopAxisAtTick", "(True, True)"),)
+    )
+    axis = replace(plot.axis, top=style, right=style)
+    scene = SnapshotScene(
+        replace(snapshot, plots=(replace(plot, axis=axis),)),
+        canvas,
+        include_elements=frozenset({"axes", "grid"}),
+    )
+    item = scene.plot_items[plot.plot_id]
+    for name in ("top", "right"):
+        ax = item.getAxis(name)
+        assert ax._tickLevels == []
+        # 空刻度 + stopAxisAtTick=True 走 min() 会抛 ValueError，必须被镜像关闭。
+        _axis_spec, tick_specs, _text_specs = _axis_draw_specs(ax)
+        assert tick_specs == []
+
+
 def test_cursor_x_label_anchors_to_plot_scene_rect(snapshot, canvas) -> None:
     """X 值标签按 PlotItem 自身场景矩形定位；重复叠加自身 pos 会把它推离子图。"""
 

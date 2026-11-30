@@ -1049,15 +1049,36 @@ class SnapshotScene:
             if plot.axis.y_show_grid is not None
             else plot.axis.show_grid
         )
-        item.showGrid(
-            x=show_x_grid,
-            y=show_y_grid,
-            alpha=plot.axis.grid_alpha_x
-            if plot.axis.grid_alpha_x is not None
-            else plot.axis.grid_alpha,
+
+        def grid_alpha(value: float | None) -> int | bool:
+            if value is None:
+                return False
+            # AxisItem.setGrid 把 float 当 0..1 再乘 255；这里先换算成
+            # 整数 alpha，避免 0.098*255 这类二次缩放触发截断/夹紧。
+            return min(255, max(0, int(round(float(value) * 255))))
+
+        item.getAxis("bottom").setGrid(
+            grid_alpha(
+                plot.axis.grid_alpha_x
+                if plot.axis.grid_alpha_x is not None
+                else plot.axis.grid_alpha
+            )
+            if show_x_grid
+            else False
         )
-        if show_y_grid and plot.axis.grid_alpha_y is not None:
-            item.getAxis("left").setGrid(plot.axis.grid_alpha_y * 255)
+        item.getAxis("left").setGrid(
+            grid_alpha(
+                plot.axis.grid_alpha_y
+                if plot.axis.grid_alpha_y is not None
+                else plot.axis.grid_alpha
+            )
+            if show_y_grid
+            else False
+        )
+        # 源视图 top/right 轴没有刻度，不会被网格开关写入；显式关闭，
+        # 避免自动刻度处出现源里没有的网格线。
+        item.getAxis("top").setGrid(False)
+        item.getAxis("right").setGrid(False)
         if plot.title and plot.show_title and "title" in self.include_elements:
             title_height = _title_height_mm(plot)
             # LabelItem 默认带 11pt CSS，会覆盖 QFont；先移除再直接设置
@@ -1226,6 +1247,11 @@ class SnapshotScene:
                 text, units, levels = "", "", ()
             if levels:
                 axis.setTicks([list(level) for level in levels])
+            elif name in {"top", "right"}:
+                # 源视图对 top/right 调用过 setTicks([])；不镜像会生成
+                # 自动刻度，与网格开关组合时产生额外网格线。
+                axis.setTicks([])
+                axis.style["stopAxisAtTick"] = (False, False)
             label_style = {
                 key: value
                 for key, value in style.label_style
