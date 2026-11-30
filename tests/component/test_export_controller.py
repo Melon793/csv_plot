@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gc
 import threading
 import weakref
@@ -430,7 +431,7 @@ def test_failed_refresh_preserves_snapshot_and_invalidates_active_task(
 
 
 @pytest.mark.parametrize("output_format", [OutputFormat.PNG, OutputFormat.SVG])
-def test_worker_failure_preserves_old_target_and_cleans_temp(
+def test_disk_full_preserves_old_target_and_releases_task(
     qtbot, tmp_path, monkeypatch, make_controller, output_format
 ) -> None:
     _install_capture(monkeypatch)
@@ -440,16 +441,49 @@ def test_worker_failure_preserves_old_target_and_cleans_temp(
     target.write_bytes(b"old-target")
 
     def fail_write(_path, _data):
-        raise OSError("disk full")
+        raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(export_worker, "write_temp_bytes", fail_write)
     finished = []
     controller.task_finished.connect(finished.append)
     controller.start_export(_canvas(), _output(target, format=output_format))
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    qtbot.waitUntil(lambda: not controller._lifetimes, timeout=5000)
     results = finished[0]
     assert results[0].status == CommitStatus.FAILED
-    assert "disk full" in results[0].error
+    assert "OSError" in results[0].error
+    assert "No space left on device" in results[0].error
+    assert not controller.busy
+    assert not controller._lifetimes
+    assert target.read_bytes() == b"old-target"
+    _assert_no_temp(target)
+    controller.shutdown()
+
+
+def test_temp_creation_permission_failure_preserves_target_and_releases_task(
+    qtbot, tmp_path, monkeypatch, make_controller
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    target.write_bytes(b"old-target")
+
+    def fail_create(_path):
+        raise PermissionError(errno.EACCES, "Permission denied", str(target))
+
+    monkeypatch.setattr(export_worker, "create_temp_file", fail_create)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(_canvas(), _output(target))
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    qtbot.waitUntil(lambda: not controller._lifetimes, timeout=5000)
+    result = finished[0][0]
+    assert result.status == CommitStatus.FAILED
+    assert "PermissionError" in result.error
+    assert "Permission denied" in result.error
+    assert not controller.busy
+    assert not controller._lifetimes
     assert target.read_bytes() == b"old-target"
     _assert_no_temp(target)
     controller.shutdown()
