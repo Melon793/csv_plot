@@ -154,8 +154,6 @@ class ExportWorkbench(QWidget):
         )
         self.canvas_panel = CanvasPanel(self)
         self.canvas_panel.spec_changed.connect(self._on_canvas_spec_changed)
-        self.canvas_panel.fixed_x_changed.connect(self._on_fixed_x_changed)
-        self.canvas_panel.restore_view_requested.connect(self._restore_opened_view)
         self.canvas_panel.preview_checker_changed.connect(self._on_checker_changed)
         self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
         canvas_body = QWidget(self)
@@ -631,7 +629,6 @@ class ExportWorkbench(QWidget):
         self.canvas_empty.hide()
         self._set_preview_enabled(True)
         self._sync_canvas_button()
-        self._on_fixed_x_changed(self.canvas_panel.fixed_x_check.isChecked())
         self._on_checker_changed(self.canvas_panel.preview_checker.isChecked())
         self._on_dark_preview_changed(self.canvas_panel.preview_dark.isChecked())
         self._refresh_export_availability()
@@ -679,14 +676,6 @@ class ExportWorkbench(QWidget):
         self._save_export_preferences(spec)
         self._sync_canvas_button()
         self._refresh_export_availability()
-
-    def _on_fixed_x_changed(self, enabled: bool) -> None:
-        if self.canvas_view is not None:
-            self.canvas_view.set_fixed_x(enabled)
-
-    def _restore_opened_view(self) -> None:
-        if self.canvas_view is not None:
-            self.canvas_view.restore_opened_view()
 
     def _fit_preview(self) -> None:
         if self.canvas_view is not None:

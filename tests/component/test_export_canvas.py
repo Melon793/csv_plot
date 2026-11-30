@@ -1,4 +1,4 @@
-"""A4 画布面板、独立预览覆盖层与固定 X 交互。"""
+"""A4 画布面板、独立预览覆盖层与双轴锁定。"""
 
 from __future__ import annotations
 
@@ -102,7 +102,6 @@ def test_default_canvas_is_ppt_16_9_transparent_and_reports_300dpi(panel) -> Non
     assert spec.preset == CanvasPreset.PPT_16_9
     assert spec.size == PPT_16_9_SIZE_MM
     assert spec.background == BackgroundMode.TRANSPARENT
-    assert panel.fixed_x_check.isChecked()
     assert physical_to_pixels(spec.size, DEFAULT_DPI) == (4000, 2250)
     assert "4000 × 2250 px" in panel.output_value.text()
 
@@ -284,19 +283,7 @@ def test_current_ranges_normalize_inverted_axes_without_losing_direction(
     assert box.xInverted() and box.yInverted()
 
 
-def test_fixed_x_only_disables_horizontal_mouse_axes(snapshot, qtbot) -> None:
-    view = CanvasView(snapshot, _canvas(snapshot))
-    qtbot.addWidget(view)
-    box = view.scene_model.plot_items["plot-demo"].getViewBox()
-    assert box.state["mouseEnabled"] == [False, True]
-
-    view.set_fixed_x(False)
-    assert box.state["mouseEnabled"] == [True, True]
-    view.set_fixed_x(True)
-    assert box.state["mouseEnabled"] == [False, True]
-
-
-def test_fixed_x_keeps_vertical_wheel_zoom(snapshot, qtbot) -> None:
+def test_preview_axes_stay_locked_to_snapshot(snapshot, qtbot) -> None:
     view = CanvasView(snapshot, _canvas(snapshot))
     qtbot.addWidget(view)
     view.resize(900, 620)
@@ -304,9 +291,11 @@ def test_fixed_x_keeps_vertical_wheel_zoom(snapshot, qtbot) -> None:
     view.fit_canvas()
     qtbot.waitExposed(view)
     box = view.scene_model.plot_items["plot-demo"].getViewBox()
-    before_x, before_y = box.viewRange()
+    assert box.state["mouseEnabled"] == [False, False]
+
+    before = box.viewRange()
     center = view.mapFromScene(view.canvas_scene_rect().center())
-    event = QWheelEvent(
+    wheel = QWheelEvent(
         QPointF(center),
         QPointF(view.viewport().mapToGlobal(center)),
         QPoint(0, 0),
@@ -316,10 +305,16 @@ def test_fixed_x_keeps_vertical_wheel_zoom(snapshot, qtbot) -> None:
         Qt.ScrollPhase.NoScrollPhase,
         False,
     )
-    QApplication.sendEvent(view.viewport(), event)
-    after_x, after_y = box.viewRange()
-    assert after_x == pytest.approx(before_x)
-    assert after_y[1] - after_y[0] < before_y[1] - before_y[0]
+    QApplication.sendEvent(view.viewport(), wheel)
+    assert box.viewRange() == before
+
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseMove(view.viewport(), center + QPoint(36, 18), delay=1)
+    QTest.mouseRelease(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=center + QPoint(36, 18)
+    )
+    qtbot.wait(20)
+    assert box.viewRange() == before
 
 
 @pytest.mark.parametrize("vertical", [False, True])

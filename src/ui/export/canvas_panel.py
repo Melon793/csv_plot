@@ -80,8 +80,6 @@ class CanvasPanel(QWidget):
     """画布控件不持有快照场景；所有修改转换为不可变 CanvasSpec。"""
 
     spec_changed = Signal(object)
-    fixed_x_changed = Signal(bool)
-    restore_view_requested = Signal()
     preview_checker_changed = Signal(bool)
     preview_dark_changed = Signal(bool)
 
@@ -137,11 +135,6 @@ class CanvasPanel(QWidget):
         self.background_combo.setAccessibleName("成品背景")
         form.addRow("背景", self.background_combo)
 
-        self.fixed_x_check = QCheckBox("固定 X 范围（默认开）", self)
-        self.fixed_x_check.setChecked(True)
-        self.fixed_x_check.setToolTip("只作用于工作台预览，不修改主窗口的 X 轴锁")
-        form.addRow("", self.fixed_x_check)
-
         self.preview_checker = QCheckBox("透明背景棋盘格", self)
         self.preview_checker.setChecked(True)
         form.addRow("", self.preview_checker)
@@ -150,7 +143,6 @@ class CanvasPanel(QWidget):
 
         for check in (
             self.ratio_check,
-            self.fixed_x_check,
             self.preview_checker,
             self.preview_dark,
         ):
@@ -166,11 +158,6 @@ class CanvasPanel(QWidget):
             button.clicked.connect(lambda _checked=False, value=mode: self._on_layout_action(value))
             actions.addWidget(button)
         root.addLayout(actions)
-
-        self.restore_button = QPushButton("恢复打开时视图", self)
-        self.restore_button.setToolTip("只恢复本次快照初始 X/Y 范围，不影响主窗口")
-        self.restore_button.clicked.connect(self.restore_view_requested.emit)
-        root.addWidget(self.restore_button)
 
         self.mode_value = QLabel("含入画布", self)
         self.mode_value.setStyleSheet(f"color: {TEXT_MUTED};")
@@ -188,7 +175,6 @@ class CanvasPanel(QWidget):
         self.margin_spin.valueChanged.connect(self._on_margin)
         self.background_combo.currentIndexChanged.connect(self._on_background)
         self.ratio_check.toggled.connect(self._on_ratio_lock)
-        self.fixed_x_check.toggled.connect(self.fixed_x_changed.emit)
         self.preview_checker.toggled.connect(self.preview_checker_changed.emit)
         self.preview_dark.toggled.connect(self.preview_dark_changed.emit)
 

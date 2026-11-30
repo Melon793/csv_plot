@@ -276,7 +276,6 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     assert wb.canvas_panel.canvas_spec.preset == CanvasPreset.PPT_16_9
     assert wb.canvas_panel.canvas_spec.size == PPT_16_9_SIZE_MM
     assert wb.canvas_panel.canvas_spec.background == BackgroundMode.TRANSPARENT
-    assert wb.canvas_view.fixed_x and wb.canvas_panel.fixed_x_check.isChecked()
     assert wb.output_panel.dpi == 300.0
     assert wb.output_panel.estimate_value.text().startswith("4000 × 2250 px")
 
@@ -316,11 +315,10 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     )
     qapp.processEvents()
     after_drag = preview_view.viewRange()
-    assert after_drag[0] == before_drag[0], "固定 X 时横向拖动不得改变 X 范围"
-    assert after_drag[1] != before_drag[1], "固定 X 不应禁止纵向拖动"
+    assert after_drag == before_drag, "双轴锁定：拖拽不得改变数据范围"
 
-    # 精确程序化改预览 X，但保留真实拖动后的 Y；成品像素同时证明
-    # controller 消费了这组完整冻结范围，而不是回退到任一源轴范围。
+    # 程序化改预览 X（鼠标锁定不等于 API 锁定），Y 保持快照值；成品像素
+    # 同时证明 controller 消费了这组完整冻结范围，而不是回退到源轴范围。
     preview_y = after_drag[1]
     preview_view.blockSignals(True)
     try:

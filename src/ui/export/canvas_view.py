@@ -70,7 +70,6 @@ class CanvasView(QGraphicsView):
         self.include_elements = DEFAULT_EXPORT_ELEMENTS
         self.hidden_cursors: frozenset[tuple[str, str]] = frozenset()
         self.hidden_regions: frozenset[tuple[str, int]] = frozenset()
-        self.fixed_x = True
         self.checker_enabled = True
         self.dark_preview = False
         self.zoom_mode = "fit"
@@ -168,10 +167,6 @@ class CanvasView(QGraphicsView):
             for plot_id, item in self.scene_model.plot_items.items()
         }
 
-    def set_fixed_x(self, enabled: bool) -> None:
-        self.fixed_x = enabled
-        self._apply_mouse_axes()
-
     def set_checker(self, enabled: bool) -> None:
         self.checker_enabled = enabled
         self.viewport().update()
@@ -259,10 +254,12 @@ class CanvasView(QGraphicsView):
         self.annotation_controller.attach_scene(self.scene_model)
 
     def _apply_mouse_axes(self) -> None:
+        """R2：预览两轴恒等于快照，鼠标不参与数据范围缩放/平移。"""
+
         if self.scene_model is None:
             return
         for item in self.scene_model.plot_items.values():
-            item.getViewBox().setMouseEnabled(x=not self.fixed_x, y=True)
+            item.getViewBox().setMouseEnabled(x=False, y=False)
 
     def _restore_ranges(
         self, ranges: dict[str, tuple[float, float, float, float]]
