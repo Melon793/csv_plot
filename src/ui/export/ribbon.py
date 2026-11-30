@@ -87,6 +87,7 @@ class RibbonButton(QToolButton):
         self.setText(text)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setAutoRaise(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         if variant == "tool":
@@ -157,26 +158,32 @@ class RibbonButton(QToolButton):
             hovered = enabled and self.underMouse()
             if self.primary:
                 base = QColor(ACCENT) if enabled else QColor("#C9CDD4")
-                if hovered:
+                if hovered or self.isDown():
                     base = base.darker(112)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(base)
                 painter.drawRoundedRect(
                     QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
                 )
-            elif checked or hovered:
-                color = QColor(TINT_SOFT) if checked else QColor(CHIP_OFF_BG)
+            elif checked or hovered or self.isDown():
+                if checked:
+                    color = QColor(TINT_SOFT)
+                elif self.isDown():
+                    color = QColor("#E6E9ED")
+                else:
+                    color = QColor(CHIP_OFF_BG)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
                 painter.drawRoundedRect(
                     QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
                 )
-            else:
-                self.style().drawComplexControl(
-                    QStyle.ComplexControl.CC_ToolButton,
-                    self.style_option(),
-                    painter,
-                    self,
+            if self.hasFocus():
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(ACCENT), 1.5))
+                painter.drawRoundedRect(
+                    QRectF(self.rect()).adjusted(1.25, 1.25, -1.25, -1.25),
+                    5.5,
+                    5.5,
                 )
             if self.primary:
                 glyph = QColor(ON_ACCENT if enabled else "#F2F4F7")
@@ -198,7 +205,7 @@ class RibbonButton(QToolButton):
                 self._paint_icon(painter, icon_x, icon_y, glyph)
                 if self.with_text and not self._compact:
                     self._paint_bar_label(painter, icon_x + self.icon_size + 6.0, enabled)
-                if self.indicator and not self._compact:
+                if self.indicator and not self._compact and enabled:
                     self._paint_chevron(painter, enabled)
             else:
                 self._paint_icon(
@@ -317,9 +324,12 @@ class RibbonButton(QToolButton):
             painter.drawLine(QPointF(2, 12), QPointF(22, 12))
         elif kind == "refresh":
             path = QPainterPath()
-            path.arcTo(QRectF(4, 4, 16, 16), 35.0, 275.0)
+            path.arcMoveTo(QRectF(4, 4, 16, 16), 120.0)
+            path.arcTo(QRectF(4, 4, 16, 16), 120.0, -300.0)
             painter.drawPath(path)
-            painter.drawPolyline([QPointF(4, 8), QPointF(4, 3), QPointF(9, 4)])
+            painter.drawPolyline(
+                [QPointF(20.5, 4.0), QPointF(16.0, 5.1), QPointF(17.8, 9.4)]
+            )
         elif kind == "fit":
             for points in (
                 [QPointF(3, 9), QPointF(3, 3), QPointF(9, 3)],
@@ -365,19 +375,23 @@ class RibbonButton(QToolButton):
                 [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
             )
         elif kind == "undo":
-            path = QPainterPath()
-            path.arcTo(QRectF(5, 6, 15, 13), 200.0, -250.0)
-            painter.drawPath(path)
             painter.drawPolyline(
-                [QPointF(9.5, 5.5), QPointF(4.5, 10.5), QPointF(11, 12.5)]
+                [QPointF(9.0, 14.0), QPointF(4.0, 9.0), QPointF(9.0, 4.0)]
             )
+            path = QPainterPath(QPointF(4.0, 9.0))
+            path.lineTo(14.0, 9.0)
+            path.quadTo(20.0, 9.0, 20.0, 14.0)
+            path.lineTo(20.0, 17.0)
+            painter.drawPath(path)
         elif kind == "redo":
-            path = QPainterPath()
-            path.arcTo(QRectF(4, 6, 15, 13), -20.0, 250.0)
-            painter.drawPath(path)
             painter.drawPolyline(
-                [QPointF(14.5, 5.5), QPointF(19.5, 10.5), QPointF(13, 12.5)]
+                [QPointF(15.0, 14.0), QPointF(20.0, 9.0), QPointF(15.0, 4.0)]
             )
+            path = QPainterPath(QPointF(20.0, 9.0))
+            path.lineTo(10.0, 9.0)
+            path.quadTo(4.0, 9.0, 4.0, 14.0)
+            path.lineTo(4.0, 17.0)
+            painter.drawPath(path)
         elif kind == "trash":
             painter.drawLine(QPointF(4, 7), QPointF(20, 7))
             painter.drawLine(QPointF(9, 7), QPointF(9, 4))

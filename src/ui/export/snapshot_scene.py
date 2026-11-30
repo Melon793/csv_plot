@@ -435,6 +435,7 @@ class SnapshotScene:
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
         self.plot_items: dict[str, pg.PlotItem] = {}
         self.curve_items: dict[str, pg.PlotDataItem] = {}
+        self.legend_items: dict[str, QGraphicsWidget] = {}
         # 显式框线按 (plot_id, 边) 登记，便于一致性测试读取实际笔。
         self.frame_lines: dict[tuple[str, str], QGraphicsLineItem] = {}
         self.cursor_items: dict[tuple[str, str], dict[str, list[object]]] = {}
@@ -1485,12 +1486,23 @@ class SnapshotScene:
         x_norm, y_norm, width_norm, height_norm = legend.rect_normalized
         width = max(0.1, width_norm * frame.width_mm)
         height = max(0.1, height_norm * frame.height_mm)
+        # 源图例按设计恒定与 viewbox 左右边界对齐（header 左右 spacer 维护）；
+        # 重建后轴宽随字体/尺寸重排，冻结的源比例会让图例相对轴线漂移，
+        # 所以横向锚点改读重建后的 viewbox，纵向仍沿用源比例。
+        view = item.getViewBox()
+        view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+        clip_x = frame.x_mm + x_norm * frame.width_mm
+        clip_width = width
+        if view_rect.width() > 0.0:
+            clip_x = view_rect.left()
+            clip_width = view_rect.width()
+        width = clip_width
         clip = QGraphicsWidget()
         clip.setGeometry(
             QRectF(
-                frame.x_mm + x_norm * frame.width_mm,
+                clip_x,
                 frame.y_mm + y_norm * frame.height_mm,
-                width,
+                clip_width,
                 height,
             )
         )
@@ -1499,6 +1511,7 @@ class SnapshotScene:
         self.scene.addItem(clip)
         self._owned_graphics_items.append(clip)
         self._overlay_items.append(clip)
+        self.legend_items[plot.plot_id] = clip
 
         font = physical_font(legend.font_size_pt, legend.font_family)
         font.setWeight(

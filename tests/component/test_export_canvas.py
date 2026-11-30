@@ -33,6 +33,7 @@ from src.core.export_models import (
     CursorPointSnapshot,
     CursorSnapshot,
     ExportAction,
+    LegendEntrySnapshot,
     LengthUnit,
     OutputFormat,
     OutputSpec,
@@ -315,6 +316,36 @@ def test_preview_axes_stay_locked_to_snapshot(snapshot, qtbot) -> None:
     )
     qtbot.wait(20)
     assert box.viewRange() == before
+
+
+def test_export_legend_aligns_with_rebuilt_viewbox(snapshot, qtbot) -> None:
+    plot = snapshot.plots[0]
+    legend = replace(
+        plot.legend,
+        entries=(
+            LegendEntrySnapshot(
+                curve_id=plot.curves[0].curve_id,
+                label="speed",
+                color="#1658DB",
+            ),
+        ),
+    )
+    snapshot = replace(
+        snapshot, plots=(replace(plot, legend=legend, show_legend=True),)
+    )
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    scene = view.scene_model
+    plot_id = snapshot.layout.plot_ids[0]
+    assert plot_id in scene.legend_items
+
+    clip = scene.legend_items[plot_id]
+    item = scene.plot_items[plot_id]
+    view_box = item.getViewBox()
+    view_rect = view_box.mapRectToScene(view_box.mapRectFromParent(view_box.geometry()))
+
+    assert clip.geometry().left() == pytest.approx(view_rect.left(), abs=0.01)
+    assert clip.geometry().width() == pytest.approx(view_rect.width(), abs=0.01)
 
 
 def test_zoom_percent_roundtrip_and_clamps(snapshot, qtbot) -> None:
