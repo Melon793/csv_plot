@@ -239,6 +239,8 @@ def _finish_source_plot(
         )
     finally:
         painter.end()
+        # Clear Qt-owned graphics items before Python drops the detached scene (Windows heap corruption).
+        scene.clear()
     return image.convertToFormat(QImage.Format.Format_ARGB32)
 
 
