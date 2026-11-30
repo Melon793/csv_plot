@@ -24,6 +24,7 @@ from src.core.export_models import (
     CanvasSpec,
     ExportSnapshot,
     OutputFormat,
+    RasterBudget,
 )
 from src.ui.theme import TEXT_MUTED
 
@@ -113,6 +114,7 @@ class OutputPanel(QWidget):
         self._snapshot: ExportSnapshot | None = None
         self._busy = False
         self._last_path = ""
+        self._budget = RasterBudget()
         self._element_checks: dict[str, QCheckBox] = {}
         self._cursor_checks: dict[tuple[str, str], QCheckBox] = {}
         self._region_checks: dict[tuple[str, int], QCheckBox] = {}
@@ -239,6 +241,10 @@ class OutputPanel(QWidget):
         return float(preset if preset is not None else self.custom_dpi_spin.value())
 
     @property
+    def budget(self) -> RasterBudget:
+        return self._budget
+
+    @property
     def include_elements(self) -> frozenset[str]:
         return frozenset(
             element
@@ -258,7 +264,7 @@ class OutputPanel(QWidget):
     def can_copy(self) -> bool:
         if self._canvas is None or self._busy:
             return False
-        return estimate_raster(self._canvas.size, self.dpi).within_budget
+        return estimate_raster(self._canvas.size, self.dpi, self._budget).within_budget
 
     @property
     def can_export(self) -> bool:
@@ -266,7 +272,7 @@ class OutputPanel(QWidget):
             return False
         return (
             self.format == OutputFormat.SVG
-            or estimate_raster(self._canvas.size, self.dpi).within_budget
+            or estimate_raster(self._canvas.size, self.dpi, self._budget).within_budget
         )
 
     def load_format(self, value: object) -> None:
@@ -294,6 +300,17 @@ class OutputPanel(QWidget):
             self.dpi_combo.setCurrentIndex(self.dpi_combo.count() - 1)
             self.custom_dpi_spin.setValue(dpi)
         self._update_dpi_visibility()
+        self._update_estimate()
+
+    def load_include_elements(self, elements: frozenset[str]) -> None:
+        for element, check in self._element_checks.items():
+            check.blockSignals(True)
+            check.setChecked(element in elements)
+            check.blockSignals(False)
+        self._update_item_controls_enabled()
+
+    def set_budget(self, budget: RasterBudget) -> None:
+        self._budget = budget
         self._update_estimate()
 
     def set_canvas(self, canvas: CanvasSpec | None) -> None:
@@ -448,7 +465,7 @@ class OutputPanel(QWidget):
         if self._canvas is None:
             self.estimate_value.setText("捕获快照后估算输出资源")
         elif self.format == OutputFormat.SVG:
-            estimate = estimate_raster(self._canvas.size, self.dpi)
+            estimate = estimate_raster(self._canvas.size, self.dpi, self._budget)
             suffix = (
                 "" if estimate.within_budget else "；当前 DPI 下复制 PNG 超出资源预算"
             )
@@ -458,7 +475,7 @@ class OutputPanel(QWidget):
                 f"复制仍按 {self.dpi:g} DPI 的 PNG 预算估算{suffix}"
             )
         else:
-            estimate = estimate_raster(self._canvas.size, self.dpi)
+            estimate = estimate_raster(self._canvas.size, self.dpi, self._budget)
             planned_mib = estimate.planned_bytes / (1024 * 1024)
             suffix = "" if estimate.within_budget else "；超出资源预算，请降低 DPI"
             self.estimate_value.setText(

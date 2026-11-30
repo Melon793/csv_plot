@@ -206,9 +206,21 @@ class CanvasPanel(QWidget):
             dpi=96.0,
         )
         self._content_aspect = self._source_size.aspect
-        if self._spec is None or self._spec.preset == CanvasPreset.CURRENT:
-            size = preset_size(CanvasPreset.PPT_16_9) if self._spec is None else self._source_size
-            self._spec = self._make_spec(size, CanvasPreset.CURRENT if self._spec else CanvasPreset.PPT_16_9)
+        if self._spec is None:
+            size = preset_size(CanvasPreset.PPT_16_9)
+            self._spec = self._make_spec(size, CanvasPreset.PPT_16_9)
+        elif self._spec.preset == CanvasPreset.CURRENT:
+            margin = self._spec.margin_mm
+            if margin * 2.0 >= min(
+                self._source_size.width_mm, self._source_size.height_mm
+            ):
+                margin = 0.0
+            self._spec = replace(
+                self._spec,
+                size=self._source_size,
+                preset=CanvasPreset.CURRENT,
+                margin_mm=margin,
+            )
         self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
         self._sync_controls()
         self._update_summary()
@@ -220,7 +232,14 @@ class CanvasPanel(QWidget):
         self.setEnabled(False)
 
     def apply_export_preferences(
-        self, *, preset: CanvasPreset, background: BackgroundMode
+        self,
+        *,
+        preset: CanvasPreset,
+        background: BackgroundMode,
+        canvas_size: Size2D | None = None,
+        unit: LengthUnit = LengthUnit.MM,
+        ratio_locked: bool = True,
+        margin_mm: float = 0.0,
     ) -> None:
         """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
 
@@ -229,13 +248,18 @@ class CanvasPanel(QWidget):
         size = (
             preset_size(preset, current=self._source_size)
             if preset != CanvasPreset.CUSTOM
-            else self._spec.size
+            else (canvas_size or self._spec.size)
         )
+        if margin_mm < 0.0 or margin_mm * 2.0 >= min(size.width_mm, size.height_mm):
+            margin_mm = 0.0
         self._mode = "contain" if preset != CanvasPreset.CUSTOM else self._mode
         self._spec = replace(
             self._spec,
             size=size,
             preset=preset,
+            unit=unit,
+            ratio_locked=ratio_locked,
+            margin_mm=margin_mm,
             background=background,
         )
         self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))

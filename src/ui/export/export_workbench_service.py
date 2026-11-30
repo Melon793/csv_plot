@@ -477,6 +477,7 @@ class ExportWorkbenchService(QObject):
             include_elements=self._workbench.output_panel.include_elements,
             hidden_cursors=self._workbench.output_panel.hidden_cursors,
             hidden_regions=self._workbench.output_panel.hidden_regions,
+            budget=self._workbench.output_panel.budget,
             overwrite_existing=target_exists,
         )
         self._workbench.set_export_busy(True)
@@ -517,6 +518,7 @@ class ExportWorkbenchService(QObject):
             include_elements=self._workbench.output_panel.include_elements,
             hidden_cursors=self._workbench.output_panel.hidden_cursors,
             hidden_regions=self._workbench.output_panel.hidden_regions,
+            budget=self._workbench.output_panel.budget,
         )
         self._workbench.set_export_busy(True)
         self._active_export_format = output.format

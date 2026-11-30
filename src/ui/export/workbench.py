@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 import math
 
 from PySide6.QtCore import QDateTime, QEvent, QPointF, QRectF, Qt, QTimer, Signal
@@ -23,12 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.export_models import (
-    BackgroundMode,
-    CanvasPreset,
-    CanvasSpec,
-    ExportSnapshot,
-    ExportScope,
+from src.core.export_models import CanvasSpec, ExportSnapshot, ExportScope, Size2D
+from src.core.export_settings import (
+    ExportPreferences,
+    export_preferences_to_json,
+    parse_export_preferences,
 )
 from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.annotation_panel import AnnotationPanel
@@ -299,6 +298,7 @@ class ExportWorkbench(QWidget):
         self._export_busy = False
         self._stale = False
         self._restore_canvas_preferences = True
+        self._initial_preferences = ExportPreferences()
         self._loading_export_preferences = True
         self._load_export_preferences()
         self._loading_export_preferences = False
@@ -404,50 +404,49 @@ class ExportWorkbench(QWidget):
 
     def _load_export_preferences(self) -> None:
         raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
-        try:
-            saved = json.loads(raw) if isinstance(raw, str) and raw else {}
-        except (TypeError, ValueError):
-            saved = {}
-        if not isinstance(saved, dict):
-            saved = {}
-        self.output_panel.load_format(saved.get("format", "png"))
-        self.output_panel.load_dpi(saved.get("dpi", 300.0))
+        preferences = parse_export_preferences(raw)
+        self._initial_preferences = preferences
+        self._initial_preset = preferences.preset
+        self._initial_background = preferences.background
+        self.output_panel.load_format(preferences.format.value)
+        self.output_panel.load_dpi(preferences.dpi)
+        self.output_panel.load_include_elements(preferences.include_elements)
+        self.output_panel.set_budget(preferences.budget)
         self.output_panel.office_notice.set_dismissed(
-            saved.get("office_notice_dismissed", False) is True
+            preferences.office_notice_dismissed
         )
-        try:
-            self._initial_preset = CanvasPreset(
-                saved.get("preset", CanvasPreset.PPT_16_9)
-            )
-            self._initial_background = BackgroundMode(
-                saved.get("background", BackgroundMode.TRANSPARENT)
-            )
-        except (TypeError, ValueError):
-            self._initial_preset = CanvasPreset.PPT_16_9
-            self._initial_background = BackgroundMode.TRANSPARENT
 
     def _save_export_preferences(self, *_args) -> None:
         if self._loading_export_preferences:
             return
         spec = self.canvas_spec
-        if spec is None:
-            return
-        # JSON 单值避免 QSettings ini 的容器类型跨进程漂移；仅存偏好，不存路径。
+        if spec is not None:
+            self._initial_preferences = ExportPreferences(
+                format=self.output_panel.format,
+                dpi=self.output_panel.dpi,
+                preset=spec.preset,
+                background=spec.background,
+                unit=spec.unit,
+                canvas_width_mm=spec.size.width_mm,
+                canvas_height_mm=spec.size.height_mm,
+                margin_mm=spec.margin_mm,
+                ratio_locked=spec.ratio_locked,
+                include_elements=self.output_panel.include_elements,
+                budget=self.output_panel.budget,
+                office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
+            )
+        preferences = replace(
+            self._initial_preferences,
+            format=self.output_panel.format,
+            dpi=self.output_panel.dpi,
+            include_elements=self.output_panel.include_elements,
+            budget=self.output_panel.budget,
+            office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
+        )
         settings = AppSettings()
         settings.set_value(
             ConfigKey.EXPORT_WORKBENCH_PREFERENCES,
-            json.dumps(
-                {
-                    "format": self.output_panel.format.value,
-                    "dpi": self.output_panel.dpi,
-                    "preset": spec.preset.value,
-                    "background": spec.background.value,
-                    "office_notice_dismissed": (
-                        self.output_panel.office_notice.is_dismissed
-                    ),
-                },
-                ensure_ascii=True,
-            ),
+            export_preferences_to_json(preferences),
         )
         if settings.sync() is False:
             self.status_bar.showMessage("设置未能写入；本次修改仅在当前会话生效")
@@ -472,6 +471,7 @@ class ExportWorkbench(QWidget):
                 hidden_cursors,
                 hidden_regions,
             )
+        self._save_export_preferences()
 
     def _refresh_export_availability(self) -> None:
         self.ribbon.copy_button.setEnabled(
@@ -702,8 +702,17 @@ class ExportWorkbench(QWidget):
     def _show_snapshot(self, snapshot: ExportSnapshot) -> None:
         spec = self.canvas_panel.sync_snapshot(snapshot)
         if self._restore_canvas_preferences:
+            preferences = self._initial_preferences
             self.canvas_panel.apply_export_preferences(
-                preset=self._initial_preset, background=self._initial_background
+                preset=preferences.preset,
+                background=preferences.background,
+                canvas_size=Size2D(
+                    preferences.canvas_width_mm,
+                    preferences.canvas_height_mm,
+                ),
+                unit=preferences.unit,
+                ratio_locked=preferences.ratio_locked,
+                margin_mm=preferences.margin_mm,
             )
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec
