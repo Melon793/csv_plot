@@ -30,6 +30,7 @@ from src.core.export_models import (
     CanvasSpec,
     CaptureReason,
     CurveSnapshot,
+    CursorLabelSnapshot,
     CursorPointSnapshot,
     CursorSnapshot,
     CursorTextSnapshot,
@@ -1248,6 +1249,61 @@ def test_frame_lines_keep_ticks_and_axis_labels(snapshot, canvas) -> None:
 def test_axes_disabled_draws_no_frame_lines(snapshot, canvas) -> None:
     scene = SnapshotScene(snapshot, canvas, include_elements=frozenset({"curves"}))
     assert scene.frame_lines == {}
+
+
+def test_cursor_label_box_uses_physical_pixel_size(snapshot, canvas) -> None:
+    """标签盒 = 文档盒(px) × px→mm；填充与边框要真正画出。"""
+
+    plot = snapshot.plots[0]
+    style = TextStyleSnapshot(
+        font_size_pt=8.25,
+        color="#FF000000",
+        fill=BrushSnapshot(color="#FF00E000"),
+        border=PenSnapshot(color="#FF1658DB", width_px=1.5),
+        anchor=(0.0, 0.5),
+        document_left_margin_px=4.0,
+    )
+    label = CursorLabelSnapshot(
+        "curve-a", "-30.21", 40.0, 50.0, color="#1658DB", style=style
+    )
+    cursor = CursorSnapshot("vline", 40.0, labels=(label,), color="#FFC62828")
+    changed = replace(
+        snapshot,
+        plots=(replace(plot, cursors=(cursor,), show_cursors=True),),
+    )
+    scene = SnapshotScene(
+        changed, canvas, include_elements=frozenset({"cursors"})
+    )
+    text = scene.cursor_items[(plot.plot_id, "vline")]["label"][0]
+    doc = text.textItem.boundingRect()
+    rect = text.textItem.mapRectToParent(doc)
+    px_to_mm = MM_PER_INCH / 96.0
+    assert rect.width() == pytest.approx(doc.width() * px_to_mm, rel=0.02)
+    assert rect.height() == pytest.approx(doc.height() * px_to_mm, rel=0.02)
+    assert text.border.widthF() == pytest.approx(1.5 * px_to_mm)
+
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=150.0,
+        background=BackgroundMode.WHITE,
+        include_elements=frozenset({"cursors"}),
+    )
+    image = CanvasPainter(scene, canvas, output).render_png_image()
+    assert image is not None
+    scale = image.width() / canvas.size.width_mm
+    box = text.mapRectToScene(rect)
+    fill_pixels = 0
+    border_pixels = 0
+    for py in range(int(box.top() * scale) - 1, int(box.bottom() * scale) + 2):
+        for px in range(int(box.left() * scale) - 1, int(box.right() * scale) + 2):
+            color = image.pixelColor(px, py)
+            if color.green() > 200 and color.red() < 60 and color.blue() < 60:
+                fill_pixels += 1
+            elif color.blue() > 150 and color.red() < 80:
+                border_pixels += 1
+    assert fill_pixels > 20
+    assert border_pixels > 20
 
 
 def test_cursor_x_label_anchors_to_plot_scene_rect(snapshot, canvas) -> None:

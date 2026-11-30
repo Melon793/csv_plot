@@ -212,6 +212,36 @@ class _SnapshotCurveItem(PlotCurveItem):
             painter.restore()
 
 
+class _SnapshotTextItem(pg.TextItem):
+    """在 mm 场景里按当前绘制变换画标签盒。
+
+    pg.TextItem.paint 会用 sceneTransform 重置画笔来画填充/边框；场景单位
+    是 mm 时会把 mm 当设备像素，盒子落到错误位置。这里改用 Qt 提供的
+    当前变换补画盒，再屏蔽父类自带的盒绘制，文字仍由子项绘制。
+    """
+
+    def paint(self, painter: QPainter, *args) -> None:
+        rect = self.textItem.mapRectToParent(self.textItem.boundingRect())
+        if (
+            self.border.style() != Qt.PenStyle.NoPen
+            or self.fill.style() != Qt.BrushStyle.NoBrush
+        ):
+            painter.save()
+            try:
+                painter.setPen(self.border)
+                painter.setBrush(self.fill)
+                painter.drawRect(rect)
+            finally:
+                painter.restore()
+        fill, border = self.fill, self.border
+        self.fill = QBrush(Qt.BrushStyle.NoBrush)
+        self.border = QPen(Qt.PenStyle.NoPen)
+        try:
+            super().paint(painter, *args)
+        finally:
+            self.fill, self.border = fill, border
+
+
 def _brush(spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM) -> QBrush:
     if spec.style == "none":
         return QBrush(Qt.BrushStyle.NoBrush)
@@ -309,10 +339,6 @@ def _restore_axis_style(axis: pg.AxisItem, entries) -> None:
         if not valid:
             raise ValueError(f"轴样式 {key} 取值非法")
         axis.style[key] = value
-
-
-def _style_font(style: TextStyleSnapshot) -> QFont:
-    return physical_font(style.font_size_pt, style.font_family)
 
 
 class _SnapshotAxisItem(pg.AxisItem):
@@ -1682,7 +1708,7 @@ class SnapshotScene:
     def _create_text_item(
         self, text_value: str, style: TextStyleSnapshot
     ) -> pg.TextItem:
-        text = pg.TextItem(
+        text = _SnapshotTextItem(
             html=html.escape(text_value),
             color=QColor(style.color),
             fill=_brush(style.fill),
@@ -1691,10 +1717,18 @@ class SnapshotScene:
         )
         self._owned_graphics_items.append(text)
         text.textItem.setDefaultTextColor(QColor(style.color))
-        text.setFont(_style_font(style))
+        # 游标文字沿用源侧 96DPI 语义：文档按捕获 pt 排版，子项按 px→mm
+        # 缩放，盒子与文字才落在正确的物理尺寸上（否则文档 px 被当作 mm）。
+        font = QFont(style.font_family or QApplication.font().family())
+        font.setPointSizeF(style.font_size_pt)
+        text.setFont(font)
+        text.textItem.setTransform(QTransform.fromScale(_PX_TO_MM, _PX_TO_MM))
+        # 子项缩放后必须按新映射重算锚点，否则盒子停在旧锚点位置。
+        text.updateTextPos()
+        text._export_px_units = True
         text.setOpacity(style.opacity)
         text.setRotation(style.angle)
-        margin = style.document_left_margin_px * _PX_TO_MM
+        margin = float(style.document_left_margin_px)
         document = text.textItem.document()
         frame_format = document.rootFrame().frameFormat()
         frame_format.setLeftMargin(margin)

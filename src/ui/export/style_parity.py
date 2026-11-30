@@ -474,17 +474,23 @@ def extract_text_style(item: pg.TextItem, *, logical_scale: float = 1.0) -> dict
         pixels = font.pixelSize()
         size = max(1.0, pixels * 72.0 / 96.0) if pixels > 0 else 9.0
     frame = text_item.document().rootFrame()
+    # px 语义文本项（游标标签）把 96DPI pt 与文档边距原样存进图元，
+    # 填充/边框仍是 mm 场景单位；其余文本项整体按 mm 场景换算。
+    px_units = bool(getattr(item, "_export_px_units", False))
     return {
         "font_family": font.family(),
-        "font_size_pt": size * 96.0 / 25.4,
+        "font_size_pt": size if px_units else size * 96.0 / 25.4,
         "color": color_name(text_item.defaultTextColor()),
         "fill": brush_style_dict(item.fill, logical_scale=logical_scale),
         "border": pen_style_dict(item.border, logical_scale=logical_scale),
         "anchor": tuple(float(value) for value in item.anchor),
         "opacity": float(item.opacity()),
         "angle": float(item.rotation()),
-        "document_left_margin_px": float(frame.frameFormat().leftMargin())
-        / logical_scale,
+        "document_left_margin_px": (
+            float(frame.frameFormat().leftMargin())
+            if px_units
+            else float(frame.frameFormat().leftMargin()) / logical_scale
+        ),
     }
 
 
