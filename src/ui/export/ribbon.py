@@ -32,6 +32,8 @@ TOOL_BUTTON_SIZE = 42
 BAR_ICON_SIZE = 16
 BAR_BUTTON_HEIGHT = 30
 STATUS_ICON_SIZE = 22
+SWATCH_BUTTON_SIZE = 32
+SWATCH_ICON_SIZE = 18
 TOP_BAR_HEIGHT = 44
 TOOL_STRIP_HEIGHT = 48
 COMPACT_WIDTH = 860
@@ -56,7 +58,8 @@ class RibbonButton(QToolButton):
     variant:
     - ``tool``：工具条按钮，图标上、标签下；
     - ``bar``：顶栏按钮，图标左、文字右；
-    - ``status``：状态栏紧凑按钮，只有图标。
+    - ``status``：状态栏紧凑按钮，只有图标；
+    - ``swatch``：工具条样式控件，固定 32×32，右下角小 chevron。
     """
 
     def __init__(
@@ -78,10 +81,15 @@ class RibbonButton(QToolButton):
         self.indicator = indicator
         self.primary = primary
         self._compact = False
+        self.swatch_color: QColor | None = None
+        self.swatch_line_px: float | None = None
+        self.swatch_dash = "solid"
         if variant == "tool":
             self.icon_size = TOOL_ICON_SIZE
         elif variant == "bar":
             self.icon_size = BAR_ICON_SIZE
+        elif variant == "swatch":
+            self.icon_size = SWATCH_ICON_SIZE
         else:
             self.icon_size = STATUS_ICON_SIZE
         self.setText(text)
@@ -98,9 +106,25 @@ class RibbonButton(QToolButton):
             self._apply_bar_width()
         elif variant == "status":
             self.setFixedSize(30, 30)
+        elif variant == "swatch":
+            self.setFixedSize(SWATCH_BUTTON_SIZE, SWATCH_BUTTON_SIZE)
         self.setToolTip(tooltip)
         self.base_tooltip = tooltip
         self.setAccessibleName(f"{text}。{tooltip}" if text else tooltip)
+
+    def set_swatch(
+        self,
+        *,
+        color: QColor | None = None,
+        line_px: float | None = None,
+        dash: str | None = None,
+    ) -> None:
+        """更新色块/线样的绘制参数；只重绘，不触发尺寸重算。"""
+
+        self.swatch_color = QColor(color) if color is not None else None
+        self.swatch_line_px = line_px
+        self.swatch_dash = dash or "solid"
+        self.update()
 
     # -- 尺寸与紧凑态 ---------------------------------------------------
     @property
@@ -208,6 +232,8 @@ class RibbonButton(QToolButton):
                     self._paint_bar_label(painter, icon_x + self.icon_size + 6.0, enabled)
                 if self.indicator and not self._compact and enabled:
                     self._paint_chevron(painter, enabled)
+            elif self.variant == "swatch":
+                self._paint_swatch(painter, enabled)
             else:
                 self._paint_icon(
                     painter,
@@ -255,6 +281,93 @@ class RibbonButton(QToolButton):
             [QPointF(cx - 3.5, cy - 2.0), QPointF(cx, cy + 1.5), QPointF(cx + 3.5, cy - 2.0)]
         )
         painter.restore()
+
+    def _paint_corner_chevron(self, painter: QPainter, enabled: bool) -> None:
+        """右下角 4px chevron；与顶栏 _paint_chevron 分开，避免动既有权位。"""
+
+        painter.save()
+        painter.setPen(
+            QPen(
+                QColor(GLYPH_COLOR if enabled else TEXT_MUTED),
+                1.2,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        cx = self.width() - 6.0
+        cy = self.height() - 6.0
+        painter.drawPolyline(
+            [QPointF(cx - 2.0, cy - 1.0), QPointF(cx, cy + 1.0), QPointF(cx + 2.0, cy - 1.0)]
+        )
+        painter.restore()
+
+    def _paint_swatch(self, painter: QPainter, enabled: bool) -> None:
+        """32×32 样式控件：18px 字形居中，右下角再画 chevron。"""
+
+        size = float(self.icon_size)
+        area = QRectF(
+            (self.width() - size) / 2.0,
+            (self.height() - size) / 2.0,
+            size,
+            size,
+        )
+        enabled_color = QColor(GLYPH_COLOR)
+        color = self.swatch_color if self.swatch_color is not None else enabled_color
+        if not enabled:
+            color = QColor(TEXT_MUTED)
+        kind = self.icon_kind
+        if kind == "line_preview":
+            width = self.swatch_line_px or 1.8
+            pen = QPen(
+                color,
+                width,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+            if self.swatch_dash == "dash":
+                pen.setStyle(Qt.PenStyle.DashLine)
+            elif self.swatch_dash == "dot":
+                pen.setStyle(Qt.PenStyle.DotLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            center_y = area.center().y()
+            painter.drawLine(
+                QPointF(area.left(), center_y), QPointF(area.right(), center_y)
+            )
+        elif kind == "swatch_ring":
+            width = self.swatch_line_px or 2.0
+            inset = width / 2.0 + 0.5
+            painter.setPen(QPen(color, width))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(area.adjusted(inset, inset, -inset, -inset))
+        elif kind == "swatch_fill":
+            rect = area.adjusted(1.0, 1.0, -1.0, -1.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.drawRoundedRect(rect, 2.5, 2.5)
+            if self.swatch_color is not None:
+                painter.setBrush(color)
+                painter.drawRoundedRect(rect, 2.5, 2.5)
+            else:
+                painter.setPen(QPen(QColor("#9AA0A6"), 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawLine(rect.topLeft(), rect.bottomRight())
+            painter.setPen(QPen(QColor("#C4C8CE"), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, 2.5, 2.5)
+        elif kind == "glyph_text":
+            font = self._label_font()
+            font.setPixelSize(13)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, "Aa")
+        else:
+            raise ValueError(f"未知样式控件字形：{kind}")
+        if enabled:
+            self._paint_corner_chevron(painter, enabled)
 
     def _paint_bar_label(self, painter: QPainter, x: float, enabled: bool) -> None:
         font = self._label_font()

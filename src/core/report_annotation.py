@@ -32,6 +32,19 @@ FONT_SIZE_RANGE_PT = (8.0, 48.0)
 MARKER_SIZE_RANGE_PT = (2.0, 32.0)
 FILL_ALPHA_RANGE = (0, 255)
 
+# 「当前样式」允许同步的字段；几何、可见性与 preset_id 一律不在其中。
+STYLE_FIELDS = frozenset(
+    {
+        "stroke_color",
+        "stroke_width_pt",
+        "stroke_dash",
+        "fill_color",
+        "fill_alpha",
+        "font_size_pt",
+        "font_bold",
+    }
+)
+
 _MIN_POINTS = {
     "text": 1,
     "target": 1,
@@ -348,6 +361,36 @@ class ReportAnnotation:
             )
         except (TypeError, ValueError):
             return None
+
+
+@dataclass(frozen=True, slots=True)
+class AnnotationStyle:
+    """「当前样式」值对象：无选中时控件读写的就是它。"""
+
+    stroke_color: str = DEFAULT_STROKE_COLOR
+    stroke_width_pt: float = DEFAULT_STROKE_WIDTH_PT
+    fill_color: str | None = None
+    fill_alpha: int = DEFAULT_FILL_ALPHA
+    font_size_pt: float = DEFAULT_FONT_SIZE_PT
+
+    def for_kind(self, kind: str) -> dict[str, Any]:
+        """建新标注时的样式键；按 kind 去掉无意义的字段。"""
+
+        values: dict[str, Any] = {
+            "stroke_color": self.stroke_color,
+            "stroke_width_pt": self.stroke_width_pt,
+        }
+        if kind in {"rect", "ellipse"}:
+            values["fill_color"] = self.fill_color
+            values["fill_alpha"] = self.fill_alpha
+        if kind == "text":
+            values["font_size_pt"] = self.font_size_pt
+        return values
+
+    @classmethod
+    def from_annotation(cls, item: ReportAnnotation) -> AnnotationStyle:
+        # 反射读取：以后给 dataclass 加字段时回显自动跟上。
+        return cls(**{field.name: getattr(item, field.name) for field in fields(cls)})
 
 
 def parse_report_annotations(raw: object) -> tuple[ReportAnnotation, ...]:
