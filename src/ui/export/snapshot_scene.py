@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.PlotCurveItem import PlotCurveItem
-from PySide6.QtCore import QPointF, QRectF, QThread, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, QThread, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -28,6 +28,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QGraphicsItem,
+    QGraphicsItemGroup,
+    QGraphicsLineItem,
     QGraphicsTextItem,
     QGraphicsWidget,
 )
@@ -403,6 +405,8 @@ class SnapshotScene:
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
         self.plot_items: dict[str, pg.PlotItem] = {}
         self.curve_items: dict[str, pg.PlotDataItem] = {}
+        # 显式框线按 (plot_id, 边) 登记，便于一致性测试读取实际笔。
+        self.frame_lines: dict[tuple[str, str], QGraphicsLineItem] = {}
         self.cursor_items: dict[tuple[str, str], dict[str, list[object]]] = {}
         self.cursor_x_items: dict[tuple[str, str], pg.TextItem] = {}
         self.plot_frames: dict[str, PlotFrame] = {}
@@ -1016,7 +1020,7 @@ class SnapshotScene:
         view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         view.disableAutoRange()
 
-        self._configure_axes(plot, item, frame)
+        axis_visible = self._configure_axes(plot, item, frame)
         item.layout.activate()
         if "curves" in self.include_elements:
             for curve in plot.curves:
@@ -1137,12 +1141,54 @@ class SnapshotScene:
         item.getViewBox().updateMatrix()
         if item.titleLabel.isVisible():
             item.titleLabel.resizeEvent(None)
+        self._create_frame_lines(plot, item, axis_visible)
         return item
+
+    def _create_frame_lines(
+        self,
+        plot: PlotSnapshot,
+        item: pg.PlotItem,
+        axis_visible: dict[str, bool],
+    ) -> None:
+        """按捕获的轴笔显式画四边框线。
+
+        pyqtgraph 的轴线相对轴矩形外扩 1 个场景单位；成品场景单位是 mm，
+        零尺寸的 top/right 轴会把线画到 PlotItem 边界外并被裁剪标志吃掉。
+        这里改为在 ViewBox 边缘画场景级线条，不依赖轴的尺寸。
+        """
+
+        item.layout.activate()
+        item.getViewBox().updateMatrix()
+        rect = item.getViewBox().sceneBoundingRect()
+        if rect.width() <= 0.0 or rect.height() <= 0.0:
+            return
+        lines = {
+            "left": QLineF(rect.left(), rect.top(), rect.left(), rect.bottom()),
+            "right": QLineF(rect.right(), rect.top(), rect.right(), rect.bottom()),
+            "top": QLineF(rect.left(), rect.top(), rect.right(), rect.top()),
+            "bottom": QLineF(rect.left(), rect.bottom(), rect.right(), rect.bottom()),
+        }
+        group = QGraphicsItemGroup()
+        group.setZValue(12)
+        for name, line in lines.items():
+            if not axis_visible.get(name, False):
+                continue
+            pen = _pen(getattr(plot.axis, name).pen)
+            if pen.style() == Qt.PenStyle.NoPen:
+                continue
+            line_item = QGraphicsLineItem(line)
+            line_item.setPen(pen)
+            group.addToGroup(line_item)
+            self.frame_lines[(plot.plot_id, name)] = line_item
+        if group.childItems():
+            self.scene.addItem(group)
+            self._owned_graphics_items.append(group)
 
     def _configure_axes(
         self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame
-    ) -> None:
+    ) -> dict[str, bool]:
         axes_visible = "axes" in self.include_elements
+        visible_map: dict[str, bool] = {}
         title_height_mm = (
             _title_height_mm(plot)
             if plot.title and plot.show_title and "title" in self.include_elements
@@ -1178,11 +1224,14 @@ class SnapshotScene:
             style = getattr(plot.axis, name)
             axis = item.getAxis(name)
             visible = axes_visible and style.visible
+            visible_map[name] = visible
             item.showAxis(name, visible)
             axis.setVisible(visible)
             axis.setFont(physical_font(style.font_size_pt, style.font_family))
             axis.setTickFont(physical_font(style.font_size_pt, style.font_family))
-            axis.setPen(_pen(style.pen))
+            # 轴线由 _create_frame_lines 按同一支笔显式绘制；轴自身不画线，
+            # 否则会多出一条落在 PlotItem 边界外（1mm 外扩）的重复线。
+            axis.setPen(QPen(Qt.PenStyle.NoPen))
             axis.setTextPen(_pen(style.text_pen))
             axis.setTickPen(_pen(style.tick_pen))
             axis.setStyle(
@@ -1284,6 +1333,7 @@ class SnapshotScene:
                 axis.setTextPen(no_pen)
                 axis.setTickPen(no_pen)
                 axis.setVisible(False)
+        return visible_map
 
     def _restore_curve_child_state(self) -> None:
         for plot in self.snapshot.plots:

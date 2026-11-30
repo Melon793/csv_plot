@@ -13,7 +13,7 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QTimer, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsTextItem
 
 from src.core.export_math import (
@@ -1184,6 +1184,70 @@ def test_top_right_axes_have_no_ticks_even_with_stop_axis_at_tick(
         # 空刻度 + stopAxisAtTick=True 走 min() 会抛 ValueError，必须被镜像关闭。
         _axis_spec, tick_specs, _text_specs = _axis_draw_specs(ax)
         assert tick_specs == []
+
+
+def test_frame_lines_exist_on_all_four_edges(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, canvas, include_elements=frozenset({"axes", "grid"})
+    )
+    expected = {(plot.plot_id, name) for name in ("bottom", "left", "top", "right")}
+    assert set(scene.frame_lines) == expected
+    for (_plot_id, name), line in scene.frame_lines.items():
+        pen = line.pen()
+        spec = getattr(plot.axis, name).pen
+        assert pen.color().name() == QColor(spec.color).name()
+        assert pen.widthF() == pytest.approx(spec.width_px * MM_PER_INCH / 96.0)
+
+
+def test_render_draws_frame_on_four_edges(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, canvas, include_elements=frozenset({"axes", "grid"})
+    )
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=150.0,
+        background=BackgroundMode.WHITE,
+        include_elements=frozenset({"axes", "grid"}),
+    )
+    image = CanvasPainter(scene, canvas, output).render_png_image()
+    assert image is not None
+    scale = image.width() / canvas.size.width_mm
+    rect = scene.plot_items[plot.plot_id].getViewBox().sceneBoundingRect()
+
+    def darkest(x_mm: float, y_mm: float) -> int:
+        px, py = int(round(x_mm * scale)), int(round(y_mm * scale))
+        return min(
+            image.pixelColor(px + dx, py + dy).lightness()
+            for dx in (-2, -1, 0, 1, 2)
+            for dy in (-2, -1, 0, 1, 2)
+        )
+
+    assert darkest(rect.center().x(), rect.top()) <= 160
+    assert darkest(rect.center().x(), rect.bottom()) <= 160
+    assert darkest(rect.left(), rect.center().y()) <= 160
+    assert darkest(rect.right(), rect.center().y()) <= 160
+
+
+def test_frame_lines_keep_ticks_and_axis_labels(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, canvas, include_elements=frozenset({"axes", "grid"})
+    )
+    item = scene.plot_items[plot.plot_id]
+    for name in ("bottom", "left"):
+        axis = item.getAxis(name)
+        _axis_spec, tick_specs, text_specs = _axis_draw_specs(axis)
+        assert tick_specs
+        assert text_specs
+        assert axis.label.isVisibleTo(item)
+
+
+def test_axes_disabled_draws_no_frame_lines(snapshot, canvas) -> None:
+    scene = SnapshotScene(snapshot, canvas, include_elements=frozenset({"curves"}))
+    assert scene.frame_lines == {}
 
 
 def test_cursor_x_label_anchors_to_plot_scene_rect(snapshot, canvas) -> None:

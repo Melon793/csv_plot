@@ -41,7 +41,7 @@ def plotted_window(loaded_window, qapp, qtbot):
     return loaded_window
 
 
-def _axis_draw_signature(axis) -> dict[str, object]:
+def _axis_draw_signature(axis, axis_pen=None) -> dict[str, object]:
     """读取轴实际生成的刻度规格，避免只验证 DTO 样式标志。"""
 
     device = QImage(1, 1, QImage.Format.Format_ARGB32)
@@ -50,7 +50,8 @@ def _axis_draw_signature(axis) -> dict[str, object]:
         axis_spec, tick_specs, text_specs = axis.generateDrawSpecs(painter)
     finally:
         painter.end()
-    axis_pen = axis_spec[0]
+    # 轴线由快照场景的显式框线绘制，轴自身笔恒为 NoPen；对比时改用框线笔。
+    axis_pen = axis_spec[0] if axis_pen is None else axis_pen
     horizontal = axis.orientation in ("bottom", "top")
     # generateDrawSpecs 的轴线端点在两侧各扩 1 个坐标单位；源轴是 px，
     # 快照轴是 mm，直接拿端点归一化会引入不同的边缘偏移。刻度实际
@@ -297,8 +298,9 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     preview_item = wb.canvas_view.scene_model.plot_items[plot_id]
     preview_view = preview_item.getViewBox()
     for name in ("bottom", "left"):
+        frame_line = wb.canvas_view.scene_model.frame_lines[(plot_id, name)]
         assert (
-            _axis_draw_signature(preview_item.getAxis(name))
+            _axis_draw_signature(preview_item.getAxis(name), frame_line.pen())
             == source_axis_signatures[name]
         )
     before_drag = preview_view.viewRange()
