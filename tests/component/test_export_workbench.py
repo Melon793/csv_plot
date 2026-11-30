@@ -267,26 +267,59 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         assert button.style_option().arrowType == Qt.ArrowType.NoArrow
     for button in (
         ribbon.refresh_button,
+        ribbon.zoom_out_button,
+        ribbon.zoom_percent_button,
+        ribbon.zoom_in_button,
         ribbon.fit_button,
-        ribbon.actual_button,
         ribbon.checker_button,
         ribbon.export_button,
         ribbon.copy_button,
     ):
         assert button.icon_size == BAR_ICON_SIZE == 16
         assert button.height() == BAR_BUTTON_HEIGHT == 30
+    assert ribbon.zoom_percent_button.text() == "适应"
     assert ribbon.refresh_button.isEnabled()
     assert all(
         not button.isEnabled()
         for button in (
+            ribbon.zoom_out_button,
+            ribbon.zoom_percent_button,
+            ribbon.zoom_in_button,
             ribbon.fit_button,
-            ribbon.actual_button,
             ribbon.checker_button,
             ribbon.copy_button,
         )
     )
     wb.show()
     qapp.processEvents()
+
+
+def test_zoom_controls_update_the_percent_label(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.ribbon.zoom_percent_button.text() == "适应"
+    fit_percent = wb.canvas_view.current_percent()
+
+    wb.ribbon.zoom_in_button.click()
+    assert wb.ribbon.zoom_percent_button.text().endswith("%")
+    zoomed = wb.canvas_view.current_percent()
+    assert zoomed == pytest.approx(fit_percent * 1.25, rel=0.01)
+
+    wb._set_zoom_percent(100.0)
+    assert wb.ribbon.zoom_percent_button.text() == "100%"
+    assert wb.canvas_view.current_percent() == pytest.approx(100.0, abs=0.01)
+
+    wb.ribbon.fit_button.click()
+    assert wb.ribbon.zoom_percent_button.text() == "适应"
+
+    wb.ribbon.zoom_out_button.click()
+    assert wb.ribbon.zoom_percent_button.text().endswith("%")
+    assert wb.canvas_view.current_percent() == pytest.approx(
+        fit_percent / 1.25, rel=0.01
+    )
 
 
 def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):

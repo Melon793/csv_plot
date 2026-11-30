@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
+    QMenu,
     QPushButton,
     QStatusBar,
     QVBoxLayout,
@@ -83,7 +84,9 @@ class ExportWorkbench(QWidget):
         self.ribbon.source_restore_requested.connect(self.source_restore_requested.emit)
         self.ribbon.tool_requested.connect(self._on_tool_requested)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
-        self.ribbon.actual_button.clicked.connect(self._actual_preview)
+        self.ribbon.zoom_out_button.clicked.connect(self._zoom_out_preview)
+        self.ribbon.zoom_in_button.clicked.connect(self._zoom_in_preview)
+        self.ribbon.zoom_percent_button.clicked.connect(self._show_zoom_menu)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
@@ -600,9 +603,11 @@ class ExportWorkbench(QWidget):
         if self.canvas_view is None:
             view = CanvasView(snapshot, spec, self.canvas_host)
             view.frame_edited.connect(self.canvas_panel.set_frame)
+            view.zoom_changed.connect(self._on_zoom_changed)
             self._bind_annotations(view)
             self.canvas_layout.insertWidget(0, view, 1)
             self.canvas_view = view
+            self._on_zoom_changed(view.zoom_label())
         elif self.canvas_view.snapshot is snapshot:
             self.canvas_view.set_canvas(spec)
         else:
@@ -638,8 +643,10 @@ class ExportWorkbench(QWidget):
 
     def _set_preview_enabled(self, enabled: bool) -> None:
         for button in (
+            self.ribbon.zoom_out_button,
+            self.ribbon.zoom_percent_button,
+            self.ribbon.zoom_in_button,
             self.ribbon.fit_button,
-            self.ribbon.actual_button,
             self.ribbon.checker_button,
         ):
             button.setEnabled(enabled)
@@ -667,9 +674,40 @@ class ExportWorkbench(QWidget):
         if self.canvas_view is not None:
             self.canvas_view.fit_canvas()
 
-    def _actual_preview(self) -> None:
+    def _zoom_out_preview(self) -> None:
         if self.canvas_view is not None:
-            self.canvas_view.actual_size()
+            self.canvas_view.zoom_by(1.0 / CanvasView.ZOOM_STEP)
+
+    def _zoom_in_preview(self) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.zoom_by(CanvasView.ZOOM_STEP)
+
+    def _set_zoom_percent(self, percent: float) -> None:
+        if self.canvas_view is not None:
+            self.canvas_view.set_zoom_percent(percent)
+
+    def _on_zoom_changed(self, text: str) -> None:
+        self.ribbon.zoom_percent_button.set_label(text)
+
+    def _show_zoom_menu(self) -> None:
+        view = self.canvas_view
+        if view is None:
+            return
+        menu = QMenu(self)
+        fit_action = menu.addAction("适应")
+        fit_action.triggered.connect(view.fit_canvas)
+        menu.addSeparator()
+        for percent in (50, 100, 200, 400):
+            action = menu.addAction(f"{percent}%")
+            action.triggered.connect(
+                lambda _checked=False, value=percent: (
+                    view.actual_size()
+                    if value == 100
+                    else view.set_zoom_percent(value)
+                )
+            )
+        button = self.ribbon.zoom_percent_button
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _on_checker_changed(self, enabled: bool) -> None:
         if self.canvas_view is not None:

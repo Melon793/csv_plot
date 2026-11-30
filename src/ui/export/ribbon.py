@@ -334,6 +334,11 @@ class RibbonButton(QToolButton):
             painter.drawPolyline(
                 [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
             )
+        elif kind == "minus":
+            painter.drawLine(QPointF(5, 12), QPointF(19, 12))
+        elif kind == "plus":
+            painter.drawLine(QPointF(5, 12), QPointF(19, 12))
+            painter.drawLine(QPointF(12, 5), QPointF(12, 19))
         elif kind == "style":
             painter.drawLine(QPointF(4, 7), QPointF(14, 7))
             painter.drawLine(QPointF(18, 7), QPointF(21, 7))
@@ -569,19 +574,37 @@ class ExportRibbon(QObject):
         self.select_button.setChecked(True)
 
         actions = self.top_bar.right_layout
-        self.refresh_button = self._bar(
-            self.top_bar, actions, "刷新", "refresh", "重新捕获当前源子图"
-        )
-        self.refresh_button.clicked.connect(self.refresh_requested.emit)
-        self.fit_button = self._bar(
-            self.top_bar, actions, "适应", "fit", "预览适应窗口，不改变成品尺寸"
-        )
-        self.actual_button = self._bar(
+        self.zoom_out_button = self._bar(
             self.top_bar,
             actions,
-            "100%",
-            "actual",
-            "按 300 DPI 逻辑像素检查字体和线宽",
+            "",
+            "minus",
+            "缩小预览（⌘−），不改变成品尺寸",
+            with_text=False,
+        )
+        self.zoom_percent_button = self._bar(
+            self.top_bar,
+            actions,
+            "适应",
+            "fit",
+            "缩放预设：适应 / 50% / 100% / 200% / 400%",
+            indicator=True,
+        )
+        self.zoom_in_button = self._bar(
+            self.top_bar,
+            actions,
+            "",
+            "plus",
+            "放大预览（⌘＋），不改变成品尺寸",
+            with_text=False,
+        )
+        self.fit_button = self._bar(
+            self.top_bar,
+            actions,
+            "适应",
+            "fit",
+            "预览适应窗口，不改变成品尺寸",
+            with_text=False,
         )
         self.checker_button = self._bar(
             self.top_bar,
@@ -592,6 +615,14 @@ class ExportRibbon(QObject):
             with_text=False,
         )
         actions.addWidget(_hairline(self.top_bar))
+        self.refresh_button = self._bar(
+            self.top_bar, actions, "刷新", "refresh", "重新捕获当前源子图"
+        )
+        self.refresh_button.clicked.connect(self.refresh_requested.emit)
+        actions.addWidget(_hairline(self.top_bar))
+        self.copy_button = self._bar(
+            self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
+        )
         self.export_button = self._bar(
             self.top_bar, actions, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
         )
@@ -603,9 +634,6 @@ class ExportRibbon(QObject):
             "导出参数：格式、DPI、包含元素",
             with_text=False,
         )
-        self.copy_button = self._bar(
-            self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
-        )
         self.style_button = self._bar(
             self.tool_strip,
             self.tool_strip.right_layout,
@@ -616,8 +644,10 @@ class ExportRibbon(QObject):
         )
         self.style_button.setEnabled(False)
         for button in (
+            self.zoom_out_button,
+            self.zoom_percent_button,
+            self.zoom_in_button,
             self.fit_button,
-            self.actual_button,
             self.checker_button,
             self.export_button,
             self.copy_button,
@@ -626,9 +656,9 @@ class ExportRibbon(QObject):
 
         self.top_bar.track_compact(
             self.canvas_menu_button,
+            self.zoom_percent_button,
             self.refresh_button,
             self.fit_button,
-            self.actual_button,
             self.export_button,
             self.copy_button,
         )

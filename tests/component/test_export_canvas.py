@@ -317,6 +317,33 @@ def test_preview_axes_stay_locked_to_snapshot(snapshot, qtbot) -> None:
     assert box.viewRange() == before
 
 
+def test_zoom_percent_roundtrip_and_clamps(snapshot, qtbot) -> None:
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    labels: list[str] = []
+    view.zoom_changed.connect(labels.append)
+
+    view.actual_size()
+    assert view.zoom_label() == "100%"
+    assert view.current_percent() == pytest.approx(100.0, abs=0.01)
+
+    view.zoom_by(10.0)
+    assert view.current_percent() == pytest.approx(400.0, abs=0.01)
+    assert labels[-1] == "400%"
+
+    view.zoom_by(0.001)
+    assert view.current_percent() == pytest.approx(10.0, abs=0.01)
+    assert labels[-1] == "10%"
+
+    view.fit_canvas()
+    assert view.zoom_label() == "适应"
+    assert labels[-1] == "适应"
+
+
 @pytest.mark.parametrize("vertical", [False, True])
 def test_actual_preview_and_png_share_physical_curve_width(
     snapshot, qtbot, vertical
@@ -927,7 +954,9 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(
         first_scene = wb.canvas_view.scene_model
         assert first_scene is not None
         assert wb.ribbon.fit_button.isEnabled()
-        assert wb.ribbon.actual_button.isEnabled()
+        assert wb.ribbon.zoom_out_button.isEnabled()
+        assert wb.ribbon.zoom_percent_button.isEnabled()
+        assert wb.ribbon.zoom_in_button.isEnabled()
         assert wb.ribbon.checker_button.isEnabled()
         assert wb.ribbon.export_button.isEnabled()
         assert all(

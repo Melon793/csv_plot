@@ -59,6 +59,11 @@ class CanvasView(QGraphicsView):
     """预览只改 view transform；输出仍由 SnapshotScene + CanvasPainter 完成。"""
 
     frame_edited = Signal(object)
+    zoom_changed = Signal(str)
+
+    ZOOM_MIN_PERCENT = 10.0
+    ZOOM_MAX_PERCENT = 400.0
+    ZOOM_STEP = 1.25
 
     def __init__(
         self, snapshot: ExportSnapshot, canvas: CanvasSpec, parent=None
@@ -180,8 +185,11 @@ class CanvasView(QGraphicsView):
         self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._prepare_preview_device()
         self.viewport().update()
+        self._emit_zoom()
 
     def actual_size(self) -> None:
+        # 100% 必须与历史语义一致：以画布中心定视口，避免高 DPR 下
+        # 因视口中心与画布中心不重合而改变可见范围（虚线周期用例守护）。
         self.zoom_mode = "actual"
         scale = DEFAULT_DPI / MM_PER_INCH
         transform = QTransform()
@@ -190,6 +198,35 @@ class CanvasView(QGraphicsView):
         self.centerOn(self.canvas_scene_rect().center())
         self._prepare_preview_device()
         self.viewport().update()
+        self._emit_zoom()
+
+    def zoom_label(self) -> str:
+        if self.zoom_mode == "fit":
+            return "适应"
+        return f"{round(self.current_percent())}%"
+
+    def current_percent(self) -> float:
+        base = DEFAULT_DPI / MM_PER_INCH
+        return self.transform().m11() / base * 100.0
+
+    def zoom_by(self, factor: float) -> None:
+        self.set_zoom_percent(self.current_percent() * factor)
+
+    def set_zoom_percent(self, percent: float) -> None:
+        percent = max(
+            self.ZOOM_MIN_PERCENT, min(self.ZOOM_MAX_PERCENT, float(percent))
+        )
+        center_scene = self.mapToScene(self.viewport().rect().center())
+        scale = percent / 100.0 * DEFAULT_DPI / MM_PER_INCH
+        self.setTransform(QTransform().scale(scale, scale))
+        self.centerOn(center_scene)
+        self.zoom_mode = "custom"
+        self._prepare_preview_device()
+        self.viewport().update()
+        self._emit_zoom()
+
+    def _emit_zoom(self) -> None:
+        self.zoom_changed.emit(self.zoom_label())
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
