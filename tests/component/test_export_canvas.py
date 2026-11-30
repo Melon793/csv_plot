@@ -963,6 +963,6 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(
         assert wb.canvas_spec.background == BackgroundMode.WHITE
         assert wb.canvas_view.annotation_controller.history.items == (annotation,)
         assert wb.ribbon.copy_button.isEnabled()
-        assert wb.step_bar.current_step == 1
+        assert wb.ribbon.export_button.isEnabled()
     finally:
         ExportWorkbenchService._reset_for_tests()

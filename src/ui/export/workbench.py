@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from PySide6.QtCore import QDateTime, QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QDateTime, QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,63 +35,10 @@ from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import ExportRibbon
-from src.ui.theme import ACCENT, BG, SEP, TEXT_MUTED, TEXT_PRIMARY
+from src.ui.theme import BG, TEXT_MUTED, TEXT_PRIMARY
 
 
 RIGHT_PANEL_MIN_WIDTH = 1080
-
-
-class StepBar(QWidget):
-    """三步流程条；只表示当前阶段，不限制用户返回修改。"""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.current_step = 0
-        self.setFixedHeight(38)
-        self.setAccessibleName("导出步骤：选择范围、调整画布、导出成品；当前第 1 步")
-
-    def set_step(self, index: int) -> None:
-        self.current_step = max(0, min(2, index))
-        labels = ("选择范围", "调整画布", "导出成品")
-        self.setAccessibleName(
-            f"导出步骤：{'、'.join(labels)}；当前第 {self.current_step + 1} 步"
-        )
-        self.update()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        painter = QPainter(self)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            centers = [self.width() * (index + 1) / 4.0 for index in range(3)]
-            y = 11.0
-            painter.setPen(QPen(QColor(SEP), 1.0))
-            painter.drawLine(QPointF(centers[0] + 10, y), QPointF(centers[1] - 10, y))
-            painter.drawLine(QPointF(centers[1] + 10, y), QPointF(centers[2] - 10, y))
-            labels = ("选择范围", "调整画布", "导出成品")
-            for index, (center, label) in enumerate(zip(centers, labels)):
-                active = index == self.current_step
-                painter.setBrush(QColor(ACCENT if active else BG))
-                painter.setPen(QPen(QColor(ACCENT if active else SEP), 1.2))
-                painter.drawEllipse(QRectF(center - 7, y - 7, 14, 14))
-                painter.setPen(QColor("#FFFFFF" if active else TEXT_MUTED))
-                font = painter.font()
-                font.setPointSizeF(9.0)
-                painter.setFont(font)
-                painter.drawText(
-                    QRectF(center - 7, y - 7, 14, 14),
-                    Qt.AlignmentFlag.AlignCenter,
-                    str(index + 1),
-                )
-                painter.setPen(QColor(TEXT_PRIMARY if active else TEXT_MUTED))
-                font.setPointSizeF(10.5)
-                painter.setFont(font)
-                painter.drawText(
-                    QRectF(center - 60, 22, 120, 16),
-                    Qt.AlignmentFlag.AlignCenter,
-                    label,
-                )
-        finally:
-            painter.end()
 
 
 def _panel(title: str) -> tuple[QFrame, QVBoxLayout]:
@@ -156,8 +103,6 @@ class ExportWorkbench(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        self.step_bar = StepBar(self)
-        root.addWidget(self.step_bar)
 
         self.ribbon = ExportRibbon(self)
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
@@ -670,12 +615,10 @@ class ExportWorkbench(QWidget):
             self._clear_canvas()
             self.snapshot_value.setText("尚未捕获可导出的快照")
             self.canvas_message.setText(f"{message}\n\n刷新可重新尝试捕获。")
-            self.step_bar.set_step(0)
         else:
             self.set_scope(snapshot.scope)
             self._show_snapshot(snapshot)
             self.snapshot_value.setText(f"已捕获第 {revision} 版快照")
-            self.step_bar.set_step(1)
         self.status_bar.showMessage(message)
 
     def set_stale(self, reasons: tuple[str, ...]) -> None:
