@@ -318,6 +318,37 @@ def test_preview_axes_stay_locked_to_snapshot(snapshot, qtbot) -> None:
     assert box.viewRange() == before
 
 
+def test_ctrl_wheel_zooms_preview_but_plain_wheel_does_not(snapshot, qtbot) -> None:
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    center = view.mapFromScene(view.canvas_scene_rect().center())
+    before = view.current_percent()
+
+    def wheel(modifiers) -> None:
+        event = QWheelEvent(
+            QPointF(center),
+            QPointF(view.viewport().mapToGlobal(center)),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            modifiers,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(view.viewport(), event)
+        qtbot.wait(10)
+
+    wheel(Qt.KeyboardModifier.NoModifier)
+    assert view.current_percent() == pytest.approx(before)
+
+    wheel(Qt.KeyboardModifier.ControlModifier)
+    assert view.current_percent() == pytest.approx(before * 1.25, rel=0.01)
+
+
 def test_export_legend_aligns_with_rebuilt_viewbox(snapshot, qtbot) -> None:
     plot = snapshot.plots[0]
     legend = replace(

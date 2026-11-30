@@ -234,6 +234,16 @@ class CanvasView(QGraphicsView):
             self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._prepare_preview_device()
 
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                factor = self.ZOOM_STEP if delta > 0 else 1.0 / self.ZOOM_STEP
+                self.zoom_by(factor)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
     def _prepare_preview_device(self) -> None:
         if self.scene_model is not None:
             # viewport 映射使用逻辑像素；Qt 绘制非 cosmetic 笔时才应用 DPR。

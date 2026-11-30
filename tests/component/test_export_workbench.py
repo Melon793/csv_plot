@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -328,6 +329,65 @@ def test_zoom_controls_update_the_percent_label(qapp, capture_spy):
     assert wb.canvas_view.current_percent() == pytest.approx(
         fit_percent / 1.25, rel=0.01
     )
+
+
+def test_keyboard_shortcuts_and_escape(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    wb.activateWindow()
+    wb.setFocus()
+    for _ in range(4):
+        qapp.processEvents()
+    view = wb.canvas_view
+    view.fit_canvas()
+    before = view.current_percent()
+
+    QTest.keyClick(wb, Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier)
+    assert view.current_percent() == pytest.approx(before * 1.25, rel=0.01)
+
+    QTest.keyClick(wb, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+    assert wb.ribbon.zoom_percent_button.text() == "适应"
+
+    QTest.keyClick(wb, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+    assert wb.canvas_popover.isVisible()
+    QTest.keyClick(wb, Qt.Key.Key_Escape)
+    assert not wb.canvas_popover.isVisible()
+
+
+def test_zoom_shortcut_is_ignored_while_editing_text(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    controller = wb.canvas_view.annotation_controller
+    text = ReportAnnotation.create(
+        "text", ((20, 40),), plot_id="plot-demo", coordinate_space="data", text="A"
+    )
+    controller.history = controller.history.add(text)
+    controller._sync_items()
+    controller.selected_id = text.id
+    controller.selection_changed.emit(controller.selected)
+    wb.ribbon.style_button.click()
+    for _ in range(4):
+        qapp.processEvents()
+    wb.canvas_view.fit_canvas()
+    before = wb.canvas_view.current_percent()
+
+    assert wb.annotation_panel.text_edit.isVisible()
+    wb.annotation_panel.text_edit.setFocus()
+    qapp.processEvents()
+    assert wb.annotation_panel.text_edit.hasFocus()
+
+    QTest.keyClick(
+        wb.annotation_panel.text_edit,
+        Qt.Key.Key_Plus,
+        Qt.KeyboardModifier.ControlModifier,
+    )
+
+    assert wb.canvas_view.current_percent() == pytest.approx(before)
+    wb.popovers.close_all()
 
 
 def test_checker_entries_share_one_state(qapp, capture_spy):

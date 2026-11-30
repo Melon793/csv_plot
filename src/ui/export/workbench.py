@@ -5,14 +5,18 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QLabel,
+    QLineEdit,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QStatusBar,
+    QTextEdit,
     QVBoxLayout,
     QHBoxLayout,
     QWidget,
@@ -238,6 +242,7 @@ class ExportWorkbench(QWidget):
         self._set_preview_enabled(False)
         self._sync_canvas_button()
         self._sync_style_button()
+        self._setup_shortcuts()
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -258,6 +263,49 @@ class ExportWorkbench(QWidget):
             max(min(480, int(available.height())), int(available.height() * 0.85)),
         )
         return max(1, width), max(1, height)
+
+    def _setup_shortcuts(self) -> None:
+        self._shortcuts: list[QShortcut] = []
+
+        def add(sequence, handler) -> None:
+            shortcut = QShortcut(sequence, self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(handler)
+            self._shortcuts.append(shortcut)
+
+        add(QKeySequence.StandardKey.ZoomIn, self._shortcut_zoom_in)
+        add(QKeySequence.StandardKey.ZoomOut, self._shortcut_zoom_out)
+        add(QKeySequence("Ctrl+0"), self._shortcut_fit)
+        add(QKeySequence("Ctrl+I"), self._shortcut_canvas_popover)
+
+    @staticmethod
+    def _is_editing_text() -> bool:
+        focus = QApplication.focusWidget()
+        return isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit))
+
+    def _shortcut_zoom_in(self) -> None:
+        if not self._is_editing_text():
+            self._zoom_in_preview()
+
+    def _shortcut_zoom_out(self) -> None:
+        if not self._is_editing_text():
+            self._zoom_out_preview()
+
+    def _shortcut_fit(self) -> None:
+        if not self._is_editing_text():
+            self._fit_preview()
+
+    def _shortcut_canvas_popover(self) -> None:
+        if not self._is_editing_text():
+            self._toggle_canvas_popover()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.key() == Qt.Key.Key_Escape:
+            if not self._is_editing_text():
+                self.popovers.close_all()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _toggle_canvas_popover(self) -> None:
         self.popovers.toggle(
