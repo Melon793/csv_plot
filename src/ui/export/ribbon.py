@@ -642,16 +642,22 @@ class _ToolRow(_RowChrome):
         layout.addLayout(self.right_layout)
         self._style_bar: QWidget | None = None
         self._style_entry: RibbonButton | None = None
+        self._style_separator: QWidget | None = None
         self._expanded_min: int | None = None
         self._compact = False
 
     def track_style_group(
-        self, style_bar: QWidget, entry_button: RibbonButton
+        self,
+        style_bar: QWidget,
+        entry_button: RibbonButton,
+        *,
+        separator: QWidget | None = None,
     ) -> None:
         """登记样式组与「更多属性」入口，用于窄窗折叠。"""
 
         self._style_bar = style_bar
         self._style_entry = entry_button
+        self._style_separator = separator
         self._apply_compact()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -696,6 +702,8 @@ class _ToolRow(_RowChrome):
         if self._expanded_min is None:
             # 入口必须是图标态，否则量到的是文字态宽度，宽窗也会误折叠。
             self._style_bar.setVisible(True)
+            if self._style_separator is not None:
+                self._style_separator.setVisible(True)
             if self._style_entry is not None:
                 self._style_entry.set_entry_mode(with_text=False, indicator=False)
             self._expanded_min = self._content_min_width()
@@ -704,6 +712,8 @@ class _ToolRow(_RowChrome):
             return
         self._compact = compact
         self._style_bar.setVisible(not compact)
+        if self._style_separator is not None:
+            self._style_separator.setVisible(not compact)
         if self._style_entry is not None:
             self._style_entry.set_entry_mode(with_text=compact, indicator=compact)
 
@@ -822,7 +832,8 @@ class ExportRibbon(QObject):
         )
         from src.ui.export.style_bar import StyleBar
 
-        tools_layout.addWidget(_hairline(self.tool_strip, height=26))
+        self.style_hairline = _hairline(self.tool_strip, height=26)
+        tools_layout.addWidget(self.style_hairline)
         self.style_bar = StyleBar(self.tool_strip)
         tools_layout.addWidget(self.style_bar)
         for button, tool in (
@@ -967,7 +978,9 @@ class ExportRibbon(QObject):
             self.export_button,
             self.copy_button,
         )
-        self.tool_strip.track_style_group(self.style_bar, self.style_button)
+        self.tool_strip.track_style_group(
+            self.style_bar, self.style_button, separator=self.style_hairline
+        )
 
     @staticmethod
     def compact_button(

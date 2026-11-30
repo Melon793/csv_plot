@@ -726,11 +726,13 @@ def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
     for _ in range(4):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible()
+    assert wb.ribbon.style_hairline.isVisible()
 
     wb.resize(640, 480)
     for _ in range(6):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible() is False
+    assert wb.ribbon.style_hairline.isVisible() is False
 
     strip = wb.ribbon.tool_strip
     left = [
@@ -757,6 +759,7 @@ def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
     for _ in range(6):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible()
+    assert wb.ribbon.style_hairline.isVisible()
 
 
 def test_current_style_applies_to_new_annotation(qapp, capture_spy):
