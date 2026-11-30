@@ -91,7 +91,9 @@ def test_shortcut_opens_real_nonmodal_workbench(plotted_window, qapp, qtbot):
     wb = service.workbench
     qtbot.waitUntil(lambda: wb.isVisible())
     assert service.controller is not None
-    assert service.controller.snapshot is not None, service.workbench.status_bar.currentMessage()
+    assert service.controller.snapshot is not None, (
+        service.workbench.status_bar.currentMessage()
+    )
     assert service.controller.snapshot.scope == ExportScope.CURRENT_PLOT
     assert service._source_ref() is source
     assert wb.windowModality() == Qt.WindowModality.NonModal
@@ -115,9 +117,7 @@ def test_export_button_writes_independently_validated_png(
     wb.canvas_panel.ratio_check.setChecked(False)
     wb.canvas_panel.width_spin.setValue(25.4)
     wb.canvas_panel.height_spin.setValue(25.4)
-    wb.output_panel.dpi_combo.setCurrentIndex(
-        wb.output_panel.dpi_combo.findData(150.0)
-    )
+    wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(150.0))
     target = tmp_path / "Demo.png"
     monkeypatch.setattr(
         QFileDialog,
@@ -198,7 +198,9 @@ def test_context_menu_request_reaches_real_host(plotted_window, qapp, qtbot):
     assert service._source_ref() is source
     assert service.controller is first_controller
     assert service.controller.snapshot is first_snapshot
-    assert service.controller.snapshot is not None, service.workbench.status_bar.currentMessage()
+    assert service.controller.snapshot is not None, (
+        service.workbench.status_bar.currentMessage()
+    )
 
 
 def test_real_context_menu_golden_path_exports_default_ppt_png(
@@ -295,9 +297,10 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     preview_item = wb.canvas_view.scene_model.plot_items[plot_id]
     preview_view = preview_item.getViewBox()
     for name in ("bottom", "left"):
-        assert _axis_draw_signature(preview_item.getAxis(name)) == source_axis_signatures[
-            name
-        ]
+        assert (
+            _axis_draw_signature(preview_item.getAxis(name))
+            == source_axis_signatures[name]
+        )
     before_drag = preview_view.viewRange()
     drag_start = wb.canvas_view.mapFromScene(preview_view.sceneBoundingRect().center())
     QTest.mousePress(
@@ -367,9 +370,12 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
         )
         # 同样走协作分带路径；整幅直接绘制与分带在半透明图元交叠处有不同
         # 合成顺序，不能把两种渲染方式的差异误当成 ViewBox 范围差异。
-        result = CanvasPainter(scene, task.canvas, task.output).render_png_image(
-            is_current=lambda: True
-        )
+        try:
+            result = CanvasPainter(scene, task.canvas, task.output).render_png_image(
+                is_current=lambda: True
+            )
+        finally:
+            scene.scene.clear()
         assert result is not None
         return result
 

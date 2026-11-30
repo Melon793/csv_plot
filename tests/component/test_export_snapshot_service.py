@@ -648,7 +648,9 @@ def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) ->
     )
 
 
-def test_source_and_export_pixels_preserve_key_visual_roles(source_container) -> None:
+def test_source_and_export_pixels_preserve_key_visual_roles(
+    source_container, request
+) -> None:
     container, pw, x, y = source_container
     assert pw.add_variable_to_plot("rpm", x_values=x, y_values=y * 2.0)
     pw.curves["speed"].curve.setPen(pg.mkPen("#1658DB", width=2.0))
@@ -673,7 +675,9 @@ def test_source_and_export_pixels_preserve_key_visual_roles(source_container) ->
         dpi=600.0 / 90.0 * 25.4,
         background=BackgroundMode.TRANSPARENT,
     )
-    exported = CanvasPainter(SnapshotScene(snapshot, canvas), canvas, output)
+    exported_scene = SnapshotScene(snapshot, canvas)
+    request.addfinalizer(exported_scene.scene.clear)
+    exported = CanvasPainter(exported_scene, canvas, output)
     export_image = exported.render_png_image()
     source_image = QImage(800, 600, QImage.Format.Format_ARGB32)
     source_image.fill(Qt.GlobalColor.transparent)
@@ -727,6 +731,7 @@ def test_source_and_export_pixels_preserve_key_visual_roles(source_container) ->
     axes_scene = SnapshotScene(
         snapshot, canvas, include_elements=axes_output.include_elements
     )
+    request.addfinalizer(axes_scene.scene.clear)
     axes_image = CanvasPainter(axes_scene, canvas, axes_output).render_png_image()
     visible_axis_pixels = sum(
         axes_image.pixelColor(px, py).alpha() > 0

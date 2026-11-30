@@ -812,7 +812,10 @@ def test_export_button_uses_file_dialog_and_current_preview_range(
     wb.output_panel.location_button.click()
     assert opened == [str(target)]
     assert locations == [str(target)]
-    assert system_urls == [str(target), str(target.parent)]
+    assert [Path(value) for value in system_urls] == [
+        Path(str(target)),
+        Path(str(target.parent)),
+    ]
 
 
 def test_element_switch_updates_preview_and_export_spec(

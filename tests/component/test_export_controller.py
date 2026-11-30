@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QMimeData, QThread, QTimer
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QGraphicsScene, QWidget
 from shiboken6 import delete, isValid
 
 from src.core.export_math import pixels_per_meter_to_dpi
@@ -86,10 +86,12 @@ def _canvas() -> CanvasSpec:
     )
 
 
-def _output(target, *, dpi: float = 96.0, format=OutputFormat.PNG) -> OutputSpec:
+def _output(
+    target, *, dpi: float = 96.0, format=OutputFormat.PNG, action=ExportAction.FILE
+) -> OutputSpec:
     return OutputSpec(
         format,
-        ExportAction.FILE,
+        action,
         dpi=dpi,
         target_path=target,
     )
@@ -209,6 +211,81 @@ def test_export_runs_worker_off_gui_thread_and_commits_valid_svg(
     assert info.has_path
     assert worker_threads and worker_threads[0] is not QApplication.instance().thread()
     _assert_no_temp(target)
+    controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("output_format", "action"),
+    [
+        (OutputFormat.PNG, ExportAction.FILE),
+        (OutputFormat.SVG, ExportAction.FILE),
+        (OutputFormat.PNG, ExportAction.CLIPBOARD),
+    ],
+)
+def test_worker_starts_only_after_snapshot_scene_is_cleared(
+    qtbot, tmp_path, monkeypatch, make_controller, output_format, action
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    scenes = []
+    cleared_ids = []
+    real_scene = SnapshotScene
+    real_clear = QGraphicsScene.clear
+
+    def record_scene(*args, **kwargs):
+        scene = real_scene(*args, **kwargs)
+        scenes.append(scene)
+        return scene
+
+    def record_clear(scene):
+        real_clear(scene)
+        cleared_ids.append(id(scene))
+
+    monkeypatch.setattr("src.ui.export.export_controller.SnapshotScene", record_scene)
+    monkeypatch.setattr(QGraphicsScene, "clear", record_clear)
+    worker_saw_cleared = []
+    if action == ExportAction.CLIPBOARD:
+        clipboard = QMimeData()
+
+        class FakeClipboard:
+            def setMimeData(self, mime: QMimeData) -> None:
+                nonlocal clipboard
+                clipboard = mime
+
+        monkeypatch.setattr(
+            QApplication.instance(), "clipboard", lambda: FakeClipboard()
+        )
+        real_encode = export_worker.ExportWorker._encode_png
+
+        def record_clipboard(request):
+            worker_saw_cleared.append(id(scenes[0].scene) in cleared_ids)
+            return real_encode(request)
+
+        monkeypatch.setattr(
+            export_worker.ExportWorker, "_encode_png", staticmethod(record_clipboard)
+        )
+    else:
+        real_write = export_worker.write_temp_bytes
+
+        def record_write(path, data):
+            worker_saw_cleared.append(id(scenes[0].scene) in cleared_ids)
+            real_write(path, data)
+
+        monkeypatch.setattr(export_worker, "write_temp_bytes", record_write)
+    finished = []
+    controller.task_finished.connect(finished.append)
+    controller.start_export(
+        _canvas(),
+        _output(
+            None if action == ExportAction.CLIPBOARD else tmp_path / "Demo.out",
+            format=output_format,
+            action=action,
+        ),
+    )
+    qtbot.waitUntil(lambda: bool(finished), timeout=5000)
+    assert finished[0][0].status == CommitStatus.COMMITTED, finished[0][0].error
+    assert worker_saw_cleared == [True]
     controller.shutdown()
 
 

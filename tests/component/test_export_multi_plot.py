@@ -33,7 +33,7 @@ from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
 from src.ui.widgets.plot_container import PlotContainerWidget
 from src.ui.widgets.plot_page import PlotPage
 from tests.fixtures.data_factory import make_timeseries
-from tests.fixtures.waits import flush_deferred_deletes, settle
+from tests.fixtures.waits import flush_deferred_deletes, pump, settle
 
 
 def _canvas() -> CanvasSpec:
@@ -49,7 +49,7 @@ def _canvas() -> CanvasSpec:
 
 
 @pytest.fixture()
-def page_source(plot_factory, qtbot):
+def page_source(plot_factory, qtbot, monkeypatch):
     page = PlotPage(
         parent=None,
         title="Demo",
@@ -84,6 +84,7 @@ def page_source(plot_factory, qtbot):
     page.widget.show()
     settle()
     page.plot_layout.activate()
+    pump(300)
     settle()
 
     plot_widgets[0].view_box.setXRange(0.0, 100.0, padding=0.0)
@@ -93,6 +94,10 @@ def page_source(plot_factory, qtbot):
     plot_widgets[2].view_box.setXLink(None)
     plot_widgets[2].view_box.setXRange(10.0, 40.0, padding=0.0)
     plot_widgets[2].view_box.setYRange(45.0, 55.0, padding=0.0)
+    # 本用例刻意保留独立 XLink，禁用源页后续自愈以免覆盖夹具。
+    page.epoch += 1
+    page.cancel_pending()
+    monkeypatch.setattr(page, "schedule_xlink_sync", lambda *_args, **_kwargs: None)
     settle()
 
     yield page, containers, plot_widgets

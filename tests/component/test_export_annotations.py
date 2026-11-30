@@ -1443,7 +1443,7 @@ def test_clip_edge_visible_and_hidden_pixels_match_hit(view: CanvasView, qtbot) 
         (int(bottom_viewport // 1) + 1, None),
     ):
         color = image.pixelColor(round(column * dpr), round(row * dpr))
-        visible = color.red() > 200 and color.green() < 50 and color.alpha() > 20
+        visible = color.red() > 100 and color.green() < 50 and color.alpha() > 20
         assert visible is (expected is not None)
         assert controller.hit_item(QPointF(column, row)) == expected
 

@@ -338,8 +338,10 @@ def _svg_image(data: bytes, size) -> QImage:
 
 def _pixels(image: QImage) -> np.ndarray:
     image = image.convertToFormat(QImage.Format.Format_ARGB32)
-    return np.frombuffer(image.bits(), dtype=np.uint8).reshape(
-        image.height(), image.width(), 4
+    return (
+        np.frombuffer(image.bits(), dtype=np.uint8)
+        .reshape(image.height(), image.width(), 4)
+        .copy()
     )
 
 
@@ -370,11 +372,13 @@ def _bbox_iou(left, right) -> float:
 
 
 @pytest.mark.parametrize("index", range(7))
-def test_each_annotation_kind_has_preview_png_and_svg_ink(index: int) -> None:
+def test_each_annotation_kind_has_preview_png_and_svg_ink(index: int, request) -> None:
     annotation = _annotations()[index]
     baseline_painter = _painter(None)
+    request.addfinalizer(baseline_painter.scene.scene.clear)
     baseline = baseline_painter.render_preview_image(480, 270)
     painter = _painter(annotation)
+    request.addfinalizer(painter.scene.scene.clear)
     output = replace(painter.output, format=OutputFormat.SVG, target_path=None)
     vector_painter = CanvasPainter(painter.scene, painter.canvas, output)
     preview = painter.render_preview_image(480, 270)
@@ -412,7 +416,7 @@ def test_each_annotation_kind_has_preview_png_and_svg_ink(index: int) -> None:
 
 
 def test_seven_annotations_golden_outputs_agree_across_all_surfaces(
-    qtbot, tmp_path, monkeypatch
+    qtbot, tmp_path, monkeypatch, request
 ) -> None:
     snapshot = make_export_snapshot()
     canvas = _canvas()
@@ -430,6 +434,7 @@ def test_seven_annotations_golden_outputs_agree_across_all_surfaces(
         include_elements=output.include_elements,
         annotations=annotations,
     )
+    request.addfinalizer(scene.scene.clear)
     painter = CanvasPainter(scene, canvas, output)
     png = painter.render_png_image()
     assert png is not None
@@ -449,6 +454,7 @@ def test_seven_annotations_golden_outputs_agree_across_all_surfaces(
         include_elements=output.include_elements,
         annotations=(),
     )
+    request.addfinalizer(baseline_scene.scene.clear)
     baseline_painter = CanvasPainter(baseline_scene, canvas, output)
     baseline_png = baseline_painter.render_png_image()
     baseline_svg = CanvasPainter(baseline_scene, canvas, svg_output).render_svg_bytes()
