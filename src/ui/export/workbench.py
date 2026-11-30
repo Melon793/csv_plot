@@ -715,6 +715,19 @@ class ExportWorkbench(QWidget):
         color = "#B7791F" if stale else TEXT_MUTED
         self.snapshot_value.setStyleSheet(f"color: {color};")
 
+    def annotate_badge(self, note: str, *, stale: bool = False) -> None:
+        """在既有「范围 · 第 N 版」前缀后追加状态说明。"""
+
+        self._set_badge(f"{self._badge_base} · {note}", stale=stale)
+
+    def set_refresh_available(self, available: bool) -> None:
+        """按忙碌态缓存刷新可用性，避免导出中被子系统直接启用。"""
+
+        self._refresh_enabled = bool(available)
+        self.ribbon.refresh_button.setEnabled(
+            self._refresh_enabled and not self._export_busy
+        )
+
     def set_stale(self, reasons: tuple[str, ...]) -> None:
         self._stale = True
         self.stale_refresh_button.show()

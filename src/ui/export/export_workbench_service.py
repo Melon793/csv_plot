@@ -781,9 +781,7 @@ class ExportWorkbenchService(QObject):
                 self._workbench.status_bar.showMessage(str(exc))
                 self._change_hub.recheck_deferred()
                 return
-            self._workbench.ribbon.refresh_button.setEnabled(
-                controller.source_available
-            )
+            self._workbench.set_refresh_available(controller.source_available)
             self._workbench.status_bar.showMessage(f"快照刷新失败：{exc}")
             self._change_hub.recheck_deferred()
             return
@@ -856,7 +854,7 @@ class ExportWorkbenchService(QObject):
         if controller is None:
             return
         if page_rebuilt:
-            self._workbench.ribbon.refresh_button.setEnabled(True)
+            self._workbench.set_refresh_available(True)
             self._workbench.status_bar.showMessage("源子图已重建；可刷新快照")
             self._update_source_controls()
             return
@@ -870,9 +868,7 @@ class ExportWorkbenchService(QObject):
             snapshot=controller.snapshot,
         )
         if revision is not None:
-            self._workbench.snapshot_value.setText(
-                f"第 {revision} 版快照；源子图已关闭，不能再刷新"
-            )
+            self._workbench.annotate_badge("源子图已关闭，不能再刷新", stale=True)
         self._update_source_controls()
 
     @Slot()
