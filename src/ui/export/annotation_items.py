@@ -26,15 +26,26 @@ PT_TO_MM = MM_PER_INCH / POINTS_PER_INCH
 PX_TO_MM = MM_PER_INCH / 96.0
 
 
+def annotation_font(annotation: ReportAnnotation, px_per_mm: float) -> QFont:
+    """排版、绘制与命中共用的文字字体；粗体必须三处一致。"""
+
+    font = QFont()
+    font.setPixelSize(
+        max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
+    )
+    if annotation.font_bold:
+        font.setBold(True)
+    return font
+
+
 def annotation_text_device_layout(
     annotation: ReportAnnotation,
     px_per_mm: float,
 ) -> tuple[tuple[str, ...], float, float, float, float, float]:
     """返回文字行、左/上边界、宽/高和行距，单位均为逻辑设备 px。"""
 
-    font = QFont()
-    font_px = max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
-    font.setPixelSize(font_px)
+    font = annotation_font(annotation, px_per_mm)
+    font_px = font.pixelSize()
     metrics = QFontMetricsF(font)
     lines = tuple(annotation.text.splitlines() or [""])
     line_height = font_px * 1.25
@@ -434,12 +445,9 @@ class AnnotationItem(QGraphicsItem):
                 pen.setDashPattern(list(dash_pattern))
             painter.setPen(pen)
             if annotation.kind == "text":
-                font = QFont(painter.font())
+                font = annotation_font(annotation, px_per_mm)
                 lines, _left, _top, _width, _height, line_height = (
                     annotation_text_device_layout(annotation, px_per_mm)
-                )
-                font.setPixelSize(
-                    max(1, round(annotation.font_size_pt * px_per_mm * PT_TO_MM))
                 )
                 painter.setFont(font)
                 painter.setPen(color)

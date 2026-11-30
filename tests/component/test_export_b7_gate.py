@@ -440,6 +440,32 @@ def test_annotation_dash_and_weight_in_svg(request) -> None:
     assert candidates
     assert _style_chain(root, candidates[0]).get("stroke-dasharray")
 
+    bold = ReportAnnotation.create(
+        "text",
+        [(0.1, 0.2)],
+        plot_id="plot-demo",
+        text="Bold",
+        font_bold=True,
+    )
+    text_painter = _painter(bold)
+    request.addfinalizer(text_painter.scene.scene.clear)
+    text_svg = CanvasPainter(
+        text_painter.scene,
+        text_painter.canvas,
+        replace(text_painter.output, format=OutputFormat.SVG, target_path=None),
+    ).render_svg_bytes()
+    assert text_svg is not None
+    assert b'font-weight="700"' in text_svg
+    text_root = _assert_independent_svg(text_svg, text_painter.canvas)
+    text_elements = [
+        element
+        for element in text_root.iter()
+        if _local_name(element.tag) == "text"
+        and "".join(element.itertext()) == "Bold"
+    ]
+    assert text_elements
+    assert _style_chain(text_root, text_elements[0])["font-weight"] == "700"
+
 
 def test_rect_without_fill_has_no_svg_fill(request) -> None:
     annotation = ReportAnnotation.create(

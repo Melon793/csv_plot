@@ -172,6 +172,7 @@ class ReportAnnotation:
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
+    font_bold: bool = False
     marker_size_pt: float = DEFAULT_MARKER_SIZE_PT
     visible: bool = True
     z_order: int = 0
@@ -224,6 +225,8 @@ class ReportAnnotation:
             )
         alpha = _safe_int(self.fill_alpha, DEFAULT_FILL_ALPHA, FILL_ALPHA_RANGE)
         object.__setattr__(self, "fill_alpha", alpha)
+        if not isinstance(self.font_bold, bool):
+            raise ValueError("font_bold 必须是布尔值")
         object.__setattr__(
             self,
             "marker_size_pt",
@@ -290,6 +293,7 @@ class ReportAnnotation:
             "font_size_pt": float(self.font_size_pt),
             "fill_color": self.fill_color,
             "fill_alpha": int(self.fill_alpha),
+            "font_bold": bool(self.font_bold),
             "marker_size_pt": float(self.marker_size_pt),
             "visible": bool(self.visible),
             "z_order": int(self.z_order),
@@ -362,6 +366,9 @@ class ReportAnnotation:
                 fill_alpha=_safe_int(
                     raw.get("fill_alpha"), DEFAULT_FILL_ALPHA, FILL_ALPHA_RANGE
                 ),
+                font_bold=raw.get("font_bold")
+                if isinstance(raw.get("font_bold"), bool)
+                else False,
                 marker_size_pt=_safe_number(
                     raw.get("marker_size_pt"),
                     DEFAULT_MARKER_SIZE_PT,
@@ -387,6 +394,7 @@ class AnnotationStyle:
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
+    font_bold: bool = False
 
     def for_kind(self, kind: str) -> dict[str, Any]:
         """建新标注时的样式键；按 kind 去掉无意义的字段。"""
@@ -401,6 +409,7 @@ class AnnotationStyle:
             values["fill_alpha"] = self.fill_alpha
         if kind == "text":
             values["font_size_pt"] = self.font_size_pt
+            values["font_bold"] = self.font_bold
         return values
 
     @classmethod

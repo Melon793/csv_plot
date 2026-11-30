@@ -1413,6 +1413,53 @@ def test_real_text_tail_pixel_is_hit(view: CanvasView) -> None:
     assert controller.hit_item(position) == item
 
 
+def test_bold_text_hit_covers_latin_tail(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "text",
+        ((0.2, 0.2),),
+        plot_id="plot-demo",
+        text="gypQjÁÅ",
+        font_size_pt=18.0,
+        font_bold=True,
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+    scale = 1.459
+    view.setTransform(QTransform().scale(scale, scale))
+    view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
+    render_item = AnnotationItem(
+        item,
+        canvas_size_mm=(
+            view.canvas.size.width_mm,
+            view.canvas.size.height_mm,
+        ),
+    )
+    render_item.set_device_transform(scale, QTransform().scale(scale, scale))
+    image = QImage(900, 260, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.scale(scale, scale)
+        render_item.paint(painter, None)
+    finally:
+        painter.end()
+    visible = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 20
+    ]
+    assert visible
+    tail_pixel = max(visible, key=lambda point: point[0])
+    tail_scene = QPointF(
+        (tail_pixel[0] + 0.5) / scale,
+        (tail_pixel[1] + 0.5) / scale,
+    )
+    position = QPointF(view.mapFromScene(tail_scene))
+    assert controller.hit_item(position) == item
+
+
 def test_clip_edge_visible_and_hidden_pixels_match_hit(view: CanvasView, qtbot) -> None:
     controller = view.annotation_controller
     box = view.scene_model.plot_items["plot-demo"].getViewBox()

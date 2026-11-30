@@ -43,7 +43,7 @@ from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
 from src.ui.export.ribbon import ExportRibbon
-from src.ui.export.style_options import LINE_STYLES, match_line_style
+from src.ui.export.style_options import FONT_SIZES, LINE_STYLES, match_line_style
 from src.ui.export.style_popovers import ColorPicker, OptionPicker, PickerOption
 from src.ui.theme import TEXT_MUTED
 
@@ -114,6 +114,9 @@ class ExportWorkbench(QWidget):
         )
         self.ribbon.style_bar.fill_button.clicked.connect(self._toggle_fill_popover)
         self.ribbon.style_bar.line_button.clicked.connect(self._toggle_line_popover)
+        self.ribbon.style_bar.format_button.clicked.connect(
+            self._toggle_format_popover
+        )
         self.ribbon.style_bar.style_changed.connect(self._apply_style_change)
         root.addWidget(self.ribbon.top_bar)
 
@@ -215,6 +218,19 @@ class ExportWorkbench(QWidget):
         self.line_popover = Popover(self, width=216, title="线形")
         self.line_popover.set_content(self.line_picker)
 
+        self.format_picker = OptionPicker(
+            [
+                PickerOption(f"size-{size}", f"{size} pt")
+                for size in FONT_SIZES
+            ]
+            + [PickerOption("bold", "粗体", toggle=True)],
+            self,
+        )
+        self.format_picker.option_chosen.connect(self._on_format_size)
+        self.format_picker.toggle_changed.connect(self._on_format_bold)
+        self.format_popover = Popover(self, width=200, title="格式")
+        self.format_popover.set_content(self.format_picker)
+
         self.output_panel = OutputPanel(self)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
         self.output_panel.location_requested.connect(
@@ -240,6 +256,7 @@ class ExportWorkbench(QWidget):
             self.stroke_popover,
             self.fill_popover,
             self.line_popover,
+            self.format_popover,
         ):
             self.popovers.add(popover)
 
@@ -401,6 +418,23 @@ class ExportWorkbench(QWidget):
         )
         self.line_popover.close()
 
+    def _toggle_format_popover(self) -> None:
+        self.popovers.toggle(self.format_popover, self.ribbon.style_bar.format_button)
+
+    def _on_format_size(self, option_id: str) -> None:
+        if not option_id.startswith("size-"):
+            return
+        try:
+            size = float(option_id.removeprefix("size-"))
+        except ValueError:
+            return
+        self._apply_style_change({"font_size_pt": size})
+        self.format_popover.close()
+
+    def _on_format_bold(self, _option_id: str, enabled: bool) -> None:
+        self._apply_style_change({"font_bold": enabled})
+        self.format_popover.close()
+
     def _sync_canvas_button(self) -> None:
         spec = self.canvas_panel.canvas_spec
         if self.canvas_view is None or spec is None:
@@ -437,6 +471,23 @@ class ExportWorkbench(QWidget):
             if matched is not None
             else f"当前 {shown.stroke_width_pt:g} pt（自定义）"
         )
+        font_size = next(
+            (
+                value
+                for value in FONT_SIZES
+                if abs(shown.font_size_pt - value) < 1e-9
+            ),
+            None,
+        )
+        self.format_picker.set_radio(
+            f"size-{font_size}" if font_size is not None else None
+        )
+        self.format_picker.set_custom_text(
+            ""
+            if font_size is not None
+            else f"当前 {shown.font_size_pt:g} pt（自定义）"
+        )
+        self.format_picker.set_toggle("bold", shown.font_bold)
         # 「更多属性」入口：无快照 / 忙碌 / 无选中都禁用。
         self.ribbon.style_button.setEnabled(base and selected is not None)
         entry = self.ribbon.style_button

@@ -88,7 +88,9 @@ class StyleBar(QWidget):
             if style.fill_color is None
             else f"填充：{palette_name(style.fill_color)} {style.fill_color.upper()}"
         )
-        format_tip = f"格式：{style.font_size_pt:g} pt"
+        format_tip = f"格式：{style.font_size_pt:g} pt" + (
+            " 粗体" if style.font_bold else ""
+        )
         self._set_tip(self.line_button, line_tip)
         self._set_tip(self.stroke_button, stroke_tip)
         self._set_tip(self.fill_button, fill_tip)

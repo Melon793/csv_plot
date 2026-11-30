@@ -876,16 +876,137 @@ def test_swatch_click_sets_stroke_color(qapp, capture_spy):
 
 def test_style_popovers_registered_and_mutually_exclusive(qapp, capture_spy):
     wb = _open_workbench(qapp)
-    assert wb.stroke_popover in wb.popovers.popovers
+    style_popovers = (
+        wb.line_popover,
+        wb.stroke_popover,
+        wb.fill_popover,
+        wb.format_popover,
+    )
+    assert all(popover in wb.popovers.popovers for popover in style_popovers)
 
     wb.ribbon.canvas_menu_button.click()
     assert wb.canvas_popover.isVisible()
-    wb.ribbon.style_bar.stroke_button.click()
-    assert wb.stroke_popover.isVisible()
-    assert not wb.canvas_popover.isVisible()
+    for button, popover in (
+        (wb.ribbon.style_bar.stroke_button, wb.stroke_popover),
+        (wb.ribbon.style_bar.fill_button, wb.fill_popover),
+        (wb.ribbon.style_bar.line_button, wb.line_popover),
+        (wb.ribbon.style_bar.format_button, wb.format_popover),
+    ):
+        button.click()
+        assert popover.isVisible()
+        assert not wb.canvas_popover.isVisible()
+        assert sum(item.isVisible() for item in style_popovers) == 1
 
-    QTest.keyClick(wb.stroke_popover, Qt.Key.Key_Escape)
-    assert not wb.stroke_popover.isVisible()
+    QTest.keyClick(wb.format_popover, Qt.Key.Key_Escape)
+    assert not wb.format_popover.isVisible()
+
+
+def test_format_picker_applies_size_and_bold(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    text = ReportAnnotation.create(
+        "text", ((0.2, 0.2),), plot_id="plot-demo", text="Demo"
+    )
+    controller.history = controller.history.add(text)
+    controller._sync_items()
+    controller.selected_id = text.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.format_button.click()
+    assert wb.format_popover.isVisible()
+    wb.format_picker.rows["size-18"].click()
+
+    assert controller.selected is not None
+    assert controller.selected.font_size_pt == 18.0
+    assert controller.history.undo_steps == before + 1
+    assert not wb.format_popover.isVisible()
+
+    wb.ribbon.style_bar.format_button.click()
+    wb.format_picker.rows["bold"].click()
+
+    assert controller.selected.font_bold is True
+    assert controller.history.undo_steps == before + 2
+    assert wb._annotation_style.font_bold is True
+    assert "粗体" in wb.ribbon.style_bar.format_button.toolTip()
+
+
+def test_panel_and_style_bar_stay_in_sync(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect", ((20, 40), (45, 55)), plot_id="plot-demo"
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    line_button = wb.ribbon.style_bar.line_button
+
+    wb.annotation_panel.width_spin.setValue(2.0)
+
+    assert line_button.swatch_line_px == pytest.approx(line_icon_px(2.0))
+    assert "自定义" in line_button.toolTip()
+
+    line_button.click()
+    wb.line_picker.rows["medium"].click()
+
+    assert wb.annotation_panel.width_spin.value() == pytest.approx(1.5)
+    assert line_button.swatch_line_px == pytest.approx(line_icon_px(1.5))
+
+
+def test_style_bar_reads_back_selection(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    blue = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (35, 50)),
+        plot_id="plot-demo",
+        stroke_color="#1658DB",
+        stroke_width_pt=1.0,
+    )
+    red = ReportAnnotation.create(
+        "rect",
+        ((40, 40), (55, 50)),
+        plot_id="plot-demo",
+        stroke_color="#B42318",
+        stroke_width_pt=2.5,
+    )
+    controller.history = controller.history.add(blue)
+    controller.history = controller.history.add(red)
+    controller._sync_items()
+    stroke_button = wb.ribbon.style_bar.stroke_button
+    line_button = wb.ribbon.style_bar.line_button
+
+    controller.selected_id = blue.id
+    controller.selection_changed.emit(controller.selected)
+    assert stroke_button.swatch_color.name().upper() == "#1658DB"
+    assert line_button.swatch_line_px == pytest.approx(line_icon_px(1.0))
+
+    controller.selected_id = red.id
+    controller.selection_changed.emit(controller.selected)
+    assert stroke_button.swatch_color.name().upper() == "#B42318"
+    assert line_button.swatch_line_px == pytest.approx(line_icon_px(2.5))
+
+
+def test_fold_closes_style_popovers(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    wb.ribbon.style_bar.line_button.click()
+    assert wb.line_popover.isVisible()
+
+    wb.resize(640, 480)
+    for _ in range(6):
+        qapp.processEvents()
+
+    assert not any(
+        popover.isVisible()
+        for popover in (
+            wb.line_popover,
+            wb.stroke_popover,
+            wb.fill_popover,
+            wb.format_popover,
+        )
+    )
 
 
 def test_fill_not_applied_to_line_kinds(qapp, capture_spy):
