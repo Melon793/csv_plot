@@ -285,26 +285,25 @@ class CanvasView(QGraphicsView):
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
         painter.save()
         try:
+            # drawBackground/drawForeground 的 painter 已带场景变换；覆盖层
+            # 统一按视口坐标绘制，否则棋盘格/背景会被再乘一次视图缩放。
+            painter.setTransform(QTransform())
+            viewport_rect = self.mapFromScene(rect).boundingRect()
             painter.fillRect(
-                rect, QColor("#20252D" if self.dark_preview else "#E9EDF2")
+                viewport_rect,
+                QColor("#20252D" if self.dark_preview else "#E9EDF2"),
             )
             if self.checker_enabled:
                 cell = 12
-                first_col = max(0, int(rect.left()) // cell)
-                last_col = min(
-                    self.viewport().width() // cell + 1,
-                    int(math.ceil(rect.right() / cell)),
-                )
-                first_row = max(0, int(rect.top()) // cell)
-                last_row = min(
-                    self.viewport().height() // cell + 1,
-                    int(math.ceil(rect.bottom() / cell)),
-                )
+                first_col = max(0, viewport_rect.left() // cell)
+                last_col = viewport_rect.right() // cell + 1
+                first_row = max(0, viewport_rect.top() // cell)
+                last_row = viewport_rect.bottom() // cell + 1
+                color = "#303844" if self.dark_preview else "#DDE2E9"
                 for row in range(first_row, last_row + 1):
                     for col in range(first_col, last_col + 1):
                         if (row + col) % 2 == 0:
                             continue
-                        color = "#303844" if self.dark_preview else "#DDE2E9"
                         painter.fillRect(
                             QRectF(col * cell, row * cell, cell, cell), QColor(color)
                         )
@@ -327,6 +326,9 @@ class CanvasView(QGraphicsView):
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
         painter.save()
         try:
+            # 下列图元全部以视口坐标计算（mapFromScene/handle_rects），
+            # painter 自带的场景变换必须清掉，否则会被再缩放一次。
+            painter.setTransform(QTransform())
             frame = self.canvas.plot_frame
             polygon = QPolygonF(
                 [

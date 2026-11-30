@@ -194,6 +194,83 @@ def test_view_overlays_never_enter_snapshot_scene_or_png(snapshot, qtbot) -> Non
     assert image.pixelColor(0, 0).alpha() == 0
 
 
+def test_canvas_overlay_draws_frame_in_viewport_coordinates(snapshot, qtbot) -> None:
+    """覆盖层按视口坐标绘制；否则边框/手柄会被再乘一次视图缩放。"""
+
+    canvas = replace(
+        _canvas(snapshot), plot_frame=PlotFrame(40.0, 30.0, 200.0, 100.0)
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 600)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    image = view.grab().toImage()
+    dpr = image.devicePixelRatio()
+
+    def has_accent(scene_x: float, scene_y: float, pad: int = 8) -> bool:
+        point = view.mapFromScene(QPointF(scene_x, scene_y))
+        cx, cy = int(round(point.x() * dpr)), int(round(point.y() * dpr))
+        radius = max(1, int(round(pad * dpr)))
+        for y in range(cy - radius, cy + radius + 1):
+            for x in range(cx - radius, cx + radius + 1):
+                if not (0 <= x < image.width() and 0 <= y < image.height()):
+                    continue
+                color = image.pixelColor(x, y)
+                # 虚线 1px 抗锯齿后是强调色与棋盘格的混色，按"偏蓝"判定。
+                if color.blue() - color.red() >= 50 and color.blue() >= 160:
+                    return True
+        return False
+
+    frame = canvas.plot_frame
+    mid_x = frame.x_mm + frame.width_mm / 2.0
+    mid_y = frame.y_mm + frame.height_mm / 2.0
+    assert has_accent(frame.x_mm, mid_y)
+    assert has_accent(frame.x_mm + frame.width_mm, mid_y)
+    assert has_accent(mid_x, frame.y_mm)
+    assert has_accent(mid_x, frame.y_mm + frame.height_mm)
+
+    corner = view.mapFromScene(QPointF(frame.x_mm, frame.y_mm))
+    white = 0
+    for dy in range(-4, 5):
+        for dx in range(-4, 5):
+            x = int(round((corner.x() + dx) * dpr))
+            y = int(round((corner.y() + dy) * dpr))
+            if not (0 <= x < image.width() and 0 <= y < image.height()):
+                continue
+            color = image.pixelColor(x, y)
+            if color.red() > 240 and color.green() > 240 and color.blue() > 240:
+                white += 1
+    assert white >= 12
+
+
+def test_canvas_checker_cells_are_twelve_logical_pixels(snapshot, qtbot) -> None:
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 600)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    image = view.grab().toImage()
+    dpr = image.devicePixelRatio()
+
+    y = int(round(2 * dpr))
+    runs: list[int] = []
+    previous = image.pixelColor(0, y).name()
+    start = 0
+    for x in range(1, image.width()):
+        name = image.pixelColor(x, y).name()
+        if name != previous:
+            runs.append(x - start)
+            previous = name
+            start = x
+    assert runs
+    cell = 12 * dpr
+    for run in runs[1:9]:
+        assert abs(run - cell) <= 1
+
+
 def test_current_ranges_normalize_inverted_axes_without_losing_direction(
     snapshot,
 ) -> None:
