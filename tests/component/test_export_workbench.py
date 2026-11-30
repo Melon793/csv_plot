@@ -35,11 +35,13 @@ from src.core.export_models import (
     OutputFormat,
     PlotFrame,
     RegionSnapshot,
+    RasterBudget,
     Size2D,
 )
 from src.core.export_png import parse_png
 from src.core.export_svg import parse_svg
 from src.core.report_annotation import ReportAnnotation
+from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
@@ -708,6 +710,26 @@ def test_output_element_controls_cover_global_and_per_item_visibility(qapp) -> N
     panel.deleteLater()
 
 
+def test_output_budget_controls_png_availability(qapp) -> None:
+    panel = OutputPanel()
+    size = Size2D(100.0, 100.0)
+    panel.set_canvas(
+        CanvasSpec(
+            size=size,
+            preset=CanvasPreset.CUSTOM,
+            unit=LengthUnit.MM,
+            ratio_locked=True,
+            plot_frame=PlotFrame(0.0, 0.0, size.width_mm, size.height_mm),
+        )
+    )
+    panel.set_budget(RasterBudget(pixel_limit=1))
+
+    assert not panel.can_export
+    assert not panel.can_copy
+    assert "超出资源预算" in panel.estimate_value.text()
+    panel.deleteLater()
+
+
 def test_export_button_uses_file_dialog_and_current_preview_range(
     qapp, qtbot, tmp_path, monkeypatch, capture_spy
 ) -> None:
@@ -801,6 +823,8 @@ def test_element_switch_updates_preview_and_export_spec(
     service = ExportWorkbenchService.get_instance()
     wb = service.open(source)
     wb.output_panel._element_checks["legend"].setChecked(False)
+    budget = RasterBudget(pixel_limit=45_000_000, headroom_ratio=1.4)
+    wb.output_panel.set_budget(budget)
 
     assert "legend" not in wb.canvas_view.scene_model.include_elements
     target = tmp_path / "Demo.png"
@@ -819,6 +843,7 @@ def test_element_switch_updates_preview_and_export_spec(
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
     assert len(started) == 1
     assert "legend" not in started[0].output.include_elements
+    assert started[0].output.budget == budget
     assert finished[0][0].status == CommitStatus.COMMITTED
 
 
@@ -1105,6 +1130,17 @@ def test_export_preferences_restore_without_saving_paths(
                 "dpi": 220,
                 "preset": "a4_landscape",
                 "background": "white",
+                "unit": "cm",
+                "canvas_width_mm": 297.0,
+                "canvas_height_mm": 210.0,
+                "margin_mm": 10.0,
+                "ratio_locked": False,
+                "include_elements": ["curves", "legend"],
+                "budget": {
+                    "pixel_limit": 50_000_000,
+                    "bytes_per_pixel": 4,
+                    "headroom_ratio": 1.5,
+                },
             }
         ),
         "sync_ok": True,
@@ -1122,16 +1158,32 @@ def test_export_preferences_restore_without_saving_paths(
     assert wb.output_panel.dpi == 220.0
     assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
     assert wb.canvas_spec.background == BackgroundMode.WHITE
+    assert wb.canvas_spec.unit == LengthUnit.CM
+    assert wb.canvas_spec.margin_mm == pytest.approx(10.0)
+    assert wb.canvas_spec.ratio_locked is False
+    assert wb.output_panel.include_elements == frozenset({"curves", "legend"})
+    assert wb.output_panel.budget == RasterBudget(
+        pixel_limit=50_000_000,
+        bytes_per_pixel=4,
+        headroom_ratio=1.5,
+    )
 
     wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(150.0))
     saved = json.loads(state["raw"])
     assert saved["dpi"] == 150.0
     assert saved["format"] == "png"
+    assert saved["unit"] == "cm"
+    assert saved["margin_mm"] == pytest.approx(10.0)
+    assert saved["ratio_locked"] is False
+    assert saved["include_elements"] == ["curves", "legend"]
+    assert saved["budget"]["pixel_limit"] == 50_000_000
     assert "path" not in saved and "directory" not in saved
     wb.output_panel.format_combo.setCurrentIndex(
         wb.output_panel.format_combo.findData(OutputFormat.SVG.value)
     )
     assert json.loads(state["raw"])["format"] == "svg"
+    wb.output_panel._element_checks["legend"].setChecked(False)
+    assert json.loads(state["raw"])["include_elements"] == ["curves"]
 
     ExportWorkbenchService._reset_for_tests()
     service = ExportWorkbenchService.get_instance()
@@ -1140,10 +1192,147 @@ def test_export_preferences_restore_without_saving_paths(
     assert wb.output_panel.format == OutputFormat.SVG
     assert wb.canvas_spec.preset == CanvasPreset.A4_LANDSCAPE
     assert wb.canvas_spec.background == BackgroundMode.WHITE
+    assert wb.canvas_spec.unit == LengthUnit.CM
+    assert wb.canvas_spec.margin_mm == pytest.approx(10.0)
+    assert wb.canvas_spec.ratio_locked is False
+    assert wb.output_panel.include_elements == frozenset({"curves"})
+    assert wb.output_panel.budget.pixel_limit == 50_000_000
 
     state["sync_ok"] = False
     wb.output_panel.dpi_combo.setCurrentIndex(wb.output_panel.dpi_combo.findData(300.0))
     assert "设置未能写入" in wb.status_bar.currentMessage()
+
+
+def test_output_preferences_save_before_snapshot_without_losing_canvas_fields(
+    qapp, qtbot, monkeypatch
+) -> None:
+    state = {
+        "raw": json.dumps(
+            {
+                "preset": "custom",
+                "canvas_width_mm": 320.0,
+                "canvas_height_mm": 180.0,
+                "margin_mm": 5.0,
+                "unit": "mm",
+                "ratio_locked": False,
+            }
+        )
+    }
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: state["raw"] or default,
+        set_value=lambda _key, value: state.__setitem__("raw", value),
+        sync=lambda: True,
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
+
+    wb = ExportWorkbench()
+    qtbot.addWidget(wb)
+    wb.output_panel.load_format(OutputFormat.SVG.value)
+    wb.output_panel.load_dpi(180.0)
+
+    saved = json.loads(state["raw"])
+    assert saved["format"] == "svg"
+    assert saved["dpi"] == 180.0
+    assert saved["preset"] == "custom"
+    assert saved["canvas_width_mm"] == 320.0
+    assert saved["canvas_height_mm"] == 180.0
+    assert saved["margin_mm"] == 5.0
+    assert saved["unit"] == "mm"
+    assert saved["ratio_locked"] is False
+
+
+def test_custom_canvas_preferences_restore_size_unit_margin_and_ratio(
+    qapp, qtbot, monkeypatch, capture_spy
+) -> None:
+    raw = json.dumps(
+        {
+            "preset": "custom",
+            "unit": "inch",
+            "canvas_width_mm": 320.0,
+            "canvas_height_mm": 180.0,
+            "margin_mm": 5.0,
+            "ratio_locked": False,
+        }
+    )
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: raw,
+        set_value=lambda _key, value: None,
+        sync=lambda: True,
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+
+    wb = service.open(source)
+
+    assert wb.canvas_spec.preset == CanvasPreset.CUSTOM
+    assert wb.canvas_spec.size == Size2D(320.0, 180.0)
+    assert wb.canvas_spec.unit == LengthUnit.INCH
+    assert wb.canvas_spec.margin_mm == pytest.approx(5.0)
+    assert wb.canvas_spec.ratio_locked is False
+
+
+def test_current_preset_refresh_preserves_valid_saved_margin(qapp) -> None:
+    panel = CanvasPanel()
+    panel.sync_snapshot(make_export_snapshot(source_width_px=800.0))
+    panel.apply_export_preferences(
+        preset=CanvasPreset.CURRENT,
+        background=BackgroundMode.TRANSPARENT,
+        margin_mm=50.0,
+    )
+
+    panel.sync_snapshot(
+        make_export_snapshot(
+            revision=2,
+            snapshot_id="snapshot-refreshed",
+            source_width_px=1200.0,
+            source_height_px=600.0,
+        )
+    )
+
+    assert panel.canvas_spec.preset is CanvasPreset.CURRENT
+    assert panel.canvas_spec.size.width_mm == pytest.approx(1200.0 * 25.4 / 96.0)
+    assert panel.canvas_spec.size.height_mm == pytest.approx(600.0 * 25.4 / 96.0)
+    assert panel.canvas_spec.margin_mm == pytest.approx(50.0)
+
+    panel.sync_snapshot(
+        make_export_snapshot(
+            revision=3,
+            snapshot_id="snapshot-smaller",
+            source_width_px=400.0,
+            source_height_px=300.0,
+        )
+    )
+    assert panel.canvas_spec.margin_mm == pytest.approx(0.0)
+    panel.deleteLater()
+
+
+def test_oversized_saved_margin_falls_back_without_blocking_restore(
+    qapp, qtbot, monkeypatch, capture_spy
+) -> None:
+    raw = json.dumps(
+        {
+            "preset": "custom",
+            "canvas_width_mm": 100.0,
+            "canvas_height_mm": 80.0,
+            "margin_mm": 40.0,
+        }
+    )
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: raw,
+        set_value=lambda _key, value: None,
+        sync=lambda: True,
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+
+    wb = service.open(source)
+
+    assert wb.canvas_spec.size == Size2D(100.0, 80.0)
+    assert wb.canvas_spec.margin_mm == pytest.approx(0.0)
 
 
 def test_open_uses_first_visible_container(qapp, monkeypatch):

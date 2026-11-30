@@ -24,6 +24,7 @@ from src.core.export_models import (
     OutputFormat,
     OutputSpec,
     PlotFrame,
+    RasterBudget,
     Size2D,
 )
 from src.core.export_png import parse_png
@@ -356,6 +357,10 @@ def test_copy_button_uses_png_and_shows_collapsible_office_notice(
     assert wb.right_panel.isVisible() is (width >= 1080)
     wb.output_panel.load_format(OutputFormat.SVG.value)
     wb.output_panel.load_dpi(220.0)
+    budget = RasterBudget(pixel_limit=45_000_000, headroom_ratio=1.4)
+    wb.output_panel.set_budget(budget)
+    started = []
+    service.controller.task_started.connect(started.append)
     notice = wb.output_panel.office_notice
     assert not notice.isVisible()
 
@@ -364,6 +369,7 @@ def test_copy_button_uses_png_and_shows_collapsible_office_notice(
     qtbot.waitUntil(lambda: not service.controller.busy, timeout=5000)
 
     parsed = parse_png(bytes(clipboard.mime.data("image/png")))
+    assert started[0].output.budget == budget
     assert pixels_per_meter_to_dpi(parsed.pixels_per_meter_x) == pytest.approx(
         220.0, abs=0.02
     )
