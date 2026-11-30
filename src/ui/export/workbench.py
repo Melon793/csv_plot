@@ -43,7 +43,8 @@ from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
 from src.ui.export.ribbon import ExportRibbon
-from src.ui.export.style_popovers import ColorPicker
+from src.ui.export.style_options import LINE_STYLES, match_line_style
+from src.ui.export.style_popovers import ColorPicker, OptionPicker, PickerOption
 from src.ui.theme import TEXT_MUTED
 
 
@@ -112,6 +113,7 @@ class ExportWorkbench(QWidget):
             self._toggle_stroke_popover
         )
         self.ribbon.style_bar.fill_button.clicked.connect(self._toggle_fill_popover)
+        self.ribbon.style_bar.line_button.clicked.connect(self._toggle_line_popover)
         self.ribbon.style_bar.style_changed.connect(self._apply_style_change)
         root.addWidget(self.ribbon.top_bar)
 
@@ -202,6 +204,17 @@ class ExportWorkbench(QWidget):
         self.fill_popover = Popover(self, width=208, title="填充色")
         self.fill_popover.set_content(self.fill_picker)
 
+        self.line_picker = OptionPicker(
+            [
+                PickerOption(style.id, style.label, style.width_pt, style.dash)
+                for style in LINE_STYLES
+            ],
+            self,
+        )
+        self.line_picker.option_chosen.connect(self._on_line_option)
+        self.line_popover = Popover(self, width=216, title="线形")
+        self.line_popover.set_content(self.line_picker)
+
         self.output_panel = OutputPanel(self)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
         self.output_panel.location_requested.connect(
@@ -226,6 +239,7 @@ class ExportWorkbench(QWidget):
             self.export_popover,
             self.stroke_popover,
             self.fill_popover,
+            self.line_popover,
         ):
             self.popovers.add(popover)
 
@@ -375,6 +389,18 @@ class ExportWorkbench(QWidget):
         self._apply_style_change({"fill_color": color})
         self.fill_popover.close()
 
+    def _toggle_line_popover(self) -> None:
+        self.popovers.toggle(self.line_popover, self.ribbon.style_bar.line_button)
+
+    def _on_line_option(self, option_id: str) -> None:
+        style = next((item for item in LINE_STYLES if item.id == option_id), None)
+        if style is None:
+            return
+        self._apply_style_change(
+            {"stroke_width_pt": style.width_pt, "stroke_dash": style.dash}
+        )
+        self.line_popover.close()
+
     def _sync_canvas_button(self) -> None:
         spec = self.canvas_panel.canvas_spec
         if self.canvas_view is None or spec is None:
@@ -404,6 +430,13 @@ class ExportWorkbench(QWidget):
         )
         self.stroke_picker.set_current_color(shown.stroke_color)
         self.fill_picker.set_current_color(shown.fill_color)
+        matched = match_line_style(shown.stroke_width_pt, shown.stroke_dash)
+        self.line_picker.set_radio(matched.id if matched is not None else None)
+        self.line_picker.set_custom_text(
+            ""
+            if matched is not None
+            else f"当前 {shown.stroke_width_pt:g} pt（自定义）"
+        )
         # 「更多属性」入口：无快照 / 忙碌 / 无选中都禁用。
         self.ribbon.style_button.setEnabled(base and selected is not None)
         entry = self.ribbon.style_button

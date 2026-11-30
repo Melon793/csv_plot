@@ -415,6 +415,32 @@ def test_each_annotation_kind_has_preview_png_and_svg_ink(index: int, request) -
         assert annotation.stroke_color.upper() in svg.decode("utf-8").upper()
 
 
+def test_annotation_dash_and_weight_in_svg(request) -> None:
+    annotation = ReportAnnotation.create(
+        "line",
+        [(8.0, 43.0), (25.0, 59.0)],
+        plot_id="plot-demo",
+        stroke_color="#EF6C00",
+        stroke_width_pt=1.25,
+        stroke_dash="dash",
+    )
+    painter = _painter(annotation)
+    request.addfinalizer(painter.scene.scene.clear)
+    output = replace(painter.output, format=OutputFormat.SVG, target_path=None)
+    svg = CanvasPainter(painter.scene, painter.canvas, output).render_svg_bytes()
+    assert svg is not None
+    assert b"stroke-dasharray" in svg
+    root = _assert_independent_svg(svg, painter.canvas)
+    candidates = [
+        element
+        for element in root.iter()
+        if _style_chain(root, element).get("stroke", "").lower()
+        == annotation.stroke_color.lower()
+    ]
+    assert candidates
+    assert _style_chain(root, candidates[0]).get("stroke-dasharray")
+
+
 def test_rect_without_fill_has_no_svg_fill(request) -> None:
     annotation = ReportAnnotation.create(
         "rect",

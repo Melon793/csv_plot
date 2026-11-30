@@ -53,6 +53,7 @@ from src.ui.export.ribbon import (
     TOP_BAR_HEIGHT,
 )
 from src.ui.export.snapshot_service import SnapshotCaptureError
+from src.ui.export.style_options import line_icon_px
 from src.ui.export.workbench import ExportWorkbench
 from tests.fixtures.data_factory import make_export_snapshot
 from tests.fixtures.waits import flush_deferred_deletes
@@ -930,6 +931,61 @@ def test_fill_picker_sets_and_clears_fill(qapp, capture_spy):
     assert controller.history.undo_steps == before + 1
     assert not wb.fill_popover.isVisible()
     assert wb._annotation_style.fill_color is None
+
+
+def test_line_picker_applies_dash_and_new_annotations(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    line = ReportAnnotation.create(
+        "line",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        stroke_width_pt=1.0,
+    )
+    controller.history = controller.history.add(line)
+    controller._sync_items()
+    controller.selected_id = line.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.line_button.click()
+    assert wb.line_popover.isVisible()
+    wb.line_picker.rows["dash"].click()
+
+    assert controller.selected is not None
+    assert controller.selected.stroke_dash == "dash"
+    assert controller.selected.stroke_width_pt == 1.25
+    assert controller.history.undo_steps == before + 1
+    assert not wb.line_popover.isVisible()
+    assert wb._annotation_style.stroke_dash == "dash"
+    assert wb.ribbon.style_bar.line_button.swatch_dash == "dash"
+
+    controller.set_tool("line")
+    _drag(view, _viewport_point(view, 10, 40), _viewport_point(view, 30, 55))
+    assert controller.history.items[-1].stroke_dash == "dash"
+
+
+def test_line_picker_shows_custom_width(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    line = ReportAnnotation.create(
+        "line",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        stroke_width_pt=1.2,
+    )
+    controller.history = controller.history.add(line)
+    controller._sync_items()
+    controller.selected_id = line.id
+    controller.selection_changed.emit(controller.selected)
+
+    wb.ribbon.style_bar.line_button.click()
+
+    assert wb.line_picker.custom_label.isVisible()
+    assert "1.2" in wb.line_picker.custom_label.text()
+    assert not any(row.is_marked for row in wb.line_picker.rows.values())
+    assert wb.ribbon.style_bar.line_button.swatch_line_px == line_icon_px(1.2)
 
 
 def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):

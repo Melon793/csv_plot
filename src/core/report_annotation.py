@@ -64,6 +64,7 @@ _MAX_POINTS = {
     "polyline": MAX_POLYLINE_POINTS,
 }
 _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_STROKE_DASHES = frozenset({"solid", "dash", "dot"})
 
 
 class CoordinateSpace(StrEnum):
@@ -167,6 +168,7 @@ class ReportAnnotation:
     text: str = ""
     stroke_color: str = DEFAULT_STROKE_COLOR
     stroke_width_pt: float = DEFAULT_STROKE_WIDTH_PT
+    stroke_dash: str = "solid"
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
@@ -206,6 +208,10 @@ class ReportAnnotation:
             self,
             "stroke_width_pt",
             _bounded_number(self.stroke_width_pt, "线宽", STROKE_WIDTH_RANGE_PT),
+        )
+        dash = self.stroke_dash if isinstance(self.stroke_dash, str) else "solid"
+        object.__setattr__(
+            self, "stroke_dash", dash if dash in _STROKE_DASHES else "solid"
         )
         object.__setattr__(
             self,
@@ -280,6 +286,7 @@ class ReportAnnotation:
             "text": self.text,
             "stroke_color": self.stroke_color,
             "stroke_width_pt": float(self.stroke_width_pt),
+            "stroke_dash": self.stroke_dash,
             "font_size_pt": float(self.font_size_pt),
             "fill_color": self.fill_color,
             "fill_alpha": int(self.fill_alpha),
@@ -327,6 +334,12 @@ class ReportAnnotation:
             preset_id = raw.get("preset_id", "")
             if not isinstance(preset_id, str) or len(preset_id) > 64:
                 preset_id = ""
+            raw_dash = raw.get("stroke_dash")
+            stroke_dash = (
+                raw_dash
+                if isinstance(raw_dash, str) and raw_dash in _STROKE_DASHES
+                else "solid"
+            )
             return cls(
                 id=annotation_id,
                 plot_id=raw.get("plot_id"),
@@ -341,6 +354,7 @@ class ReportAnnotation:
                     DEFAULT_STROKE_WIDTH_PT,
                     STROKE_WIDTH_RANGE_PT,
                 ),
+                stroke_dash=stroke_dash,
                 font_size_pt=_safe_number(
                     raw.get("font_size_pt"), DEFAULT_FONT_SIZE_PT, FONT_SIZE_RANGE_PT
                 ),
@@ -369,6 +383,7 @@ class AnnotationStyle:
 
     stroke_color: str = DEFAULT_STROKE_COLOR
     stroke_width_pt: float = DEFAULT_STROKE_WIDTH_PT
+    stroke_dash: str = "solid"
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
@@ -379,6 +394,7 @@ class AnnotationStyle:
         values: dict[str, Any] = {
             "stroke_color": self.stroke_color,
             "stroke_width_pt": self.stroke_width_pt,
+            "stroke_dash": self.stroke_dash,
         }
         if kind in {"rect", "ellipse"}:
             values["fill_color"] = self.fill_color

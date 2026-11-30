@@ -66,6 +66,26 @@ def test_all_seven_kinds_round_trip_as_plain_json(kind: str) -> None:
     assert restored.to_dict() == item.to_dict()
 
 
+def test_stroke_dash_roundtrip_and_fallbacks() -> None:
+    for dash in ("dash", "dot"):
+        item = ReportAnnotation.create(
+            "line", [(0.0, 0.0), (1.0, 1.0)], plot_id="plot-1", stroke_dash=dash
+        )
+        assert item.stroke_dash == dash
+        restored = ReportAnnotation.from_dict(item.to_dict())
+        assert restored == item
+        assert restored.stroke_dash == dash
+
+    missing = ReportAnnotation.from_dict(_payload())
+    assert missing is not None and missing.stroke_dash == "solid"
+    invalid = ReportAnnotation.from_dict(_payload(stroke_dash="wavy"))
+    assert invalid is not None and invalid.stroke_dash == "solid"
+    constructed = ReportAnnotation.create(
+        "line", [(0.0, 0.0), (1.0, 1.0)], plot_id="plot-1", stroke_dash="wavy"
+    )
+    assert constructed.stroke_dash == "solid"
+
+
 @pytest.mark.parametrize("space", ("data", "canvas"))
 def test_explicit_coordinate_space_preserves_point_domain(space: str) -> None:
     points = [(1.5, -2.0), (4.0, 8.0)] if space == "data" else [(0.1, 0.2), (0.8, 0.9)]

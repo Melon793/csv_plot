@@ -60,7 +60,7 @@ class StyleBar(QWidget):
         """
 
         self._kind = kind
-        dash = "solid"
+        dash = style.stroke_dash
         line_px = line_icon_px(style.stroke_width_pt)
         self.line_button.set_swatch(line_px=line_px, dash=dash)
         self.stroke_button.set_swatch(

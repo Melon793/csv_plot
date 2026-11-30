@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QGraphicsItem
 
 from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.report_annotation import ReportAnnotation
+from src.ui.export.style_options import DASH_PATTERNS
 
 
 PT_TO_MM = MM_PER_INCH / POINTS_PER_INCH
@@ -428,6 +429,9 @@ class AnnotationItem(QGraphicsItem):
             pen = QPen(color, max(width, 0.01))
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            dash_pattern = DASH_PATTERNS.get(annotation.stroke_dash)
+            if dash_pattern is not None:
+                pen.setDashPattern(list(dash_pattern))
             painter.setPen(pen)
             if annotation.kind == "text":
                 font = QFont(painter.font())
