@@ -1199,6 +1199,46 @@ def test_frame_lines_exist_on_all_four_edges(snapshot, canvas) -> None:
         spec = getattr(plot.axis, name).pen
         assert pen.color().name() == QColor(spec.color).name()
         assert pen.widthF() == pytest.approx(spec.width_px * MM_PER_INCH / 96.0)
+    # 框线不得超出 PlotItem：ViewBox.boundingRect 的 0.5 单位外扩不能带进 mm 场景。
+    item_rect = scene.plot_items[plot.plot_id].sceneBoundingRect()
+    for line in scene.frame_lines.values():
+        geometry = line.line()
+        for x in (geometry.x1(), geometry.x2()):
+            assert item_rect.left() - 1e-6 <= x <= item_rect.right() + 1e-6
+        for y in (geometry.y1(), geometry.y2()):
+            assert item_rect.top() - 1e-6 <= y <= item_rect.bottom() + 1e-6
+
+
+def test_legend_anchors_render_without_underline(snapshot, canvas) -> None:
+    plot = snapshot.plots[0]
+    legend = replace(
+        plot.legend,
+        html=(
+            '<p><a href="curve:///speed">'
+            '<span style="color:#1658DB;">speed (km/h)</span></a></p>'
+        ),
+        visible=True,
+    )
+    scene = SnapshotScene(
+        replace(snapshot, plots=(replace(plot, legend=legend),)),
+        canvas,
+        include_elements=frozenset({"legend"}),
+    )
+    text = next(
+        item
+        for item in scene.items()
+        if isinstance(item, QGraphicsTextItem) and "speed" in item.toPlainText()
+    )
+    document = text.document()
+    block = document.firstBlock()
+    while block.isValid():
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid():
+                assert not fragment.charFormat().fontUnderline()
+            iterator += 1
+        block = block.next()
 
 
 def test_render_draws_frame_on_four_edges(snapshot, canvas) -> None:
@@ -1216,7 +1256,8 @@ def test_render_draws_frame_on_four_edges(snapshot, canvas) -> None:
     image = CanvasPainter(scene, canvas, output).render_png_image()
     assert image is not None
     scale = image.width() / canvas.size.width_mm
-    rect = scene.plot_items[plot.plot_id].getViewBox().sceneBoundingRect()
+    view = scene.plot_items[plot.plot_id].getViewBox()
+    rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
 
     def darkest(x_mm: float, y_mm: float) -> int:
         px, py = int(round(x_mm * scale)), int(round(y_mm * scale))

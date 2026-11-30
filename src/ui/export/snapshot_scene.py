@@ -1184,8 +1184,11 @@ class SnapshotScene:
         """
 
         item.layout.activate()
-        item.getViewBox().updateMatrix()
-        rect = item.getViewBox().sceneBoundingRect()
+        view = item.getViewBox()
+        view.updateMatrix()
+        # ViewBox.boundingRect() 在右下各外扩 0.5 场景单位；那是像素场景的
+        # 描边余量，在 mm 场景里会变成 0.5mm，框线会伸出内容框。取真实几何。
+        rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
         if rect.width() <= 0.0 or rect.height() <= 0.0:
             return
         lines = {
@@ -1481,6 +1484,9 @@ class SnapshotScene:
         if legend.html:
             text = QGraphicsTextItem(clip)
             self._owned_graphics_items.append(text)
+            # 源 QTextBrowser 不画锚点下划线；导出文档要关掉 <a> 的默认下划线，
+            # 否则图例文字会多出奇怪的横线。
+            text.document().setDefaultStyleSheet("a { text-decoration: none; }")
             text.setHtml(_physical_html(legend.html))
             text.setFont(font)
             text.document().setDocumentMargin(legend.document_margin_px * _PX_TO_MM)
