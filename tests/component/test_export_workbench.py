@@ -887,6 +887,51 @@ def test_style_popovers_registered_and_mutually_exclusive(qapp, capture_spy):
     assert not wb.stroke_popover.isVisible()
 
 
+def test_fill_not_applied_to_line_kinds(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    wb.ribbon.style_bar.style_changed.emit(
+        {"fill_color": "#18864B", "fill_alpha": 96}
+    )
+
+    controller.set_tool("line")
+    _drag(view, _viewport_point(view, 20, 40), _viewport_point(view, 45, 55))
+
+    assert len(controller.history.items) == 1
+    item = controller.history.items[0]
+    assert item.kind == "line"
+    assert item.fill_color is None
+    assert wb._annotation_style.fill_color == "#18864B"
+
+
+def test_fill_picker_sets_and_clears_fill(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        fill_color="#18864B",
+        fill_alpha=96,
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.fill_button.click()
+    assert wb.fill_popover.isVisible()
+    wb.fill_picker.color_buttons[None].click()
+
+    assert controller.selected is not None
+    assert controller.selected.fill_color is None
+    assert controller.history.undo_steps == before + 1
+    assert not wb.fill_popover.isVisible()
+    assert wb._annotation_style.fill_color is None
+
+
 def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
     wb = ExportWorkbenchService.get_instance().open(QWidget())
     wb.resize(1200, 760)

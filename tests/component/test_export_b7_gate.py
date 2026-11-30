@@ -415,6 +415,30 @@ def test_each_annotation_kind_has_preview_png_and_svg_ink(index: int, request) -
         assert annotation.stroke_color.upper() in svg.decode("utf-8").upper()
 
 
+def test_rect_without_fill_has_no_svg_fill(request) -> None:
+    annotation = ReportAnnotation.create(
+        "rect",
+        [(52.0, 44.0), (68.0, 58.0)],
+        plot_id="plot-demo",
+        stroke_color="#2E7D32",
+    )
+    painter = _painter(annotation)
+    request.addfinalizer(painter.scene.scene.clear)
+    output = replace(painter.output, format=OutputFormat.SVG, target_path=None)
+    svg = CanvasPainter(painter.scene, painter.canvas, output).render_svg_bytes()
+    assert svg is not None
+    root = _assert_independent_svg(svg, painter.canvas)
+    candidates = [
+        element
+        for element in root.iter()
+        if _local_name(element.tag) == "rect"
+        and _style_chain(root, element).get("stroke", "").lower()
+        == annotation.stroke_color.lower()
+    ]
+    assert candidates
+    assert _style_chain(root, candidates[0]).get("fill", "").lower() == "none"
+
+
 def test_seven_annotations_golden_outputs_agree_across_all_surfaces(
     qtbot, tmp_path, monkeypatch, request
 ) -> None:
