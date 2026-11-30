@@ -32,6 +32,7 @@ from src.core.export_models import (
     CurveSnapshot,
     CursorPointSnapshot,
     CursorSnapshot,
+    CursorTextSnapshot,
     ExportAction,
     ExportScope,
     ExportSnapshot,
@@ -47,6 +48,7 @@ from src.core.export_models import (
     RegionSnapshot,
     Size2D,
     SourceSignature,
+    TextStyleSnapshot,
 )
 from src.core.export_png import canonicalize_png, parse_png
 from src.ui.export import renderer as renderer_module
@@ -1109,6 +1111,38 @@ def test_scene_hides_selected_cursor_and_region(snapshot, canvas) -> None:
     assert set(scene.cursor_items) == {("speed", "primary")}
     assert set(scene.cursor_x_items) <= {("speed", "primary")}
     assert sum(isinstance(item, pg.LinearRegionItem) for item in scene.items()) == 1
+
+
+def test_cursor_x_label_anchors_to_plot_scene_rect(snapshot, canvas) -> None:
+    """X 值标签按 PlotItem 自身场景矩形定位；重复叠加自身 pos 会把它推离子图。"""
+
+    plot = snapshot.plots[0]
+    x_label = CursorTextSnapshot(
+        text="228",
+        x_value=0.5,
+        y_value=0.9,
+        space="plot",
+        style=TextStyleSnapshot(
+            color="#FFFFFFFF",
+            fill=BrushSnapshot(color="#FF404040"),
+            border=PenSnapshot(color="#FF808080", width_px=1.0),
+            anchor=(0.5, 0.0),
+        ),
+    )
+    cursor = CursorSnapshot("vline", 50.0, x_label="228", x_label_item=x_label)
+    changed = replace(
+        snapshot,
+        plots=(replace(plot, cursors=(cursor,), show_cursors=True),),
+    )
+    scene = SnapshotScene(
+        changed, canvas, include_elements=frozenset({"axes", "cursors"})
+    )
+
+    plot_item = scene.plot_items[plot.plot_id]
+    rect = plot_item.sceneBoundingRect()
+    text = scene.cursor_x_items[(plot.plot_id, "vline")]
+    assert text.pos().x() == pytest.approx(rect.left() + 0.5 * rect.width())
+    assert text.pos().y() == pytest.approx(rect.top() + 0.9 * rect.height())
 
 
 def test_renderer_rejects_cursor_visibility_mismatch(snapshot, canvas) -> None:

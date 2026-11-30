@@ -598,6 +598,36 @@ def test_capture_preserves_source_legend_html_and_geometry(source_container) -> 
     )
 
 
+def test_capture_normalizes_plot_and_legend_in_scene_coordinates(
+    source_container,
+) -> None:
+    """版框与图例按控件自身场景矩形归一化，不能重复叠加自身 pos。"""
+
+    container, pw, _x, _y = source_container
+    settle()
+    snapshot = SnapshotService.capture_single(container)
+    plot = snapshot.plots[0]
+
+    layout_rect = pw.plot_item.sceneBoundingRect()
+    legend_rect = pw._legend_proxy.sceneBoundingRect()
+    content = layout_rect.united(legend_rect)
+    assert plot.plot_rect_normalized == pytest.approx(
+        (
+            0.0,
+            (layout_rect.top() - content.top()) / content.height(),
+            1.0,
+            layout_rect.height() / content.height(),
+        )
+    )
+    assert plot.legend.rect_normalized[0] == pytest.approx(
+        (legend_rect.left() - content.left()) / content.width()
+    )
+    # 图例左缘应对齐 ViewBox 左缘（即左轴内缘）。
+    assert legend_rect.left() == pytest.approx(
+        pw.view_box.sceneBoundingRect().left(), abs=1.0
+    )
+
+
 def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) -> None:
     container, pw, _x, _y = source_container
     html = "".join(
@@ -616,8 +646,8 @@ def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) ->
     legend = snapshot.plots[0].legend
     assert legend.wrap_width_px == pytest.approx(pw.legend_label.document().textWidth())
     assert legend.wrap_width_px < pw._legend_proxy.geometry().width()
-    layout_rect = pw.plot_item.mapRectToScene(pw.plot_item.geometry())
-    legend_rect = pw._legend_proxy.mapRectToScene(pw._legend_proxy.geometry())
+    layout_rect = pw.plot_item.sceneBoundingRect()
+    legend_rect = pw._legend_proxy.sceneBoundingRect()
     content_width = layout_rect.united(legend_rect).width()
     assert legend.wrap_width_ratio == pytest.approx(
         legend.wrap_width_px / content_width

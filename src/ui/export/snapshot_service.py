@@ -206,9 +206,9 @@ def _text_alignment(value) -> str:
 
 
 def _plot_layout_rect(plot_item) -> QRectF:
-    # sceneBoundingRect 会包含图例、旋转轴标签等外溢子项；快照归一化必须
-    # 以 PlotItem 分配的版框为基准，避免重建后图例被裁到画布外。
-    return plot_item.mapRectToScene(plot_item.geometry())
+    # geometry() 是父坐标系矩形，再交给自身 mapRectToScene() 会重复叠加
+    # 自身 pos；sceneBoundingRect() 只含控件自身、不含外溢子项，正是版框。
+    return plot_item.sceneBoundingRect()
 
 
 def _normalized_rect(
@@ -606,7 +606,7 @@ class SnapshotService:
         )
         layout_rect = _plot_layout_rect(plot_item)
         legend_scene_rect = (
-            legend_proxy.mapRectToScene(legend_proxy.geometry())
+            legend_proxy.sceneBoundingRect()
             if legend_proxy is not None and legend_visible
             else layout_rect
         )

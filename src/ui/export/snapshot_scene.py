@@ -1585,7 +1585,8 @@ class SnapshotScene:
             )
         text = self._create_text_item(spec.text, spec.style)
         if spec.space == "plot":
-            plot_rect = item.mapRectToScene(item.geometry())
+            # 与捕获侧同一定义（控件自身场景矩形），否则比例无法对应。
+            plot_rect = item.sceneBoundingRect()
             text.setPos(
                 plot_rect.left() + spec.x_value * plot_rect.width(),
                 plot_rect.top() + spec.y_value * plot_rect.height(),
