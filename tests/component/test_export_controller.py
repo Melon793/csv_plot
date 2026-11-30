@@ -37,7 +37,7 @@ from src.core.export_models import (
 from src.core.export_png import parse_png
 from src.core.export_svg import parse_svg
 from src.ui.export import export_worker
-from src.ui.export.export_controller import ExportController
+from src.ui.export.export_controller import ExportController, _TaskLifetime
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
 from src.ui.export.snapshot_service import SnapshotCaptureError
@@ -244,6 +244,15 @@ def test_worker_starts_only_after_snapshot_scene_is_cleared(
 
     monkeypatch.setattr("src.ui.export.export_controller.SnapshotScene", record_scene)
     monkeypatch.setattr(QGraphicsScene, "clear", record_clear)
+    cleared_before_start = []
+    real_start = _TaskLifetime.start
+
+    def record_start(lifetime, request):
+        cleared_before_start.append(id(scenes[0].scene) in cleared_ids)
+        real_start(lifetime, request)
+
+    # 只在 worker 的 I/O 处检查会漏掉“clear 被挪到线程启动之后”的回归。
+    monkeypatch.setattr(_TaskLifetime, "start", record_start)
     worker_saw_cleared = []
     if action == ExportAction.CLIPBOARD:
         clipboard = QMimeData()
@@ -285,6 +294,7 @@ def test_worker_starts_only_after_snapshot_scene_is_cleared(
     )
     qtbot.waitUntil(lambda: bool(finished), timeout=5000)
     assert finished[0][0].status == CommitStatus.COMMITTED, finished[0][0].error
+    assert cleared_before_start == [True]
     assert worker_saw_cleared == [True]
     controller.shutdown()
 

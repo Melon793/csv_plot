@@ -14,7 +14,7 @@ import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QTimer, Qt
 from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsTextItem
 
 from src.core.export_math import (
     MM_PER_INCH,
@@ -52,6 +52,7 @@ from src.core.export_png import canonicalize_png, parse_png
 from src.ui.export import renderer as renderer_module
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
+from src.ui.export.style_parity import StyleParityError
 from tests.fixtures.data_factory import make_timeseries
 
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -730,6 +731,30 @@ def test_scene_rebuilds_independent_plot_and_visible_curves(snapshot, canvas) ->
         data_items[0].getData()[0], snapshot.plots[0].curves[0].x_data
     )
     assert item.getViewBox().viewRange()[0] == [0.0, 100.0]
+
+
+def test_scene_construction_failure_clears_populated_detached_scene(
+    snapshot, canvas, monkeypatch
+) -> None:
+    cleared = []
+    real_clear = QGraphicsScene.clear
+
+    def record_clear(scene):
+        cleared.append((scene, len(scene.items())))
+        real_clear(scene)
+
+    def fail_parity(_self):
+        raise StyleParityError("注入的样式不一致")
+
+    monkeypatch.setattr(QGraphicsScene, "clear", record_clear)
+    monkeypatch.setattr(SnapshotScene, "verify_style_parity", fail_parity)
+    with pytest.raises(StyleParityError, match="注入的样式不一致"):
+        SnapshotScene(snapshot, canvas)
+
+    assert len(cleared) == 1
+    scene, item_count = cleared[0]
+    assert item_count > 0
+    assert scene.items() == []
 
 
 def test_png_golden_has_physical_size_dpi_srgb_and_transparency(
