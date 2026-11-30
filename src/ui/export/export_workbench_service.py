@@ -64,7 +64,6 @@ class ExportWorkbenchService(QObject):
         self._workbench.export_cancel_requested.connect(self.cancel_export)
         self._workbench.open_export_requested.connect(self.open_exported_file)
         self._workbench.export_location_requested.connect(self.open_export_location)
-        self._workbench.scope_changed.connect(self.change_scope)
         self._workbench.stale_keep_requested.connect(self.keep_stale_snapshot)
         self._change_hub = ExportChangeHub(self)
         self._change_hub.changed.connect(self._on_source_changed)
@@ -121,9 +120,13 @@ class ExportWorkbenchService(QObject):
         return self._controller is not None and self._workbench.isVisible()
 
     def open(
-        self, source: QWidget | None, *, main_window: QWidget | None = None
+        self,
+        source: QWidget | None,
+        *,
+        main_window: QWidget | None = None,
+        scope: ExportScope | None = None,
     ) -> ExportWorkbench:
-        """打开或聚焦同一源的会话；换源时关闭旧会话并重新捕获。"""
+        """打开或聚焦同一源的会话；默认捕获当前页可见子图。"""
         current_source = self._source_ref() if self._source_ref is not None else None
         if (
             self._controller is not None
@@ -135,7 +138,10 @@ class ExportWorkbenchService(QObject):
             return self._focus()
 
         self._end_session()
-        self._workbench.set_scope(ExportScope.CURRENT_PLOT)
+        page = self._page_of(source)
+        preferred = ExportScope(scope) if scope is not None else (
+            ExportScope.VISIBLE_PAGE if page is not None else ExportScope.CURRENT_PLOT
+        )
         if source is not None and widget_alive(source):
             self._source_ref = weakref.ref(source)
             source.destroyed.connect(self._on_source_destroyed)
@@ -151,19 +157,34 @@ class ExportWorkbenchService(QObject):
             )
         else:
             try:
-                snapshot = self._controller.capture(source)
+                snapshot = self._controller.capture(source, scope=preferred)
             except SnapshotCaptureError as exc:
                 self._workbench.set_snapshot_state(
                     f"快照捕获失败：{exc}", revision=None, refresh_enabled=True
                 )
             else:
                 self._change_hub.bind(source, snapshot)
+                message = f"已捕获第 {snapshot.revision} 版独立快照"
+                if page is None:
+                    message += "；源子图不属于页面，已按当前子图捕获"
                 self._workbench.set_snapshot_state(
-                    f"已捕获第 {snapshot.revision} 版独立快照",
+                    message,
                     revision=snapshot.revision,
                     snapshot=snapshot,
                 )
         return self._focus()
+
+    @staticmethod
+    def _page_of(source) -> object | None:
+        """返回源所属且仍存活的 PlotPage；没有页时返回 None。"""
+
+        if source is None:
+            return None
+        plot_widget = getattr(source, "plot_widget", source)
+        page = getattr(plot_widget, "page", None)
+        if page is None or not widget_alive(getattr(page, "widget", None)):
+            return None
+        return page
 
     def _focus(self) -> ExportWorkbench:
         host = self._host_ref() if self._host_ref is not None else None

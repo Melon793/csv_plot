@@ -292,7 +292,7 @@ def test_scope_switch_capture_failure_restores_selection_and_snapshot(
 ) -> None:
     page, containers, _plot_widgets = page_source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(containers[0])
+    workbench = service.open(containers[0], scope=ExportScope.CURRENT_PLOT)
     controller = service.controller
     original = controller.snapshot
     plot_id = next(iter(workbench.canvas_view.scene_model.plot_items))
@@ -306,33 +306,27 @@ def test_scope_switch_capture_failure_restores_selection_and_snapshot(
         raise SnapshotCaptureError("测试捕获失败")
 
     monkeypatch.setattr(SnapshotService, "capture_page", fail_capture)
-    workbench.scope_combo.setCurrentIndex(
-        workbench.scope_combo.findData(ExportScope.VISIBLE_PAGE)
-    )
+    service.change_scope(ExportScope.VISIBLE_PAGE)
 
     assert controller.snapshot is original
-    assert workbench.scope_combo.currentData() == ExportScope.CURRENT_PLOT
+    assert workbench.canvas_panel.scope_label.text() == "当前子图 · 1 子图"
     assert workbench.canvas_view.current_ranges() == original_ranges
     assert "范围切换失败" in workbench.status_bar.currentMessage()
     assert page.rows_current == 2
 
 
-def test_scope_switch_builds_preview_and_exports_multi_plot_png(
+def test_visible_page_is_the_default_scope_and_builds_multi_plot_png(
     page_source, qtbot, tmp_path
 ) -> None:
     page, containers, _plot_widgets = page_source
     service = ExportWorkbenchService.get_instance()
     workbench = service.open(containers[0])
-    assert workbench.scope_combo.currentData() == ExportScope.CURRENT_PLOT
-
-    workbench.scope_combo.setCurrentIndex(
-        workbench.scope_combo.findData(ExportScope.VISIBLE_PAGE)
-    )
 
     controller = service.controller
     assert controller.snapshot.scope is ExportScope.VISIBLE_PAGE
     assert len(controller.snapshot.plots) == 3
-    assert workbench.scope_combo.currentData() == ExportScope.VISIBLE_PAGE
+    assert "当前页可见子图" in workbench.canvas_panel.scope_label.text()
+    assert "3 子图" in workbench.canvas_panel.scope_label.text()
     assert len(workbench.canvas_view.scene_model.plot_items) == 3
     assert all(widget_alive(container.plot_widget) for container in containers)
 

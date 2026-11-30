@@ -33,6 +33,7 @@ from src.core.export_models import (
     BackgroundMode,
     CanvasPreset,
     CanvasSpec,
+    ExportScope,
     ExportSnapshot,
     LengthUnit,
     PlotFrame,
@@ -90,6 +91,7 @@ class CanvasPanel(QWidget):
         self._content_aspect = 4.0 / 3.0
         self._mode = "contain"
         self._spec: CanvasSpec | None = None
+        self._scope: ExportScope | None = None
         self._updating = False
 
         root = QVBoxLayout(self)
@@ -98,6 +100,11 @@ class CanvasPanel(QWidget):
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(7)
+
+        self.scope_label = QLabel("尚未捕获", self)
+        self.scope_label.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.scope_label.setAccessibleName("捕获范围")
+        form.addRow("范围", self.scope_label)
 
         self.preset_combo = QComboBox(self)
         for preset in PRESET_LABELS:
@@ -194,6 +201,7 @@ class CanvasPanel(QWidget):
         """更新“当前图”尺寸；已有用户画布设置在刷新后继续保留。"""
 
         self._snapshot = snapshot
+        self._scope = snapshot.scope
         self._source_size = pixels_to_physical(
             max(1, int(snapshot.layout.source_width_px)),
             max(1, int(snapshot.layout.source_height_px)),
@@ -218,12 +226,34 @@ class CanvasPanel(QWidget):
         self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
         self._sync_controls()
         self._update_summary()
+        self._refresh_scope_label()
         self.setEnabled(True)
         return self._spec
 
     def clear_snapshot(self) -> None:
         self._snapshot = None
+        self._scope = None
+        self._refresh_scope_label()
         self.setEnabled(False)
+
+    def set_scope(self, scope: ExportScope) -> None:
+        """只读范围标签；以快照实际范围为准，避免标签与预览不一致。"""
+
+        if self._snapshot is not None and self._snapshot.scope != scope:
+            return
+        self._scope = ExportScope(scope)
+        self._refresh_scope_label()
+
+    def _refresh_scope_label(self) -> None:
+        if self._snapshot is None or self._scope is None:
+            self.scope_label.setText("尚未捕获")
+            return
+        if self._scope == ExportScope.VISIBLE_PAGE:
+            self.scope_label.setText(
+                f"当前页可见子图 · {len(self._snapshot.plots)} 子图"
+            )
+        else:
+            self.scope_label.setText("当前子图 · 1 子图")
 
     def apply_export_preferences(
         self,

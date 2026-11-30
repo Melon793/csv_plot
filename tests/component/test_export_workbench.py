@@ -312,6 +312,14 @@ def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):
     assert not wb.ribbon.refresh_button.is_compact
 
 
+def test_open_without_page_falls_back_to_current_plot(qapp, capture_spy):
+    source = QWidget()
+    wb = ExportWorkbenchService.get_instance().open(source)
+
+    assert wb.canvas_panel.scope_label.text() == "当前子图 · 1 子图"
+    assert "不属于页面" in wb.status_bar.currentMessage()
+
+
 @pytest.mark.parametrize("size", [(1579, 896), (1200, 760), (900, 620), (640, 480)])
 def test_canvas_fills_width_and_three_popovers_open(qapp, capture_spy, size):
     wb = ExportWorkbenchService.get_instance().open(QWidget())

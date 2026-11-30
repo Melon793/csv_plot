@@ -95,7 +95,7 @@ def test_shortcut_opens_real_nonmodal_workbench(plotted_window, qapp, qtbot):
     assert service.controller.snapshot is not None, (
         service.workbench.status_bar.currentMessage()
     )
-    assert service.controller.snapshot.scope == ExportScope.CURRENT_PLOT
+    assert service.controller.snapshot.scope == ExportScope.VISIBLE_PAGE
     assert service._source_ref() is source
     assert wb.windowModality() == Qt.WindowModality.NonModal
     assert mw.isEnabled()

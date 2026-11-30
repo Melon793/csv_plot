@@ -216,7 +216,7 @@ def test_hub_debounces_and_merges_reasons_without_reporting_same_signature(
 def test_real_source_changes_report_specific_reason(source, change, reason):
     page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     if reason == "页面布局":
         service.change_scope(ExportScope.VISIBLE_PAGE)
     change(page, pw)
@@ -230,7 +230,7 @@ def test_real_source_changes_report_specific_reason(source, change, reason):
 def test_visible_page_hub_tracks_every_plot_range(source):
     page, container, _pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     service.change_scope(ExportScope.VISIBLE_PAGE)
     page.plot_widgets[1].plot_widget.view_box.setYRange(-200.0, 200.0, padding=0.0)
     _wait_for_check()
@@ -241,7 +241,7 @@ def test_visible_page_hub_tracks_every_plot_range(source):
 def test_refresh_failure_preserves_stale_block(source, monkeypatch):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     pw.view_box.setXRange(3.0, 30.0, padding=0.0)
     _wait_for_check()
     assert workbench._stale
@@ -260,7 +260,7 @@ def test_refresh_failure_preserves_stale_block(source, monkeypatch):
 def test_changes_during_structure_confirmation_remain_stale(source, monkeypatch):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     _add_annotation(workbench)
     assert pw.remove_variable_from_plot("torque")
 
@@ -279,7 +279,7 @@ def test_changes_during_structure_confirmation_remain_stale(source, monkeypatch)
 def test_uncapturable_source_marks_old_snapshot_stale(source):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     old_snapshot = service.controller.snapshot
     assert pw.remove_variable_from_plot("speed")
     assert pw.remove_variable_from_plot("torque")
@@ -293,7 +293,7 @@ def test_uncapturable_source_marks_old_snapshot_stale(source):
 def test_keep_stale_restores_export_and_retains_old_snapshot_warning(source):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     old_snapshot = service.controller.snapshot
     pw.view_box.setXRange(3.0, 30.0, padding=0.0)
     _wait_for_check()
@@ -308,7 +308,7 @@ def test_keep_stale_restores_export_and_retains_old_snapshot_warning(source):
 def test_refresh_keeps_matching_annotations_and_clears_stale_state(source):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     annotation = _add_annotation(workbench)
     old_snapshot = service.controller.snapshot
     pw.view_box.setXRange(3.0, 30.0, padding=0.0)
@@ -325,7 +325,7 @@ def test_structure_change_requires_confirmation_and_cancel_preserves_snapshot(
 ):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     annotation = _add_annotation(workbench)
     old_snapshot = service.controller.snapshot
     assert pw.remove_variable_from_plot("torque")
@@ -345,7 +345,7 @@ def test_scope_change_prunes_unmatched_annotations_after_confirmation(
 ):
     page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     annotation = ReportAnnotation.create(
         "rect", ((20, 40), (40, 60)), plot_id="missing-plot"
     )
@@ -366,7 +366,7 @@ def test_scope_change_prunes_unmatched_annotations_after_confirmation(
 def test_source_destroyed_keeps_exportable_snapshot(source):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     snapshot = service.controller.snapshot
     pw.deleteLater = lambda: None
     force_delete(container)
@@ -380,7 +380,7 @@ def test_source_destroyed_keeps_exportable_snapshot(source):
 def test_gui_render_failure_restores_workbench_controls(source, monkeypatch):
     _page, container, _pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
 
     def fail_render(*_args, **_kwargs):
         raise OSError("render failed")
@@ -397,7 +397,7 @@ def test_gui_render_failure_restores_workbench_controls(source, monkeypatch):
 def test_stale_task_started_does_not_restore_busy_ui(source):
     _page, container, _pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     controller = service.controller
     controller.task_started.disconnect(service._on_export_started)
     controller.task_started.connect(lambda _task: controller.cancel())
@@ -416,7 +416,7 @@ def test_source_destruction_reason_stays_visible_after_old_snapshot_export(
 ):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     target = tmp_path / "Demo.png"
     entered = threading.Event()
     release = threading.Event()
@@ -455,7 +455,7 @@ def test_source_destruction_reason_stays_visible_after_old_snapshot_export(
 def test_deferred_change_during_export_is_checked_after_export(source, qtbot):
     _page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     service._change_hub.defer_changes()
     workbench.set_export_busy(True)
     pw.view_box.setXRange(4.0, 40.0, padding=0.0)
@@ -468,7 +468,7 @@ def test_deferred_change_during_export_is_checked_after_export(source, qtbot):
 def test_window_resize_without_annotations_auto_refreshes(source):
     page, container, _pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container, main_window=page.widget)
+    workbench = service.open(container, main_window=page.widget, scope=ExportScope.CURRENT_PLOT)
     old_snapshot = service.controller.snapshot
     old_size = page.widget.size()
     page.widget.resize(old_size.width() + 80, old_size.height() + 60)
@@ -482,7 +482,7 @@ def test_window_resize_without_annotations_auto_refreshes(source):
 def test_window_resize_with_annotations_requires_choice(source):
     page, container, _pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container, main_window=page.widget)
+    workbench = service.open(container, main_window=page.widget, scope=ExportScope.CURRENT_PLOT)
     _add_annotation(workbench)
     old_snapshot = service.controller.snapshot
     old_size = page.widget.size()
@@ -497,7 +497,7 @@ def test_window_resize_with_annotations_requires_choice(source):
 def test_page_switch_without_semantic_change_does_not_mark_stale(source):
     page, container, pw = source
     service = ExportWorkbenchService.get_instance()
-    workbench = service.open(container)
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
     pw.page = page
     page.rows_current = 1
     page.cols_current = 2
