@@ -74,6 +74,8 @@ class PlotPage:
         self.title = title
         #: 每次切页/关页自增，迟到回调据此作废（设计文档 §5.2 / R4）
         self.epoch = 0
+        #: 页是否已被 dispose；导出工作台据此区分「容器重建」与「整页关闭」
+        self.disposed = False
 
         self.widget = QWidget(parent)
         self.plot_layout = QGridLayout(self.widget)
@@ -1044,6 +1046,7 @@ class PlotPage:
     # ------------------------------------------------------------------
     def dispose(self) -> None:
         """关闭标签页：标记销毁 → 摘场景 → 删页容器。"""
+        self.disposed = True
         self.epoch += 1
         self.cancel_pending()
         self.clear_matrix()

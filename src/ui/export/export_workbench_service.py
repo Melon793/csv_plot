@@ -761,19 +761,20 @@ class ExportWorkbenchService(QObject):
         controller = self._controller
         if controller is None or controller.closed:
             return
-        source = self._source_ref() if self._source_ref is not None else None
-        check_structure = (
-            source is not None
-            and widget_alive(source)
-            and hasattr(getattr(source, "plot_widget", source), "view_box")
-            and self._workbench.has_report_annotations
+        page = (
+            controller.page()
+            if controller.snapshot is not None
+            and controller.snapshot.scope == ExportScope.VISIBLE_PAGE
+            else None
         )
+        check_structure = self._workbench.has_report_annotations
         self._change_hub.defer_changes()
         try:
             snapshot = controller.refresh(
+                page=page,
                 before_commit=(
                     self._confirm_annotation_structure if check_structure else None
-                )
+                ),
             )
         except SnapshotCaptureError as exc:
             if "已取消刷新" in str(exc):
@@ -792,7 +793,38 @@ class ExportWorkbenchService(QObject):
             revision=snapshot.revision,
             snapshot=snapshot,
         )
-        self._change_hub.update_snapshot(snapshot)
+        self._rebind_after_refresh(snapshot, page)
+        self._update_source_controls()
+
+    def _rebind_after_refresh(self, snapshot, page) -> None:
+        """页路径刷新后把源与变更检测挂到新的可见容器上。"""
+
+        if snapshot.scope != ExportScope.VISIBLE_PAGE:
+            self._change_hub.update_snapshot(snapshot)
+            return
+        container = self._first_live_container(page)
+        if container is None:
+            self._change_hub.unbind()
+            return
+        current = self._source_ref() if self._source_ref is not None else None
+        if container is not current:
+            if current is not None:
+                try:
+                    current.destroyed.disconnect(self._on_source_destroyed)
+                except (RuntimeError, TypeError):
+                    pass
+            self._source_ref = weakref.ref(container)
+            container.destroyed.connect(self._on_source_destroyed)
+        self._change_hub.bind(container, snapshot)
+
+    @staticmethod
+    def _first_live_container(page):
+        if page is None:
+            return None
+        for container in page.visible_containers():
+            if widget_alive(container):
+                return container
+        return None
 
     def _prune_unmatched_annotations(self, snapshot) -> None:
         view = self._workbench.canvas_view
@@ -813,17 +845,29 @@ class ExportWorkbenchService(QObject):
 
     @Slot()
     def _on_source_destroyed(self) -> None:
-        self._change_hub.unbind()
-        if self._controller is None or self._controller.source_available:
-            return
-        revision = (
-            self._controller.snapshot.revision if self._controller.snapshot else None
+        controller = self._controller
+        page_rebuilt = (
+            controller is not None
+            and controller.snapshot is not None
+            and controller.snapshot.scope == ExportScope.VISIBLE_PAGE
+            and controller.page_alive()
         )
+        self._change_hub.unbind()
+        if controller is None:
+            return
+        if page_rebuilt:
+            self._workbench.ribbon.refresh_button.setEnabled(True)
+            self._workbench.status_bar.showMessage("源子图已重建；可刷新快照")
+            self._update_source_controls()
+            return
+        if controller.source_available:
+            return
+        revision = controller.snapshot.revision if controller.snapshot else None
         self._workbench.set_snapshot_state(
             "源子图已关闭；旧快照保留，但不能再刷新",
             revision=revision,
             refresh_enabled=False,
-            snapshot=self._controller.snapshot,
+            snapshot=controller.snapshot,
         )
         if revision is not None:
             self._workbench.snapshot_value.setText(

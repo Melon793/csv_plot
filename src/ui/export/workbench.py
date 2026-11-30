@@ -392,11 +392,15 @@ class ExportWorkbench(QWidget):
 
     def default_export_name(self, ranges: dict[str, tuple[float, ...]]) -> str:
         stamp = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
-        suffix = "_".join(
+        if not ranges:
+            return f"CSVPlot_{stamp}.png"
+        plot_id, values = next(iter(ranges.items()))
+        suffix = (
             f"{plot_id}_X{values[0]:g}-{values[1]:g}_Y{values[2]:g}-{values[3]:g}"
-            for plot_id, values in ranges.items()
         )
-        return f"CSVPlot_{stamp}_{suffix}.png" if suffix else f"CSVPlot_{stamp}.png"
+        if len(ranges) > 1:
+            suffix += f"_+{len(ranges) - 1}"
+        return f"CSVPlot_{stamp}_{suffix}.png"
 
     @property
     def canvas_spec(self) -> CanvasSpec | None:

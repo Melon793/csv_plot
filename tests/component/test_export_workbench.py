@@ -312,6 +312,19 @@ def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):
     assert not wb.ribbon.refresh_button.is_compact
 
 
+def test_default_export_name_caps_multi_plot_suffix(qapp):
+    wb = ExportWorkbenchService.get_instance().workbench
+    ranges = {
+        f"{index:032x}": (0.0, 100.0, 0.0, 50.0) for index in range(5)
+    }
+
+    name = wb.default_export_name(ranges)
+
+    assert name.startswith("CSVPlot_")
+    assert name.endswith("_+4.png")
+    assert len(name) <= 140
+
+
 def test_open_without_page_falls_back_to_current_plot(qapp, capture_spy):
     source = QWidget()
     wb = ExportWorkbenchService.get_instance().open(source)

@@ -151,6 +151,7 @@ class ExportController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._source_ref: weakref.ReferenceType | None = None
+        self._page_ref: weakref.ReferenceType | None = None
         self._snapshot: ExportSnapshot | None = None
         self._generation = 0
         self._active: _ActiveTask | None = None
@@ -180,7 +181,25 @@ class ExportController(QObject):
     @property
     def source_available(self) -> bool:
         source = self._source_ref() if self._source_ref is not None else None
-        return widget_alive(source)
+        if widget_alive(source):
+            return True
+        if self._snapshot is not None and self._snapshot.scope == (
+            ExportScope.VISIBLE_PAGE
+        ):
+            return self.page_alive()
+        return False
+
+    def page(self):
+        return self._page_ref() if self._page_ref is not None else None
+
+    def page_alive(self) -> bool:
+        return self._page_alive(self.page())
+
+    @staticmethod
+    def _page_alive(page) -> bool:
+        if page is None or getattr(page, "disposed", False):
+            return False
+        return widget_alive(getattr(page, "widget", None))
 
     def is_task_active(self, task: ExportTask) -> bool:
         return self._is_current(task)
@@ -191,6 +210,7 @@ class ExportController(QObject):
         *,
         capture_reason: CaptureReason = CaptureReason.OPENED,
         scope: ExportScope = ExportScope.CURRENT_PLOT,
+        page=None,
         before_commit=None,
     ) -> ExportSnapshot:
         """捕获新快照；刷新先作废旧任务，捕获失败则保留旧快照。"""
@@ -200,7 +220,8 @@ class ExportController(QObject):
             raise SnapshotCaptureError("导出会话已关闭")
         if self._capturing:
             raise SnapshotCaptureError("正在刷新导出快照")
-        self._source_ref = weakref.ref(source)
+        if source is not None and widget_alive(source):
+            self._source_ref = weakref.ref(source)
         self._capturing = True
         try:
             self._generation += 1
@@ -211,16 +232,25 @@ class ExportController(QObject):
                 raise SnapshotCaptureError("导出会话已关闭")
             revision = self._snapshot.revision + 1 if self._snapshot is not None else 1
             if scope == ExportScope.CURRENT_PLOT:
+                if source is None or not widget_alive(source):
+                    raise SnapshotCaptureError("源子图已不可用")
+                self._page_ref = None
                 snapshot = SnapshotService.capture_single(
                     source,
                     revision=revision,
                     capture_reason=capture_reason,
                 )
             elif scope == ExportScope.VISIBLE_PAGE:
-                pw = getattr(source, "plot_widget", source)
-                page = getattr(pw, "page", None)
+                if page is None and source is not None:
+                    pw = getattr(source, "plot_widget", source)
+                    page = getattr(pw, "page", None)
                 if page is None:
                     raise SnapshotCaptureError("无法确定子图所属页面")
+                if not self._page_alive(page):
+                    raise SnapshotCaptureError("当前页已关闭")
+                if not getattr(page, "visible_containers", lambda: [])():
+                    raise SnapshotCaptureError("当前页没有可见子图")
+                self._page_ref = weakref.ref(page)
                 snapshot = SnapshotService.capture_page(
                     page,
                     revision=revision,
@@ -237,8 +267,8 @@ class ExportController(QObject):
         finally:
             self._capturing = False
 
-    def refresh(self, *, before_commit=None) -> ExportSnapshot:
-        """重新捕获当前源；源销毁后允许继续导出旧快照，但禁止刷新。"""
+    def refresh(self, *, page=None, before_commit=None) -> ExportSnapshot:
+        """重新捕获当前源；整页关闭后才禁止刷新。"""
 
         _require_gui_thread("导出快照刷新")
         if self._closed:
@@ -246,13 +276,24 @@ class ExportController(QObject):
         if self._capturing:
             raise SnapshotCaptureError("正在刷新导出快照")
         source = self._source_ref() if self._source_ref is not None else None
-        if not widget_alive(source):
-            raise SnapshotCaptureError("源子图已不可用，无法刷新；旧快照仍可导出")
         scope = (
             self._snapshot.scope
             if self._snapshot is not None
             else ExportScope.CURRENT_PLOT
         )
+        if scope == ExportScope.VISIBLE_PAGE:
+            page = page if page is not None else self.page()
+            if not self._page_alive(page):
+                raise SnapshotCaptureError("当前页已关闭，无法刷新；旧快照仍可导出")
+            return self.capture(
+                source if widget_alive(source) else None,
+                capture_reason=CaptureReason.MANUAL_REFRESH,
+                scope=scope,
+                page=page,
+                before_commit=before_commit,
+            )
+        if not widget_alive(source):
+            raise SnapshotCaptureError("源子图已不可用，无法刷新；旧快照仍可导出")
         return self.capture(
             source,
             capture_reason=CaptureReason.MANUAL_REFRESH,

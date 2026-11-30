@@ -96,6 +96,84 @@ def _add_annotation(workbench):
     return annotation
 
 
+def _drop_first_container(page, container):
+    """销毁源容器并从页列表摘除，模拟页内布局重建后的旧容器。"""
+
+    container.plot_widget.deleteLater = lambda: None
+    force_delete(container)
+    if page.plot_widgets and page.plot_widgets[0] is container:
+        page.plot_widgets.pop(0)
+
+
+def test_page_rebuild_keeps_session_refreshable(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    controller = service.controller
+    assert controller.snapshot.scope is ExportScope.VISIBLE_PAGE
+
+    first = controller.snapshot
+    _drop_first_container(page, container)
+    settle()
+    _wait_for_check()
+
+    assert controller.snapshot is first
+    assert workbench.ribbon.refresh_button.isEnabled()
+    assert "已重建" in workbench.status_bar.currentMessage()
+
+    workbench.ribbon.refresh_button.click()
+    settle()
+    assert controller.snapshot is not first
+    assert len(controller.snapshot.plots) == 1
+    assert service._source_ref() is page.plot_widgets[0]
+
+    page.plot_widgets[0].plot_widget.view_box.setYRange(-200.0, 200.0, padding=0.0)
+    _wait_for_check()
+    assert workbench._stale is True
+
+
+def test_disposed_page_disables_refresh_without_crashing(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    controller = service.controller
+    first = controller.snapshot
+
+    page.disposed = True
+    _drop_first_container(page, container)
+    settle()
+    _wait_for_check()
+
+    assert controller.snapshot is first
+    assert not workbench.ribbon.refresh_button.isEnabled()
+    assert "源子图已关闭" in workbench.status_bar.currentMessage()
+
+
+def test_page_refresh_confirms_structure_before_pruning(source, monkeypatch):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    controller = service.controller
+    annotation = _add_annotation(workbench)
+    _drop_first_container(page, container)
+    settle()
+
+    answers = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *_a, **_k: next(answers))
+    )
+
+    service.refresh()
+    assert "已取消刷新" in workbench.status_bar.currentMessage()
+    assert controller.snapshot is not None
+    view = workbench.canvas_view
+    assert view.annotation_controller.history.items == (annotation,)
+
+    service.refresh()
+    settle()
+    assert view.annotation_controller.history.items == ()
+
+
 def test_light_and_full_capture_have_identical_source_signatures(source):
     page, container, pw = source
     full_single = SnapshotService.capture_single(container)
