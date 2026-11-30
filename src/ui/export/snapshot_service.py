@@ -613,6 +613,11 @@ class SnapshotService:
         # 默认图例位于 PlotItem 版框外。以两者并集为“全部可见内容”，
         # 同时记录 PlotItem 在其中的位置；重建时为外溢图例预留真实空间。
         content_rect = layout_rect.united(legend_scene_rect)
+        # 源 PlotWidget 自带内边距（右 10px、下 5px）；并入内容框，
+        # 成品右侧/底部才有与源视图一致的留白，不会正好贴边。
+        central = getattr(pw, "ci", None)
+        if central is not None and widget_alive(central):
+            content_rect = content_rect.united(central.sceneBoundingRect())
         legend_rect = _normalized_rect(legend_scene_rect, content_rect)
         plot_rect_normalized = _normalized_rect(layout_rect, content_rect)
         scrollbar = getattr(legend_label, "verticalScrollBar", lambda: None)()

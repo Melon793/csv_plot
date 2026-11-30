@@ -610,15 +610,19 @@ def test_capture_normalizes_plot_and_legend_in_scene_coordinates(
 
     layout_rect = pw.plot_item.sceneBoundingRect()
     legend_rect = pw._legend_proxy.sceneBoundingRect()
-    content = layout_rect.united(legend_rect)
+    # 内容框 = PlotItem ∪ 图例 ∪ 源 PlotWidget 自身矩形（含右 10px/下 5px 内边距）。
+    content = layout_rect.united(legend_rect).united(pw.ci.sceneBoundingRect())
     assert plot.plot_rect_normalized == pytest.approx(
         (
-            0.0,
+            (layout_rect.left() - content.left()) / content.width(),
             (layout_rect.top() - content.top()) / content.height(),
-            1.0,
+            layout_rect.width() / content.width(),
             layout_rect.height() / content.height(),
         )
     )
+    # 右侧/底部留白来自源 PlotWidget 的内边距，不能为 0。
+    assert content.right() > layout_rect.right()
+    assert content.bottom() > layout_rect.bottom()
     assert plot.legend.rect_normalized[0] == pytest.approx(
         (legend_rect.left() - content.left()) / content.width()
     )
@@ -648,7 +652,11 @@ def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) ->
     assert legend.wrap_width_px < pw._legend_proxy.geometry().width()
     layout_rect = pw.plot_item.sceneBoundingRect()
     legend_rect = pw._legend_proxy.sceneBoundingRect()
-    content_width = layout_rect.united(legend_rect).width()
+    content_width = (
+        layout_rect.united(legend_rect)
+        .united(pw.ci.sceneBoundingRect())
+        .width()
+    )
     assert legend.wrap_width_ratio == pytest.approx(
         legend.wrap_width_px / content_width
     )
