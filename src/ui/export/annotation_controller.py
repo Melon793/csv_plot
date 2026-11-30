@@ -10,8 +10,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QGraphicsItem, QPlainTextEdit
 
 from src.core.report_annotation import (
-    DEFAULT_STROKE_COLOR,
-    DEFAULT_STROKE_WIDTH_PT,
+    AnnotationStyle,
     MAX_POLYLINE_POINTS,
     ReportAnnotation,
     ReportAnnotationHistory,
@@ -109,6 +108,7 @@ class AnnotationController(QObject):
         super().__init__(parent)
         self.view = view
         self.history = ReportAnnotationHistory()
+        self.style = AnnotationStyle()
         self.tool = "select"
         self.continuous = False
         self.selected_id = ""
@@ -772,8 +772,7 @@ class AnnotationController(QObject):
                     if is_target
                     else (_xy(gesture.start_position), _xy(end)),
                     plot_id=gesture.plot_id,
-                    stroke_color=DEFAULT_STROKE_COLOR,
-                    stroke_width_pt=DEFAULT_STROKE_WIDTH_PT,
+                    **self.style.for_kind(gesture.kind),
                 )
                 self.history = self.history.add(annotation)
                 self.selected_id = annotation.id
@@ -791,8 +790,7 @@ class AnnotationController(QObject):
             "polyline",
             tuple(_xy(point) for point in self._polyline_points),
             plot_id=self._polyline_plot_id,
-            stroke_color=DEFAULT_STROKE_COLOR,
-            stroke_width_pt=DEFAULT_STROKE_WIDTH_PT,
+            **self.style.for_kind("polyline"),
         )
         self.history = self.history.add(annotation)
         self.selected_id = annotation.id
@@ -927,6 +925,7 @@ class AnnotationController(QObject):
                     plot_id=plot_id,
                     coordinate_space="canvas",
                     text=text,
+                    **self.style.for_kind("text"),
                 )
                 self.history = self.history.add(annotation)
                 self.selected_id = annotation.id

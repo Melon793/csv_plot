@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 
 from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
@@ -34,9 +34,9 @@ from src.core.export_settings import (
     export_preferences_to_json,
     parse_export_preferences,
 )
-from src.core.report_annotation import AnnotationStyle
+from src.core.report_annotation import STYLE_FIELDS, AnnotationStyle
 from src.core.settings import AppSettings, ConfigKey
-from src.ui.export.annotation_controller import TOOL_LABELS
+from src.ui.export.annotation_controller import PRESET_BY_ID, TOOL_LABELS
 from src.ui.export.annotation_panel import AnnotationPanel
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
@@ -107,6 +107,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
         self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
         self.ribbon.style_button.clicked.connect(self._toggle_style_popover)
+        self.ribbon.style_bar.style_changed.connect(self._apply_style_change)
         root.addWidget(self.ribbon.top_bar)
 
         self.snapshot_value = QLabel("尚未捕获快照", self)
@@ -532,6 +533,7 @@ class ExportWorkbench(QWidget):
 
     def _bind_annotations(self, view: CanvasView) -> None:
         controller = view.annotation_controller
+        controller.style = self._annotation_style
         controller.changed.connect(self._on_annotations_changed)
         controller.selection_changed.connect(self._on_annotation_selection)
         controller.message.connect(self.status_bar.showMessage)
@@ -602,10 +604,39 @@ class ExportWorkbench(QWidget):
             self.canvas_view.annotation_controller.switch_anchor(anchor)
 
     def _on_annotation_changed(self, values: dict) -> None:
+        self._apply_style_change(values)
+
+    def _set_current_style(self, changes: dict) -> None:
+        """只改「当前样式」，不碰历史；预设与无选中改控件都走这里。"""
+
+        allowed = STYLE_FIELDS & {field.name for field in fields(AnnotationStyle)}
+        self._annotation_style = replace(
+            self._annotation_style,
+            **{key: value for key, value in changes.items() if key in allowed},
+        )
         if self.canvas_view is not None:
-            self.canvas_view.annotation_controller.update_selected(**values)
+            # 必须推给 controller，否则下一次 create 读到的仍是旧副本。
+            self.canvas_view.annotation_controller.style = self._annotation_style
+        self._sync_style_bar()
+
+    def _apply_style_change(self, changes: dict) -> None:
+        """控件/面板改样式：先更新当前样式，有选中再落一次历史。"""
+
+        self._set_current_style(changes)
+        controller = (
+            self.canvas_view.annotation_controller
+            if self.canvas_view is not None
+            else None
+        )
+        if controller is not None and controller.selected is not None:
+            controller.update_selected(**changes)
 
     def _on_annotation_preset(self, preset_id: str) -> None:
+        values = dict(PRESET_BY_ID.get(preset_id, {}))
+        values.pop("text", None)
+        values.pop("preset_id", None)
+        # 当前样式不走历史；对象落库只由 apply_preset 写一次。
+        self._set_current_style(values)
         if self.canvas_view is not None:
             self.canvas_view.annotation_controller.apply_preset(preset_id)
 

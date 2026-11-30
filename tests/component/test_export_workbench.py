@@ -9,7 +9,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QRect, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -92,6 +92,27 @@ def capture_spy(monkeypatch):
         staticmethod(capture),
     )
     return state
+
+
+def _open_workbench(qapp, size=(1200, 760)):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(*size)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    return wb
+
+
+def _viewport_point(view, x: float, y: float) -> QPoint:
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    mapped = view.mapFromScene(box.mapViewToScene(QPointF(x, y)))
+    return QPoint(round(mapped.x()), round(mapped.y()))
+
+
+def _drag(view, start: QPoint, end: QPoint) -> None:
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(view.viewport(), end)
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
 
 
 def test_workbench_is_tool_nonmodal_and_reuses_same_source(qapp, qtbot, capture_spy):
@@ -736,6 +757,90 @@ def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
     for _ in range(6):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible()
+
+
+def test_current_style_applies_to_new_annotation(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    wb.ribbon.style_bar.style_changed.emit({"stroke_color": "#B42318"})
+
+    controller.set_tool("rect")
+    _drag(view, _viewport_point(view, 20, 40), _viewport_point(view, 45, 55))
+
+    assert len(controller.history.items) == 1
+    assert controller.history.items[0].stroke_color == "#B42318"
+    assert wb.ribbon.style_bar.line_button.isEnabled()
+
+
+def test_style_edit_is_single_undo_step(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        stroke_color="#1658DB",
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.style_changed.emit({"stroke_color": "#B42318"})
+
+    assert controller.selected is not None
+    assert controller.selected.stroke_color == "#B42318"
+    assert controller.history.undo_steps == before + 1
+    controller.undo()
+    assert controller.selected is not None
+    assert controller.selected.stroke_color == "#1658DB"
+
+
+def test_current_style_field_scoped_sync(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    wb.ribbon.style_bar.style_changed.emit({"stroke_color": "#B42318"})
+    rect = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        stroke_color="#1658DB",
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+
+    wb.annotation_panel.width_spin.setValue(2.0)
+
+    assert controller.selected is not None
+    assert controller.selected.stroke_width_pt == 2.0
+    assert controller.selected.stroke_color == "#1658DB"
+    assert controller.selected.preset_id == ""
+    assert wb._annotation_style.stroke_color == "#B42318"
+    assert wb._annotation_style.stroke_width_pt == 2.0
+
+
+def test_current_style_survives_canvas_rebuild(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    wb.ribbon.style_bar.style_changed.emit(
+        {"stroke_color": "#B42318", "stroke_width_pt": 2.0}
+    )
+    snapshot = wb.canvas_view.snapshot
+
+    wb.set_snapshot_state("快照不可用", revision=None)
+    assert wb.canvas_view is None
+    wb.set_snapshot_state(
+        "已刷新", revision=snapshot.revision, snapshot=snapshot
+    )
+
+    assert wb.canvas_view is not None
+    controller = wb.canvas_view.annotation_controller
+    assert controller.style == wb._annotation_style
+    assert controller.style.stroke_color == "#B42318"
+    assert controller.style.stroke_width_pt == 2.0
 
 
 def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
