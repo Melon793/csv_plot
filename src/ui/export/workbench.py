@@ -34,6 +34,7 @@ from src.core.export_settings import (
     export_preferences_to_json,
     parse_export_preferences,
 )
+from src.core.report_annotation import AnnotationStyle
 from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.annotation_controller import TOOL_LABELS
 from src.ui.export.annotation_panel import AnnotationPanel
@@ -242,9 +243,10 @@ class ExportWorkbench(QWidget):
         ):
             self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
+        self._annotation_style = AnnotationStyle()
         self._set_preview_enabled(False)
         self._sync_canvas_button()
-        self._sync_style_button()
+        self._sync_style_bar()
         self._setup_shortcuts()
         self._apply_narrow_layout()
 
@@ -347,16 +349,29 @@ class ExportWorkbench(QWidget):
             text = f"{preset} · {width:g}×{height:g} {unit}"
         self.ribbon.canvas_menu_button.set_label(text)
 
-    def _sync_style_button(self) -> None:
+    def _sync_style_bar(self) -> None:
         view = self.canvas_view
+        busy = self._export_busy
+        base = view is not None and not busy
+        self.ribbon.style_bar.set_bar_enabled(base)
         selected = view.annotation_controller.selected if view is not None else None
-        if selected is None:
-            self.ribbon.style_button.setEnabled(False)
-            self.ribbon.style_button.set_label("样式")
-            return
-        kind = TOOL_LABELS.get(selected.kind, selected.kind)
-        self.ribbon.style_button.setEnabled(not self._export_busy)
-        self.ribbon.style_button.set_label(f"样式 · {kind}")
+        # 回显源：有选中 → 对象值；无选中 → 当前样式。
+        shown = (
+            AnnotationStyle.from_annotation(selected)
+            if selected is not None
+            else self._annotation_style
+        )
+        self.ribbon.style_bar.set_style(
+            shown, selected.kind if selected is not None else None
+        )
+        # 「更多属性」入口：无快照 / 忙碌 / 无选中都禁用。
+        self.ribbon.style_button.setEnabled(base and selected is not None)
+        entry = self.ribbon.style_button
+        if selected is not None:
+            kind = TOOL_LABELS.get(selected.kind, selected.kind)
+            entry.setToolTip(f"{entry.base_tooltip}；当前 {kind}")
+        else:
+            entry.setToolTip(entry.base_tooltip)
 
     def _load_export_preferences(self) -> None:
         raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
@@ -483,7 +498,7 @@ class ExportWorkbench(QWidget):
             self.ribbon.delete_button,
         ):
             button.setEnabled(False)
-        self._sync_style_button()
+        self._sync_style_bar()
         self._refresh_export_availability()
         if not busy:
             self._on_annotations_changed()
@@ -534,7 +549,7 @@ class ExportWorkbench(QWidget):
                 self.ribbon.delete_button,
             ):
                 button.setEnabled(False)
-            self._sync_style_button()
+            self._sync_style_bar()
             return
         controller = view.annotation_controller
         can_edit = not self._export_busy
@@ -553,7 +568,7 @@ class ExportWorkbench(QWidget):
         )
         self.annotation_panel.set_selection(controller.selected)
         self._sync_tool_buttons(controller.tool)
-        self._sync_style_button()
+        self._sync_style_bar()
         self._refresh_export_availability()
 
     def _on_annotation_selection(self, _item) -> None:
@@ -802,7 +817,7 @@ class ExportWorkbench(QWidget):
         if view is not None:
             self.canvas_layout.removeWidget(view)
             view.deleteLater()
-        self.style_popover.close()
+        self.popovers.close_all()
         self.annotation_panel.set_selection(None)
         self.canvas_empty.show()
         self.canvas_panel.clear_snapshot()
@@ -810,7 +825,7 @@ class ExportWorkbench(QWidget):
         self.output_panel.set_snapshot(None)
         self._set_preview_enabled(False)
         self._sync_canvas_button()
-        self._sync_style_button()
+        self._sync_style_bar()
         self._on_annotations_changed()
         self._refresh_export_availability()
 
@@ -834,6 +849,7 @@ class ExportWorkbench(QWidget):
             self.ribbon.target_button,
         ):
             button.setEnabled(enabled and not self._export_busy)
+        self._sync_style_bar()
 
     def _on_canvas_spec_changed(self, spec: CanvasSpec) -> None:
         if self.canvas_view is not None:

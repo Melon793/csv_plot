@@ -146,6 +146,18 @@ class RibbonButton(QToolButton):
             self._apply_bar_width()
         self.update()
 
+    def set_entry_mode(self, *, with_text: bool, indicator: bool) -> None:
+        """顶栏按钮在「图标态」与「文字态」之间切换（窄窗折叠用）。"""
+
+        if self.variant != "bar":
+            return
+        if self.with_text == with_text and self.indicator == indicator:
+            return
+        self.with_text = with_text
+        self.indicator = indicator
+        self._apply_bar_width()
+        self.update()
+
     def _apply_bar_width(self) -> None:
         if not self.with_text or self._compact:
             self.setFixedWidth(30)
@@ -628,6 +640,72 @@ class _ToolRow(_RowChrome):
         layout.addLayout(self.left_layout)
         layout.addStretch(1)
         layout.addLayout(self.right_layout)
+        self._style_bar: QWidget | None = None
+        self._style_entry: RibbonButton | None = None
+        self._expanded_min: int | None = None
+        self._compact = False
+
+    def track_style_group(
+        self, style_bar: QWidget, entry_button: RibbonButton
+    ) -> None:
+        """登记样式组与「更多属性」入口，用于窄窗折叠。"""
+
+        self._style_bar = style_bar
+        self._style_entry = entry_button
+        self._apply_compact()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_compact()
+
+    @staticmethod
+    def _widget_width(widget: QWidget) -> int:
+        # 固定尺寸控件（工具 42 / 样式 32 / 动作 30）的 sizeHint 常小于
+        # 实际强制宽度，必须按 min==max 取真实值，不能只看 sizeHint。
+        if widget.minimumWidth() > 0 and widget.minimumWidth() == widget.maximumWidth():
+            return widget.minimumWidth()
+        return max(widget.sizeHint().width(), widget.minimumWidth())
+
+    @classmethod
+    def _layout_min_width(cls, layout: QHBoxLayout) -> int:
+        widgets = [
+            widget
+            for widget in (layout.itemAt(index).widget() for index in range(layout.count()))
+            if widget is not None and not widget.isHidden()
+        ]
+        if not widgets:
+            return 0
+        return sum(cls._widget_width(widget) for widget in widgets) + layout.spacing() * (
+            len(widgets) - 1
+        )
+
+    def _content_min_width(self) -> int:
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        return (
+            margins.left()
+            + margins.right()
+            + self._layout_min_width(self.left_layout)
+            + self._layout_min_width(self.right_layout)
+            + layout.spacing() * 2
+        )
+
+    def _apply_compact(self) -> None:
+        if self._style_bar is None:
+            return
+        if self._expanded_min is None:
+            # 入口必须是图标态，否则量到的是文字态宽度，宽窗也会误折叠。
+            self._style_bar.setVisible(True)
+            if self._style_entry is not None:
+                self._style_entry.set_entry_mode(with_text=False, indicator=False)
+            self._expanded_min = self._content_min_width()
+        compact = self.width() < self._expanded_min
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self._style_bar.setVisible(not compact)
+        if self._style_entry is not None:
+            self._style_entry.set_entry_mode(with_text=compact, indicator=compact)
 
 
 class ExportRibbon(QObject):
@@ -742,6 +820,11 @@ class ExportRibbon(QObject):
             "target",
             "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
         )
+        from src.ui.export.style_bar import StyleBar
+
+        tools_layout.addWidget(_hairline(self.tool_strip, height=26))
+        self.style_bar = StyleBar(self.tool_strip)
+        tools_layout.addWidget(self.style_bar)
         for button, tool in (
             (self.select_button, "select"),
             (self.text_button, "text"),
@@ -843,8 +926,9 @@ class ExportRibbon(QObject):
             strip_actions,
             "样式",
             "style",
-            "选中标注后调整预设、颜色与线宽",
-            indicator=True,
+            "更多属性：预设、锚定、标靶尺寸与精确数值",
+            with_text=False,
+            indicator=False,
         )
         self.style_button.setEnabled(False)
         strip_actions.addWidget(_hairline(self.tool_strip, height=26))
@@ -883,6 +967,7 @@ class ExportRibbon(QObject):
             self.export_button,
             self.copy_button,
         )
+        self.tool_strip.track_style_group(self.style_bar, self.style_button)
 
     @staticmethod
     def compact_button(

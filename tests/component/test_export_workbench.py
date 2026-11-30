@@ -610,6 +610,134 @@ def test_style_popover_follows_selection_and_kind(qapp, capture_spy):
     wb.popovers.close_all()
 
 
+def test_style_group_stays_enabled_without_selection(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    controller = wb.canvas_view.annotation_controller
+    controller.selected_id = ""
+    controller.selection_changed.emit(None)
+    for _ in range(4):
+        qapp.processEvents()
+
+    style_bar = wb.ribbon.style_bar
+    assert all(
+        button.isEnabled()
+        for button in (
+            style_bar.line_button,
+            style_bar.stroke_button,
+            style_bar.fill_button,
+            style_bar.format_button,
+        )
+    )
+    assert not wb.ribbon.style_button.isEnabled()
+
+
+def test_style_group_disabled_when_busy_or_empty(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    style_bar = wb.ribbon.style_bar
+    buttons = (
+        style_bar.line_button,
+        style_bar.stroke_button,
+        style_bar.fill_button,
+        style_bar.format_button,
+    )
+    assert all(button.isEnabled() for button in buttons)
+
+    wb.set_export_busy(True)
+    assert all(not button.isEnabled() for button in buttons)
+    wb.set_export_busy(False)
+    assert all(button.isEnabled() for button in buttons)
+
+    wb.ribbon.canvas_menu_button.click()
+    assert wb.canvas_popover.isVisible()
+    wb.set_snapshot_state("快照不可用", revision=None)
+    assert wb.canvas_view is None
+    assert all(not button.isEnabled() for button in buttons)
+    assert not wb.canvas_popover.isVisible()
+
+
+def test_style_bar_kind_matrix(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    controller = wb.canvas_view.annotation_controller
+    style_bar = wb.ribbon.style_bar
+
+    def select(kind: str, points) -> None:
+        item = ReportAnnotation.create(
+            kind, points, plot_id="plot-demo", coordinate_space="data", text="A"
+        )
+        controller.history = controller.history.add(item)
+        controller._sync_items()
+        controller.selected_id = item.id
+        controller.selection_changed.emit(controller.selected)
+        for _ in range(2):
+            qapp.processEvents()
+
+    select("line", ((20, 40), (45, 55)))
+    assert style_bar.line_button.isEnabled()
+    assert style_bar.stroke_button.isEnabled()
+    assert not style_bar.fill_button.isEnabled()
+    assert not style_bar.format_button.isEnabled()
+
+    select("rect", ((20, 40), (45, 55)))
+    assert style_bar.fill_button.isEnabled()
+    assert not style_bar.format_button.isEnabled()
+
+    select("text", ((20, 40),))
+    assert not style_bar.fill_button.isEnabled()
+    assert style_bar.format_button.isEnabled()
+
+
+def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.ribbon.style_bar.isVisible()
+
+    wb.resize(640, 480)
+    for _ in range(6):
+        qapp.processEvents()
+    assert wb.ribbon.style_bar.isVisible() is False
+
+    strip = wb.ribbon.tool_strip
+    left = [
+        strip.left_layout.itemAt(index).widget()
+        for index in range(strip.left_layout.count())
+    ]
+    right = [
+        strip.right_layout.itemAt(index).widget()
+        for index in range(strip.right_layout.count())
+    ]
+    left_visible = [widget for widget in left if not widget.isHidden()]
+    right_visible = [widget for widget in right if not widget.isHidden()]
+    last_left = left_visible[-1]
+    first_right = right_visible[0]
+    last_right = right_visible[-1]
+    left_edge = last_left.mapTo(strip, QPoint(last_left.width(), 0)).x()
+    right_edge = first_right.mapTo(strip, QPoint(0, 0)).x()
+    assert left_edge < right_edge
+    assert last_right.mapTo(strip, QPoint(last_right.width(), 0)).x() <= (
+        strip.width() - 12
+    )
+
+    wb.resize(1200, 760)
+    for _ in range(6):
+        qapp.processEvents()
+    assert wb.ribbon.style_bar.isVisible()
+
+
 def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
     wb = ExportWorkbenchService.get_instance().open(QWidget())
     wb.resize(1200, 760)
