@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, Qt
 from PySide6.QtGui import QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsWidget
@@ -414,6 +415,14 @@ def test_dpr2_preview_does_not_double_physical_curve_width() -> None:
         "test_pixel_mode_symbol_border_scales_in_preview_and_png[curve]",
         "tests/component/test_export_canvas.py::"
         "test_pixel_mode_symbol_border_scales_in_preview_and_png[cursor]",
+        "tests/component/test_export_canvas.py::"
+        "test_vertical_cursor_preview_thickness_ignores_data_range",
+        "tests/component/test_export_canvas.py::"
+        "test_vertical_cursor_preview_and_png_share_physical_width",
+        "tests/component/test_export_canvas.py::"
+        "test_axis_aligned_overlays_prepare_preview[cursor]",
+        "tests/component/test_export_canvas.py::"
+        "test_axis_aligned_overlays_prepare_preview[region]",
     ]
     completed = subprocess.run(
         [sys.executable, "-m", "pytest", *node_ids, "-q", "-n", "0"],
@@ -421,7 +430,7 @@ def test_dpr2_preview_does_not_double_physical_curve_width() -> None:
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -623,11 +632,22 @@ def test_pixel_mode_symbol_border_scales_in_preview_and_png(
                 coverage += color.alpha() / 255.0
         return coverage
 
+    def red_extent(target: QImage) -> float:
+        xs, ys = [], []
+        for y in range(target.height()):
+            for x in range(target.width()):
+                color = target.pixelColor(x, y)
+                if color.red() > 180 and color.green() < 120 and color.blue() < 120:
+                    xs.append(x)
+                    ys.append(y)
+        return float(max(max(xs) - min(xs), max(ys) - min(ys)) + 1)
+
     preview = view.viewport().grab().toImage()
     _assert_expected_dpr(preview)
     dpr = preview.devicePixelRatio()
     assert scatter.opts["pen"].widthF() == pytest.approx(12.5 * dpr)
-    assert scatter.opts["size"] == pytest.approx(15.625 * dpr)
+    # 尺寸是逻辑像素：DPR 由 Qt 在光栅阶段乘一次，预览不能再乘。
+    assert scatter.opts["size"] == pytest.approx(15.625)
     preview_coverage = border_coverage(preview, round(point.y() * dpr))
     output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
     image = CanvasPainter(view.scene_model, canvas, output).render_png_image()
@@ -638,6 +658,100 @@ def test_pixel_mode_symbol_border_scales_in_preview_and_png(
     png_coverage = border_coverage(image, png_row)
     assert preview_coverage == pytest.approx(25.0 * dpr, abs=2.0 * dpr)
     assert png_coverage == pytest.approx(25.0, abs=2.0)
+    # 外径：预览物理尺寸必须是 PNG 的 DPR 倍（覆盖率只测边框，抓不到尺寸错）。
+    assert red_extent(preview) == pytest.approx(red_extent(image) * dpr, abs=3.0)
+
+
+def _cursor_frame_view(snapshot, qtbot):
+    plot = replace(
+        snapshot.plots[0],
+        cursors=(CursorSnapshot("cursor-a", 50.0, line_width=4.0),),
+        show_title=False,
+    )
+    snapshot = replace(snapshot, plots=(plot,))
+    canvas = replace(
+        _canvas(snapshot),
+        size=Size2D(25.4, 25.4),
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+    )
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(600, 600)
+    view.show()
+    view.actual_size()
+    qtbot.waitExposed(view)
+    line = next(
+        item
+        for item in view.scene_model.scene.items()
+        if isinstance(item, pg.InfiniteLine)
+    )
+    return view, line
+
+
+def test_vertical_cursor_preview_thickness_ignores_data_range(snapshot, qtbot) -> None:
+    view, line = _cursor_frame_view(snapshot, qtbot)
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    scale = view.transform().m11()
+    expected = 4.0 * (MM_PER_INCH / 96.0) * scale
+
+    def settle(edit) -> tuple[float, float]:
+        # 信号被阻断的 setRange 不会自发落地矩阵；这正是首帧补偿容易读到
+        # 旧缩放的真实路径，prepare_preview_device 必须先同步。
+        with QSignalBlocker(box):
+            edit()
+        view.scene_model.prepare_preview_device(
+            view.viewportTransform(), scale, view.viewport().devicePixelRatioF()
+        )
+        transform = line.deviceTransform(view.viewportTransform())
+        thickness = line.pen.widthF() * math.hypot(transform.m21(), transform.m22())
+        return line.pen.widthF(), thickness
+
+    base_width, base = settle(lambda: box.setYRange(40.0, 60.0, padding=0.0))
+    wide_width, wide = settle(lambda: box.setYRange(0.0, 1e6, padding=0.0))
+    remote_width, remote = settle(
+        lambda: box.setXRange(-1e5, 1e5, padding=0.0)
+    )
+    # Qt 的 QPen 宽度上限（1e4）之外只能变细，不能出现异常宽线。
+    insane_width, insane = settle(
+        lambda: box.setXRange(-5e8, 5e8, padding=0.0)
+    )
+
+    assert base == pytest.approx(expected, rel=1e-6)
+    assert wide == pytest.approx(expected, rel=1e-6)
+    assert remote == pytest.approx(expected, rel=1e-6)
+    # 只改 Y：厚度轴缩放不变，补偿值原样；只改 X：补偿值必须变。
+    assert wide_width == pytest.approx(base_width)
+    assert not math.isclose(remote_width, base_width, rel_tol=1e-6)
+    assert insane_width <= 1e4
+    assert insane <= expected
+
+
+def test_vertical_cursor_preview_and_png_share_physical_width(snapshot, qtbot) -> None:
+    view, _line = _cursor_frame_view(snapshot, qtbot)
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    scene_point = box.mapViewToScene(QPointF(50.0, 50.0))
+    preview_point = view.mapFromScene(scene_point)
+
+    def red_coverage(target: QImage, row: int) -> float:
+        coverage = 0.0
+        for x in range(target.width()):
+            color = target.pixelColor(x, row)
+            if color.red() > 120 and color.green() < 120 and color.blue() < 120:
+                coverage += color.alpha() / 255.0
+        return coverage
+
+    preview = view.viewport().grab().toImage()
+    _assert_expected_dpr(preview)
+    dpr = preview.devicePixelRatio()
+    preview_coverage = red_coverage(preview, round(preview_point.y() * dpr))
+
+    output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=300.0)
+    image = CanvasPainter(view.scene_model, view.canvas, output).render_png_image()
+    png_row = round(scene_point.y() * image.width() / view.canvas.size.width_mm)
+    png_coverage = red_coverage(image, png_row)
+
+    assert preview_coverage == pytest.approx(12.5 * dpr, abs=2.0 * dpr)
+    assert png_coverage == pytest.approx(12.5, abs=1.5)
 
 
 @pytest.mark.parametrize("kind", ["cursor", "region"])
@@ -661,6 +775,22 @@ def test_axis_aligned_overlays_prepare_preview(snapshot, qtbot, kind) -> None:
     view.fit_canvas()
     qtbot.waitExposed(view)
     assert view.scene_model is not None
+    scale = view.transform().m11()
+    view.scene_model.prepare_preview_device(
+        view.viewportTransform(), scale, view.viewport().devicePixelRatioF()
+    )
+    lines = [
+        item
+        for item in view.scene_model.scene.items()
+        if isinstance(item, pg.InfiniteLine)
+    ]
+    assert lines
+    for line in lines:
+        transform = line.deviceTransform(view.viewportTransform())
+        thickness = line.pen.widthF() * math.hypot(transform.m21(), transform.m22())
+        assert thickness == pytest.approx(
+            2.0 * (MM_PER_INCH / 96.0) * scale, rel=1e-6
+        )
 
 
 def test_small_frame_geometry_is_not_expanded_by_plot_layout(snapshot) -> None:

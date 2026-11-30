@@ -13,7 +13,7 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter, QTransform
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsTextItem
 
 from src.core.export_math import (
@@ -1888,6 +1888,53 @@ def test_symbol_gradient_uses_its_actual_coordinate_space(
     expected_end = 8.0 * dpi / 96.0 if px_mode else 8.0
     assert rendered_gradient.finalStop().x() == pytest.approx(expected_end)
     assert painter.render_png_image().isNull() is False
+
+
+def test_px_mode_symbol_gradient_stays_logical_in_hi_dpi_preview(
+    snapshot, canvas
+) -> None:
+    gradient = BrushSnapshot(
+        style="gradient",
+        gradient_start_px=(0.0, 0.0),
+        gradient_end_px=(8.0, 0.0),
+        gradient_stops=((0.0, "#280A141E"), (1.0, "#50323C46")),
+    )
+    point = CursorPointSnapshot(
+        "curve-a",
+        50.0,
+        50.0,
+        symbol="o",
+        size_px=12.0,
+        px_mode=True,
+        pen=PenSnapshot(visible=False),
+        brush=gradient,
+    )
+    plot = replace(
+        snapshot.plots[0],
+        curves=(replace(snapshot.plots[0].curves[0], visible=False),),
+        x_range=(0.0, 100.0),
+        y_range=(0.0, 100.0),
+        show_cursors=True,
+        cursors=(CursorSnapshot("vline", 50.0, points=(point,)),),
+    )
+    scene = SnapshotScene(
+        replace(snapshot, plots=(plot,)),
+        canvas,
+        include_elements=frozenset({"cursors"}),
+    )
+    scale = 300.0 / MM_PER_INCH
+    scene.prepare_preview_device(
+        QTransform.fromScale(scale, scale), scale, pixel_dpr=2.0
+    )
+    scatter = next(
+        item for item in scene.items() if isinstance(item, pg.ScatterPlotItem)
+    )
+    px_to_mm = MM_PER_INCH / 96.0
+    # 渐变与尺寸同空间：DPR 只由显示器放大，预览不能乘两次。
+    assert scatter.opts["brush"].gradient().finalStop().x() == pytest.approx(
+        8.0 * px_to_mm * scale
+    )
+    assert scatter.opts["size"] == pytest.approx(12.0 * px_to_mm * scale)
 
 
 @pytest.mark.parametrize("dpi", [72.0, 144.0, 300.0])

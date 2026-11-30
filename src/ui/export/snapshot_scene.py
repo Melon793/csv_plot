@@ -82,6 +82,10 @@ _LINE_STYLES = {
     "none": Qt.PenStyle.NoPen,
 }
 _PX_TO_MM = MM_PER_INCH / 96.0
+# QPen.setWidthF 会拒收超过 1e4 的宽度并保留旧值（Qt 硬上限），补偿值必须先夹住，
+# 否则极端数据范围下会静默沿用上一帧宽度。夹到上限后，线宽与源 plot 的
+# 数据空间笔宽一样随极端缩放自然变细，而不是画成异常宽窄。
+_PEN_WIDTH_LIMIT = 1e4
 
 
 def physical_font(size_pt: float, family: str = "") -> QFont:
@@ -903,13 +907,17 @@ class SnapshotScene:
 
         QGraphicsView 会把 cosmetic 笔强制画成 1 个屏幕像素。曲线预览改为
         先把路径映射到设备坐标，再以逻辑像素宽度绘制，避免 X/Y 非均匀
-        缩放侵入笔画。pxMode 散点与导出路径继续使用设备像素语义。
+        缩放侵入笔画。pxMode 散点的尺寸与渐变按逻辑像素换算（pyqtgraph
+        的 size/brush 语义），符号边框是 cosmetic 笔、按物理像素换算。
         """
 
         _require_gui_thread("预览场景设备准备")
         if not scale > 0.0 or not pixel_dpr > 0.0:
             raise ValueError("设备缩放必须为正")
         px_to_device = _PX_TO_MM * scale
+        # 范围刚变化（尤其信号被阻断的 setRange）时子层矩阵可能还没落地，
+        # 先同步再读 deviceTransform，否则首帧的笔宽补偿用的是旧缩放。
+        self._sync_view_matrices()
         self._prepare_scaled_symbols(scale, scale, pixel_dpr)
         self._restore_curve_child_state()
         for item, spec, get_pen, px_mode in self._device_pens:
@@ -935,9 +943,9 @@ class SnapshotScene:
                 continue
             changed = style_changed
             if px_mode:
-                # pyqtgraph 的 pxMode paint 会先按含 DPR 的 painter transform
-                # 映射坐标，再 resetTransform；随后按设备像素画符号。因此这里
-                # 必须显式补回 DPR，不能依赖 QGraphicsView 的默认缩放。
+                # 符号边框是 cosmetic 笔：宽度按物理像素生效（不受变换缩放）。
+                # 导出侧 1 device px 对应预览 1 物理 px，故这里要乘 DPR；
+                # 符号与本项尺寸/渐变则在 _prepare_scaled_symbols 里按逻辑像素。
                 width = max(0.01, spec.width_px * px_to_device * pixel_dpr)
                 changed = (
                     changed
@@ -948,17 +956,24 @@ class SnapshotScene:
                 pen.setWidthF(width)
             else:
                 transform = item.deviceTransform(viewport_transform)
-                scale_x = math.hypot(transform.m11(), transform.m12())
-                scale_y = math.hypot(transform.m21(), transform.m22())
+                # 行向量长度 = 图元局部轴的设备缩放：hypot(m11,m12) 为局部 x，
+                # hypot(m21,m22) 为局部 y。
+                local_x_scale = math.hypot(transform.m11(), transform.m12())
+                local_y_scale = math.hypot(transform.m21(), transform.m22())
                 if isinstance(item, pg.InfiniteLine):
-                    # 标靶固定 pt 尺寸；轴向标线按自身方向选择设备缩放。
-                    vertical = abs(math.sin(math.radians(item.angle))) > 0.5
-                    effective_scale = scale_x if vertical else scale_y
+                    # InfiniteLine.paint 恒沿局部 x 画线，笔宽落在局部 y
+                    # （rotate(90) 后局部 y 才是屏幕水平方向）。补偿必须除
+                    # 厚度轴；除线长轴会让竖线变成亚像素，并随 Y 范围变粗细。
+                    effective_scale = local_y_scale
                 else:
-                    effective_scale = max(scale_x, scale_y)
+                    effective_scale = max(local_x_scale, local_y_scale)
                 if effective_scale < 1e-12:
                     continue
-                width = max(0.01, spec.width_px * px_to_device / effective_scale)
+                width = min(
+                    spec.width_px * px_to_device / effective_scale,
+                    _PEN_WIDTH_LIMIT,
+                )
+                width = max(0.01, width)
                 changed = (
                     changed
                     or pen.isCosmetic()
@@ -971,6 +986,13 @@ class SnapshotScene:
                 item.update()
         self._prepare_annotation_devices(scale, viewport_transform, pixel_dpr)
 
+    def _sync_view_matrices(self) -> None:
+        """把待更新的 ViewBox 子层矩阵落地，供 deviceTransform 读取。"""
+        for plot_item in self.plot_items.values():
+            view_box = plot_item.getViewBox()
+            view_box.updateMatrix()
+            view_box.mapViewToScene(QPointF())
+
     def _prepare_annotation_devices(
         self,
         px_per_mm: float,
@@ -980,12 +1002,9 @@ class SnapshotScene:
         physical_viewport = (
             QTransform.fromScale(pixel_dpr, pixel_dpr) * device_transform
         )
-        for plot_item in self.plot_items.values():
-            # setXRange/setYRange 与 invertX/invertY 只标记矩阵待更新；
-            # childGroup.deviceTransform() 不会代为完成这次同步。
-            view_box = plot_item.getViewBox()
-            view_box.updateMatrix()
-            view_box.mapViewToScene(QPointF())
+        # setXRange/setYRange 与 invertX/invertY 只标记矩阵待更新；
+        # childGroup.deviceTransform() 不会代为完成这次同步。
+        self._sync_view_matrices()
         for item in self._annotation_items:
             # ViewBox/childGroup 的范围可能刚变化；先强制同步场景变换，
             # 否则 deviceTransform() 会读到上一帧的父层矩阵。
@@ -1002,14 +1021,18 @@ class SnapshotScene:
         device_scale = (scale_x, scale_y, pixel_dpr)
         if self._symbol_device_scale != device_scale:
             self._symbol_device_scale = device_scale
-            px_to_device = _PX_TO_MM * scale_x * pixel_dpr
+            # pxMode 的 size 与 brush 渐变同在逻辑像素空间（导出侧
+            # test_symbol_gradient_uses_its_actual_coordinate_space 已钉住）。
+            # 预览按 96DPI→mm→视图缩放换算即可；多乘 DPR 会让 Retina 上
+            # 符号大一倍，并与导出 PNG 不一致。
+            px_to_size = _PX_TO_MM * scale_x
             for item, size_px, set_size in self._device_symbols:
                 item.prepareGeometryChange()
-                set_size(size_px * px_to_device)
+                set_size(size_px * px_to_size)
             for item, spec, set_brush in self._device_symbol_brushes:
-                # pxMode 散点在 paint 中重置变换，渐变坐标必须和设备 px 同单位；
+                # pxMode 散点在 paint 中重置变换，渐变坐标与尺寸同空间；
                 # data-space 散点则保留原始坐标，由 ViewBox 正常缩放。
-                set_brush(_brush(spec, gradient_scale=px_to_device))
+                set_brush(_brush(spec, gradient_scale=px_to_size))
                 item.update()
         # AxisItem 把按设备像素计算的刻度/文字缓存为 QPicture；同一快照
         # 从预览切到 PNG/SVG 或切换 DPI 时必须重算，不能复用旧设备结果。
