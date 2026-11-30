@@ -273,12 +273,17 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         ribbon.fit_button,
         ribbon.checker_button,
         ribbon.export_button,
+        ribbon.export_menu_button,
         ribbon.copy_button,
+        ribbon.undo_button,
+        ribbon.redo_button,
+        ribbon.delete_button,
     ):
         assert button.icon_size == BAR_ICON_SIZE == 16
         assert button.height() == BAR_BUTTON_HEIGHT == 30
     assert ribbon.zoom_percent_button.text() == "适应"
     assert ribbon.refresh_button.isEnabled()
+    assert ribbon.export_menu_button.isEnabled()
     assert all(
         not button.isEnabled()
         for button in (
@@ -288,6 +293,9 @@ def test_ribbon_sizes_and_stage_gates(qapp):
             ribbon.fit_button,
             ribbon.checker_button,
             ribbon.copy_button,
+            ribbon.undo_button,
+            ribbon.redo_button,
+            ribbon.delete_button,
         )
     )
     wb.show()
@@ -320,6 +328,76 @@ def test_zoom_controls_update_the_percent_label(qapp, capture_spy):
     assert wb.canvas_view.current_percent() == pytest.approx(
         fit_percent / 1.25, rel=0.01
     )
+
+
+def test_checker_entries_share_one_state(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.ribbon.checker_button.isChecked()
+    assert wb.canvas_view.checker_enabled
+
+    wb.ribbon.checker_button.click()
+    assert not wb.ribbon.checker_button.isChecked()
+    assert not wb.canvas_panel.preview_checker.isChecked()
+    assert not wb.canvas_view.checker_enabled
+
+    wb.canvas_panel.preview_checker.setChecked(True)
+    assert wb.ribbon.checker_button.isChecked()
+    assert wb.canvas_view.checker_enabled
+
+
+def test_export_button_label_follows_format_and_dpi(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert wb.ribbon.export_button.text() == "导出 PNG · 300 DPI"
+    wb.output_panel.load_dpi(220.0)
+    assert wb.ribbon.export_button.text() == "导出 PNG · 220 DPI"
+    wb.output_panel.load_format(OutputFormat.SVG.value)
+    assert wb.ribbon.export_button.text() == "导出 SVG"
+    wb.output_panel.load_format(OutputFormat.PNG.value)
+    assert "PNG" in wb.ribbon.export_button.text()
+
+
+def test_tool_strip_undo_redo_delete_follow_annotation_state(qapp, capture_spy):
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+    assert not wb.ribbon.undo_button.isEnabled()
+    assert not wb.ribbon.redo_button.isEnabled()
+    assert not wb.ribbon.delete_button.isEnabled()
+
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect", ((20, 40), (45, 55)), plot_id="plot-demo", coordinate_space="data"
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selection_changed.emit(controller.selected)
+    controller.changed.emit()
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert wb.ribbon.undo_button.isEnabled()
+    assert not wb.ribbon.redo_button.isEnabled()
+
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    assert wb.ribbon.delete_button.isEnabled()
+
+    wb.ribbon.undo_button.click()
+    assert wb.canvas_view.annotation_controller.history.items == ()
+    assert wb.ribbon.redo_button.isEnabled()
+
+    wb.ribbon.redo_button.click()
+    assert len(wb.canvas_view.annotation_controller.history.items) == 1
 
 
 def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):
@@ -493,6 +571,9 @@ def test_export_busy_closes_and_disables_param_entries(qapp, capture_spy):
     assert not wb.canvas_popover.isVisible()
     assert not wb.ribbon.canvas_menu_button.isEnabled()
     assert not wb.ribbon.export_menu_button.isEnabled()
+    assert not wb.ribbon.undo_button.isEnabled()
+    assert not wb.ribbon.redo_button.isEnabled()
+    assert not wb.ribbon.delete_button.isEnabled()
 
     wb.set_export_busy(False)
     assert wb.ribbon.canvas_menu_button.isEnabled()

@@ -18,7 +18,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.theme import ACCENT, CHIP_OFF_BG, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
+from src.ui.theme import (
+    ACCENT,
+    CHIP_OFF_BG,
+    ON_ACCENT,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TINT_SOFT,
+)
 
 TOOL_ICON_SIZE = 20
 TOOL_BUTTON_SIZE = 42
@@ -31,12 +38,14 @@ COMPACT_WIDTH = 860
 GLYPH_COLOR = "#3C4043"
 
 
-def _hairline(parent: QWidget, *, height: int = 18) -> QWidget:
+def _hairline(
+    parent: QWidget, *, height: int = 18, color: str = "#D9DBE1"
+) -> QWidget:
     line = QWidget(parent)
     line.setFixedSize(1, height)
     line.setAutoFillBackground(True)
     palette = line.palette()
-    palette.setColor(line.backgroundRole(), QColor("#D9DBE1"))
+    palette.setColor(line.backgroundRole(), QColor(color))
     line.setPalette(palette)
     return line
 
@@ -59,6 +68,7 @@ class RibbonButton(QToolButton):
         variant: str = "tool",
         with_text: bool = True,
         indicator: bool = False,
+        primary: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -66,6 +76,7 @@ class RibbonButton(QToolButton):
         self.variant = variant
         self.with_text = with_text
         self.indicator = indicator
+        self.primary = primary
         self._compact = False
         if variant == "tool":
             self.icon_size = TOOL_ICON_SIZE
@@ -144,7 +155,16 @@ class RibbonButton(QToolButton):
             enabled = self.isEnabled()
             checked = enabled and self.isChecked()
             hovered = enabled and self.underMouse()
-            if checked or hovered:
+            if self.primary:
+                base = QColor(ACCENT) if enabled else QColor("#C9CDD4")
+                if hovered:
+                    base = base.darker(112)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(base)
+                painter.drawRoundedRect(
+                    QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
+                )
+            elif checked or hovered:
                 color = QColor(TINT_SOFT) if checked else QColor(CHIP_OFF_BG)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(color)
@@ -158,9 +178,12 @@ class RibbonButton(QToolButton):
                     painter,
                     self,
                 )
-            glyph = QColor(
-                ACCENT if checked else (GLYPH_COLOR if enabled else TEXT_MUTED)
-            )
+            if self.primary:
+                glyph = QColor(ON_ACCENT if enabled else "#F2F4F7")
+            else:
+                glyph = QColor(
+                    ACCENT if checked else (GLYPH_COLOR if enabled else TEXT_MUTED)
+                )
             if self.variant == "tool":
                 self._paint_icon(
                     painter,
@@ -205,9 +228,13 @@ class RibbonButton(QToolButton):
 
     def _paint_chevron(self, painter: QPainter, enabled: bool) -> None:
         painter.save()
+        if self.primary:
+            color = QColor(ON_ACCENT if enabled else "#F2F4F7")
+        else:
+            color = QColor(GLYPH_COLOR if enabled else TEXT_MUTED)
         painter.setPen(
             QPen(
-                QColor(GLYPH_COLOR if enabled else TEXT_MUTED),
+                color,
                 1.6,
                 Qt.PenStyle.SolidLine,
                 Qt.PenCapStyle.RoundCap,
@@ -224,7 +251,10 @@ class RibbonButton(QToolButton):
     def _paint_bar_label(self, painter: QPainter, x: float, enabled: bool) -> None:
         font = self._label_font()
         painter.setFont(font)
-        painter.setPen(QColor(TEXT_PRIMARY if enabled else TEXT_MUTED))
+        if self.primary:
+            painter.setPen(QColor(ON_ACCENT if enabled else "#F2F4F7"))
+        else:
+            painter.setPen(QColor(TEXT_PRIMARY if enabled else TEXT_MUTED))
         rect = QRectF(x, 0.0, self.width() - x - 5.0, float(self.height()))
         painter.drawText(
             rect,
@@ -333,6 +363,28 @@ class RibbonButton(QToolButton):
         elif kind == "chevron":
             painter.drawPolyline(
                 [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
+            )
+        elif kind == "undo":
+            path = QPainterPath()
+            path.arcTo(QRectF(5, 6, 15, 13), 200.0, -250.0)
+            painter.drawPath(path)
+            painter.drawPolyline(
+                [QPointF(9.5, 5.5), QPointF(4.5, 10.5), QPointF(11, 12.5)]
+            )
+        elif kind == "redo":
+            path = QPainterPath()
+            path.arcTo(QRectF(4, 6, 15, 13), -20.0, 250.0)
+            painter.drawPath(path)
+            painter.drawPolyline(
+                [QPointF(14.5, 5.5), QPointF(19.5, 10.5), QPointF(13, 12.5)]
+            )
+        elif kind == "trash":
+            painter.drawLine(QPointF(4, 7), QPointF(20, 7))
+            painter.drawLine(QPointF(9, 7), QPointF(9, 4))
+            painter.drawLine(QPointF(9, 4), QPointF(15, 4))
+            painter.drawLine(QPointF(15, 4), QPointF(15, 7))
+            painter.drawPolyline(
+                [QPointF(6, 7), QPointF(7, 20), QPointF(17, 20), QPointF(18, 7)]
             )
         elif kind == "minus":
             painter.drawLine(QPointF(5, 12), QPointF(19, 12))
@@ -614,6 +666,8 @@ class ExportRibbon(QObject):
             "切换透明背景棋盘格；查看底不进入成品",
             with_text=False,
         )
+        self.checker_button.setCheckable(True)
+        self.checker_button.setChecked(True)
         actions.addWidget(_hairline(self.top_bar))
         self.refresh_button = self._bar(
             self.top_bar, actions, "刷新", "refresh", "重新捕获当前源子图"
@@ -623,26 +677,58 @@ class ExportRibbon(QObject):
         self.copy_button = self._bar(
             self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
         )
+        self.export_split = QWidget(self.top_bar)
+        self.export_split.setFixedHeight(BAR_BUTTON_HEIGHT)
+        split_layout = QHBoxLayout(self.export_split)
+        split_layout.setContentsMargins(0, 0, 0, 0)
+        split_layout.setSpacing(0)
         self.export_button = self._bar(
-            self.top_bar, actions, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
+            self.export_split,
+            split_layout,
+            "导出",
+            "export",
+            "按当前画布导出 PNG 或 SVG 文件",
+            primary=True,
+        )
+        split_layout.addWidget(
+            _hairline(self.export_split, height=16, color="#9DBEDC")
         )
         self.export_menu_button = self._bar(
-            self.top_bar,
-            actions,
+            self.export_split,
+            split_layout,
             "",
             "chevron",
             "导出参数：格式、DPI、包含元素",
             with_text=False,
+            primary=True,
         )
+        actions.addWidget(self.export_split)
+
+        strip_actions = self.tool_strip.right_layout
         self.style_button = self._bar(
             self.tool_strip,
-            self.tool_strip.right_layout,
+            strip_actions,
             "样式",
             "style",
             "选中标注后调整预设、颜色与线宽",
             indicator=True,
         )
         self.style_button.setEnabled(False)
+        strip_actions.addWidget(_hairline(self.tool_strip, height=26))
+        self.undo_button = self._bar(
+            self.tool_strip, strip_actions, "", "undo", "撤销标注（⌘Z）", with_text=False
+        )
+        self.redo_button = self._bar(
+            self.tool_strip,
+            strip_actions,
+            "",
+            "redo",
+            "重做标注（⇧⌘Z）",
+            with_text=False,
+        )
+        self.delete_button = self._bar(
+            self.tool_strip, strip_actions, "", "trash", "删除选中标注（⌫）", with_text=False
+        )
         for button in (
             self.zoom_out_button,
             self.zoom_percent_button,
@@ -652,6 +738,8 @@ class ExportRibbon(QObject):
             self.export_button,
             self.copy_button,
         ):
+            button.setEnabled(False)
+        for button in (self.undo_button, self.redo_button, self.delete_button):
             button.setEnabled(False)
 
         self.top_bar.track_compact(
@@ -696,6 +784,7 @@ class ExportRibbon(QObject):
         *,
         with_text: bool = True,
         indicator: bool = False,
+        primary: bool = False,
     ) -> RibbonButton:
         button = RibbonButton(
             text,
@@ -704,6 +793,7 @@ class ExportRibbon(QObject):
             variant="bar",
             with_text=with_text,
             indicator=indicator,
+            primary=primary,
             parent=parent,
         )
         layout.addWidget(button)

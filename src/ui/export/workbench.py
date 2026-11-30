@@ -18,7 +18,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.export_models import CanvasSpec, ExportSnapshot, ExportScope, Size2D
+from src.core.export_models import (
+    CanvasSpec,
+    ExportSnapshot,
+    ExportScope,
+    OutputFormat,
+    Size2D,
+)
 from src.core.export_settings import (
     ExportPreferences,
     export_preferences_to_json,
@@ -90,6 +96,9 @@ class ExportWorkbench(QWidget):
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
+        self.ribbon.undo_button.clicked.connect(self._undo_annotation)
+        self.ribbon.redo_button.clicked.connect(self._redo_annotation)
+        self.ribbon.delete_button.clicked.connect(self._delete_annotation)
         self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
         self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
         self.ribbon.style_button.clicked.connect(self._toggle_style_popover)
@@ -204,6 +213,8 @@ class ExportWorkbench(QWidget):
         self._load_export_preferences()
         self._loading_export_preferences = False
         self._refresh_export_availability()
+        self._update_export_label()
+        self._set_checker(self.canvas_panel.preview_checker.isChecked())
 
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(False)
@@ -211,6 +222,12 @@ class ExportWorkbench(QWidget):
         self.style_notice.setStyleSheet(f"color: {TEXT_MUTED};")
         self.style_notice.setAccessibleName(self.style_notice.text())
         self.status_bar.addWidget(self.style_notice)
+        self.source_label = QLabel("主窗口", self)
+        self.source_label.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 11px;"
+        )
+        self.source_label.setAccessibleName("主窗口尺寸控制")
+        self.status_bar.addPermanentWidget(self.source_label)
         for button in (
             self.ribbon.source_minus_button,
             self.ribbon.source_plus_button,
@@ -330,12 +347,21 @@ class ExportWorkbench(QWidget):
             self.status_bar.showMessage("设置未能写入；本次修改仅在当前会话生效")
 
     def _on_output_dpi_changed(self, _dpi: float) -> None:
+        self._update_export_label()
         self._save_export_preferences()
         self._refresh_export_availability()
 
     def _on_output_format_changed(self, _format) -> None:
+        self._update_export_label()
         self._save_export_preferences()
         self._refresh_export_availability()
+
+    def _update_export_label(self) -> None:
+        if self.output_panel.format == OutputFormat.SVG:
+            text = "导出 SVG"
+        else:
+            text = f"导出 PNG · {self.output_panel.dpi:g} DPI"
+        self.ribbon.export_button.set_label(text)
 
     def _on_output_elements_changed(
         self,
@@ -364,6 +390,7 @@ class ExportWorkbench(QWidget):
             and not self._stale
             and self.output_panel.can_export
         )
+        self.ribbon.export_menu_button.setEnabled(not self._export_busy)
 
     def set_export_busy(self, busy: bool) -> None:
         self._export_busy = busy
@@ -384,8 +411,16 @@ class ExportWorkbench(QWidget):
             self.ribbon.target_button,
         ):
             button.setEnabled(self.canvas_view is not None and not busy)
+        for button in (
+            self.ribbon.undo_button,
+            self.ribbon.redo_button,
+            self.ribbon.delete_button,
+        ):
+            button.setEnabled(False)
         self._sync_style_button()
         self._refresh_export_availability()
+        if not busy:
+            self._on_annotations_changed()
 
     def set_last_export(self, path: str, *, succeeded: bool) -> None:
         self.output_panel.set_last_result(path, visible=succeeded)
@@ -427,9 +462,25 @@ class ExportWorkbench(QWidget):
     def _on_annotations_changed(self) -> None:
         view = self.canvas_view
         if view is None:
+            for button in (
+                self.ribbon.undo_button,
+                self.ribbon.redo_button,
+                self.ribbon.delete_button,
+            ):
+                button.setEnabled(False)
             self._sync_style_button()
             return
         controller = view.annotation_controller
+        can_edit = not self._export_busy
+        self.ribbon.undo_button.setEnabled(
+            can_edit and controller.history.undo_steps > 0
+        )
+        self.ribbon.redo_button.setEnabled(
+            can_edit and controller.history.redo_steps > 0
+        )
+        self.ribbon.delete_button.setEnabled(
+            can_edit and controller.selected is not None
+        )
         self.annotation_panel.set_history_available(
             undo=controller.history.undo_steps > 0,
             redo=controller.history.redo_steps > 0,
@@ -442,6 +493,7 @@ class ExportWorkbench(QWidget):
     def _on_annotation_selection(self, item) -> None:
         self.annotation_panel.set_selection(item)
         self._sync_style_button()
+        self._on_annotations_changed()
 
     def _sync_tool_buttons(self, tool: str) -> None:
         for button, value in (
@@ -710,6 +762,20 @@ class ExportWorkbench(QWidget):
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _on_checker_changed(self, enabled: bool) -> None:
+        self._set_checker(enabled)
+
+    def _set_checker(self, enabled: bool) -> None:
+        """棋盘格唯一状态源：面板复选框与顶栏按钮互相跟随。"""
+
+        for widget in (
+            self.canvas_panel.preview_checker,
+            self.ribbon.checker_button,
+        ):
+            blocked = widget.blockSignals(True)
+            try:
+                widget.setChecked(enabled)
+            finally:
+                widget.blockSignals(blocked)
         if self.canvas_view is not None:
             self.canvas_view.set_checker(enabled)
 
@@ -718,7 +784,7 @@ class ExportWorkbench(QWidget):
             self.canvas_view.set_dark_preview(enabled)
 
     def _toggle_checker(self) -> None:
-        self.canvas_panel.preview_checker.toggle()
+        self._set_checker(not self.canvas_panel.preview_checker.isChecked())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         self.popovers.close_all()
