@@ -428,28 +428,34 @@ class SnapshotScene:
         )
         self.scene.addItem(self._canvas_annotation_group)
 
-        if plot_frames is None:
-            if len(snapshot.plots) != 1:
-                raise ValueError("多子图必须提供独立版框")
-            plot_frames = {snapshot.plots[0].plot_id: canvas.plot_frame}
+        try:
+            if plot_frames is None:
+                if len(snapshot.plots) != 1:
+                    raise ValueError("多子图必须提供独立版框")
+                plot_frames = {snapshot.plots[0].plot_id: canvas.plot_frame}
 
-        for plot in snapshot.plots:
-            content_frame = plot_frames[plot.plot_id]
-            self.plot_frames[plot.plot_id] = content_frame
-            x, y, width, height = plot.plot_rect_normalized
-            frame = PlotFrame(
-                content_frame.x_mm + x * content_frame.width_mm,
-                content_frame.y_mm + y * content_frame.height_mm,
-                width * content_frame.width_mm,
-                height * content_frame.height_mm,
-            )
-            item = self._create_plot(plot, frame, content_frame)
-            self.plot_items[plot.plot_id] = item
+            for plot in snapshot.plots:
+                content_frame = plot_frames[plot.plot_id]
+                self.plot_frames[plot.plot_id] = content_frame
+                x, y, width, height = plot.plot_rect_normalized
+                frame = PlotFrame(
+                    content_frame.x_mm + x * content_frame.width_mm,
+                    content_frame.y_mm + y * content_frame.height_mm,
+                    width * content_frame.width_mm,
+                    height * content_frame.height_mm,
+                )
+                item = self._create_plot(plot, frame, content_frame)
+                self.plot_items[plot.plot_id] = item
 
-        self._apply_xlinks()
-        self._restore_curve_child_state()
-        self.set_annotations(annotations)
-        self.verify_style_parity()
+            self._apply_xlinks()
+            self._restore_curve_child_state()
+            self.set_annotations(annotations)
+            self.verify_style_parity()
+        except BaseException:
+            # 构造中途失败时同样不能把有内容的独立场景直接留给 GC；
+            # Windows 上已复现 detached 场景回收触发原生堆损坏。
+            self.scene.clear()
+            raise
 
     def verify_style_parity(self) -> None:
         """从实际绘制子项反向提取样式，并与不可变源快照逐字段比较。"""
