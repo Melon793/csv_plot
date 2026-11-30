@@ -401,6 +401,11 @@ class RibbonButton(QToolButton):
             painter.drawPolyline(
                 [QPointF(6, 7), QPointF(7, 20), QPointF(17, 20), QPointF(18, 7)]
             )
+        elif kind == "zoom":
+            painter.drawEllipse(QRectF(4.0, 4.0, 12.5, 12.5))
+            painter.drawLine(QPointF(15.0, 15.0), QPointF(20.5, 20.5))
+            painter.drawLine(QPointF(7.5, 10.25), QPointF(13.0, 10.25))
+            painter.drawLine(QPointF(10.25, 7.5), QPointF(10.25, 13.0))
         elif kind == "minus":
             painter.drawLine(QPointF(5, 12), QPointF(19, 12))
         elif kind == "plus":
@@ -653,7 +658,7 @@ class ExportRibbon(QObject):
             self.top_bar,
             actions,
             "适应",
-            "fit",
+            "zoom",
             "缩放预设：适应 / 50% / 100% / 200% / 400%",
             indicator=True,
         )

@@ -807,7 +807,10 @@ class ExportWorkbench(QWidget):
                 )
             )
         button = self.ribbon.zoom_percent_button
-        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        try:
+            menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        finally:
+            menu.deleteLater()
 
     def _on_checker_changed(self, enabled: bool) -> None:
         self._set_checker(enabled)
