@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import math
 
-from PySide6.QtCore import QDateTime, QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 
 from PySide6.QtWidgets import (
-    QApplication,
     QComboBox,
     QFrame,
     QLabel,
-    QLayout,
     QPushButton,
-    QScrollArea,
-    QSplitter,
     QStatusBar,
     QVBoxLayout,
     QHBoxLayout,
@@ -30,34 +25,14 @@ from src.core.export_settings import (
     parse_export_preferences,
 )
 from src.core.settings import AppSettings, ConfigKey
+from src.ui.export.annotation_controller import TOOL_LABELS
 from src.ui.export.annotation_panel import AnnotationPanel
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
+from src.ui.export.popover import Popover, PopoverGroup
 from src.ui.export.ribbon import ExportRibbon
-from src.ui.theme import BG, TEXT_MUTED, TEXT_PRIMARY
-
-
-RIGHT_PANEL_MIN_WIDTH = 1080
-
-
-def _panel(title: str) -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame()
-    frame.setFrameShape(QFrame.Shape.NoFrame)
-    frame.setAutoFillBackground(True)
-    palette = frame.palette()
-    palette.setColor(frame.backgroundRole(), QColor(BG))
-    palette.setColor(frame.foregroundRole(), QColor(TEXT_PRIMARY))
-    frame.setPalette(palette)
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(14, 12, 14, 12)
-    layout.setSpacing(10)
-    heading = QLabel(title, frame)
-    font = heading.font()
-    font.setBold(True)
-    heading.setFont(font)
-    layout.addWidget(heading)
-    return frame, layout
+from src.ui.theme import TEXT_MUTED
 
 
 def _value(text: str) -> QLabel:
@@ -114,7 +89,15 @@ class ExportWorkbench(QWidget):
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
+        self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
+        self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
+        self.ribbon.style_button.clicked.connect(self._toggle_style_popover)
         root.addWidget(self.ribbon.top_bar)
+
+        self.snapshot_value = QLabel("尚未捕获快照", self)
+        self.snapshot_value.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.snapshot_value.setAccessibleName("快照状态")
+        self.ribbon.top_bar.left_layout.addWidget(self.snapshot_value)
 
         self.stale_bar = QFrame(self)
         self.stale_bar.setFrameShape(QFrame.Shape.NoFrame)
@@ -135,57 +118,56 @@ class ExportWorkbench(QWidget):
         root.addWidget(self.stale_bar)
         root.addWidget(self.ribbon.tool_strip)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.splitter.setChildrenCollapsible(False)
-        self.canvas_placeholder = QFrame(self.splitter)
-        self.canvas_placeholder.setAutoFillBackground(True)
-        palette = self.canvas_placeholder.palette()
-        palette.setColor(self.canvas_placeholder.backgroundRole(), QColor("#F7F8FA"))
-        self.canvas_placeholder.setPalette(palette)
-        self.canvas_layout = QVBoxLayout(self.canvas_placeholder)
+        self.canvas_host = QFrame(self)
+        self.canvas_host.setFrameShape(QFrame.Shape.NoFrame)
+        self.canvas_host.setAutoFillBackground(True)
+        palette = self.canvas_host.palette()
+        palette.setColor(self.canvas_host.backgroundRole(), QColor("#F7F8FA"))
+        self.canvas_host.setPalette(palette)
+        self.canvas_layout = QVBoxLayout(self.canvas_host)
         self.canvas_layout.setContentsMargins(0, 0, 0, 0)
+        self.canvas_empty = QWidget(self.canvas_host)
+        empty_layout = QVBoxLayout(self.canvas_empty)
+        empty_layout.setContentsMargins(0, 0, 0, 0)
+        empty_layout.setSpacing(10)
         self.canvas_message = _value("尚未捕获可导出的快照")
         self.canvas_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.canvas_layout.addWidget(self.canvas_message, 1)
+        self.canvas_refresh_button = QPushButton("刷新快照", self.canvas_empty)
+        self.canvas_refresh_button.clicked.connect(self.refresh_requested.emit)
+        empty_layout.addStretch(1)
+        empty_layout.addWidget(
+            self.canvas_message, 0, Qt.AlignmentFlag.AlignHCenter
+        )
+        empty_layout.addWidget(
+            self.canvas_refresh_button, 0, Qt.AlignmentFlag.AlignHCenter
+        )
+        empty_layout.addStretch(1)
+        self.canvas_layout.addWidget(self.canvas_empty, 1)
         self.canvas_view: CanvasView | None = None
-        self.splitter.addWidget(self.canvas_placeholder)
+        root.addWidget(self.canvas_host, 1)
 
-        self.right_panel = QScrollArea(self.splitter)
-        self.right_panel.setFrameShape(QFrame.Shape.NoFrame)
-        self.right_panel.setWidgetResizable(True)
-        self.right_panel.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        self.right_panel.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.right_content = QFrame(self.right_panel)
-        self.right_content.setFrameShape(QFrame.Shape.NoFrame)
-        panel_layout = QVBoxLayout(self.right_content)
-        panel_layout.setContentsMargins(0, 0, 0, 0)
-        panel_layout.setSpacing(8)
-        panel_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-
-        canvas_panel, canvas_layout = _panel("画布")
-        self.scope_combo = QComboBox()
+        self.scope_combo = QComboBox(self)
         self.scope_combo.addItem("当前子图", ExportScope.CURRENT_PLOT)
         self.scope_combo.addItem("当前页可见子图", ExportScope.VISIBLE_PAGE)
         self.scope_combo.currentIndexChanged.connect(
             lambda _index: self.scope_changed.emit(self.scope_combo.currentData())
         )
-        self.canvas_panel = CanvasPanel(canvas_panel)
+        self.canvas_panel = CanvasPanel(self)
         self.canvas_panel.spec_changed.connect(self._on_canvas_spec_changed)
         self.canvas_panel.fixed_x_changed.connect(self._on_fixed_x_changed)
         self.canvas_panel.restore_view_requested.connect(self._restore_opened_view)
         self.canvas_panel.preview_checker_changed.connect(self._on_checker_changed)
         self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
-        canvas_layout.addWidget(self.scope_combo)
-        canvas_layout.addWidget(self.canvas_panel)
-        canvas_layout.addStretch(1)
-        panel_layout.addWidget(canvas_panel)
+        canvas_body = QWidget(self)
+        canvas_body_layout = QVBoxLayout(canvas_body)
+        canvas_body_layout.setContentsMargins(0, 0, 0, 0)
+        canvas_body_layout.setSpacing(8)
+        canvas_body_layout.addWidget(self.scope_combo)
+        canvas_body_layout.addWidget(self.canvas_panel)
+        self.canvas_popover = Popover(self, width=352, title="画布")
+        self.canvas_popover.set_content(canvas_body)
 
-        annotation_panel, annotation_layout = _panel("标注")
-        self.annotation_panel = AnnotationPanel(annotation_panel)
+        self.annotation_panel = AnnotationPanel(self)
         self.annotation_panel.changed.connect(self._on_annotation_changed)
         self.annotation_panel.preset_requested.connect(self._on_annotation_preset)
         self.annotation_panel.continuous_requested.connect(
@@ -195,13 +177,10 @@ class ExportWorkbench(QWidget):
         self.annotation_panel.delete_requested.connect(self._delete_annotation)
         self.annotation_panel.undo_requested.connect(self._undo_annotation)
         self.annotation_panel.redo_requested.connect(self._redo_annotation)
-        annotation_layout.addWidget(self.annotation_panel)
-        annotation_layout.addStretch(1)
-        panel_layout.addWidget(annotation_panel)
+        self.style_popover = Popover(self, width=320, title="标注样式")
+        self.style_popover.set_content(self.annotation_panel)
 
-        output_panel, output_layout = _panel("输出")
-        self.snapshot_value = _value("尚未捕获快照")
-        self.output_panel = OutputPanel(output_panel)
+        self.output_panel = OutputPanel(self)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
         self.output_panel.location_requested.connect(
             self.export_location_requested.emit
@@ -212,32 +191,16 @@ class ExportWorkbench(QWidget):
         self.output_panel.office_notice.dismissed_changed.connect(
             self._save_export_preferences
         )
-        output_layout.addWidget(self.snapshot_value)
-        output_layout.addWidget(self.output_panel)
-        output_layout.addStretch(1)
-        panel_layout.addWidget(output_panel)
-        self.right_panel.setWidget(self.right_content)
-        self._right_panel_min_width = 0
-        self._right_panel_visibility_threshold = RIGHT_PANEL_MIN_WIDTH
-        self._last_window_width = -1
-        self._last_right_panel_visible = False
-        self._updating_right_panel = False
-        self._right_panel_metrics_timer = QTimer(self)
-        self._right_panel_metrics_timer.setSingleShot(True)
-        self._right_panel_metrics_timer.setInterval(0)
-        self._right_panel_metrics_timer.timeout.connect(self._update_panel_visibility)
-        QApplication.instance().fontChanged.connect(
-            self._right_panel_metrics_timer.start
-        )
-        self.right_panel.verticalScrollBar().installEventFilter(self)
-        self._refresh_right_panel_metrics()
-        minimum_width = self._right_panel_min_width
-        self.splitter.addWidget(self.right_panel)
-        right_width = max(minimum_width, round(self.width() * 0.27))
-        self.splitter.setSizes((max(1, self.width() - right_width), right_width))
-        self.splitter.setStretchFactor(0, 73)
-        self.splitter.setStretchFactor(1, 27)
-        root.addWidget(self.splitter, 1)
+        self.export_popover = Popover(self, width=360, title="导出")
+        self.export_popover.set_content(self.output_panel)
+        dialog = self.output_panel.elements_dialog
+        dialog.setParent(self, dialog.windowFlags())
+        self.export_popover.add_owned_window(dialog)
+
+        self.popovers = PopoverGroup(self)
+        for popover in (self.canvas_popover, self.style_popover, self.export_popover):
+            self.popovers.add(popover)
+
         self.output_panel.office_notice.setParent(self)
         root.addWidget(self.output_panel.office_notice)
 
@@ -263,8 +226,9 @@ class ExportWorkbench(QWidget):
         ):
             self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
-        self._update_panel_visibility()
         self._set_preview_enabled(False)
+        self._sync_canvas_button()
+        self._sync_style_button()
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -286,67 +250,43 @@ class ExportWorkbench(QWidget):
         )
         return max(1, width), max(1, height)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().resizeEvent(event)
-        self._update_panel_visibility()
-
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().showEvent(event)
-        self._update_panel_visibility()
-
-    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().changeEvent(event)
-        if event.type() in {
-            QEvent.Type.ApplicationFontChange,
-            QEvent.Type.FontChange,
-            QEvent.Type.StyleChange,
-            QEvent.Type.LayoutRequest,
-        }:
-            self._update_panel_visibility()
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
-        if watched is self.right_panel.verticalScrollBar() and event.type() in {
-            QEvent.Type.StyleChange,
-            QEvent.Type.FontChange,
-            QEvent.Type.LayoutRequest,
-        }:
-            self._right_panel_metrics_timer.start()
-        return super().eventFilter(watched, event)
-
-    def _refresh_right_panel_metrics(self) -> bool:
-        minimum_width = (
-            self.right_content.minimumSizeHint().width()
-            + self.right_panel.verticalScrollBar().sizeHint().width()
-            + 2 * self.right_panel.frameWidth()
+    def _toggle_canvas_popover(self) -> None:
+        self.popovers.toggle(
+            self.canvas_popover, self.ribbon.canvas_menu_button
         )
-        if minimum_width == self._right_panel_min_width:
-            return False
-        self._updating_right_panel = True
-        try:
-            self.right_panel.setMinimumWidth(max(250, minimum_width))
-        finally:
-            self._updating_right_panel = False
-        self._right_panel_min_width = minimum_width
-        self._right_panel_visibility_threshold = max(
-            RIGHT_PANEL_MIN_WIDTH,
-            math.ceil(minimum_width / 0.27),
-        )
-        return True
 
-    def _update_panel_visibility(self) -> None:
-        if getattr(self, "_updating_right_panel", True):
+    def _toggle_export_popover(self) -> None:
+        self.popovers.toggle(
+            self.export_popover, self.ribbon.export_menu_button, align="right"
+        )
+
+    def _toggle_style_popover(self) -> None:
+        self.popovers.toggle(
+            self.style_popover, self.ribbon.style_button, align="right"
+        )
+
+    def _sync_canvas_button(self) -> None:
+        spec = self.canvas_panel.canvas_spec
+        if self.canvas_view is None or spec is None:
+            text = "画布"
+        else:
+            preset = self.canvas_panel.preset_combo.currentText()
+            unit = self.canvas_panel.unit_combo.currentText()
+            width = self.canvas_panel.width_spin.value()
+            height = self.canvas_panel.height_spin.value()
+            text = f"{preset} · {width:g}×{height:g} {unit}"
+        self.ribbon.canvas_menu_button.set_label(text)
+
+    def _sync_style_button(self) -> None:
+        view = self.canvas_view
+        selected = view.annotation_controller.selected if view is not None else None
+        if selected is None:
+            self.ribbon.style_button.setEnabled(False)
+            self.ribbon.style_button.set_label("样式")
             return
-        metrics_changed = self._refresh_right_panel_metrics()
-        width_changed = self.width() != self._last_window_width
-        visible = self.width() >= self._right_panel_visibility_threshold
-        visibility_changed = visible != self._last_right_panel_visible
-        self.right_panel.setVisible(visible)
-        if visible and (width_changed or visibility_changed or metrics_changed):
-            width = max(1, self.splitter.width())
-            right_width = max(self._right_panel_min_width, round(width * 0.27))
-            self.splitter.setSizes((max(1, width - right_width), right_width))
-        self._last_window_width = self.width()
-        self._last_right_panel_visible = visible
+        kind = TOOL_LABELS.get(selected.kind, selected.kind)
+        self.ribbon.style_button.setEnabled(not self._export_busy)
+        self.ribbon.style_button.set_label(f"样式 · {kind}")
 
     def _load_export_preferences(self) -> None:
         raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
@@ -435,6 +375,10 @@ class ExportWorkbench(QWidget):
 
     def set_export_busy(self, busy: bool) -> None:
         self._export_busy = busy
+        if busy:
+            self.popovers.close_all()
+        self.ribbon.canvas_menu_button.setEnabled(not busy)
+        self.ribbon.export_menu_button.setEnabled(not busy)
         self.output_panel.set_busy(busy)
         self.annotation_panel.setEnabled(not busy)
         for button in (
@@ -448,6 +392,7 @@ class ExportWorkbench(QWidget):
             self.ribbon.target_button,
         ):
             button.setEnabled(self.canvas_view is not None and not busy)
+        self._sync_style_button()
         self._refresh_export_availability()
 
     def set_last_export(self, path: str, *, succeeded: bool) -> None:
@@ -476,7 +421,7 @@ class ExportWorkbench(QWidget):
     def _bind_annotations(self, view: CanvasView) -> None:
         controller = view.annotation_controller
         controller.changed.connect(self._on_annotations_changed)
-        controller.selection_changed.connect(self.annotation_panel.set_selection)
+        controller.selection_changed.connect(self._on_annotation_selection)
         controller.message.connect(self.status_bar.showMessage)
         self.annotation_panel.continuous_check.blockSignals(True)
         self.annotation_panel.continuous_check.setChecked(controller.continuous)
@@ -486,6 +431,7 @@ class ExportWorkbench(QWidget):
     def _on_annotations_changed(self) -> None:
         view = self.canvas_view
         if view is None:
+            self._sync_style_button()
             return
         controller = view.annotation_controller
         self.annotation_panel.set_history_available(
@@ -494,7 +440,12 @@ class ExportWorkbench(QWidget):
         )
         self.annotation_panel.set_selection(controller.selected)
         self._sync_tool_buttons(controller.tool)
+        self._sync_style_button()
         self._refresh_export_availability()
+
+    def _on_annotation_selection(self, item) -> None:
+        self.annotation_panel.set_selection(item)
+        self._sync_style_button()
 
     def _sync_tool_buttons(self, tool: str) -> None:
         for button, value in (
@@ -663,7 +614,7 @@ class ExportWorkbench(QWidget):
         self.output_panel.set_canvas(spec)
         self.output_panel.set_snapshot(snapshot)
         if self.canvas_view is None:
-            view = CanvasView(snapshot, spec, self.canvas_placeholder)
+            view = CanvasView(snapshot, spec, self.canvas_host)
             view.frame_edited.connect(self.canvas_panel.set_frame)
             self._bind_annotations(view)
             self.canvas_layout.insertWidget(0, view, 1)
@@ -677,8 +628,9 @@ class ExportWorkbench(QWidget):
             self.output_panel.hidden_cursors,
             self.output_panel.hidden_regions,
         )
-        self.canvas_message.hide()
+        self.canvas_empty.hide()
         self._set_preview_enabled(True)
+        self._sync_canvas_button()
         self._on_fixed_x_changed(self.canvas_panel.fixed_x_check.isChecked())
         self._on_checker_changed(self.canvas_panel.preview_checker.isChecked())
         self._on_dark_preview_changed(self.canvas_panel.preview_dark.isChecked())
@@ -690,11 +642,15 @@ class ExportWorkbench(QWidget):
         if view is not None:
             self.canvas_layout.removeWidget(view)
             view.deleteLater()
-        self.canvas_message.show()
+        self.style_popover.close()
+        self.annotation_panel.set_selection(None)
+        self.canvas_empty.show()
         self.canvas_panel.clear_snapshot()
         self.output_panel.set_canvas(None)
         self.output_panel.set_snapshot(None)
         self._set_preview_enabled(False)
+        self._sync_canvas_button()
+        self._sync_style_button()
         self._refresh_export_availability()
 
     def _set_preview_enabled(self, enabled: bool) -> None:
@@ -721,6 +677,7 @@ class ExportWorkbench(QWidget):
             self.canvas_view.set_canvas(spec)
         self.output_panel.set_canvas(spec)
         self._save_export_preferences(spec)
+        self._sync_canvas_button()
         self._refresh_export_availability()
 
     def _on_fixed_x_changed(self, enabled: bool) -> None:
@@ -751,6 +708,7 @@ class ExportWorkbench(QWidget):
         self.canvas_panel.preview_checker.toggle()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.popovers.close_all()
         self.close_requested.emit()
         event.accept()
         self.hide()

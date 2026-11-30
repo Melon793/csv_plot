@@ -34,7 +34,7 @@ def test_show_for_positions_below_anchor(qapp, qtbot):
     assert popover.isVisible()
     assert popover.width() == 320
     assert popover.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-    expected = anchor.mapToGlobal(QPoint(0, anchor.height() + 6))
+    expected = anchor.mapToGlobal(QPoint(0, anchor.height() + 8))
     assert popover.pos() == expected
 
 
@@ -173,6 +173,42 @@ def test_right_alignment_stays_inside_available_screen(qapp, qtbot):
 
     assert popover.geometry().right() <= available.right()
     assert popover.geometry().right() <= max(anchor_right, available.right())
+
+
+def test_tall_content_is_capped_and_scrolls(qapp, qtbot):
+    host = QWidget()
+    host.resize(640, 420)
+    qtbot.addWidget(host)
+    anchor = QPushButton("画布", host)
+    host.show()
+    popover, body = _spawn(qtbot, host)
+    body.setMinimumHeight(1600)
+    popover.show_for(anchor)
+    for _ in range(4):
+        qapp.processEvents()
+
+    screen = anchor.screen() or QGuiApplication.primaryScreen()
+    available = screen.availableGeometry()
+    assert popover.height() <= available.height() - 24
+    assert popover._scroll.verticalScrollBar().maximum() > 0
+
+
+def test_content_layout_request_refits_height(qapp, qtbot):
+    host = QWidget()
+    qtbot.addWidget(host)
+    anchor = QPushButton("画布", host)
+    host.show()
+    popover, body = _spawn(qtbot, host)
+    popover.show_for(anchor)
+    for _ in range(4):
+        qapp.processEvents()
+    before = popover.height()
+
+    body.setMinimumHeight(body.height() + 80)
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert popover.height() > before
 
 
 def test_real_mouse_press_outside_closes(qapp, qtbot):

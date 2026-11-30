@@ -58,12 +58,14 @@ class RibbonButton(QToolButton):
         *,
         variant: str = "tool",
         with_text: bool = True,
+        indicator: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.icon_kind = icon_kind
         self.variant = variant
         self.with_text = with_text
+        self.indicator = indicator
         self._compact = False
         if variant == "tool":
             self.icon_size = TOOL_ICON_SIZE
@@ -99,12 +101,22 @@ class RibbonButton(QToolButton):
         self._apply_bar_width()
         self.update()
 
+    def set_label(self, text: str) -> None:
+        """更新按钮文字；顶栏按钮同步重算宽度。"""
+
+        self.setText(text)
+        if self.variant == "bar":
+            self._apply_bar_width()
+        self.update()
+
     def _apply_bar_width(self) -> None:
         if not self.with_text or self._compact:
-            self.setFixedWidth(30 if self.with_text else 46)
+            self.setFixedWidth(30)
             return
         metrics = QFontMetrics(self._label_font())
         width = 10 + self.icon_size + 6 + metrics.horizontalAdvance(self.text()) + 10
+        if self.indicator:
+            width += 12
         self.setFixedWidth(max(44, width))
 
     def _label_font(self) -> QFont:
@@ -163,6 +175,8 @@ class RibbonButton(QToolButton):
                 self._paint_icon(painter, icon_x, icon_y, glyph)
                 if self.with_text and not self._compact:
                     self._paint_bar_label(painter, icon_x + self.icon_size + 6.0, enabled)
+                if self.indicator and not self._compact:
+                    self._paint_chevron(painter, enabled)
             else:
                 self._paint_icon(
                     painter,
@@ -188,6 +202,24 @@ class RibbonButton(QToolButton):
                 self.text(), Qt.TextElideMode.ElideRight, int(rect.width())
             ),
         )
+
+    def _paint_chevron(self, painter: QPainter, enabled: bool) -> None:
+        painter.save()
+        painter.setPen(
+            QPen(
+                QColor(GLYPH_COLOR if enabled else TEXT_MUTED),
+                1.6,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        cx = self.width() - 11.0
+        cy = self.height() / 2.0
+        painter.drawPolyline(
+            [QPointF(cx - 3.5, cy - 2.0), QPointF(cx, cy + 1.5), QPointF(cx + 3.5, cy - 2.0)]
+        )
+        painter.restore()
 
     def _paint_bar_label(self, painter: QPainter, x: float, enabled: bool) -> None:
         font = self._label_font()
@@ -294,6 +326,21 @@ class RibbonButton(QToolButton):
             path.lineTo(4, 4)
             path.lineTo(15, 4)
             painter.drawPath(path)
+        elif kind == "canvas":
+            painter.drawRect(QRectF(4, 3, 16, 18))
+            painter.drawLine(QPointF(4, 8), QPointF(20, 8))
+            painter.drawLine(QPointF(8, 3), QPointF(8, 8))
+        elif kind == "chevron":
+            painter.drawPolyline(
+                [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
+            )
+        elif kind == "style":
+            painter.drawLine(QPointF(4, 7), QPointF(14, 7))
+            painter.drawLine(QPointF(18, 7), QPointF(21, 7))
+            painter.drawLine(QPointF(4, 17), QPointF(7, 17))
+            painter.drawLine(QPointF(11, 17), QPointF(21, 17))
+            painter.drawEllipse(QRectF(12.5, 4.5, 5, 5))
+            painter.drawEllipse(QRectF(5.5, 14.5, 5, 5))
         elif kind in {"window_minus", "window_plus"}:
             painter.drawRect(QRectF(3.5, 5.5, 17, 13))
             sign_y = 12.0
@@ -406,6 +453,15 @@ class ExportRibbon(QObject):
         self._host = host
         self.top_bar = _BarRow(host)
         self.tool_strip = _ToolRow(host)
+
+        self.canvas_menu_button = self._bar(
+            self.top_bar,
+            self.top_bar.left_layout,
+            "画布",
+            "canvas",
+            "画布参数：比例、尺寸、边距、背景与查看方式",
+            indicator=True,
+        )
 
         self.source_minus_button = self.compact_button(
             host,
@@ -539,9 +595,26 @@ class ExportRibbon(QObject):
         self.export_button = self._bar(
             self.top_bar, actions, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
         )
+        self.export_menu_button = self._bar(
+            self.top_bar,
+            actions,
+            "",
+            "chevron",
+            "导出参数：格式、DPI、包含元素",
+            with_text=False,
+        )
         self.copy_button = self._bar(
             self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
         )
+        self.style_button = self._bar(
+            self.tool_strip,
+            self.tool_strip.right_layout,
+            "样式",
+            "style",
+            "选中标注后调整预设、颜色与线宽",
+            indicator=True,
+        )
+        self.style_button.setEnabled(False)
         for button in (
             self.fit_button,
             self.actual_button,
@@ -552,6 +625,7 @@ class ExportRibbon(QObject):
             button.setEnabled(False)
 
         self.top_bar.track_compact(
+            self.canvas_menu_button,
             self.refresh_button,
             self.fit_button,
             self.actual_button,
@@ -591,6 +665,7 @@ class ExportRibbon(QObject):
         tooltip: str,
         *,
         with_text: bool = True,
+        indicator: bool = False,
     ) -> RibbonButton:
         button = RibbonButton(
             text,
@@ -598,6 +673,7 @@ class ExportRibbon(QObject):
             tooltip,
             variant="bar",
             with_text=with_text,
+            indicator=indicator,
             parent=parent,
         )
         layout.addWidget(button)

@@ -13,21 +13,26 @@ from __future__ import annotations
 from typing import Literal
 import weakref
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFrame,
     QLabel,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 BORDER_COLOR = "#DFE3E8"
 RADIUS = 10.0
-ANCHOR_GAP = 6
+ANCHOR_GAP = 8
 CONTENT_MARGIN = 14
 _BORDER_INSET = 1
+_SCREEN_MARGIN = 24
+_MIN_HEIGHT = 120
 
 
 class Popover(QDialog):
@@ -54,6 +59,8 @@ class Popover(QDialog):
         self._anchor_ref: weakref.ReferenceType | None = None
         self._owned_refs: list[weakref.ReferenceType] = []
         self._app_filter = False
+        self._screen = None
+        self._fit_pending = False
         self.content: QWidget | None = None
 
         self._layout = QVBoxLayout(self)
@@ -67,16 +74,29 @@ class Popover(QDialog):
             font.setBold(True)
             self.title_label.setFont(font)
             self._layout.addWidget(self.title_label)
+        self._scroll = QScrollArea(self)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll.viewport().setAutoFillBackground(False)
+        self._scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self._layout.addWidget(self._scroll, 1)
         self.setFixedWidth(width)
         parent.installEventFilter(self)
 
     # -- 内容 -----------------------------------------------------------
     def set_content(self, widget: QWidget) -> None:
-        widget.setParent(self)
-        self._layout.addWidget(widget)
+        widget.setParent(self._scroll.viewport())
+        self._scroll.setWidget(widget)
+        widget.installEventFilter(self)
+        self._scroll.viewport().installEventFilter(self)
         self.content = widget
         widget.show()
-        self.adjustSize()
+        self._fit_to_content()
 
     def add_owned_window(self, window: QWidget) -> None:
         """登记不属于浮层、但不应触发外部点击关闭的窗口（如元素对话框）。"""
@@ -88,11 +108,47 @@ class Popover(QDialog):
         self, anchor: QWidget, *, align: Literal["left", "right"] = "left"
     ) -> None:
         self._anchor_ref = weakref.ref(anchor)
-        self.adjustSize()
+        self._screen = anchor.screen() or QGuiApplication.primaryScreen()
+        self._fit_to_content(self._screen)
         self._move_below(anchor, align)
         self.show()
         self.raise_()
         self._install_app_filter()
+
+    def _fit_to_content(self, screen=None) -> None:
+        """按内容高度调整浮层；超过屏幕可用高度时由内部滚动承接。"""
+
+        self._layout.activate()
+        limit = 600
+        screen = screen or self._screen or self.screen()
+        if screen is not None:
+            limit = max(
+                _MIN_HEIGHT,
+                screen.availableGeometry().height() - _SCREEN_MARGIN,
+            )
+        self.setMaximumHeight(limit)
+        hint = self.sizeHint().height()
+        if self.content is not None:
+            extra = 2 * (CONTENT_MARGIN + _BORDER_INSET) + 8
+            if self.title_label is not None:
+                extra += self.title_label.sizeHint().height() + 8
+            content_hint = self.content.sizeHint().expandedTo(
+                self.content.minimumSize()
+            )
+            hint = max(hint, content_hint.height() + extra)
+        target = min(hint, limit)
+        self.resize(self._width, max(_MIN_HEIGHT, target))
+
+    def _schedule_fit(self) -> None:
+        if self._fit_pending:
+            return
+        self._fit_pending = True
+        QTimer.singleShot(0, self._apply_pending_fit)
+
+    def _apply_pending_fit(self) -> None:
+        self._fit_pending = False
+        if self.isVisible():
+            self._fit_to_content()
 
     def toggle_for(
         self, anchor: QWidget, *, align: Literal["left", "right"] = "left"
@@ -107,7 +163,7 @@ class Popover(QDialog):
         width = self.width()
         x = origin.x() + anchor.width() - width if align == "right" else origin.x()
         y = origin.y()
-        screen = anchor.screen() or QGuiApplication.primaryScreen()
+        screen = self._screen or anchor.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
             x = max(available.left(), min(x, available.right() - width + 1))
@@ -163,6 +219,12 @@ class Popover(QDialog):
         self.close()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if (
+            watched in (self.content, self._scroll.viewport())
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            self._schedule_fit()
+            return False
         if watched is self.parentWidget():
             if event.type() in {
                 QEvent.Type.Move,
