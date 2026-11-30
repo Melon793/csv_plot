@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QLabel,
     QMessageBox,
     QPushButton,
     QWidget,
@@ -44,7 +43,14 @@ from src.core.report_annotation import ReportAnnotation
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
-from src.ui.export.ribbon import LARGE_ICON_SIZE, SMALL_ICON_SIZE
+from src.ui.export.ribbon import (
+    BAR_BUTTON_HEIGHT,
+    BAR_ICON_SIZE,
+    TOOL_BUTTON_SIZE,
+    TOOL_ICON_SIZE,
+    TOOL_STRIP_HEIGHT,
+    TOP_BAR_HEIGHT,
+)
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from src.ui.export.workbench import ExportWorkbench
 from tests.fixtures.data_factory import make_export_snapshot
@@ -247,10 +253,16 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         ribbon.text_button,
         ribbon.arrow_button,
         ribbon.rectangle_button,
+        ribbon.ellipse_button,
+        ribbon.line_button,
+        ribbon.polyline_button,
+        ribbon.target_button,
     ):
-        assert button.icon_size == LARGE_ICON_SIZE == 38
+        assert button.icon_size == TOOL_ICON_SIZE == 20
+        assert button.size().toTuple() == (TOOL_BUTTON_SIZE, TOOL_BUTTON_SIZE)
         assert not button.isEnabled()
         assert button.toolTip()
+        assert button.style_option().arrowType == Qt.ArrowType.NoArrow
     for button in (
         ribbon.refresh_button,
         ribbon.fit_button,
@@ -258,12 +270,9 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         ribbon.checker_button,
         ribbon.export_button,
         ribbon.copy_button,
-        ribbon.ellipse_button,
-        ribbon.line_button,
-        ribbon.polyline_button,
-        ribbon.target_button,
     ):
-        assert button.icon_size == SMALL_ICON_SIZE == 22
+        assert button.icon_size == BAR_ICON_SIZE == 16
+        assert button.height() == BAR_BUTTON_HEIGHT == 30
     assert ribbon.refresh_button.isEnabled()
     assert all(
         not button.isEnabled()
@@ -278,25 +287,27 @@ def test_ribbon_sizes_and_stage_gates(qapp):
     qapp.processEvents()
 
 
-def test_ribbon_group_caption_follows_buttons_and_has_no_popup_arrow(qapp):
+def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):
     wb = ExportWorkbenchService.get_instance().workbench
-    wb.resize(1579, 896)
+    wb.resize(1200, 760)
     wb.show()
     for _ in range(4):
         qapp.processEvents()
-    group = wb.ribbon.select_button.parentWidget()
-    caption = group.findChild(QLabel)
-    buttons = group.findChildren(wb.ribbon.select_button.__class__)
-    assert caption is not None
-    assert buttons
-    assert all(
-        button.style_option().arrowType == Qt.ArrowType.NoArrow for button in buttons
-    )
-    union = QRect()
-    for button in buttons:
-        union = union.united(button.geometry())
-    assert caption.geometry().center().x() == pytest.approx(union.center().x(), abs=6)
-    assert group.width() <= union.width() + 40
+
+    assert wb.ribbon.top_bar.height() == TOP_BAR_HEIGHT == 44
+    assert wb.ribbon.tool_strip.height() == TOOL_STRIP_HEIGHT == 48
+    assert not wb.ribbon.refresh_button.is_compact
+
+    wb.resize(820, 700)
+    for _ in range(4):
+        qapp.processEvents()
+    assert wb.ribbon.refresh_button.is_compact
+    assert wb.ribbon.export_button.is_compact
+
+    wb.resize(1200, 760)
+    for _ in range(4):
+        qapp.processEvents()
+    assert not wb.ribbon.refresh_button.is_compact
 
 
 @pytest.mark.parametrize("size", [(1579, 896), (1200, 760)])

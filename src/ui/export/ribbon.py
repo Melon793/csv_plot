@@ -1,30 +1,54 @@
-"""导出工作台两行 Ribbon：原生按钮壳、DPR 无关的矢量语义图标。"""
+"""导出工作台顶栏与工具条：原生按钮壳、DPR 无关的矢量图标。
+
+顶栏（44pt）放一次性的预览/导出动作；工具条（48pt）放标注工具。
+按钮壳默认交给平台 QStyle；只有「悬停灰底 / 选中蓝底」两种内容态自绘，
+因为原生 checked 只能表达灰底。图标默认深灰，选中改品牌蓝。
+"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QFrame,
     QHBoxLayout,
-    QLabel,
     QSizePolicy,
     QStyle,
     QStyleOptionToolButton,
     QToolButton,
-    QVBoxLayout,
     QWidget,
 )
 
-from src.ui.theme import ACCENT, TEXT_MUTED, TEXT_PRIMARY
+from src.ui.theme import ACCENT, CHIP_OFF_BG, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
+
+TOOL_ICON_SIZE = 20
+TOOL_BUTTON_SIZE = 42
+BAR_ICON_SIZE = 16
+BAR_BUTTON_HEIGHT = 30
+STATUS_ICON_SIZE = 22
+TOP_BAR_HEIGHT = 44
+TOOL_STRIP_HEIGHT = 48
+COMPACT_WIDTH = 860
+GLYPH_COLOR = "#3C4043"
 
 
-LARGE_ICON_SIZE = 38
-SMALL_ICON_SIZE = 22
+def _hairline(parent: QWidget, *, height: int = 18) -> QWidget:
+    line = QWidget(parent)
+    line.setFixedSize(1, height)
+    line.setAutoFillBackground(True)
+    palette = line.palette()
+    palette.setColor(line.backgroundRole(), QColor("#D9DBE1"))
+    line.setPalette(palette)
+    return line
 
 
 class RibbonButton(QToolButton):
-    """图标+文字由矢量层绘制，按钮壳仍交给当前平台 QStyle。"""
+    """图标与文字由矢量层绘制，按钮壳仍走当前平台 QStyle。
+
+    variant:
+    - ``tool``：工具条按钮，图标上、标签下；
+    - ``bar``：顶栏按钮，图标左、文字右；
+    - ``status``：状态栏紧凑按钮，只有图标。
+    """
 
     def __init__(
         self,
@@ -32,23 +56,63 @@ class RibbonButton(QToolButton):
         icon_kind: str,
         tooltip: str,
         *,
-        large: bool = False,
+        variant: str = "tool",
+        with_text: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.icon_kind = icon_kind
-        self.large = large
-        self.icon_size = LARGE_ICON_SIZE if large else SMALL_ICON_SIZE
+        self.variant = variant
+        self.with_text = with_text
+        self._compact = False
+        if variant == "tool":
+            self.icon_size = TOOL_ICON_SIZE
+        elif variant == "bar":
+            self.icon_size = BAR_ICON_SIZE
+        else:
+            self.icon_size = STATUS_ICON_SIZE
         self.setText(text)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setAutoRaise(True)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setFixedSize(78, 68) if large else self.setFixedSize(68, 46)
+        if variant == "tool":
+            self.setFixedSize(TOOL_BUTTON_SIZE, TOOL_BUTTON_SIZE)
+        if variant == "bar":
+            self.setFixedHeight(BAR_BUTTON_HEIGHT)
+            self._apply_bar_width()
+        elif variant == "status":
+            self.setFixedSize(30, 30)
         self.setToolTip(tooltip)
         self.base_tooltip = tooltip
         self.setAccessibleName(f"{text}。{tooltip}")
 
+    # -- 尺寸与紧凑态 ---------------------------------------------------
+    @property
+    def is_compact(self) -> bool:
+        return self._compact
+
+    def set_compact(self, compact: bool) -> None:
+        if self.variant != "bar" or not self.with_text or self._compact == compact:
+            return
+        self._compact = compact
+        self._apply_bar_width()
+        self.update()
+
+    def _apply_bar_width(self) -> None:
+        if not self.with_text or self._compact:
+            self.setFixedWidth(30 if self.with_text else 46)
+            return
+        metrics = QFontMetrics(self._label_font())
+        width = 10 + self.icon_size + 6 + metrics.horizontalAdvance(self.text()) + 10
+        self.setFixedWidth(max(44, width))
+
+    def _label_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(13.0)
+        return font
+
+    # -- 绘制 -----------------------------------------------------------
     def style_option(self) -> QStyleOptionToolButton:
         option = QStyleOptionToolButton()
         option.initFrom(self)
@@ -62,41 +126,84 @@ class RibbonButton(QToolButton):
         return option
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        option = self.style_option()
         painter = QPainter(self)
         try:
-            self.style().drawComplexControl(
-                QStyle.ComplexControl.CC_ToolButton, option, painter, self
-            )
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             enabled = self.isEnabled()
-            color = QColor(ACCENT if enabled else TEXT_MUTED)
-            if enabled and (self.underMouse() or self.isChecked()):
-                color = QColor(TEXT_PRIMARY)
-            icon_y = 6.0 if self.large else 5.0
-            self._paint_icon(
-                painter,
-                (self.width() - self.icon_size) / 2.0,
-                icon_y,
-                color,
+            checked = enabled and self.isChecked()
+            hovered = enabled and self.underMouse()
+            if checked or hovered:
+                color = QColor(TINT_SOFT) if checked else QColor(CHIP_OFF_BG)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawRoundedRect(
+                    QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
+                )
+            else:
+                self.style().drawComplexControl(
+                    QStyle.ComplexControl.CC_ToolButton,
+                    self.style_option(),
+                    painter,
+                    self,
+                )
+            glyph = QColor(
+                ACCENT if checked else (GLYPH_COLOR if enabled else TEXT_MUTED)
             )
-            label_color = QColor(TEXT_PRIMARY if enabled else TEXT_MUTED)
-            painter.setPen(label_color)
-            font = QFont(self.font())
-            font.setPointSizeF(10.5)
-            painter.setFont(font)
-            label_rect = QRectF(
-                2.0, 47.0 if self.large else 30.0, self.width() - 4.0, 16.0
-            )
-            painter.drawText(
-                label_rect,
-                Qt.AlignmentFlag.AlignCenter,
-                self.fontMetrics().elidedText(
-                    self.text(), Qt.TextElideMode.ElideRight, int(label_rect.width())
-                ),
-            )
+            if self.variant == "tool":
+                self._paint_icon(
+                    painter,
+                    (self.width() - self.icon_size) / 2.0,
+                    4.0,
+                    glyph,
+                )
+                self._paint_tool_label(painter, enabled, checked)
+            elif self.variant == "bar":
+                icon_x = (self.width() - self.icon_size) / 2.0 if self._compact else 10.0
+                icon_y = (self.height() - self.icon_size) / 2.0
+                self._paint_icon(painter, icon_x, icon_y, glyph)
+                if self.with_text and not self._compact:
+                    self._paint_bar_label(painter, icon_x + self.icon_size + 6.0, enabled)
+            else:
+                self._paint_icon(
+                    painter,
+                    (self.width() - self.icon_size) / 2.0,
+                    (self.height() - self.icon_size) / 2.0,
+                    glyph,
+                )
         finally:
             painter.end()
+
+    def _paint_tool_label(self, painter: QPainter, enabled: bool, checked: bool) -> None:
+        painter.setFont(self._tool_font())
+        color = QColor(ACCENT) if checked else QColor(
+            TEXT_PRIMARY if enabled else TEXT_MUTED
+        )
+        painter.setPen(color)
+        rect = QRectF(2.0, 26.0, self.width() - 4.0, 14.0)
+        metrics = QFontMetrics(self._tool_font())
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignCenter,
+            metrics.elidedText(
+                self.text(), Qt.TextElideMode.ElideRight, int(rect.width())
+            ),
+        )
+
+    def _paint_bar_label(self, painter: QPainter, x: float, enabled: bool) -> None:
+        font = self._label_font()
+        painter.setFont(font)
+        painter.setPen(QColor(TEXT_PRIMARY if enabled else TEXT_MUTED))
+        rect = QRectF(x, 0.0, self.width() - x - 5.0, float(self.height()))
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.text(),
+        )
+
+    def _tool_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(10.5)
+        return font
 
     def _paint_icon(
         self,
@@ -203,49 +310,117 @@ class RibbonButton(QToolButton):
         painter.restore()
 
 
-class _Group(QFrame):
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+BAR_BACKGROUND = "#F5F5F7"
+STRIP_BACKGROUND = "#FBFBFD"
+ROW_SEPARATOR = "#E1E2E7"
+
+
+class _RowChrome(QWidget):
+    """顶栏/工具条共用的底与下缘发丝线（chrome 仍由平台绘制按钮）。"""
+
+    def __init__(self, parent: QWidget, background: str) -> None:
         super().__init__(parent)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 3, 8, 3)
-        layout.setSpacing(1)
-        caption = QLabel(title, self)
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        caption.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 10px;")
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(2)
-        layout.addLayout(buttons)
-        layout.addWidget(caption)
-        self.buttons_layout = buttons
+        self._background = QColor(background)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.fillRect(self.rect(), self._background)
+            painter.setPen(QColor(ROW_SEPARATOR))
+            painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+        finally:
+            painter.end()
 
 
-class ExportRibbon(QWidget):
-    """两行工具区；尚未接入的工具保持禁用并写明适用阶段。"""
+class _BarRow(_RowChrome):
+    """顶栏外壳：左/右两簇，宽度不足时把带文字的按钮切到紧凑态。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, BAR_BACKGROUND)
+        self.setFixedHeight(TOP_BAR_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAutoFillBackground(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 0, 12, 0)
+        layout.setSpacing(6)
+        self.left_layout = QHBoxLayout()
+        self.left_layout.setContentsMargins(0, 0, 0, 0)
+        self.left_layout.setSpacing(6)
+        self.right_layout = QHBoxLayout()
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(6)
+        layout.addLayout(self.left_layout)
+        layout.addStretch(1)
+        layout.addLayout(self.right_layout)
+        self._compact_buttons: list[RibbonButton] = []
+        self._compact = False
+
+    def track_compact(self, *buttons: RibbonButton) -> None:
+        self._compact_buttons.extend(buttons)
+        self._apply_compact()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_compact()
+
+    def _apply_compact(self) -> None:
+        compact = self.width() < COMPACT_WIDTH
+        if compact == self._compact:
+            return
+        self._compact = compact
+        for button in self._compact_buttons:
+            button.set_compact(compact)
+
+
+class _ToolRow(_RowChrome):
+    """工具条外壳：8 枚工具按钮一组，组内 4pt，右端留给动作。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, STRIP_BACKGROUND)
+        self.setFixedHeight(TOOL_STRIP_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 0, 12, 0)
+        layout.setSpacing(4)
+        self.left_layout = QHBoxLayout()
+        self.left_layout.setContentsMargins(0, 0, 0, 0)
+        self.left_layout.setSpacing(4)
+        self.right_layout = QHBoxLayout()
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(4)
+        layout.addLayout(self.left_layout)
+        layout.addStretch(1)
+        layout.addLayout(self.right_layout)
+
+
+class ExportRibbon(QObject):
+    """顶栏 + 工具条；按钮属性名保持与旧 ribbon 一致，便于渐进迁移。"""
 
     refresh_requested = Signal()
     source_resize_requested = Signal(float)
     source_restore_requested = Signal()
     tool_requested = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(self, host: QWidget) -> None:
+        super().__init__(host)
+        self._host = host
+        self.top_bar = _BarRow(host)
+        self.tool_strip = _ToolRow(host)
+
         self.source_minus_button = self.compact_button(
-            self,
+            host,
             "减小主窗口 10%",
             "window_minus",
             "主窗口每次减小 10%，保持中心并受屏幕与最小尺寸限制",
         )
         self.source_plus_button = self.compact_button(
-            self,
+            host,
             "增大主窗口 10%",
             "window_plus",
             "主窗口每次增大 10%，保持中心并受屏幕可用区域限制",
         )
         self.source_restore_button = self.compact_button(
-            self,
+            host,
             "恢复源窗口",
             "window_restore",
             "只恢复本次工作台会话打开时的主窗口尺寸",
@@ -263,59 +438,60 @@ class ExportRibbon(QWidget):
             self.source_restore_button,
         ):
             button.setEnabled(False)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 4)
-        layout.setSpacing(2)
 
-        annotation_group = _Group("标注工具")
-        self.select_button = self._button(
-            annotation_group,
+        tools_layout = self.tool_strip.left_layout
+        self.select_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "选择",
             "select",
             "选择和移动标注（V）；拖动角点缩放，Delete 删除",
-            large=True,
         )
-        self.text_button = self._button(
-            annotation_group,
+        self.text_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "文字",
             "text",
             "点击画布就地输入文字（T）；Enter 提交，Esc 取消",
-            large=True,
         )
-        self.arrow_button = self._button(
-            annotation_group,
+        self.arrow_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "箭头",
             "arrow",
             "拖动绘制箭头（A）；Shift 按 45° 增量吸附方向；箭头头保持固定物理尺寸",
-            large=True,
         )
-        self.rectangle_button = self._button(
-            annotation_group,
+        self.rectangle_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "矩形",
             "rectangle",
             "拖动绘制矩形（R）；Shift 约束正方形；取消拖动不生成标注",
-            large=True,
         )
-        self.ellipse_button = self._button(
-            annotation_group,
+        self.ellipse_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "椭圆",
             "ellipse",
             "拖动绘制椭圆（E）；Shift 约束等宽高；默认单次，可开启连续绘制",
         )
-        self.line_button = self._button(
-            annotation_group,
+        self.line_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "直线",
             "line",
             "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；默认单次绘制",
         )
-        self.polyline_button = self._button(
-            annotation_group,
+        self.polyline_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "折线",
             "polyline",
             "逐点绘制折线（P）；双击或 Enter 完成；选中后双击加点、Alt+点顶点删点",
         )
-        self.target_button = self._button(
-            annotation_group,
+        self.target_button = self._tool(
+            self.tool_strip,
+            tools_layout,
             "标靶",
             "target",
             "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
@@ -335,34 +511,36 @@ class ExportRibbon(QWidget):
                 lambda _checked=False, value=tool: self.tool_requested.emit(value)
             )
         self.select_button.setChecked(True)
-        annotation_group.setFixedWidth(annotation_group.sizeHint().width())
-        layout.addWidget(annotation_group)
-        layout.addStretch(1)
 
-        small_row = QHBoxLayout()
-        small_row.setContentsMargins(0, 0, 0, 0)
-        small_row.setSpacing(4)
-        snapshot_group = _Group("快照")
-        self.refresh_button = self._button(
-            snapshot_group, "刷新", "refresh", "重新捕获当前源子图"
+        actions = self.top_bar.right_layout
+        self.refresh_button = self._bar(
+            self.top_bar, actions, "刷新", "refresh", "重新捕获当前源子图"
         )
         self.refresh_button.clicked.connect(self.refresh_requested.emit)
-        preview_group = _Group("预览")
-        self.fit_button = self._button(
-            preview_group, "适应", "fit", "预览适应窗口，不改变成品尺寸"
+        self.fit_button = self._bar(
+            self.top_bar, actions, "适应", "fit", "预览适应窗口，不改变成品尺寸"
         )
-        self.actual_button = self._button(
-            preview_group, "100%", "actual", "按 300 DPI 逻辑像素检查字体和线宽"
+        self.actual_button = self._bar(
+            self.top_bar,
+            actions,
+            "100%",
+            "actual",
+            "按 300 DPI 逻辑像素检查字体和线宽",
         )
-        self.checker_button = self._button(
-            preview_group, "明暗", "checker", "切换透明背景棋盘格；查看底不进入成品"
+        self.checker_button = self._bar(
+            self.top_bar,
+            actions,
+            "棋盘格",
+            "checker",
+            "切换透明背景棋盘格；查看底不进入成品",
+            with_text=False,
         )
-        output_group = _Group("输出")
-        self.export_button = self._button(
-            output_group, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
+        actions.addWidget(_hairline(self.top_bar))
+        self.export_button = self._bar(
+            self.top_bar, actions, "导出", "export", "按当前画布导出 PNG 或 SVG 文件"
         )
-        self.copy_button = self._button(
-            output_group, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
+        self.copy_button = self._bar(
+            self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
         )
         for button in (
             self.fit_button,
@@ -372,10 +550,14 @@ class ExportRibbon(QWidget):
             self.copy_button,
         ):
             button.setEnabled(False)
-        for group in (snapshot_group, preview_group, output_group):
-            small_row.addWidget(group)
-        small_row.addStretch(1)
-        layout.addLayout(small_row)
+
+        self.top_bar.track_compact(
+            self.refresh_button,
+            self.fit_button,
+            self.actual_button,
+            self.export_button,
+            self.copy_button,
+        )
 
     @staticmethod
     def compact_button(
@@ -384,15 +566,39 @@ class ExportRibbon(QWidget):
         kind: str,
         tooltip: str,
     ) -> RibbonButton:
-        """状态栏紧凑入口：复用 22 px 语义图标，不显示文字标签。"""
+        """状态栏紧凑入口：复用 22pt 语义图标，不显示文字标签。"""
 
-        button = RibbonButton(text, kind, tooltip, parent=parent)
-        button.setText("")
-        button.setFixedSize(30, 30)
+        return RibbonButton(text, kind, tooltip, variant="status", parent=parent)
+
+    @staticmethod
+    def _tool(
+        parent: QWidget,
+        layout: QHBoxLayout,
+        text: str,
+        kind: str,
+        tooltip: str,
+    ) -> RibbonButton:
+        button = RibbonButton(text, kind, tooltip, variant="tool", parent=parent)
+        layout.addWidget(button)
         return button
 
     @staticmethod
-    def _button(group: _Group, text: str, kind: str, tooltip: str, *, large=False):
-        button = RibbonButton(text, kind, tooltip, large=large, parent=group)
-        group.buttons_layout.addWidget(button)
+    def _bar(
+        parent: QWidget,
+        layout: QHBoxLayout,
+        text: str,
+        kind: str,
+        tooltip: str,
+        *,
+        with_text: bool = True,
+    ) -> RibbonButton:
+        button = RibbonButton(
+            text,
+            kind,
+            tooltip,
+            variant="bar",
+            with_text=with_text,
+            parent=parent,
+        )
+        layout.addWidget(button)
         return button

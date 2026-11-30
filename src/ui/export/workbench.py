@@ -114,7 +114,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
-        root.addWidget(self.ribbon)
+        root.addWidget(self.ribbon.top_bar)
 
         self.stale_bar = QFrame(self)
         self.stale_bar.setFrameShape(QFrame.Shape.NoFrame)
@@ -133,6 +133,7 @@ class ExportWorkbench(QWidget):
         stale_layout.addLayout(stale_actions)
         self.stale_bar.hide()
         root.addWidget(self.stale_bar)
+        root.addWidget(self.ribbon.tool_strip)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
