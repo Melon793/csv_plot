@@ -45,8 +45,13 @@ class SketchThresholds:
     rect_angle_tol_deg: float = 25.0
     rect_min_edge_ratio: float = 0.12
     arrow_body_err: float = 0.06
-    arrow_barb: float = 0.05
-    arrow_span_min: float = 0.12
+    arrow_side_min: float = 0.03
+    arrow_side_px: float = 4.0
+    arrow_head_noise: float = 1.5
+    arrow_head_noise_closed: float = 3.0
+    arrow_tail_max: float = 0.055
+    arrow_fold: float = 0.02
+    arrow_span_min: float = 0.04
     arrow_span_max: float = 0.60
     snap_angle_deg: float = 6.0
     tie_margin: float = 0.08
@@ -465,7 +470,11 @@ def _fit_rect(
 
 
 def _fit_arrow(
-    points: Sequence[Point], raw: Sequence[Point], thresholds: SketchThresholds
+    points: Sequence[Point],
+    raw: Sequence[Point],
+    thresholds: SketchThresholds,
+    *,
+    closed: bool,
 ) -> SketchCandidate | None:
     # 主轴由 PCA 定方向，与起笔方向无关；必须两个朝向都试，
     # 否则只有指向 ±x 正方向的箭头能识别（反向画法会漏）。
@@ -477,10 +486,34 @@ def _fit_arrow(
         if length < 20.0:
             continue
         for a, b in ((pa, pb), (pb, pa)):
-            candidate = _arrow_in_direction(ordered, a, b, length, raw, thresholds)
+            candidate = _arrow_in_direction(
+                ordered, a, b, length, raw, thresholds, closed=closed
+            )
             if candidate is not None:
                 return candidate
     return None
+
+
+def _fold_back(projections: Sequence[float], fold: float) -> bool:
+    """笔迹是否在轴上折返。
+
+    先把轴向对齐到笔迹的净推进方向：`_fit_arrow` 会正反、首尾都试一遍，其中一半组合
+    t 是单调递减的，不对齐的话这里会恒为真。对齐后看 t 是否从历史最高点回撤 ≥ ``fold``。
+    """
+
+    if len(projections) < 2:
+        return False
+    walk = (
+        [1.0 - value for value in projections]
+        if projections[-1] < projections[0]
+        else projections
+    )
+    highest = -math.inf
+    for value in walk:
+        if value < highest - fold:
+            return True
+        highest = max(highest, value)
+    return False
 
 
 def _arrow_in_direction(
@@ -490,6 +523,8 @@ def _arrow_in_direction(
     length: float,
     raw: Sequence[Point],
     thresholds: SketchThresholds,
+    *,
+    closed: bool,
 ) -> SketchCandidate | None:
     dir_x = (b[0] - a[0]) / length
     dir_y = (b[1] - a[1]) / length
@@ -500,11 +535,11 @@ def _arrow_in_direction(
     head_pos = 0.0
     head_neg = 0.0
     tail_spread = 0.0
-    reversal = False
-    max_t = 0.0
+    projections: list[float] = []
     for point in ordered:
         t = ((point[0] - a[0]) * dir_x + (point[1] - a[1]) * dir_y) / length
         d = (point[0] - a[0]) * nrm_x + (point[1] - a[1]) * nrm_y
+        projections.append(t)
         if t <= 0.72:
             body_squared += d * d
             body_count += 1
@@ -515,18 +550,20 @@ def _arrow_in_direction(
             # 尾端必须贴近轴线；若另一头也张开了倒钩（双向箭头），
             # 这里会超过单个倒钩的幅度，交给折线兜底。
             tail_spread = max(tail_spread, abs(d))
-        if t < max_t - 0.05:
-            reversal = True
-        max_t = max(max_t, t)
     body_err = math.sqrt(body_squared / max(body_count, 1)) / length
     span = (head_pos - head_neg) / length
+    head_px = max(head_pos, -head_neg)
+    noise_px = body_err * length
+    noise_ratio = (
+        thresholds.arrow_head_noise_closed if closed else thresholds.arrow_head_noise
+    )
     if (
         body_err <= thresholds.arrow_body_err
-        and tail_spread / length <= thresholds.arrow_barb
-        and head_pos / length >= thresholds.arrow_barb
-        and head_neg / length <= -thresholds.arrow_barb
+        and tail_spread / length <= thresholds.arrow_tail_max
+        and head_px / length >= thresholds.arrow_side_min
+        and head_px >= max(thresholds.arrow_side_px, noise_ratio * noise_px)
         and thresholds.arrow_span_min <= span <= thresholds.arrow_span_max
-        and (reversal or span >= 0.2)
+        and _fold_back(projections, thresholds.arrow_fold)
     ):
         return SketchCandidate(
             "arrow",
@@ -709,11 +746,17 @@ def _recognize(
         rect = _fit_rect(loop, corners, diagonal, thresholds)
         if rect is not None:
             candidates.append(rect)
+        if not candidates:
+            # 头部回卷会让首尾靠近（closed=True），圆/矩形都不成立时再试箭头。
+            # line 不试：闭合蕴含 straight ≤ close_gap_ratio < line_straight，恒不成立。
+            arrow = _fit_arrow(smoothed, raw, thresholds, closed=True)
+            if arrow is not None:
+                candidates.append(arrow)
     else:
         line = _fit_line(smoothed, thresholds)
         if line is not None:
             candidates.append(line)
-        arrow = _fit_arrow(smoothed, raw, thresholds)
+        arrow = _fit_arrow(smoothed, raw, thresholds, closed=False)
         if arrow is not None:
             candidates.append(arrow)
 

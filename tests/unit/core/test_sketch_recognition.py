@@ -182,17 +182,101 @@ def test_reversed_traversal_is_still_an_arrow() -> None:
     assert math.dist(result.points[1], (500.0, 120.0)) <= 3.0
 
 
-def test_arrow_barb_span_uses_the_minimum_bound() -> None:
-    # 展幅 = 倒钩半宽相对轴长的两倍：0.14 通过，0.10 低于 0.12 的下限。
+def test_arrow_side_bounds() -> None:
+    # 工厂的 head 参数：倒钩后撤 head×轴长、左右各偏 head×0.5×轴长（轴长≈415px）。
+    # head=0.06 → 强侧 0.035、展幅 0.060，通过；
+    # head=0.045 → 强侧 0.026 低于 0.03，此时展幅 0.045 已过下界、侧向 11px 也高于 6px 地板，
+    # 拒绝的唯一原因是强侧不足。
     wide = recognize_sketch(
-        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.14, seed=0)
+        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.06, seed=0)
     )
     narrow = recognize_sketch(
-        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.10, seed=0)
+        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.045, seed=0)
     )
 
     assert wide.kind == "arrow"
     assert narrow.kind == "polyline"
+
+
+def test_real_hand_drawn_arrows_are_recognized() -> None:
+    # 6 条真实手绘样本：两侧倒钩严重不对称（弱侧可低至 1%），第 6 条头部回卷使首尾靠近。
+    # 它们来自预览标记的探测页，是召回回归的基线。
+    for index, points in enumerate(F.PREVIEW_ARROW_SAMPLES, 1):
+        result = recognize_sketch(points)
+
+        assert result.kind == "arrow", f"样本 #{index}"
+        assert len(result.points) == 2, f"样本 #{index}"
+
+
+def test_arrow_requires_fold_back() -> None:
+    # T 形头：倒钩沿法向展开，轴向投影不折返 → 不判箭头。
+    result = recognize_sketch(
+        F.stroke_polyline(
+            [(100.0, 240.0), (460.0, 240.0), (460.0, 180.0), (460.0, 300.0)],
+            n=20,
+            seed=0,
+        )
+    )
+
+    assert result.kind != "arrow"
+
+
+def test_single_sided_barb_is_arrow() -> None:
+    # 单侧倒钩（⇀）：不再要求两侧都有倒钩（真实样本弱侧可低至 1% 轴长）。
+    result = recognize_sketch(
+        F.stroke_polyline([(100.0, 200.0), (400.0, 120.0), (330.0, 80.0)], n=25, seed=0)
+    )
+
+    assert result.kind == "arrow"
+
+
+def test_thin_loop_is_not_arrow() -> None:
+    # 细长闭环（去程折回、回程外凸）：倒钩幅度未显著高于杆身噪声 → 折线。
+    out = [(100.0 + 300.0 * i / 30, 200.0) for i in range(31)]
+    back = [(400.0 - 300.0 * i / 30, 212.0) for i in range(1, 31)]
+    result = recognize_sketch(F.stroke_polyline(out + back, n=1, jitter=0.8, seed=0))
+
+    assert result.kind == "polyline"
+
+
+def test_closed_stroke_falls_back_to_arrow() -> None:
+    # 第 6 条真实样本头部回卷，首尾靠近被判闭合；圆/矩形都不成立时兜底试箭头。
+    result = recognize_sketch(F.PREVIEW_ARROW_SAMPLES[5])
+
+    assert result.closed is True
+    assert result.kind == "arrow"
+
+
+def test_bowed_line_is_not_arrow() -> None:
+    # 20px 弓形（5% 轴长）不是箭头：回折判定要对齐净推进方向才不会误触发。
+    bowed = [
+        (80.0 + 400.0 * i / 40, 320.0 - 80.0 * (i / 40) * (1 - i / 40))
+        for i in range(41)
+    ]
+    result = recognize_sketch(F.stroke_polyline(bowed, n=1, jitter=1.5, seed=3))
+
+    assert result.kind != "arrow"
+
+
+def test_short_line_with_small_hook_is_not_arrow() -> None:
+    # 80px 短笔 + 5px 回钩（侧向 3.4px）：低于 4px 侧向地板 → 折线。
+    # 回钩到 8px（侧向 5px）时会判箭头，与"小箭头"几何同构，属已知行为。
+    result = recognize_sketch(
+        F.stroke_polyline(
+            [(100.0, 200.0), (180.0, 200.0), (176.5, 196.5)], n=26, seed=0
+        )
+    )
+
+    assert result.kind != "arrow"
+
+
+def test_small_arrow_with_five_px_head_is_arrow() -> None:
+    # 50px 杆 + 侧向约 5px 的头部：真实小标注的尺寸，4px 地板下必须认（6px 地板会漏）。
+    result = recognize_sketch(
+        F.stroke_arrow((100.0, 100.0), (140.0, 130.0), head=0.2, seed=0)
+    )
+
+    assert result.kind == "arrow"
 
 
 def test_short_arrow_with_small_head() -> None:
@@ -303,12 +387,6 @@ def test_snap_can_be_disabled_via_thresholds() -> None:
             ),
         ),
         ("字母 U", lambda: F.stroke_u_letter(300, 170, seed=0)),
-        (
-            "单侧倒钩",
-            lambda: F.stroke_polyline(
-                [(100, 200), (400, 120), (330, 80)], n=25, seed=0
-            ),
-        ),
         (
             "双向箭头",
             lambda: F.stroke_double_arrow((120, 240), (480, 120), seed=0),
@@ -554,8 +632,13 @@ def test_default_thresholds_are_locked() -> None:
     assert thresholds.rect_angle_tol_deg == 25.0
     assert thresholds.rect_min_edge_ratio == 0.12
     assert thresholds.arrow_body_err == 0.06
-    assert thresholds.arrow_barb == 0.05
-    assert thresholds.arrow_span_min == 0.12
+    assert thresholds.arrow_side_min == 0.03
+    assert thresholds.arrow_side_px == 4.0
+    assert thresholds.arrow_head_noise == 1.5
+    assert thresholds.arrow_head_noise_closed == 3.0
+    assert thresholds.arrow_tail_max == 0.055
+    assert thresholds.arrow_fold == 0.02
+    assert thresholds.arrow_span_min == 0.04
     assert thresholds.arrow_span_max == 0.60
     assert thresholds.snap_angle_deg == 6.0
     assert thresholds.tie_margin == 0.08
