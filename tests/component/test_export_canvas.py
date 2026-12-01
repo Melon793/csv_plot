@@ -13,7 +13,7 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, Qt
-from PySide6.QtGui import QImage, QWheelEvent
+from PySide6.QtGui import QColor, QImage, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsWidget
 
@@ -28,6 +28,7 @@ from src.core.export_math import (
 from src.core.export_models import (
     BackgroundMode,
     BrushSnapshot,
+    CanvasLayoutMode,
     CanvasPreset,
     CanvasSpec,
     CursorPointSnapshot,
@@ -135,28 +136,30 @@ def test_presets_ratio_lock_and_unit_switch_keep_physical_size(panel) -> None:
     assert panel.width_spin.suffix() == " cm"
 
 
-def test_contain_center_and_cover_have_distinct_geometry(panel) -> None:
-    panel._on_layout_action("contain")
-    contain = panel.canvas_spec.plot_frame
-    assert contain.x_mm > 0.0
-    assert contain.y_mm == pytest.approx(0.0)
-    assert contain.aspect == pytest.approx(4.0 / 3.0)
+def test_stretch_is_default_and_keep_has_distinct_geometry(panel) -> None:
+    # 产品默认：拉伸填满（铺满画布、不裁切）。
+    assert panel.stretch_radio.isChecked()
+    assert not panel.keep_radio.isChecked()
+    assert panel.canvas_spec.layout_mode == CanvasLayoutMode.STRETCH
+    stretched = panel.canvas_spec.plot_frame
+    assert stretched.x_mm == pytest.approx(0.0)
+    assert stretched.y_mm == pytest.approx(0.0)
+    assert stretched.width_mm == pytest.approx(PPT_16_9_SIZE_MM.width_mm)
+    assert stretched.height_mm == pytest.approx(PPT_16_9_SIZE_MM.height_mm)
+    # 338.67 / 254.0 = 1.333；190.5 / 190.5 = 1.00
+    assert "拉伸填满" in panel.mode_value.text()
+    assert "X ×1.33" in panel.mode_value.text()
+    assert "Y ×1.00" in panel.mode_value.text()
 
-    panel._on_layout_action("center")
-    centered = panel.canvas_spec.plot_frame
-    assert centered.width_mm == pytest.approx(contain.width_mm)
-    assert centered.height_mm == pytest.approx(contain.height_mm)
-    assert centered.x_mm == pytest.approx(
-        (PPT_16_9_SIZE_MM.width_mm - centered.width_mm) / 2.0
-    )
-    assert "居中" in panel.mode_value.text()
-
-    panel._on_layout_action("cover")
-    covered = panel.canvas_spec.plot_frame
-    assert covered.width_mm == pytest.approx(PPT_16_9_SIZE_MM.width_mm)
-    assert covered.height_mm > PPT_16_9_SIZE_MM.height_mm
-    assert covered.y_mm < 0.0
-    assert "裁切" in panel.mode_value.text()
+    panel.keep_radio.setChecked(True)
+    assert not panel.stretch_radio.isChecked()
+    assert panel.canvas_spec.layout_mode == CanvasLayoutMode.CONTAIN
+    keep = panel.canvas_spec.plot_frame
+    assert keep.x_mm > 0.0
+    assert keep.y_mm == pytest.approx(0.0)
+    assert keep.aspect == pytest.approx(4.0 / 3.0)
+    assert panel.mode_value.text().startswith("保持比例")
+    assert "左右各" in panel.mode_value.text()
 
 
 def test_margin_and_background_changes_emit_new_spec(panel) -> None:
@@ -164,7 +167,12 @@ def test_margin_and_background_changes_emit_new_spec(panel) -> None:
     panel.spec_changed.connect(changes.append)
     panel.margin_spin.setValue(10.0)
     assert panel.canvas_spec.margin_mm == pytest.approx(10.0)
-    assert panel.canvas_spec.plot_frame.width_mm < PPT_16_9_SIZE_MM.width_mm - 20.0
+    # 默认拉伸填满：版框 = 画布内缩边距。
+    margin_frame = panel.canvas_spec.plot_frame
+    assert margin_frame.x_mm == pytest.approx(10.0)
+    assert margin_frame.width_mm == pytest.approx(
+        PPT_16_9_SIZE_MM.width_mm - 20.0
+    )
 
     panel.background_combo.setCurrentIndex(
         panel.background_combo.findData(BackgroundMode.WHITE)
@@ -195,12 +203,14 @@ def test_view_overlays_never_enter_snapshot_scene_or_png(snapshot, qtbot) -> Non
     assert image.pixelColor(0, 0).alpha() == 0
 
 
-def test_canvas_overlay_draws_frame_in_viewport_coordinates(snapshot, qtbot) -> None:
-    """覆盖层按视口坐标绘制；否则边框/手柄会被再乘一次视图缩放。"""
+def test_canvas_page_border_is_drawn_in_viewport_coordinates(snapshot, qtbot) -> None:
+    """页面实线是唯一成品边界；必须按视口坐标画，否则会被再乘一次视图缩放。
 
-    canvas = replace(
-        _canvas(snapshot), plot_frame=PlotFrame(40.0, 30.0, 200.0, 100.0)
-    )
+    透明背景下画布没有填充色，这条实线是用户唯一能看到的页面边界。
+    """
+
+    canvas = _canvas(snapshot)
+    assert canvas.background == BackgroundMode.TRANSPARENT
     view = CanvasView(snapshot, canvas)
     qtbot.addWidget(view)
     view.resize(900, 600)
@@ -210,7 +220,7 @@ def test_canvas_overlay_draws_frame_in_viewport_coordinates(snapshot, qtbot) -> 
     image = view.grab().toImage()
     dpr = image.devicePixelRatio()
 
-    def has_accent(scene_x: float, scene_y: float, pad: int = 8) -> bool:
+    def is_dark_near(scene_x: float, scene_y: float, pad: int = 3) -> bool:
         point = view.mapFromScene(QPointF(scene_x, scene_y))
         cx, cy = int(round(point.x() * dpr)), int(round(point.y() * dpr))
         radius = max(1, int(round(pad * dpr)))
@@ -219,31 +229,55 @@ def test_canvas_overlay_draws_frame_in_viewport_coordinates(snapshot, qtbot) -> 
                 if not (0 <= x < image.width() and 0 <= y < image.height()):
                     continue
                 color = image.pixelColor(x, y)
-                # 虚线 1px 抗锯齿后是强调色与棋盘格的混色，按"偏蓝"判定。
-                if color.blue() - color.red() >= 50 and color.blue() >= 160:
+                if (color.red() + color.green() + color.blue()) / 3.0 < 140.0:
                     return True
         return False
 
-    frame = canvas.plot_frame
-    mid_x = frame.x_mm + frame.width_mm / 2.0
-    mid_y = frame.y_mm + frame.height_mm / 2.0
-    assert has_accent(frame.x_mm, mid_y)
-    assert has_accent(frame.x_mm + frame.width_mm, mid_y)
-    assert has_accent(mid_x, frame.y_mm)
-    assert has_accent(mid_x, frame.y_mm + frame.height_mm)
+    size = canvas.size
+    mid_x = size.width_mm / 2.0
+    mid_y = size.height_mm / 2.0
+    assert is_dark_near(0.0, mid_y)
+    assert is_dark_near(size.width_mm, mid_y)
+    assert is_dark_near(mid_x, 0.0)
+    assert is_dark_near(mid_x, size.height_mm)
+    # 实线贴在画布边缘（1.5px），画布内侧不是边框。
+    assert not is_dark_near(5.0, mid_y)
 
-    corner = view.mapFromScene(QPointF(frame.x_mm, frame.y_mm))
-    white = 0
-    for dy in range(-4, 5):
-        for dx in range(-4, 5):
-            x = int(round((corner.x() + dx) * dpr))
-            y = int(round((corner.y() + dy) * dpr))
-            if not (0 <= x < image.width() and 0 <= y < image.height()):
-                continue
-            color = image.pixelColor(x, y)
-            if color.red() > 240 and color.green() > 240 and color.blue() > 240:
-                white += 1
-    assert white >= 12
+
+def test_page_border_visible_on_dark_preview_without_checker(snapshot, qtbot) -> None:
+    """深色查看底 + 关棋盘格时，页面实线必须是浅色，否则边界与底色同色。"""
+
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 600)
+    view.show()
+    view.fit_canvas()
+    qtbot.waitExposed(view)
+    view.set_dark_preview(True)
+    view.set_checker(False)
+    view.viewport().update()
+    for _ in range(3):
+        qtbot.wait(10)
+    image = view.grab().toImage()
+    dpr = image.devicePixelRatio()
+
+    def max_luma_near(scene_x: float, scene_y: float, pad: int = 2) -> int:
+        point = view.mapFromScene(QPointF(scene_x, scene_y))
+        cx, cy = int(round(point.x() * dpr)), int(round(point.y() * dpr))
+        radius = max(1, int(round(pad * dpr)))
+        best = 0
+        for y in range(cy - radius, cy + radius + 1):
+            for x in range(cx - radius, cx + radius + 1):
+                if not (0 <= x < image.width() and 0 <= y < image.height()):
+                    continue
+                color = image.pixelColor(x, y)
+                best = max(best, (color.red() + color.green() + color.blue()) // 3)
+        return best
+
+    size = view.canvas.size
+    mid_y = size.height_mm / 2.0
+    assert max_luma_near(0.0, mid_y) >= 110
+    assert max_luma_near(5.0, mid_y) <= 70
 
 
 def test_canvas_checker_cells_are_twelve_logical_pixels(snapshot, qtbot) -> None:
@@ -988,61 +1022,208 @@ def test_canvas_background_change_preserves_ranges_and_actual_size_is_idempotent
     assert view.current_ranges()["plot-demo"] == pytest.approx((0.0, 100.0, 40.0, 60.0))
 
 
-def test_manual_frame_move_and_corner_resize_keep_aspect(snapshot, qtbot) -> None:
-    canvas = _canvas(snapshot)
-    canvas = replace(
-        canvas,
-        plot_frame=PlotFrame(
-            (canvas.size.width_mm - 200.0) / 2.0,
-            (canvas.size.height_mm - 150.0) / 2.0,
-            200.0,
-            150.0,
-        ),
-    )
-    view = CanvasView(snapshot, canvas)
+def test_frame_drag_is_locked_in_both_modes(snapshot, qtbot) -> None:
+    """两档都锁定版框：拖动不会移动内容，避免把子图推出画布。"""
+
+    for mode in (CanvasLayoutMode.CONTAIN, CanvasLayoutMode.STRETCH):
+        canvas = replace(_canvas(snapshot), layout_mode=mode)
+        view = CanvasView(snapshot, canvas)
+        qtbot.addWidget(view)
+        view.resize(900, 620)
+        view.show()
+        view.fit_canvas()
+        qtbot.waitExposed(view)
+        changes = []
+        view.frame_edited.connect(changes.append)
+        frame = view.plot_frame
+        left_top = view.mapFromScene(QPointF(frame.x_mm, frame.y_mm))
+        right_top = view.mapFromScene(
+            QPointF(frame.x_mm + frame.width_mm, frame.y_mm)
+        )
+        edge = (left_top + right_top) / 2.0
+        start = QPoint(round(edge.x()), round(edge.y()))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+        moved = QPoint(start.x() + 20, start.y() + 15)
+        QTest.mouseMove(view.viewport(), moved)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=moved)
+        assert changes == []
+        assert view.plot_frame == frame
+        assert view._hit_frame(edge) == (None, None)
+        view.close()
+
+
+def test_blank_band_dots_only_for_opaque_keep_mode(snapshot, qtbot) -> None:
+    """留白点阵只在“保持比例 + 非透明背景”时出现；拉伸没有留白。"""
+
+    class _Recorder:
+        def __init__(self) -> None:
+            self.rects: list = []
+
+        def setPen(self, *args, **kwargs) -> None:
+            pass
+
+        def setBrush(self, *args, **kwargs) -> None:
+            pass
+
+        def drawRect(self, rect) -> None:
+            self.rects.append(rect)
+
+    view = CanvasView(snapshot, _canvas(snapshot))
     qtbot.addWidget(view)
-    view.resize(900, 620)
-    view.show()
-    view.fit_canvas()
-    qtbot.waitExposed(view)
-    changes = []
-    view.frame_edited.connect(changes.append)
-    original = view.plot_frame
-    original_view_box = (
-        view.scene_model.plot_items["plot-demo"].getViewBox().sceneBoundingRect()
+
+    recorder = _Recorder()
+    view._draw_blank_bands(recorder)
+    assert recorder.rects == []
+
+    view.set_canvas(replace(view.canvas, background=BackgroundMode.WHITE))
+    recorder = _Recorder()
+    view._draw_blank_bands(recorder)
+    assert len(recorder.rects) == 2
+    frame = view.canvas.plot_frame
+    left_band, right_band = recorder.rects
+    left_edge = view.mapFromScene(QPointF(frame.x_mm, 0.0)).x()
+    right_edge = view.mapFromScene(
+        QPointF(frame.x_mm + frame.width_mm, 0.0)
+    ).x()
+    assert left_band.right() == pytest.approx(left_edge, abs=0.5)
+    assert right_band.left() == pytest.approx(right_edge, abs=0.5)
+    assert left_band.height() > 0.0
+    assert right_band.height() > 0.0
+
+    view.set_canvas(
+        replace(
+            view.canvas,
+            layout_mode=CanvasLayoutMode.STRETCH,
+            plot_frame=PlotFrame(
+                0.0,
+                0.0,
+                view.canvas.size.width_mm,
+                view.canvas.size.height_mm,
+            ),
+        )
+    )
+    recorder = _Recorder()
+    view._draw_blank_bands(recorder)
+    assert recorder.rects == []
+
+
+def test_stretch_keeps_axis_strip_physical_size(snapshot) -> None:
+    """拉伸只放大 ViewBox；轴条按源物理尺寸固定，不随画布同比变粗。"""
+
+    plot = snapshot.plots[0]
+    axis = replace(
+        plot.axis,
+        left=replace(plot.axis.left, width_ratio=0.045, source_width_px=59.0),
+        bottom=replace(plot.axis.bottom, height_ratio=0.05, source_height_px=20.0),
+    )
+    snapshot = replace(snapshot, plots=(replace(plot, axis=axis),))
+    size = Size2D(600.0, 200.0)
+    frame = PlotFrame(0.0, 0.0, size.width_mm, size.height_mm)
+    stretch = CanvasSpec(
+        size=size,
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=False,
+        plot_frame=frame,
+        layout_mode=CanvasLayoutMode.STRETCH,
+    )
+    contain = replace(stretch, layout_mode=CanvasLayoutMode.CONTAIN)
+    stretch_scene = SnapshotScene(snapshot, stretch)
+    contain_scene = SnapshotScene(snapshot, contain)
+    stretch_item = stretch_scene.plot_items["plot-demo"]
+    contain_item = contain_scene.plot_items["plot-demo"]
+
+    left_mm = 59.0 * MM_PER_INCH / 96.0
+    bottom_mm = 20.0 * MM_PER_INCH / 96.0
+    assert stretch_item.getAxis("left").width() == pytest.approx(left_mm)
+    assert stretch_item.getAxis("bottom").height() == pytest.approx(bottom_mm)
+    # 保持比例仍按帧宽比例（0.045 × 600 = 27mm），与拉伸的源尺寸明显不同。
+    assert contain_item.getAxis("left").width() == pytest.approx(27.0, rel=0.02)
+    assert contain_item.getViewBox().geometry().width() == pytest.approx(
+        600.0 - 27.0
+    )
+    assert stretch_item.getViewBox().geometry().width() == pytest.approx(
+        600.0 - left_mm
     )
 
-    top_left = view.mapFromScene(QPointF(original.x_mm, original.y_mm))
-    top_right = view.mapFromScene(
-        QPointF(original.x_mm + original.width_mm, original.y_mm)
-    )
-    edge = (top_left + top_right) / 2.0
-    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=edge)
-    moved_pos = QPoint(edge.x() + 20, edge.y() + 15)
-    QTest.mouseMove(view.viewport(), moved_pos)
-    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=moved_pos)
-    assert changes
-    moved = changes[-1]
-    assert moved.x_mm > original.x_mm
-    assert moved.y_mm > original.y_mm
-    assert moved.aspect == pytest.approx(original.aspect)
-    assert view.scene_model.canvas.plot_frame == moved
-    moved_box = (
-        view.scene_model.plot_items["plot-demo"].getViewBox().sceneBoundingRect()
-    )
-    assert moved_box.left() > original_view_box.left()
-    assert moved_box.top() > original_view_box.top()
+def test_layout_mode_change_rebuilds_scene(snapshot, qtbot) -> None:
+    """纵横比一致时版框不变，也要靠 layout_mode 触发重建（否则轴条不切换）。"""
 
-    handle = view._handle_rects()["br"].center()
-    handle_pos = QPoint(handle.x(), handle.y())
-    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=handle_pos)
-    resized_pos = QPoint(handle_pos.x() - 50, handle_pos.y() - 35)
-    QTest.mouseMove(view.viewport(), resized_pos)
-    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=resized_pos)
-    resized = changes[-1]
-    assert resized.width_mm < moved.width_mm
-    assert resized.aspect == pytest.approx(moved.aspect)
-    assert view.scene_model.canvas.plot_frame == resized
+    plot = snapshot.plots[0]
+    axis = replace(
+        plot.axis,
+        left=replace(plot.axis.left, width_ratio=0.045, source_width_px=59.0),
+    )
+    snapshot = replace(snapshot, plots=(replace(plot, axis=axis),))
+    size = Size2D(600.0, 200.0)
+    keep = CanvasSpec(
+        size=size,
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=False,
+        plot_frame=PlotFrame(0.0, 0.0, size.width_mm, size.height_mm),
+        layout_mode=CanvasLayoutMode.CONTAIN,
+    )
+    view = CanvasView(snapshot, keep)
+    qtbot.addWidget(view)
+    before_scene = view.scene_model
+    before_width = before_scene.plot_items["plot-demo"].getAxis("left").width()
+
+    view.set_canvas(replace(keep, layout_mode=CanvasLayoutMode.STRETCH))
+
+    assert view.scene_model is not before_scene
+    after_width = view.scene_model.plot_items["plot-demo"].getAxis("left").width()
+    assert before_width == pytest.approx(27.0, rel=0.02)
+    assert after_width == pytest.approx(59.0 * MM_PER_INCH / 96.0)
+
+
+def test_stretch_export_fills_canvas_width(snapshot) -> None:
+    """端到端：拉伸导出铺满画布左右，保持比例仍左右留白。"""
+
+    size = PPT_16_9_SIZE_MM
+    stretch = CanvasSpec(
+        size=size,
+        preset=CanvasPreset.PPT_16_9,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, size.width_mm, size.height_mm),
+        background=BackgroundMode.WHITE,
+        layout_mode=CanvasLayoutMode.STRETCH,
+    )
+    keep = replace(
+        stretch,
+        layout_mode=CanvasLayoutMode.CONTAIN,
+        plot_frame=contain_frame(size, 4.0 / 3.0),
+    )
+    output = OutputSpec(
+        OutputFormat.PNG,
+        ExportAction.FILE,
+        dpi=150.0,
+        background=BackgroundMode.WHITE,
+    )
+
+    def ink_span(canvas: CanvasSpec) -> tuple[int, int, int]:
+        scene = SnapshotScene(snapshot, canvas)
+        image = CanvasPainter(scene, canvas, output).render_png_image()
+
+        def has_ink(x: int) -> bool:
+            for y in range(0, image.height(), 16):
+                if image.pixelColor(x, y) != QColor(255, 255, 255):
+                    return True
+            return False
+
+        first = next(x for x in range(image.width()) if has_ink(x))
+        last = next(
+            x for x in range(image.width() - 1, -1, -1) if has_ink(x)
+        )
+        return first, last, image.width()
+
+    keep_first, keep_last, width = ink_span(keep)
+    stretch_first, stretch_last, _ = ink_span(stretch)
+    assert keep_first >= 0.05 * width
+    assert keep_last <= 0.95 * width
+    assert stretch_first < keep_first - 20
+    assert stretch_last > keep_last + 20
 
 
 def test_refresh_replaces_preview_and_keeps_canvas_controls(

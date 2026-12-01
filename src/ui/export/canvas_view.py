@@ -1,4 +1,4 @@
-"""独立快照的预览视图；棋盘格、版框和手柄均为视图覆盖层。"""
+"""独立快照的预览视图；棋盘格、页面实线与留白点阵均为视图覆盖层。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,16 @@ import math
 from dataclasses import replace
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QTransform,
+)
 from PySide6.QtWidgets import QGraphicsView
 
 from src.core.export_math import (
@@ -17,6 +26,8 @@ from src.core.export_math import (
 )
 from src.core.export_models import (
     DEFAULT_EXPORT_ELEMENTS,
+    BackgroundMode,
+    CanvasLayoutMode,
     CanvasSpec,
     ExportSnapshot,
     PlotFrame,
@@ -35,6 +46,41 @@ _CORNER_CURSORS = {
     "tr": Qt.CursorShape.SizeBDiagCursor,
     "bl": Qt.CursorShape.SizeBDiagCursor,
 }
+
+# “适应”时页面四周保留的视觉边距：否则画布左右边会贴在视口边界上，
+# 用户看不出页面在哪里结束。
+FIT_MARGIN_PX = 14.0
+PAGE_BORDER_COLOR = "#20252C"
+DARK_PAGE_BORDER_COLOR = "#8A93A0"
+BLANK_DOT_COLOR = "#C3C9D2"
+BLANK_DOT_TILE_PX = 6.0
+_DOT_TILES: dict[float, QPixmap] = {}
+
+
+def _blank_dot_brush(dpr: float) -> QBrush:
+    """稀疏点阵的纹理刷；Qt 的 Dense 图案过密，这里自建 6px 瓦片。"""
+
+    ratio = max(1.0, float(dpr))
+    tile = _DOT_TILES.get(ratio)
+    if tile is None:
+        tile = QPixmap(
+            int(round(BLANK_DOT_TILE_PX * ratio)),
+            int(round(BLANK_DOT_TILE_PX * ratio)),
+        )
+        tile.setDevicePixelRatio(ratio)
+        tile.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(tile)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(BLANK_DOT_COLOR))
+            painter.drawEllipse(
+                QPointF(BLANK_DOT_TILE_PX / 2.0, BLANK_DOT_TILE_PX / 2.0), 1.0, 1.0
+            )
+        finally:
+            painter.end()
+        _DOT_TILES[ratio] = tile
+    return QBrush(tile)
 
 
 def _distance_to_segment(point: QPointF, start: QPointF, end: QPointF) -> float:
@@ -116,6 +162,7 @@ class CanvasView(QGraphicsView):
         geometry_changed = (
             canvas.size != self.canvas.size
             or canvas.plot_frame != self.canvas.plot_frame
+            or canvas.layout_mode != self.canvas.layout_mode
         )
         ranges = self.current_ranges() if geometry_changed else None
         self.canvas = canvas
@@ -182,10 +229,23 @@ class CanvasView(QGraphicsView):
 
     def fit_canvas(self) -> None:
         self.zoom_mode = "fit"
-        self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitInView(self._fit_rect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._prepare_preview_device()
         self.viewport().update()
         self._emit_zoom()
+
+    def _fit_rect(self) -> QRectF:
+        """画布矩形四周外扩 FIT_MARGIN_PX 的视觉边距（场景单位）。"""
+
+        rect = self.canvas_scene_rect()
+        viewport = self.viewport().rect()
+        if viewport.width() <= 0 or viewport.height() <= 0:
+            return rect
+        scale = min(
+            viewport.width() / rect.width(), viewport.height() / rect.height()
+        )
+        margin_mm = FIT_MARGIN_PX / max(scale, 1e-9)
+        return rect.adjusted(-margin_mm, -margin_mm, margin_mm, margin_mm)
 
     def actual_size(self) -> None:
         # 100% 必须与历史语义一致：以画布中心定视口，避免高 DPR 下
@@ -231,7 +291,7 @@ class CanvasView(QGraphicsView):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if self.zoom_mode == "fit":
-            self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
+            self.fitInView(self._fit_rect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._prepare_preview_device()
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
@@ -386,38 +446,75 @@ class CanvasView(QGraphicsView):
                 painter.setBrush(color)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.drawPolygon(canvas_poly)
+            self._draw_blank_bands(painter)
         finally:
             painter.restore()
+
+    def _draw_blank_bands(self, painter: QPainter) -> None:
+        """保持比例时标出会输出空白底的带区；拉伸填满没有留白。
+
+        只在预览层绘制，不进入导出；透明背景不画（空白是透明的，不是白底）。
+        """
+
+        if (
+            self.canvas.layout_mode != CanvasLayoutMode.CONTAIN
+            or self.canvas.background == BackgroundMode.TRANSPARENT
+        ):
+            return
+        frame = self.canvas.plot_frame
+        size = self.canvas.size
+        bands = (
+            (0.0, 0.0, size.width_mm, frame.y_mm),
+            (
+                0.0,
+                frame.y_mm + frame.height_mm,
+                size.width_mm,
+                size.height_mm - frame.y_mm - frame.height_mm,
+            ),
+            (0.0, frame.y_mm, frame.x_mm, frame.height_mm),
+            (
+                frame.x_mm + frame.width_mm,
+                frame.y_mm,
+                size.width_mm - frame.x_mm - frame.width_mm,
+                frame.height_mm,
+            ),
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_blank_dot_brush(self.viewport().devicePixelRatioF()))
+        for x_mm, y_mm, width_mm, height_mm in bands:
+            if width_mm <= 0.01 or height_mm <= 0.01:
+                continue
+            rect = QRectF(
+                self.mapFromScene(QPointF(x_mm, y_mm)),
+                self.mapFromScene(QPointF(x_mm + width_mm, y_mm + height_mm)),
+            ).normalized()
+            painter.drawRect(rect)
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:  # noqa: N802
         painter.save()
         try:
-            # 下列图元全部以视口坐标计算（mapFromScene/handle_rects），
-            # painter 自带的场景变换必须清掉，否则会被再缩放一次。
+            # 下列图元全部以视口坐标计算（mapFromScene），painter 自带的
+            # 场景变换必须清掉，否则会被再缩放一次。
             painter.setTransform(QTransform())
-            frame = self.canvas.plot_frame
-            polygon = QPolygonF(
-                [
-                    self.mapFromScene(QPointF(frame.x_mm, frame.y_mm)),
-                    self.mapFromScene(QPointF(frame.x_mm + frame.width_mm, frame.y_mm)),
-                    self.mapFromScene(
-                        QPointF(
-                            frame.x_mm + frame.width_mm, frame.y_mm + frame.height_mm
-                        )
-                    ),
-                    self.mapFromScene(
-                        QPointF(frame.x_mm, frame.y_mm + frame.height_mm)
-                    ),
-                ]
+            # 成品边界：页面矩形实线。两档布局都由画布推导版框、不会越界，
+            # 版框虚线/手柄已随“保持比例/拉伸填满”两档一起移除。
+            canvas = self.canvas_scene_rect()
+            # 深色查看底下 #20252C 与底色几乎同色，换成中灰才看得见页面边界。
+            border_color = (
+                DARK_PAGE_BORDER_COLOR if self.dark_preview else PAGE_BORDER_COLOR
             )
-            border = QColor("#C62828" if self.crop_warning else ACCENT)
-            painter.setPen(QPen(border, 1.0, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor(border_color), 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPolygon(polygon)
-            for handle in self._handle_rects().values():
-                painter.setPen(QPen(border, 1.0))
-                painter.setBrush(QColor("#FFFFFF"))
-                painter.drawRect(handle)
+            painter.drawPolygon(
+                QPolygonF(
+                    [
+                        self.mapFromScene(canvas.topLeft()),
+                        self.mapFromScene(canvas.topRight()),
+                        self.mapFromScene(canvas.bottomRight()),
+                        self.mapFromScene(canvas.bottomLeft()),
+                    ]
+                )
+            )
             controller = self.annotation_controller
             selected = controller.selected
             if selected is not None:
@@ -532,15 +629,7 @@ class CanvasView(QGraphicsView):
         )
 
     def _hit_frame(self, position: QPointF) -> tuple[str | None, str | None]:
-        for name, handle in self._handle_rects().items():
-            if handle.contains(position):
-                return "resize", name
-        edges = self._frame_edges()
-        if any(
-            _distance_to_segment(position, edges[index], edges[(index + 1) % 4]) <= 6.0
-            for index in range(4)
-        ):
-            return "move", None
+        # 两档布局都由画布推导版框；拖拽会把内容推出画布，入口已移除。
         return None, None
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
