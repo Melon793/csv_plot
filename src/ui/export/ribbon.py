@@ -460,12 +460,15 @@ class RibbonButton(QToolButton):
             path.cubicTo(6.6, 13.6, 5.6, 10.4, 4.6, 7.2)
             painter.drawPath(path)
         elif kind == "refresh":
+            # 缺口留右上，箭头接在弧端甩出的短弯上；早先箭头三点落在弧线内侧，
+            # 读起来像圆环上长了个小钩，与弧端不相接。
             path = QPainterPath()
-            path.arcMoveTo(QRectF(4, 4, 16, 16), 120.0)
-            path.arcTo(QRectF(4, 4, 16, 16), 120.0, -300.0)
+            path.arcMoveTo(QRectF(4, 4, 16, 16), 0.0)
+            path.arcTo(QRectF(4, 4, 16, 16), 0.0, -270.0)
+            path.cubicTo(16.4, 4.2, 18.0, 5.4, 20.0, 7.2)
             painter.drawPath(path)
             painter.drawPolyline(
-                [QPointF(20.5, 4.0), QPointF(16.0, 5.1), QPointF(17.8, 9.4)]
+                [QPointF(20.4, 3.6), QPointF(20.4, 7.2), QPointF(16.8, 7.2)]
             )
         elif kind == "fit":
             for points in (
