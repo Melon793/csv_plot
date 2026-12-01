@@ -669,7 +669,10 @@ class SnapshotScene:
             annotation.id: annotation
             for annotation in annotations
             if annotation.kind in ANNOTATION_KINDS
-            and annotation.plot_id in self.plot_items
+            and (
+                annotation.anchor.value == "canvas"
+                or annotation.plot_id in self.plot_items
+            )
         }
         for item in tuple(self._annotation_items):
             annotation = wanted.get(item.annotation.id)

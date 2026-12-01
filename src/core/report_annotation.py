@@ -182,13 +182,6 @@ class ReportAnnotation:
         if not isinstance(self.id, str) or not self.id.strip() or len(self.id) > 128:
             raise ValueError("标注 id 必须是非空短字符串")
         object.__setattr__(self, "id", self.id.strip())
-        if (
-            not isinstance(self.plot_id, str)
-            or not self.plot_id.strip()
-            or len(self.plot_id) > 256
-        ):
-            raise ValueError("标注必须显式记录有效 plot_id")
-        object.__setattr__(self, "plot_id", self.plot_id.strip())
         if self.kind not in ANNOTATION_KINDS:
             raise ValueError("未知标注类型")
         try:
@@ -200,6 +193,13 @@ class ReportAnnotation:
             raise ValueError("坐标空间与锚定方式必须一致")
         object.__setattr__(self, "coordinate_space", space)
         object.__setattr__(self, "anchor", anchor)
+        if not isinstance(self.plot_id, str) or len(self.plot_id) > 256:
+            raise ValueError("标注 plot_id 必须是不超过 256 字符的字符串")
+        plot_id = self.plot_id.strip()
+        # 画布锚覆盖整页，可以不属于任何子图；数据锚必须有宿主子图。
+        if space is CoordinateSpace.DATA and not plot_id:
+            raise ValueError("数据锚标注必须显式记录有效 plot_id")
+        object.__setattr__(self, "plot_id", plot_id)
         object.__setattr__(self, "points", _clean_points(self.points, self.kind, space))
         object.__setattr__(self, "text", _bounded_text(self.text))
         object.__setattr__(
@@ -249,7 +249,7 @@ class ReportAnnotation:
         kind: str,
         points: Iterable[tuple[float, float]],
         *,
-        plot_id: str,
+        plot_id: str = "",
         coordinate_space: CoordinateSpace | str | None = None,
         **style: Any,
     ) -> ReportAnnotation:

@@ -832,7 +832,7 @@ class ExportWorkbenchService(QObject):
         kept = tuple(
             item
             for item in view.annotation_controller.history.items
-            if item.plot_id in plot_ids
+            if item.anchor.value == "canvas" or item.plot_id in plot_ids
         )
         if kept != view.annotation_controller.history.items:
             view.annotation_controller.history = (
