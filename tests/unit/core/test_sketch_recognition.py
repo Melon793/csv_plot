@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -200,6 +201,77 @@ def test_short_arrow_with_small_head() -> None:
     )
 
     assert result.kind == "arrow"
+
+
+# -- 角度吸附 -----------------------------------------------------------
+
+
+def test_line_snaps_to_horizontal_within_tolerance() -> None:
+    # 画成 -2.1°，落在 6° 容差内 → 必须正好水平，且不整体平移。
+    result = recognize_sketch(F.stroke_line((100.0, 260.0), (500.0, 245.0), seed=0))
+
+    assert result.kind == "line"
+    (x0, y0), (x1, y1) = result.points
+    assert y0 == y1
+    assert x0 == pytest.approx(100.0, abs=3.0)
+    assert x1 == pytest.approx(500.0, abs=3.0)
+    # 吸附线的纵向位置 = 笔迹拟合线的位置（≈ 端点中点 252.5），不能跳走。
+    assert y0 == pytest.approx(252.5, abs=1.0)
+
+
+def test_line_snaps_to_vertical_within_tolerance() -> None:
+    # 画成 91.3° → 吸附成 90°。
+    result = recognize_sketch(F.stroke_line((320.0, 80.0), (312.0, 420.0), seed=0))
+
+    assert result.kind == "line"
+    (x0, y0), (x1, y1) = result.points
+    assert x0 == x1
+    # 直线端点顺序不作契约，比较排序后的纵坐标。
+    assert min(y0, y1) == pytest.approx(80.0, abs=3.0)
+    assert max(y0, y1) == pytest.approx(420.0, abs=3.0)
+
+
+def test_line_keeps_slope_beyond_tolerance() -> None:
+    # -8.5° 超出容差 → 原样保留，不得被掰直。
+    result = recognize_sketch(F.stroke_line((100.0, 260.0), (500.0, 200.0), seed=0))
+
+    assert result.kind == "line"
+    (x0, y0), (x1, y1) = result.points
+    angle = math.degrees(math.atan2(y1 - y0, x1 - x0))
+    assert angle == pytest.approx(-8.5, abs=0.6)
+
+
+def test_forty_five_degree_line_is_not_snapped() -> None:
+    # 只吸附 0°/90°：45° 附近不参与量化。
+    result = recognize_sketch(F.stroke_line((100.0, 380.0), (460.0, 20.0), seed=0))
+
+    assert result.kind == "line"
+    (x0, y0), (x1, y1) = result.points
+    angle = math.degrees(math.atan2(y1 - y0, x1 - x0))
+    assert abs(abs(angle) - 45.0) <= 0.5
+
+
+def test_arrow_axis_snaps_without_losing_tail_to_tip_order() -> None:
+    result = recognize_sketch(F.stroke_arrow((100.0, 240.0), (500.0, 225.0), seed=0))
+
+    assert result.kind == "arrow"
+    tail, tip = result.points
+    assert tail[1] == tip[1]  # 轴被吸附成水平
+    assert math.dist((tail[0], 232.5), (100.0, 232.5)) <= 3.0
+    assert math.dist((tip[0], 232.5), (500.0, 232.5)) <= 3.0
+    assert tip[0] > tail[0]  # 尾 → 尖 的点序不变
+
+
+def test_snap_can_be_disabled_via_thresholds() -> None:
+    points = F.stroke_line((100.0, 260.0), (500.0, 245.0), seed=0)
+
+    result = recognize_sketch(
+        points, thresholds=replace(DEFAULT_THRESHOLDS, snap_angle_deg=0.0)
+    )
+
+    assert result.kind == "line"
+    (x0, y0), (x1, y1) = result.points
+    assert y0 != y1
 
 
 # -- 兜底 ---------------------------------------------------------------
@@ -485,5 +557,6 @@ def test_default_thresholds_are_locked() -> None:
     assert thresholds.arrow_barb == 0.05
     assert thresholds.arrow_span_min == 0.12
     assert thresholds.arrow_span_max == 0.60
+    assert thresholds.snap_angle_deg == 6.0
     assert thresholds.tie_margin == 0.08
     assert thresholds.max_points == MAX_POLYLINE_POINTS

@@ -1,7 +1,7 @@
 """自由笔迹识别核心（零 Qt 依赖）：直笔 → 直线/箭头，闭合 → 圆/椭圆/矩形。
 
 输入是视口逻辑像素坐标序列，输出是标准形状或折线兜底。管线固定为
-清洗 → 插值 → 门限 → 重采样 → 闭合判定 → 取角 → 平滑 → 拟合 → 仲裁 → 兜底。
+清洗 → 插值 → 门限 → 重采样 → 闭合判定 → 取角 → 平滑 → 拟合 → 仲裁 → 角度吸附 → 兜底。
 所有候选按 ``score = residual / limit`` 归一化后再比较，避免不同形状的
 残差分母不同而互相抢胜。函数不抛异常、不使用随机数。
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 Point = tuple[float, float]
 
@@ -48,6 +48,7 @@ class SketchThresholds:
     arrow_barb: float = 0.05
     arrow_span_min: float = 0.12
     arrow_span_max: float = 0.60
+    snap_angle_deg: float = 6.0
     tie_margin: float = 0.08
     max_points: int = 64
 
@@ -588,6 +589,54 @@ def _none(reason: str, *, closed: bool = False, diagonal: float = 0.0) -> Sketch
     return SketchResult("none", "", (), 1.0, closed, float(diagonal), (), reason)
 
 
+# -- 角度吸附 -----------------------------------------------------------
+
+
+def _snap_axis(a: Point, b: Point, tol_deg: float) -> tuple[Point, Point]:
+    """把直笔的轴吸附到最近的 0°/90°；超出 ``tol_deg`` 或退化为点时原样返回。
+
+    锚点取两端点中点（落在最小二乘拟合线上），端点取原端点在量化轴上的投影，
+    因此吸附只"掰直"不平移；长度按 cos(偏差角) 微缩（≤0.5%），尾→尖的点序不变。
+    """
+
+    if tol_deg <= 0.0:
+        return a, b
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    if math.hypot(dx, dy) < 1e-9:
+        return a, b
+    angle = math.degrees(math.atan2(dy, dx))
+    target = round(angle / 90.0) * 90.0
+    if abs(angle - target) > tol_deg:
+        return a, b
+    radians = math.radians(target)
+    ux = math.cos(radians)
+    uy = math.sin(radians)
+    mx = (a[0] + b[0]) / 2.0
+    my = (a[1] + b[1]) / 2.0
+
+    def project(point: Point) -> Point:
+        t = (point[0] - mx) * ux + (point[1] - my) * uy
+        return (mx + ux * t, my + uy * t)
+
+    return project(a), project(b)
+
+
+def _snap_candidate(
+    candidate: SketchCandidate, thresholds: SketchThresholds
+) -> SketchCandidate:
+    """只对直笔（直线/箭头）做角度吸附；无变化时返回原对象。"""
+
+    if candidate.kind not in {"line", "arrow"} or len(candidate.points) != 2:
+        return candidate
+    snapped = _snap_axis(
+        candidate.points[0], candidate.points[1], thresholds.snap_angle_deg
+    )
+    if snapped == candidate.points:
+        return candidate
+    return replace(candidate, points=snapped)
+
+
 def _clean(raw: Iterable[object]) -> list[Point]:
     cleaned: list[Point] = []
     for item in raw:
@@ -685,6 +734,10 @@ def _recognize(
 
     ordered = tuple(sorted(candidates, key=lambda item: (item.score, item.complexity)))
     winner = arbitrate(ordered, tie_margin=thresholds.tie_margin) or ordered[0]
+    snapped = _snap_candidate(winner, thresholds)
+    if snapped is not winner:
+        ordered = tuple(snapped if item is winner else item for item in ordered)
+        winner = snapped
     return SketchResult(
         winner.kind,
         winner.label,
