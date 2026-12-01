@@ -99,12 +99,14 @@ def physical_font(size_pt: float, family: str = "") -> QFont:
     return font
 
 
-def _title_height_mm(plot: PlotSnapshot) -> float:
-    font = physical_font(plot.title_font_size_pt, plot.title_font_family)
+def _title_height_mm(plot: PlotSnapshot, font_pt_scale: float = 1.0) -> float:
+    font = physical_font(
+        plot.title_font_size_pt * font_pt_scale, plot.title_font_family
+    )
     return float(QFontMetricsF(font).height())
 
 
-def _pen(spec: PenSnapshot, *, coordinate_scale: float = _PX_TO_MM) -> QPen:
+def _pen(spec: PenSnapshot, *, coordinate_scale: float) -> QPen:
     if not spec.visible or spec.style == "none":
         return QPen(Qt.PenStyle.NoPen)
     pen = QPen(
@@ -179,8 +181,8 @@ def _restore_pen_style(pen: QPen, spec: PenSnapshot) -> bool:
     return before != after
 
 
-def _data_pen(spec: PenSnapshot) -> QPen:
-    pen = _pen(spec)
+def _data_pen(spec: PenSnapshot, *, coordinate_scale: float) -> QPen:
+    pen = _pen(spec, coordinate_scale=coordinate_scale)
     pen.setCosmetic(True)
     return pen
 
@@ -247,7 +249,7 @@ class _SnapshotTextItem(pg.TextItem):
             self.fill, self.border = fill, border
 
 
-def _brush(spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM) -> QBrush:
+def _brush(spec: BrushSnapshot, *, gradient_scale: float) -> QBrush:
     if spec.style == "none":
         return QBrush(Qt.BrushStyle.NoBrush)
     if spec.style == "gradient" and spec.gradient_stops:
@@ -261,13 +263,13 @@ def _brush(spec: BrushSnapshot, *, gradient_scale: float = _PX_TO_MM) -> QBrush:
     return QBrush(QColor(spec.color))
 
 
-def _physical_html(value: str) -> str:
+def _physical_html(value: str, *, px_to_mm: float) -> str:
     """把源 QTextBrowser 的 CSS 字号缩放到 mm 图形场景。"""
 
     def replace_size(match: re.Match[str]) -> str:
         size = float(match.group(2))
         unit = match.group(3).lower()
-        scale = _PX_TO_MM
+        scale = px_to_mm
         if unit == "px":
             scale *= POINTS_PER_INCH / 96.0
         return f"{match.group(1)}{size * scale:g}pt"
@@ -358,6 +360,10 @@ class _SnapshotAxisItem(pg.AxisItem):
     都在 mm 空间参与密度判断。最终设备缩放只由 CanvasPainter 应用一次。
     """
 
+    def __init__(self, *args, px_to_mm: float = _PX_TO_MM, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._px_to_mm = float(px_to_mm)
+
     def set_device_scale(self, scale_x: float, scale_y: float) -> None:
         # QPicture 仍须在预览、PNG、SVG 或不同 DPI 之间失效；设备参数
         # 不参与逻辑刻度选择，避免同一快照出现不同刻度/文字集合。
@@ -375,9 +381,9 @@ class _SnapshotAxisItem(pg.AxisItem):
             margin = 0.0
         elif overlap is False:
             # pyqtgraph 对 False 使用隐式 15px，不能直接当成 15mm。
-            margin = 15.0 * _PX_TO_MM
+            margin = 15.0 * self._px_to_mm
         else:
-            margin = int(overlap) * _PX_TO_MM
+            margin = int(overlap) * self._px_to_mm
 
         linked_view = self.linkedView()
         if linked_view is not None and self.grid is not False:
@@ -434,6 +440,9 @@ class SnapshotScene:
             QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
         )
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
+        # 版框相对源控件放大的比例；开关关闭或拉伸态保持 1（见 _compute_style_scale）。
+        self._style_scale = self._compute_style_scale()
+        self._px_to_mm = _PX_TO_MM * self._style_scale
         self.plot_items: dict[str, pg.PlotItem] = {}
         self.curve_items: dict[str, pg.PlotDataItem] = {}
         self.legend_items: dict[str, QGraphicsWidget] = {}
@@ -450,7 +459,7 @@ class SnapshotScene:
             tuple[object, PenSnapshot, Callable[[], QPen | None], bool]
         ] = []
         self._axis_device_scale: tuple[float, float] | None = None
-        self._device_style_scale = _PX_TO_MM
+        self._device_style_scale = self._px_to_mm
         self._device_prepared = False
         self._symbol_device_scale: tuple[float, float, float] | None = None
         self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
@@ -492,6 +501,29 @@ class SnapshotScene:
             # Windows 上已复现 detached 场景回收触发原生堆损坏。
             self.scene.clear()
             raise
+
+    def _compute_style_scale(self) -> float:
+        """版框相对源控件放大的倍率；关闭开关或拉伸态返回 1。
+
+        源控件整块（含轴标签/图例）对应内容框，`plot_rect_normalized` 在同一坐标系下
+        切分子图，因此整页内容框 ÷ 源宽就是样式应该跟随的倍率。
+        """
+
+        if not bool(getattr(self.canvas, "scale_styles", True)):
+            return 1.0
+        if self.canvas.layout_mode == CanvasLayoutMode.STRETCH:
+            # 拉伸态契约：只放大 ViewBox，轴条/字号保持源物理尺寸。
+            return 1.0
+        source_px = float(getattr(self.snapshot.layout, "source_width_px", 0.0) or 0.0)
+        if not math.isfinite(source_px) or source_px <= 0.0:
+            return 1.0
+        scale = self.canvas.plot_frame.width_mm / (source_px * _PX_TO_MM)
+        if not math.isfinite(scale) or scale <= 0.0:
+            return 1.0
+        return min(4.0, max(0.05, scale))
+
+    def _font(self, size_pt: float, family: str = "") -> QFont:
+        return physical_font(float(size_pt) * self._style_scale, family)
 
     def verify_style_parity(self) -> None:
         """从实际绘制子项反向提取样式，并与不可变源快照逐字段比较。"""
@@ -652,13 +684,13 @@ class SnapshotScene:
         for index, (expected, actual) in enumerate(zip(cursor.labels, roles["label"])):
             assert_style_equal(
                 text_style_from_snapshot(expected.style),
-                extract_text_style(actual, logical_scale=_PX_TO_MM),
+                extract_text_style(actual, logical_scale=self._px_to_mm),
                 f"游标 {cursor.slot}.label[{index}]",
             )
         if cursor.x_label_item is not None and x_label is not None:
             assert_style_equal(
                 text_style_from_snapshot(cursor.x_label_item.style),
-                extract_text_style(x_label, logical_scale=_PX_TO_MM),
+                extract_text_style(x_label, logical_scale=self._px_to_mm),
                 f"游标 {cursor.slot}.x_label",
             )
 
@@ -859,7 +891,7 @@ class SnapshotScene:
             scale_y = scale_x
         if not (scale_x > 0.0 and scale_y > 0.0):
             raise ValueError("设备缩放必须为正")
-        self._device_style_scale = _PX_TO_MM * scale_x
+        self._device_style_scale = self._px_to_mm * scale_x
         self._device_prepared = True
         self._axis_device_scale = None
         self._prepare_scaled_symbols(scale_x, scale_y)
@@ -873,7 +905,7 @@ class SnapshotScene:
             pen = QPen(current_pen)
             # 源线宽/符号边框均按 96 DPI 逻辑像素捕获；pxMode 只改变散点
             # 坐标与尺寸空间，不豁免输出 DPI 换算。
-            coordinate_scale = _PX_TO_MM * scale_x
+            coordinate_scale = self._px_to_mm * scale_x
             item.prepareGeometryChange()
             if isinstance(item, _SnapshotCurveItem):
                 item.preview_width_px = None
@@ -899,6 +931,7 @@ class SnapshotScene:
                 item.fragmentAtlas.clear()
                 item.data["sourceRect"] = 0
                 item.updateSpots()
+        # 标注是页面内绝对 pt 语义（用户在工作台里所见即所得），不随版框缩放。
         self._prepare_annotation_devices(
             (scale_x + scale_y) / 2.0,
             QTransform.fromScale(scale_x, scale_y),
@@ -919,7 +952,7 @@ class SnapshotScene:
         _require_gui_thread("预览场景设备准备")
         if not scale > 0.0 or not pixel_dpr > 0.0:
             raise ValueError("设备缩放必须为正")
-        px_to_device = _PX_TO_MM * scale
+        px_to_device = self._px_to_mm * scale
         # 范围刚变化（尤其信号被阻断的 setRange）时子层矩阵可能还没落地，
         # 先同步再读 deviceTransform，否则首帧的笔宽补偿用的是旧缩放。
         self._sync_view_matrices()
@@ -1030,7 +1063,7 @@ class SnapshotScene:
             # test_symbol_gradient_uses_its_actual_coordinate_space 已钉住）。
             # 预览按 96DPI→mm→视图缩放换算即可；多乘 DPR 会让 Retina 上
             # 符号大一倍，并与导出 PNG 不一致。
-            px_to_size = _PX_TO_MM * scale_x
+            px_to_size = self._px_to_mm * scale_x
             for item, size_px, set_size in self._device_symbols:
                 item.prepareGeometryChange()
                 set_size(size_px * px_to_size)
@@ -1056,7 +1089,9 @@ class SnapshotScene:
     ) -> pg.PlotItem:
         item = pg.PlotItem(
             axisItems={
-                name: _SnapshotAxisItem(orientation=name)
+                name: _SnapshotAxisItem(
+                    orientation=name, px_to_mm=self._px_to_mm
+                )
                 for name in ("bottom", "left", "top", "right")
             }
         )
@@ -1138,7 +1173,7 @@ class SnapshotScene:
         item.getAxis("top").setGrid(False)
         item.getAxis("right").setGrid(False)
         if plot.title and plot.show_title and "title" in self.include_elements:
-            title_height = _title_height_mm(plot)
+            title_height = _title_height_mm(plot, self._style_scale)
             # LabelItem 默认带 11pt CSS，会覆盖 QFont；先移除再直接设置
             # 图形场景字体，避免不同 Qt 版本对 CSS 小数字号的解释差异。
             item.titleLabel.opts.pop("size", None)
@@ -1151,7 +1186,7 @@ class SnapshotScene:
             title_label.item.document().setDocumentMargin(0.0)
             title_label.item.setDefaultTextColor(QColor(plot.title_color))
             title_label.item.setFont(
-                physical_font(plot.title_font_size_pt, plot.title_font_family)
+                self._font(plot.title_font_size_pt, plot.title_font_family)
             )
             title_label.updateMin()
             title_height = max(
@@ -1230,7 +1265,9 @@ class SnapshotScene:
         for name, line in lines.items():
             if not axis_visible.get(name, False):
                 continue
-            pen = _pen(getattr(plot.axis, name).pen)
+            pen = _pen(
+                getattr(plot.axis, name).pen, coordinate_scale=self._px_to_mm
+            )
             if pen.style() == Qt.PenStyle.NoPen:
                 continue
             line_item = QGraphicsLineItem(line)
@@ -1247,7 +1284,7 @@ class SnapshotScene:
         axes_visible = "axes" in self.include_elements
         visible_map: dict[str, bool] = {}
         title_height_mm = (
-            _title_height_mm(plot)
+            _title_height_mm(plot, self._style_scale)
             if plot.title and plot.show_title and "title" in self.include_elements
             else 0.0
         )
@@ -1260,9 +1297,9 @@ class SnapshotScene:
         for name in ("left", "right"):
             style = getattr(plot.axis, name)
             if style.fixed_width_px is not None:
-                axis_widths[name] = style.fixed_width_px * _PX_TO_MM
+                axis_widths[name] = style.fixed_width_px * self._px_to_mm
             elif stretch and style.source_width_px is not None:
-                axis_widths[name] = style.source_width_px * _PX_TO_MM
+                axis_widths[name] = style.source_width_px * self._px_to_mm
             elif style.width_ratio is not None:
                 axis_widths[name] = style.width_ratio * frame.width_mm
             else:
@@ -1274,9 +1311,9 @@ class SnapshotScene:
         for name in ("top", "bottom"):
             style = getattr(plot.axis, name)
             if style.fixed_height_px is not None:
-                axis_heights[name] = style.fixed_height_px * _PX_TO_MM
+                axis_heights[name] = style.fixed_height_px * self._px_to_mm
             elif stretch and style.source_height_px is not None:
-                axis_heights[name] = style.source_height_px * _PX_TO_MM
+                axis_heights[name] = style.source_height_px * self._px_to_mm
             elif style.height_ratio is not None:
                 axis_heights[name] = style.height_ratio * frame.height_mm
             else:
@@ -1291,32 +1328,32 @@ class SnapshotScene:
             visible_map[name] = visible
             item.showAxis(name, visible)
             axis.setVisible(visible)
-            axis.setFont(physical_font(style.font_size_pt, style.font_family))
-            axis.setTickFont(physical_font(style.font_size_pt, style.font_family))
+            axis.setFont(self._font(style.font_size_pt, style.font_family))
+            axis.setTickFont(self._font(style.font_size_pt, style.font_family))
             # 轴线由 _create_frame_lines 按同一支笔显式绘制；轴自身不画线，
             # 否则会多出一条落在 PlotItem 边界外（1mm 外扩）的重复线。
             axis.setPen(QPen(Qt.PenStyle.NoPen))
-            axis.setTextPen(_pen(style.text_pen))
-            axis.setTickPen(_pen(style.tick_pen))
+            axis.setTextPen(_pen(style.text_pen, coordinate_scale=self._px_to_mm))
+            axis.setTickPen(_pen(style.tick_pen, coordinate_scale=self._px_to_mm))
             axis.setStyle(
                 showValues=visible and style.show_values,
-                tickLength=int(round(style.tick_length_px * _PX_TO_MM)),
+                tickLength=int(round(style.tick_length_px * self._px_to_mm)),
                 tickTextOffset=max(
-                    0, int(round(style.tick_text_offset_px[0] * _PX_TO_MM))
+                    0, int(round(style.tick_text_offset_px[0] * self._px_to_mm))
                 ),
             )
             # pyqtgraph 0.14 setStyle 只接受整数 px；成品坐标是 mm，先通过
             # 类型检查再恢复浮点物理值，避免 5px 被错误当成 5mm。
-            axis.style["tickLength"] = style.tick_length_px * _PX_TO_MM
+            axis.style["tickLength"] = style.tick_length_px * self._px_to_mm
             axis.style["tickTextOffset"] = [
-                style.tick_text_offset_px[0] * _PX_TO_MM,
-                style.tick_text_offset_px[1] * _PX_TO_MM,
+                style.tick_text_offset_px[0] * self._px_to_mm,
+                style.tick_text_offset_px[1] * self._px_to_mm,
             ]
             _restore_axis_style(axis, style.label_style)
             axis.updateGeometry()
             horizontal = name in {"bottom", "top"}
             if style.fixed_width_px is not None:
-                axis.setWidth(style.fixed_width_px * _PX_TO_MM)
+                axis.setWidth(style.fixed_width_px * self._px_to_mm)
             elif horizontal:
                 axis.setWidth(
                     max(
@@ -1327,7 +1364,7 @@ class SnapshotScene:
             else:
                 axis.setWidth(axis_widths[name])
             if style.fixed_height_px is not None:
-                axis.setHeight(style.fixed_height_px * _PX_TO_MM)
+                axis.setHeight(style.fixed_height_px * self._px_to_mm)
             elif horizontal:
                 axis.setHeight(axis_heights[name])
             else:
@@ -1376,7 +1413,7 @@ class SnapshotScene:
                 axis.setLabel("")
             axis.showLabel(show_label)
             axis.label.setFont(
-                physical_font(style.label_font_size_pt, style.label_font_family)
+                self._font(style.label_font_size_pt, style.label_font_family)
             )
             axis.label.setRotation(style.label_angle)
             if name == "bottom":
@@ -1424,10 +1461,14 @@ class SnapshotScene:
             join=curve.pen_join,
             dash_offset=curve.dash_offset,
         )
-        pen = _data_pen(pen_spec) if curve.has_pen or curve.curve_visible else None
+        pen = (
+            _data_pen(pen_spec, coordinate_scale=self._px_to_mm)
+            if curve.has_pen or curve.curve_visible
+            else None
+        )
         symbol_brush = _brush(
             curve.symbol_brush,
-            gradient_scale=1.0 if not curve.px_mode else _PX_TO_MM,
+            gradient_scale=1.0 if not curve.px_mode else self._px_to_mm,
         )
         item = pg.PlotDataItem()
         default_curve = item.curve
@@ -1451,7 +1492,7 @@ class SnapshotScene:
             pen=pen,
             symbol=symbol,
             symbolSize=curve.symbol_size,
-            symbolPen=_data_pen(curve.symbol_pen)
+            symbolPen=_data_pen(curve.symbol_pen, coordinate_scale=self._px_to_mm)
             if curve.px_mode
             else _pen(curve.symbol_pen, coordinate_scale=1.0),
             symbolBrush=symbol_brush,
@@ -1523,7 +1564,7 @@ class SnapshotScene:
         self._overlay_items.append(clip)
         self.legend_items[plot.plot_id] = clip
 
-        font = physical_font(legend.font_size_pt, legend.font_family)
+        font = self._font(legend.font_size_pt, legend.font_family)
         font.setWeight(
             QFont.Weight.Bold if legend.font_weight >= 600 else QFont.Weight.Normal
         )
@@ -1533,15 +1574,15 @@ class SnapshotScene:
             # 源 QTextBrowser 不画锚点下划线；导出文档要关掉 <a> 的默认下划线，
             # 否则图例文字会多出奇怪的横线。
             text.document().setDefaultStyleSheet("a { text-decoration: none; }")
-            text.setHtml(_physical_html(legend.html))
+            text.setHtml(_physical_html(legend.html, px_to_mm=self._px_to_mm))
             text.setFont(font)
-            text.document().setDocumentMargin(legend.document_margin_px * _PX_TO_MM)
+            text.document().setDocumentMargin(legend.document_margin_px * self._px_to_mm)
             # 换行宽度按内容框比例捕获，避免源窗口/画布缩放比改变断行；
             # document.textWidth() 已扣除滚动条槽位，不能用 proxy 总宽度。
             text_width = (
                 frame.width_mm * legend.wrap_width_ratio
                 if legend.wrap_width_ratio > 0
-                else legend.wrap_width_px * _PX_TO_MM
+                else legend.wrap_width_px * self._px_to_mm
             )
             text.setTextWidth(min(width, text_width) if text_width > 0 else width)
             option = text.document().defaultTextOption()
@@ -1556,7 +1597,7 @@ class SnapshotScene:
             scroll_offset = (
                 height * legend.scroll_value_ratio
                 if legend.scroll_value_ratio > 0
-                else legend.scroll_value_px * _PX_TO_MM
+                else legend.scroll_value_px * self._px_to_mm
             )
             text.setPos(0.0, -scroll_offset)
             return
@@ -1565,7 +1606,7 @@ class SnapshotScene:
         # 真实捕获路径优先使用上面的源 HTML，缺失/隐藏样式不丢失。
         x = 0.0
         y = 0.0
-        line_height = max(1.0, legend.line_height_px * _PX_TO_MM)
+        line_height = max(1.0, legend.line_height_px * self._px_to_mm)
         rows: list[tuple[list[QGraphicsTextItem], float]] = []
         row_items: list[QGraphicsTextItem] = []
         row_width = 0.0
@@ -1666,7 +1707,7 @@ class SnapshotScene:
             pos=cursor.x_value,
             angle=90.0,
             movable=False,
-            pen=_data_pen(line_spec),
+            pen=_data_pen(line_spec, coordinate_scale=self._px_to_mm),
         )
         attach(line, "line")
         self._track_pen(line, line_spec, lambda: line.pen)
@@ -1677,7 +1718,7 @@ class SnapshotScene:
         for point in cursor.points:
             point_brush = _brush(
                 point.brush,
-                gradient_scale=1.0 if not point.px_mode else _PX_TO_MM,
+                gradient_scale=1.0 if not point.px_mode else self._px_to_mm,
             )
             point_item = pg.ScatterPlotItem(
                 [point.x_value],
@@ -1685,7 +1726,7 @@ class SnapshotScene:
                 symbol=point.symbol,
                 size=point.size_px,
                 pxMode=point.px_mode,
-                pen=_data_pen(point.pen)
+                pen=_data_pen(point.pen, coordinate_scale=self._px_to_mm)
                 if point.px_mode
                 else _pen(point.pen, coordinate_scale=1.0),
                 brush=point_brush,
@@ -1707,7 +1748,7 @@ class SnapshotScene:
             leader_item = _SnapshotCurveItem(
                 [point[0] for point in leader.points],
                 [point[1] for point in leader.points],
-                pen=_data_pen(leader.pen),
+                pen=_data_pen(leader.pen, coordinate_scale=self._px_to_mm),
                 connect="finite",
             )
             attach(leader_item, "leader")
@@ -1764,8 +1805,8 @@ class SnapshotScene:
         text = _SnapshotTextItem(
             html=html.escape(text_value),
             color=QColor(style.color),
-            fill=_brush(style.fill),
-            border=_pen(style.border),
+            fill=_brush(style.fill, gradient_scale=self._px_to_mm),
+            border=_pen(style.border, coordinate_scale=self._px_to_mm),
             anchor=style.anchor,
         )
         self._owned_graphics_items.append(text)
@@ -1775,7 +1816,7 @@ class SnapshotScene:
         font = QFont(style.font_family or QApplication.font().family())
         font.setPointSizeF(style.font_size_pt)
         text.setFont(font)
-        text.textItem.setTransform(QTransform.fromScale(_PX_TO_MM, _PX_TO_MM))
+        text.textItem.setTransform(QTransform.fromScale(self._px_to_mm, self._px_to_mm))
         # 子项缩放后必须按新映射重算锚点，否则盒子停在旧锚点位置。
         text.updateTextPos()
         text._export_px_units = True
@@ -1797,7 +1838,7 @@ class SnapshotScene:
             orientation=pg.LinearRegionItem.Vertical,
             movable=False,
             brush=QBrush(color),
-            pen=_data_pen(region.pen),
+            pen=_data_pen(region.pen, coordinate_scale=self._px_to_mm),
         )
         for line in item.lines:
             line.setMovable(False)

@@ -88,6 +88,8 @@ def _assert_expected_dpr(image: QImage) -> None:
 
 
 def _canvas(snapshot) -> CanvasSpec:
+    # 本文件断言 96DPI 物理尺寸（px→mm），样式随版框缩放的用例见
+    # test_export_style_scale.py。
     return CanvasSpec(
         size=PPT_16_9_SIZE_MM,
         preset=CanvasPreset.PPT_16_9,
@@ -95,6 +97,7 @@ def _canvas(snapshot) -> CanvasSpec:
         ratio_locked=True,
         plot_frame=contain_frame(PPT_16_9_SIZE_MM, 4.0 / 3.0),
         background=BackgroundMode.TRANSPARENT,
+        scale_styles=False,
     )
 
 

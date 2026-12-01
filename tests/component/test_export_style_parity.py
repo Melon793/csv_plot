@@ -85,6 +85,8 @@ def source_container(plot_factory):
 
 def _canvas() -> CanvasSpec:
     return CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(120.0, 90.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,
@@ -305,6 +307,8 @@ def _render_snapshot(
 ) -> QImage:
     px_to_mm = MM_PER_INCH / 96.0
     canvas = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(800.0 * px_to_mm, 600.0 * px_to_mm),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,

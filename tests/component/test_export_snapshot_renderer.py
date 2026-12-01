@@ -120,12 +120,14 @@ def snapshot() -> ExportSnapshot:
 
 @pytest.fixture()
 def canvas() -> CanvasSpec:
+    # 本文件断言 96DPI 物理尺寸；样式缩放另有 test_export_style_scale.py。
     return CanvasSpec(
         size=PPT_16_9_SIZE_MM,
         preset=CanvasPreset.PPT_16_9,
         unit=LengthUnit.MM,
         ratio_locked=True,
         plot_frame=contain_frame(PPT_16_9_SIZE_MM, 4.0 / 3.0, margin_mm=5.0),
+        scale_styles=False,
         margin_mm=5.0,
         background=BackgroundMode.TRANSPARENT,
     )
@@ -1540,6 +1542,7 @@ def test_axis_tick_text_selection_is_stable_across_actual_output_dpis(
         unit=LengthUnit.MM,
         ratio_locked=True,
         plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+        scale_styles=False,
     )
     levels = (
         tuple((float(value), f"{value:.1f}") for value in range(11)),
@@ -1637,6 +1640,7 @@ def test_decoded_png_preserves_curve_color_and_geometry(snapshot) -> None:
         unit=LengthUnit.MM,
         ratio_locked=True,
         plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+        scale_styles=False,
     )
     curve = CurveSnapshot(
         "curve-a",
@@ -1707,6 +1711,7 @@ def _render_isolated_png(snapshot, plot, include_elements, dpi):
         unit=LengthUnit.MM,
         ratio_locked=True,
         plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+        scale_styles=False,
     )
     bare_axis = replace(
         AxisSnapshot(),
@@ -1968,6 +1973,7 @@ def test_decoded_png_preserves_region_alpha_and_cursor_position(snapshot) -> Non
         unit=LengthUnit.MM,
         ratio_locked=True,
         plot_frame=PlotFrame(0.0, 0.0, 96.0, 54.0),
+        scale_styles=False,
     )
     plot = replace(
         snapshot.plots[0],

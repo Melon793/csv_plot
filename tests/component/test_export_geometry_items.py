@@ -33,6 +33,8 @@ pytestmark = pytest.mark.usefixtures("qapp")
 def geometry_view(qtbot):
     snapshot = make_export_snapshot(source_width_px=800.0, source_height_px=600.0)
     spec = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(30.0, 20.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,

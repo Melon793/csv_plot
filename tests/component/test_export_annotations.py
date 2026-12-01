@@ -1291,6 +1291,7 @@ def test_nonuniform_render_ink_is_bounded_hit_and_indexed(
         ratio_locked=False,
         plot_frame=PlotFrame(1.666667, 0.0, 26.666666, 20.0),
         background=BackgroundMode.TRANSPARENT,
+        scale_styles=False,
     )
     widget = CanvasView(snapshot, spec)
     qtbot.addWidget(widget)

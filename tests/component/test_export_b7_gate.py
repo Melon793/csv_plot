@@ -61,6 +61,8 @@ def _cleanup_controllers(qapp):
 
 def _canvas() -> CanvasSpec:
     return CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(101.6, 57.15),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,

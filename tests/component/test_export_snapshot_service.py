@@ -378,6 +378,8 @@ def test_capture_excludes_unstable_tick_font_and_restores_integer_overlap(
     assert first.content_fingerprint == second.content_fingerprint
 
     canvas = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(120.0, 90.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,
@@ -575,6 +577,8 @@ def test_capture_preserves_source_legend_html_and_geometry(source_container) -> 
         include_elements=frozenset({"legend"}),
     )
     canvas = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(120.0, 90.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,
@@ -668,6 +672,8 @@ def test_capture_preserves_long_legend_wrap_and_scroll_slot(source_container) ->
     assert legend.scroll_value_px == pytest.approx(float(scrollbar.value()))
 
     canvas = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(120.0, 90.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,
@@ -705,6 +711,8 @@ def test_source_and_export_pixels_preserve_key_visual_roles(
     settle()
     snapshot = SnapshotService.capture_single(container)
     canvas = CanvasSpec(
+        # 本文件断言 96DPI 物理尺寸；样式缩放另测。
+        scale_styles=False,
         size=Size2D(120.0, 90.0),
         preset=CanvasPreset.CUSTOM,
         unit=LengthUnit.MM,

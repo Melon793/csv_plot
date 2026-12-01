@@ -951,6 +951,8 @@ class CanvasSpec:
     # 画布面板的默认档位是“拉伸填满”；DTO 缺省仍保持“保持比例”，
     # 避免非 UI 调用方（测试夹具/旧快照）被静默改变导出几何。
     layout_mode: CanvasLayoutMode = CanvasLayoutMode.CONTAIN
+    # 字号/线宽是否随版框缩放（所见即所得）；关闭时按 96DPI 物理尺寸出图。
+    scale_styles: bool = True
 
     def __post_init__(self) -> None:
         # Qt 的 QComboBox.currentData() 可能把 StrEnum 返回为普通字符串；
@@ -959,6 +961,7 @@ class CanvasSpec:
         object.__setattr__(self, "preset", CanvasPreset(self.preset))
         object.__setattr__(self, "background", BackgroundMode(self.background))
         object.__setattr__(self, "layout_mode", CanvasLayoutMode(self.layout_mode))
+        object.__setattr__(self, "scale_styles", bool(self.scale_styles))
         # 两档布局都由布局算法保证版框在画布内；模型层不再重复限制，
         # 也允许旧调用传入手工版框（保留能力，无 UI 入口）。
         object.__setattr__(self, "margin_mm", _nonnegative(self.margin_mm, "画布边距"))
