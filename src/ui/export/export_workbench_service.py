@@ -272,20 +272,15 @@ class ExportWorkbenchService(QObject):
             self._refresh_after_source_resize()
 
     def _refresh_after_source_resize(self) -> None:
-        if self._workbench.has_report_annotations:
-            answer = QMessageBox.question(
-                self._workbench,
-                "刷新快照",
-                "当前快照已有报告标注。刷新会保留标注并按新视图重新定位；是否继续？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+        annotated = self._workbench.has_report_annotations
+        if not self.refresh() or not annotated:
+            return
+        controller = self._controller
+        snapshot = controller.snapshot if controller is not None else None
+        if snapshot is not None:
+            self._workbench.status_bar.showMessage(
+                f"已按新尺寸刷新第 {snapshot.revision} 版快照；标注已按新视图重新定位"
             )
-            if answer != QMessageBox.StandardButton.Yes:
-                self._workbench.status_bar.showMessage(
-                    "已取消刷新；主窗口新尺寸和旧快照均保留"
-                )
-                return
-        self.refresh()
 
     @staticmethod
     def _clamp_source_size(target: QSize, available: QSize, minimum: QSize) -> QSize:
@@ -757,10 +752,10 @@ class ExportWorkbenchService(QObject):
         )
 
     @Slot()
-    def refresh(self) -> None:
+    def refresh(self) -> bool:
         controller = self._controller
         if controller is None or controller.closed:
-            return
+            return False
         page = (
             controller.page()
             if controller.snapshot is not None
@@ -780,11 +775,11 @@ class ExportWorkbenchService(QObject):
             if "已取消刷新" in str(exc):
                 self._workbench.status_bar.showMessage(str(exc))
                 self._change_hub.recheck_deferred()
-                return
+                return False
             self._workbench.set_refresh_available(controller.source_available)
             self._workbench.status_bar.showMessage(f"快照刷新失败：{exc}")
             self._change_hub.recheck_deferred()
-            return
+            return False
         self._prune_unmatched_annotations(snapshot)
         self._workbench.set_snapshot_state(
             f"已刷新第 {snapshot.revision} 版独立快照",
@@ -793,6 +788,7 @@ class ExportWorkbenchService(QObject):
         )
         self._rebind_after_refresh(snapshot, page)
         self._update_source_controls()
+        return True
 
     def _rebind_after_refresh(self, snapshot, page) -> None:
         """页路径刷新后把源与变更检测挂到新的可见容器上。"""

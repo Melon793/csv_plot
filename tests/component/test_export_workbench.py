@@ -236,7 +236,7 @@ def test_capture_failure_is_reported_in_workbench_not_modal(qapp, qtbot, capture
     assert wb.ribbon.refresh_button.isEnabled()
 
 
-def test_source_resize_with_annotations_asks_before_refresh(
+def test_source_resize_with_annotations_refreshes_without_prompt(
     qapp, qtbot, monkeypatch, capture_spy
 ):
     from src.core.report_annotation import ReportAnnotation
@@ -253,21 +253,23 @@ def test_source_resize_with_annotations_asks_before_refresh(
     )
     controller.history = controller.history.add(annotation)
     controller._sync_items()
-    answers = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
-    monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *_args, **_kwargs: next(answers))
-    )
 
-    service.resize_source(1.1)
-    assert capture_spy.calls == 1
-    assert service.controller.snapshot.revision == 1
-    assert "已取消刷新" in wb.status_bar.currentMessage()
-    assert controller.history.items == (annotation,)
+    def _no_dialog(*_args, **_kwargs):
+        raise AssertionError("尺寸变化不应再弹确认框")
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(_no_dialog))
 
     service.resize_source(1.1)
     assert capture_spy.calls == 2
     assert service.controller.snapshot.revision == 2
     assert controller.history.items == (annotation,)
+    assert "标注已按新视图重新定位" in wb.status_bar.currentMessage()
+
+    service.restore_source()
+    assert capture_spy.calls == 3
+    assert service.controller.snapshot.revision == 3
+    assert controller.history.items == (annotation,)
+    assert "标注已按新视图重新定位" in wb.status_bar.currentMessage()
 
 
 def test_refresh_keeps_unbound_canvas_annotations(qapp, qtbot, capture_spy):
