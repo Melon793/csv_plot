@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import pytest
 
+from src.core.config import DEFAULT_CURVE_COLORS
 from src.ui.export.style_options import (
     LINE_STYLES,
+    PALETTE,
+    alpha_to_percent,
     line_icon_px,
     match_line_style,
+    palette_name,
+    percent_to_alpha,
     ring_icon_px,
+    snap_alpha_percent,
 )
 
 
@@ -45,3 +51,32 @@ def test_match_line_style_requires_exact_width_and_dash() -> None:
     assert match_line_style(1.25, "dot").id == "dot"
     assert match_line_style(1.2, "solid") is None
     assert match_line_style(1.0, "dash") is None
+
+
+def test_palette_reuses_curve_colors_and_keeps_legacy_names() -> None:
+    assert tuple(value for _name, value in PALETTE[:12]) == DEFAULT_CURVE_COLORS
+    assert len(PALETTE) == 16
+    assert {value for _name, value in PALETTE[-4:]} == {
+        "#1F2329",
+        "#6B7280",
+        "#D0D5DD",
+        "#FFFFFF",
+    }
+    assert palette_name("#1658DB") == "钴蓝"
+    assert palette_name("#b42318") == "红"
+    assert palette_name("#123456") == "自定义"
+
+
+def test_alpha_percent_mapping_and_snap() -> None:
+    assert alpha_to_percent(255) == 100
+    assert alpha_to_percent(191) == 75
+    assert alpha_to_percent(128) == 50
+    assert alpha_to_percent(64) == 25
+    assert percent_to_alpha(25) == 64
+    assert percent_to_alpha(50) == 128
+    assert percent_to_alpha(75) == 191
+    assert percent_to_alpha(100) == 255
+    assert snap_alpha_percent(23) == 25
+    assert snap_alpha_percent(48) == 50
+    assert snap_alpha_percent(37) == 37
+    assert snap_alpha_percent(73) == 75

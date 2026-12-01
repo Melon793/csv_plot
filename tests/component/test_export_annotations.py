@@ -612,7 +612,7 @@ def test_properties_and_fixed_presets_are_single_undo_commands(
     controller.apply_preset("preset-1")
     styled = controller.history.items[0]
     assert styled.text == "keep" and styled.font_size_pt == 18.0
-    assert styled.stroke_color == "#B42318" and styled.preset_id == "preset-1"
+    assert styled.stroke_color == "#D62728" and styled.preset_id == "preset-1"
     controller.undo()
     assert controller.history.items[0].stroke_width_pt == 2.0
 

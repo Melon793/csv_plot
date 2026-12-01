@@ -177,6 +177,27 @@ def test_fixed_arity_extra_points_are_truncated_on_load() -> None:
     assert item.points == ((0.0, 0.0), (1.0, 1.0))
 
 
+def test_stroke_alpha_roundtrip_and_clamp() -> None:
+    item = ReportAnnotation.create(
+        "line",
+        [(0.0, 0.0), (1.0, 1.0)],
+        plot_id="plot-1",
+        stroke_alpha=128,
+    )
+    assert item.stroke_alpha == 128
+    restored = ReportAnnotation.from_dict(item.to_dict())
+    assert restored is not None and restored.stroke_alpha == 128
+
+    missing = ReportAnnotation.from_dict(_payload())
+    assert missing is not None and missing.stroke_alpha == 255
+    clamped = ReportAnnotation.from_dict(_payload(stroke_alpha=999))
+    assert clamped is not None and clamped.stroke_alpha == 255
+    constructed = ReportAnnotation.create(
+        "line", [(0.0, 0.0), (1.0, 1.0)], plot_id="plot-1", stroke_alpha=-5
+    )
+    assert constructed.stroke_alpha == 0
+
+
 def test_polyline_cap_truncates_on_load_but_constructor_rejects_overflow() -> None:
     points = [[float(index), 0.0] for index in range(MAX_POLYLINE_POINTS + 5)]
     item = ReportAnnotation.from_dict(_payload(kind="polyline", points=points))

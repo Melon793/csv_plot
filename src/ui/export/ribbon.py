@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.ui.export.swatch_paint import draw_no_fill
 from src.ui.theme import (
     ACCENT,
     CHIP_OFF_BG,
@@ -237,7 +238,13 @@ class RibbonButton(QToolButton):
                 )
                 self._paint_tool_label(painter, enabled, checked)
             elif self.variant == "bar":
-                icon_x = (self.width() - self.icon_size) / 2.0 if self._compact else 10.0
+                # 只有「图标 + 文字」态才左对齐 10pt；图标态（含无文字按钮）
+                # 必须居中，否则字形相对 30pt 按钮与选中底/焦点环右偏 3pt。
+                icon_x = (
+                    10.0
+                    if self.with_text and not self._compact
+                    else (self.width() - self.icon_size) / 2.0
+                )
                 icon_y = (self.height() - self.icon_size) / 2.0
                 self._paint_icon(painter, icon_x, icon_y, glyph)
                 if self.with_text and not self._compact:
@@ -356,19 +363,17 @@ class RibbonButton(QToolButton):
             painter.drawEllipse(area.adjusted(inset, inset, -inset, -inset))
         elif kind == "swatch_fill":
             rect = area.adjusted(1.0, 1.0, -1.0, -1.0)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#FFFFFF"))
-            painter.drawRoundedRect(rect, 2.5, 2.5)
-            if self.swatch_color is not None:
+            if self.swatch_color is None:
+                draw_no_fill(painter, rect, radius=2.5, border=1.0, slash=1.6)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#FFFFFF"))
+                painter.drawRoundedRect(rect, 2.5, 2.5)
                 painter.setBrush(color)
                 painter.drawRoundedRect(rect, 2.5, 2.5)
-            else:
-                painter.setPen(QPen(QColor("#9AA0A6"), 1.0))
+                painter.setPen(QPen(QColor("#C4C8CE"), 1.0))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawLine(rect.topLeft(), rect.bottomRight())
-            painter.setPen(QPen(QColor("#C4C8CE"), 1.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect, 2.5, 2.5)
+                painter.drawRoundedRect(rect, 2.5, 2.5)
         elif kind == "glyph_text":
             font = self._label_font()
             font.setPixelSize(13)
@@ -636,7 +641,7 @@ class _BarRow(_RowChrome):
 
 
 class _ToolRow(_RowChrome):
-    """工具条外壳：8 枚工具按钮一组，组内 4pt，右端留给动作。"""
+    """工具条外壳：9 枚工具按钮分两簇（选择+手绘 │ 几何工具），组内 4pt。"""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent, STRIP_BACKGROUND)
@@ -800,12 +805,22 @@ class ExportRibbon(QObject):
             "select",
             "选择和移动标注（V）；拖动角点缩放，Delete 删除",
         )
-        self.text_button = self._tool(
+        self.sketch_button = self._tool(
             self.tool_strip,
             tools_layout,
-            "文字",
-            "text",
-            "点击画布就地输入文字（T）；Enter 提交，Esc 取消",
+            "手绘",
+            "sketch",
+            "手绘识别：随手画直线/圆/方框/箭头，松手自动校正（K）",
+        )
+        # 手绘是「智能」入口，与后面的几何工具之间用发丝线分组。
+        self.tools_hairline = _hairline(self.tool_strip, height=26)
+        tools_layout.addWidget(self.tools_hairline)
+        self.line_button = self._tool(
+            self.tool_strip,
+            tools_layout,
+            "直线",
+            "line",
+            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；默认单次绘制",
         )
         self.arrow_button = self._tool(
             self.tool_strip,
@@ -828,12 +843,12 @@ class ExportRibbon(QObject):
             "ellipse",
             "拖动绘制椭圆（E）；Shift 约束等宽高；默认单次，可开启连续绘制",
         )
-        self.line_button = self._tool(
+        self.text_button = self._tool(
             self.tool_strip,
             tools_layout,
-            "直线",
-            "line",
-            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；默认单次绘制",
+            "文字",
+            "text",
+            "点击画布就地输入文字（T）；Enter 提交，Esc 取消",
         )
         self.polyline_button = self._tool(
             self.tool_strip,
@@ -848,14 +863,6 @@ class ExportRibbon(QObject):
             "标靶",
             "target",
             "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
-        )
-        # 必须插在 target 之后、样式组之前：否则会被样式组挤到右侧簇。
-        self.sketch_button = self._tool(
-            self.tool_strip,
-            tools_layout,
-            "手绘",
-            "sketch",
-            "手绘识别：随手画直线/圆/方框/箭头，松手自动校正（K）",
         )
         from src.ui.export.style_bar import StyleBar
 

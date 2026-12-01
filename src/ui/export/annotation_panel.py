@@ -24,6 +24,7 @@ from src.core.report_annotation import (
     ReportAnnotation,
 )
 from src.ui.export.annotation_controller import PRESETS, TOOL_LABELS
+from src.ui.export.style_options import alpha_to_percent, percent_to_alpha
 from src.ui.theme import TEXT_MUTED
 
 
@@ -91,6 +92,14 @@ class AnnotationPanel(QWidget):
         )
         self.width_spin.setAccessibleName("标注线宽")
         form.addRow("线宽", self.width_spin)
+        self.stroke_alpha_spin = QDoubleSpinBox(self)
+        self.stroke_alpha_spin.setDecimals(0)
+        self.stroke_alpha_spin.setRange(5.0, 100.0)
+        self.stroke_alpha_spin.setSingleStep(5.0)
+        self.stroke_alpha_spin.setSuffix(" %")
+        self.stroke_alpha_spin.setKeyboardTracking(False)
+        self.stroke_alpha_spin.setAccessibleName("标注描边不透明度")
+        form.addRow("描边透明度", self.stroke_alpha_spin)
         self.font_spin = QDoubleSpinBox(self)
         self.font_spin.setDecimals(1)
         self.font_spin.setRange(8.0, 48.0)
@@ -109,11 +118,12 @@ class AnnotationPanel(QWidget):
         form.addRow("", self.fill_check)
         self.alpha_spin = QDoubleSpinBox(self)
         self.alpha_spin.setDecimals(0)
-        self.alpha_spin.setRange(0.0, 255.0)
-        self.alpha_spin.setSuffix(" / 255")
+        self.alpha_spin.setRange(5.0, 100.0)
+        self.alpha_spin.setSingleStep(5.0)
+        self.alpha_spin.setSuffix(" %")
         self.alpha_spin.setKeyboardTracking(False)
         self.alpha_spin.setAccessibleName("标注填充不透明度")
-        form.addRow("填充", self.alpha_spin)
+        form.addRow("填充透明度", self.alpha_spin)
         self.alpha_label = form.labelForField(self.alpha_spin)
         self.marker_spin = QDoubleSpinBox(self)
         self.marker_spin.setDecimals(1)
@@ -151,12 +161,17 @@ class AnnotationPanel(QWidget):
         self.width_spin.valueChanged.connect(
             lambda value: self._emit({"stroke_width_pt": value})
         )
+        self.stroke_alpha_spin.valueChanged.connect(
+            lambda value: self._emit(
+                {"stroke_alpha": percent_to_alpha(round(value))}
+            )
+        )
         self.font_spin.valueChanged.connect(
             lambda value: self._emit({"font_size_pt": value})
         )
         self.fill_check.toggled.connect(self._on_fill)
         self.alpha_spin.valueChanged.connect(
-            lambda value: self._emit({"fill_alpha": round(value)})
+            lambda value: self._emit({"fill_alpha": percent_to_alpha(round(value))})
         )
         self.marker_spin.valueChanged.connect(
             lambda value: self._emit({"marker_size_pt": value})
@@ -191,6 +206,7 @@ class AnnotationPanel(QWidget):
                 self.text_edit,
                 self.color_button,
                 self.width_spin,
+                self.stroke_alpha_spin,
                 self.font_spin,
                 self.fill_check,
                 self.alpha_spin,
@@ -221,9 +237,14 @@ class AnnotationPanel(QWidget):
             self.text_edit.setText(item.text if item is not None else "")
             self._set_color(item.stroke_color if item is not None else "#1658DB")
             self.width_spin.setValue(item.stroke_width_pt if item is not None else 1.0)
+            self.stroke_alpha_spin.setValue(
+                alpha_to_percent(item.stroke_alpha) if item is not None else 100
+            )
             self.font_spin.setValue(item.font_size_pt if item is not None else 12.0)
             self.fill_check.setChecked(item is not None and item.fill_color is not None)
-            self.alpha_spin.setValue(item.fill_alpha if item is not None else 64)
+            self.alpha_spin.setValue(
+                alpha_to_percent(item.fill_alpha) if item is not None else 25
+            )
             self.marker_spin.setValue(
                 item.marker_size_pt if item is not None else DEFAULT_MARKER_SIZE_PT
             )

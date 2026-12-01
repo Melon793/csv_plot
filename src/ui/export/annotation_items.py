@@ -434,6 +434,7 @@ class AnnotationItem(QGraphicsItem):
         px_per_mm = self._style_px_per_mm(transform)
         width = max(0.0, annotation.stroke_width_pt * px_per_mm * PT_TO_MM)
         color = QColor(annotation.stroke_color)
+        color.setAlpha(annotation.stroke_alpha)
         painter.save()
         try:
             painter.setTransform(QTransform())

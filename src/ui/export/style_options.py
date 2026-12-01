@@ -9,6 +9,70 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from src.core.config import DEFAULT_CURVE_COLORS
+
+# 标注色板与曲线色板同源：前 12 色顺序/hex 完全一致，后 4 色补常用中性色。
+# 白/浅灰只用于标注（曲线分配里白色不可见、灰色是失效占位，不能进循环）。
+_CURVE_LABELS = (
+    "钴蓝",
+    "红",
+    "青绿",
+    "天蓝",
+    "橙",
+    "粉紫",
+    "深紫",
+    "棕",
+    "橄榄",
+    "酒红",
+    "深青",
+    "深红",
+)
+_NEUTRAL_PALETTE: tuple[tuple[str, str], ...] = (
+    ("近黑", "#1F2329"),
+    ("灰", "#6B7280"),
+    ("浅灰", "#D0D5DD"),
+    ("白", "#FFFFFF"),
+)
+PALETTE: tuple[tuple[str, str], ...] = (
+    tuple(zip(_CURVE_LABELS, DEFAULT_CURVE_COLORS, strict=True))
+    + _NEUTRAL_PALETTE
+)
+PALETTE_NAMES = {value: name for name, value in PALETTE}
+# 旧标注/旧预设存的是这些 hex，tooltip 仍按色名显示，不要落到「自定义」。
+_LEGACY_NAMES = {
+    "#B42318": "红",
+    "#C98A00": "金",
+    "#18864B": "绿",
+    "#7A3EB1": "紫",
+}
+
+# 不透明度：模型存 0–255，界面用 5–100%（5% 步进，吸附 25/50/75/100）。
+ALPHA_MIN_PERCENT = 5
+ALPHA_MAX_PERCENT = 100
+ALPHA_SNAP_PERCENTS = (25, 50, 75, 100)
+ALPHA_SNAP_TOLERANCE = 2
+
+
+def alpha_to_percent(alpha: int) -> int:
+    """0–255 → 5–100%；用于回显（旧值如 96 显示为 38%）。"""
+
+    percent = round(int(alpha) * 100 / 255)
+    return max(ALPHA_MIN_PERCENT, min(ALPHA_MAX_PERCENT, percent))
+
+
+def percent_to_alpha(percent: int) -> int:
+    """5–100% → 0–255；整数四舍五入，25/50/75/100 → 64/128/191/255。"""
+
+    alpha = (int(percent) * 255 + 50) // 100
+    return max(1, min(255, alpha))
+
+
+def snap_alpha_percent(percent: int) -> int:
+    """拖动时吸附到 25/50/75/100（容差 ±2）。"""
+
+    stop = min(ALPHA_SNAP_PERCENTS, key=lambda item: abs(item - percent))
+    return stop if abs(stop - percent) <= ALPHA_SNAP_TOLERANCE else percent
+
 
 @dataclass(frozen=True, slots=True)
 class LineStyle:
@@ -26,18 +90,6 @@ LINE_STYLES: tuple[LineStyle, ...] = (
     LineStyle("dash", "虚线", 1.25, "dash"),
     LineStyle("dot", "点线", 1.25, "dot"),
 )
-
-PALETTE: tuple[tuple[str, str], ...] = (
-    ("蓝", "#1658DB"),
-    ("红", "#B42318"),
-    ("金", "#C98A00"),
-    ("绿", "#18864B"),
-    ("紫", "#7A3EB1"),
-    ("近黑", "#1F2328"),
-    ("灰", "#6B7280"),
-    ("白", "#FFFFFF"),
-)
-PALETTE_NAMES = {value: name for name, value in PALETTE}
 
 FONT_SIZES: tuple[int, ...] = (10, 12, 14, 18)
 
@@ -96,6 +148,7 @@ def match_line_style(width_pt: float, dash: str) -> LineStyle | None:
 
 
 def palette_name(color: str) -> str:
-    """语义色名；不在色板内的自定义色返回「自定义」。"""
+    """语义色名；旧色板 hex 仍可命名，完全表外返回「自定义」。"""
 
-    return PALETTE_NAMES.get(color.upper(), "自定义")
+    key = color.upper()
+    return PALETTE_NAMES.get(key) or _LEGACY_NAMES.get(key) or "自定义"

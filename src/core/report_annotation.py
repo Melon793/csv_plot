@@ -23,6 +23,7 @@ MAX_UNDO_STEPS = 50
 
 DEFAULT_STROKE_COLOR = "#1658DB"
 DEFAULT_STROKE_WIDTH_PT = 1.0
+DEFAULT_STROKE_ALPHA = 255
 DEFAULT_FONT_SIZE_PT = 12.0
 DEFAULT_FILL_ALPHA = 64
 DEFAULT_MARKER_SIZE_PT = 8.0
@@ -30,7 +31,7 @@ DEFAULT_MARKER_SIZE_PT = 8.0
 STROKE_WIDTH_RANGE_PT = (0.0, 8.0)
 FONT_SIZE_RANGE_PT = (8.0, 48.0)
 MARKER_SIZE_RANGE_PT = (2.0, 32.0)
-FILL_ALPHA_RANGE = (0, 255)
+ALPHA_RANGE = (0, 255)
 
 # 「当前样式」允许同步的字段；几何、可见性与 preset_id 一律不在其中。
 STYLE_FIELDS = frozenset(
@@ -38,6 +39,7 @@ STYLE_FIELDS = frozenset(
         "stroke_color",
         "stroke_width_pt",
         "stroke_dash",
+        "stroke_alpha",
         "fill_color",
         "fill_alpha",
         "font_size_pt",
@@ -169,6 +171,7 @@ class ReportAnnotation:
     stroke_color: str = DEFAULT_STROKE_COLOR
     stroke_width_pt: float = DEFAULT_STROKE_WIDTH_PT
     stroke_dash: str = "solid"
+    stroke_alpha: int = DEFAULT_STROKE_ALPHA
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
@@ -216,6 +219,11 @@ class ReportAnnotation:
         )
         object.__setattr__(
             self,
+            "stroke_alpha",
+            _safe_int(self.stroke_alpha, DEFAULT_STROKE_ALPHA, ALPHA_RANGE),
+        )
+        object.__setattr__(
+            self,
             "font_size_pt",
             _bounded_number(self.font_size_pt, "字号", FONT_SIZE_RANGE_PT),
         )
@@ -223,7 +231,7 @@ class ReportAnnotation:
             object.__setattr__(
                 self, "fill_color", _required_color(self.fill_color, "填充色")
             )
-        alpha = _safe_int(self.fill_alpha, DEFAULT_FILL_ALPHA, FILL_ALPHA_RANGE)
+        alpha = _safe_int(self.fill_alpha, DEFAULT_FILL_ALPHA, ALPHA_RANGE)
         object.__setattr__(self, "fill_alpha", alpha)
         if not isinstance(self.font_bold, bool):
             raise ValueError("font_bold 必须是布尔值")
@@ -290,6 +298,7 @@ class ReportAnnotation:
             "stroke_color": self.stroke_color,
             "stroke_width_pt": float(self.stroke_width_pt),
             "stroke_dash": self.stroke_dash,
+            "stroke_alpha": int(self.stroke_alpha),
             "font_size_pt": float(self.font_size_pt),
             "fill_color": self.fill_color,
             "fill_alpha": int(self.fill_alpha),
@@ -359,12 +368,15 @@ class ReportAnnotation:
                     STROKE_WIDTH_RANGE_PT,
                 ),
                 stroke_dash=stroke_dash,
+                stroke_alpha=_safe_int(
+                    raw.get("stroke_alpha"), DEFAULT_STROKE_ALPHA, ALPHA_RANGE
+                ),
                 font_size_pt=_safe_number(
                     raw.get("font_size_pt"), DEFAULT_FONT_SIZE_PT, FONT_SIZE_RANGE_PT
                 ),
                 fill_color=fill,
                 fill_alpha=_safe_int(
-                    raw.get("fill_alpha"), DEFAULT_FILL_ALPHA, FILL_ALPHA_RANGE
+                    raw.get("fill_alpha"), DEFAULT_FILL_ALPHA, ALPHA_RANGE
                 ),
                 font_bold=raw.get("font_bold")
                 if isinstance(raw.get("font_bold"), bool)
@@ -391,6 +403,7 @@ class AnnotationStyle:
     stroke_color: str = DEFAULT_STROKE_COLOR
     stroke_width_pt: float = DEFAULT_STROKE_WIDTH_PT
     stroke_dash: str = "solid"
+    stroke_alpha: int = DEFAULT_STROKE_ALPHA
     fill_color: str | None = None
     fill_alpha: int = DEFAULT_FILL_ALPHA
     font_size_pt: float = DEFAULT_FONT_SIZE_PT
@@ -403,6 +416,7 @@ class AnnotationStyle:
             "stroke_color": self.stroke_color,
             "stroke_width_pt": self.stroke_width_pt,
             "stroke_dash": self.stroke_dash,
+            "stroke_alpha": self.stroke_alpha,
         }
         if kind in {"rect", "ellipse"}:
             values["fill_color"] = self.fill_color

@@ -21,20 +21,20 @@ from src.ui.export.annotation_items import annotation_text_layout
 
 
 PRESETS: tuple[tuple[str, dict], ...] = (
-    ("结论", {"text": "结论", "font_size_pt": 18.0, "stroke_color": "#B42318"}),
+    ("结论", {"text": "结论", "font_size_pt": 18.0, "stroke_color": "#D62728"}),
     ("峰值", {"text": "峰值", "font_size_pt": 12.0, "stroke_color": "#1658DB"}),
-    ("重点", {"text": "重点", "stroke_width_pt": 1.5, "stroke_color": "#C98A00"}),
+    ("重点", {"text": "重点", "stroke_width_pt": 1.5, "stroke_color": "#E69F00"}),
     (
         "允差",
         {
             "text": "允差",
             "stroke_width_pt": 1.0,
-            "stroke_color": "#18864B",
-            "fill_color": "#18864B",
+            "stroke_color": "#009E73",
+            "fill_color": "#009E73",
             "fill_alpha": 32,
         },
     ),
-    ("目标", {"text": "目标", "stroke_width_pt": 1.2, "stroke_color": "#7A3EB1"}),
+    ("目标", {"text": "目标", "stroke_width_pt": 1.2, "stroke_color": "#6A3D9A"}),
 )
 PRESET_BY_ID = {
     f"preset-{index}": values for index, (_label, values) in enumerate(PRESETS, 1)

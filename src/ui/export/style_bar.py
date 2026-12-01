@@ -10,6 +10,7 @@ from src.core.report_annotation import AnnotationStyle
 from src.ui.export.ribbon import RibbonButton
 from src.ui.export.style_options import (
     DASH_LABELS,
+    alpha_to_percent,
     line_icon_px,
     match_line_style,
     palette_name,
@@ -63,8 +64,10 @@ class StyleBar(QWidget):
         dash = style.stroke_dash
         line_px = line_icon_px(style.stroke_width_pt)
         self.line_button.set_swatch(line_px=line_px, dash=dash)
+        stroke_color = QColor(style.stroke_color)
+        stroke_color.setAlpha(style.stroke_alpha)
         self.stroke_button.set_swatch(
-            color=QColor(style.stroke_color),
+            color=stroke_color,
             line_px=ring_icon_px(style.stroke_width_pt),
         )
         fill_color = None
@@ -81,12 +84,16 @@ class StyleBar(QWidget):
             else f"线形：{style.stroke_width_pt:g} pt（自定义）"
         )
         stroke_tip = (
-            f"描边色：{palette_name(style.stroke_color)} {style.stroke_color.upper()}"
+            f"描边色：{palette_name(style.stroke_color)} "
+            f"{style.stroke_color.upper()} · "
+            f"{alpha_to_percent(style.stroke_alpha)}%"
         )
         fill_tip = (
             "填充：无填充"
             if style.fill_color is None
-            else f"填充：{palette_name(style.fill_color)} {style.fill_color.upper()}"
+            else f"填充：{palette_name(style.fill_color)} "
+            f"{style.fill_color.upper()} · "
+            f"{alpha_to_percent(style.fill_alpha)}%"
         )
         format_tip = f"格式：{style.font_size_pt:g} pt" + (
             " 粗体" if style.font_bold else ""

@@ -94,6 +94,9 @@ class Popover(QDialog):
     def set_content(self, widget: QWidget) -> None:
         widget.setParent(self._scroll.viewport())
         self._scroll.setWidget(widget)
+        # QScrollArea.setWidget 会强制 autoFillBackground=True，mac 上这会把
+        # 内容区刷成窗口灰 #ECECEC；浮层壳本身已画白底，这里必须关掉。
+        widget.setAutoFillBackground(False)
         widget.installEventFilter(self)
         self._scroll.viewport().installEventFilter(self)
         self.content = widget

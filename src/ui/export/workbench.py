@@ -199,11 +199,13 @@ class ExportWorkbench(QWidget):
 
         self.stroke_picker = ColorPicker(self)
         self.stroke_picker.color_chosen.connect(self._on_stroke_color_chosen)
+        self.stroke_picker.alpha_chosen.connect(self._on_stroke_alpha_chosen)
         self.stroke_popover = Popover(self, width=208, title="描边色")
         self.stroke_popover.set_content(self.stroke_picker)
 
         self.fill_picker = ColorPicker(self, allow_none=True)
         self.fill_picker.color_chosen.connect(self._on_fill_color_chosen)
+        self.fill_picker.alpha_chosen.connect(self._on_fill_alpha_chosen)
         self.fill_popover = Popover(self, width=208, title="填充色")
         self.fill_popover.set_content(self.fill_picker)
 
@@ -399,12 +401,19 @@ class ExportWorkbench(QWidget):
         self._apply_style_change({"stroke_color": color})
         self.stroke_popover.close()
 
+    def _on_stroke_alpha_chosen(self, alpha: int) -> None:
+        # 透明度是连续调节：不关弹层，便于边拖边看画布。
+        self._apply_style_change({"stroke_alpha": alpha})
+
     def _toggle_fill_popover(self) -> None:
         self.popovers.toggle(self.fill_popover, self.ribbon.style_bar.fill_button)
 
     def _on_fill_color_chosen(self, color: str | None) -> None:
         self._apply_style_change({"fill_color": color})
         self.fill_popover.close()
+
+    def _on_fill_alpha_chosen(self, alpha: int) -> None:
+        self._apply_style_change({"fill_alpha": alpha})
 
     def _toggle_line_popover(self) -> None:
         self.popovers.toggle(self.line_popover, self.ribbon.style_bar.line_button)
@@ -462,8 +471,8 @@ class ExportWorkbench(QWidget):
         self.ribbon.style_bar.set_style(
             shown, selected.kind if selected is not None else None
         )
-        self.stroke_picker.set_current_color(shown.stroke_color)
-        self.fill_picker.set_current_color(shown.fill_color)
+        self.stroke_picker.set_state(shown.stroke_color, shown.stroke_alpha)
+        self.fill_picker.set_state(shown.fill_color, shown.fill_alpha)
         matched = match_line_style(shown.stroke_width_pt, shown.stroke_dash)
         self.line_picker.set_radio(matched.id if matched is not None else None)
         self.line_picker.set_custom_text(

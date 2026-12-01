@@ -51,6 +51,7 @@ from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import (
     BAR_BUTTON_HEIGHT,
     BAR_ICON_SIZE,
+    RibbonButton,
     TOOL_BUTTON_SIZE,
     TOOL_ICON_SIZE,
     TOOL_STRIP_HEIGHT,
@@ -354,6 +355,55 @@ def test_ribbon_sizes_and_stage_gates(qapp):
     )
     wb.show()
     qapp.processEvents()
+
+
+def test_icon_only_bar_buttons_center_their_glyph(qapp):
+    # 图标态曾按「图标 + 文字」的左内边距 10pt 绘制，30pt 按钮里右偏 3pt；
+    # 这里用字形墨迹质心守住「按钮中心 = 字形中心」。
+    for kind in ("fit", "checker"):
+        button = RibbonButton("", kind, "居中检查", variant="bar", with_text=False)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.show()
+        qapp.processEvents()
+        image = button.grab().toImage()
+        xs: list[int] = []
+        ys: list[int] = []
+        for y in range(image.height()):
+            for x in range(image.width()):
+                if QColor(image.pixel(x, y)).lightness() < 160:
+                    xs.append(x)
+                    ys.append(y)
+        assert xs, kind
+        assert sum(xs) / len(xs) == pytest.approx(
+            (image.width() - 1) / 2, abs=0.6
+        )
+        assert sum(ys) / len(ys) == pytest.approx(
+            (image.height() - 1) / 2, abs=0.6
+        )
+        button.deleteLater()
+
+
+def test_tool_strip_puts_sketch_beside_select(qapp):
+    wb = ExportWorkbenchService.get_instance().workbench
+    strip = wb.ribbon.tool_strip
+    order = [
+        strip.left_layout.itemAt(index).widget()
+        for index in range(strip.left_layout.count())
+    ]
+    assert order == [
+        wb.ribbon.select_button,
+        wb.ribbon.sketch_button,
+        wb.ribbon.tools_hairline,
+        wb.ribbon.line_button,
+        wb.ribbon.arrow_button,
+        wb.ribbon.rectangle_button,
+        wb.ribbon.ellipse_button,
+        wb.ribbon.text_button,
+        wb.ribbon.polyline_button,
+        wb.ribbon.target_button,
+        wb.ribbon.style_hairline,
+        wb.ribbon.style_bar,
+    ]
 
 
 def test_zoom_controls_update_the_percent_label(qapp, capture_spy):
@@ -949,14 +999,14 @@ def test_swatch_click_sets_stroke_color(qapp, capture_spy):
 
     wb.ribbon.style_bar.stroke_button.click()
     assert wb.stroke_popover.isVisible()
-    wb.stroke_picker.color_buttons["#B42318"].click()
+    wb.stroke_picker.color_buttons["#D62728"].click()
 
     assert controller.selected is not None
-    assert controller.selected.stroke_color == "#B42318"
+    assert controller.selected.stroke_color == "#D62728"
     assert controller.history.undo_steps == before + 1
     assert not wb.stroke_popover.isVisible()
-    assert wb._annotation_style.stroke_color == "#B42318"
-    assert wb.ribbon.style_bar.stroke_button.swatch_color.name().upper() == "#B42318"
+    assert wb._annotation_style.stroke_color == "#D62728"
+    assert wb.ribbon.style_bar.stroke_button.swatch_color.name().upper() == "#D62728"
 
 
 def test_style_popovers_registered_and_mutually_exclusive(qapp, capture_spy):
@@ -1143,6 +1193,99 @@ def test_fill_picker_sets_and_clears_fill(qapp, capture_spy):
     assert controller.history.undo_steps == before + 1
     assert not wb.fill_popover.isVisible()
     assert wb._annotation_style.fill_color is None
+
+
+def test_color_pickers_share_the_curve_palette(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    for value in (
+        "#1658DB",
+        "#D62728",
+        "#009E73",
+        "#E69F00",
+        "#FFFFFF",
+        "#1F2329",
+    ):
+        assert value in wb.stroke_picker.color_buttons
+        assert value in wb.fill_picker.color_buttons
+    assert len(wb.stroke_picker.color_buttons) == 16
+    assert len(wb.fill_picker.color_buttons) == 17, "填充色多一个「无填充」"
+    assert None in wb.fill_picker.color_buttons
+
+
+def test_color_popover_content_is_transparent_over_white_shell(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    assert wb.stroke_popover.content is not None
+    assert wb.stroke_popover.content.autoFillBackground() is False
+    assert wb.fill_popover.content is not None
+    assert wb.fill_popover.content.autoFillBackground() is False
+
+
+def test_no_fill_row_sits_above_grid_and_marks_current(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    layout = wb.fill_picker.layout()
+    assert layout is not None
+    assert layout.itemAt(0).widget() is wb.fill_picker.none_button
+    wb.fill_picker.set_state(None, 64)
+    assert wb.fill_picker.none_button.is_current()
+    assert not any(
+        button.is_current()
+        for value, button in wb.fill_picker.color_buttons.items()
+        if value is not None
+    )
+
+
+def test_alpha_slider_updates_style_and_selection_without_closing(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect",
+        ((20, 40), (45, 55)),
+        plot_id="plot-demo",
+        fill_color="#18864B",
+        fill_alpha=64,
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    before = controller.history.undo_steps
+
+    wb.ribbon.style_bar.stroke_button.click()
+    assert wb.stroke_popover.isVisible()
+    wb.stroke_picker.alpha_row.slider.setValue(50)
+    assert wb._annotation_style.stroke_alpha == 128
+    assert controller.selected is not None
+    assert controller.selected.stroke_alpha == 128
+    assert controller.history.undo_steps == before + 1
+    assert wb.stroke_popover.isVisible(), "透明度是连续调节，不得关闭弹层"
+    wb.popovers.close_all()
+
+    wb.ribbon.style_bar.fill_button.click()
+    assert wb.fill_popover.isVisible()
+    wb.fill_picker.alpha_row.slider.setValue(50)
+    assert wb._annotation_style.fill_alpha == 128
+    assert controller.selected.fill_alpha == 128
+    assert wb.fill_popover.isVisible()
+    wb.popovers.close_all()
+
+
+def test_annotation_panel_alpha_entries_use_percent(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    rect = ReportAnnotation.create(
+        "rect", ((20, 40), (45, 55)), plot_id="plot-demo", fill_color="#18864B"
+    )
+    controller.history = controller.history.add(rect)
+    controller._sync_items()
+    controller.selected_id = rect.id
+    controller.selection_changed.emit(controller.selected)
+    panel = wb.annotation_panel
+    assert panel.stroke_alpha_spin.value() == 100
+    assert panel.alpha_spin.value() == 25
+    panel.stroke_alpha_spin.setValue(50)
+    panel.alpha_spin.setValue(50)
+    assert controller.selected.stroke_alpha == 128
+    assert controller.selected.fill_alpha == 128
 
 
 def test_line_picker_applies_dash_and_new_annotations(qapp, capture_spy):

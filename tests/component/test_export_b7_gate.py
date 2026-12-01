@@ -503,6 +503,34 @@ def test_dashed_line_png_has_gap_runs(request) -> None:
     assert 5 <= runs < 80, (best[0], runs, best[1])
 
 
+def test_annotation_stroke_alpha_lands_in_svg(request) -> None:
+    annotation = ReportAnnotation.create(
+        "line",
+        [(8.0, 43.0), (25.0, 59.0)],
+        plot_id="plot-demo",
+        stroke_color="#EF6C00",
+        stroke_width_pt=1.25,
+        stroke_alpha=128,
+    )
+    painter = _painter(annotation)
+    request.addfinalizer(painter.scene.scene.clear)
+    output = replace(painter.output, format=OutputFormat.SVG, target_path=None)
+    svg = CanvasPainter(painter.scene, painter.canvas, output).render_svg_bytes()
+    assert svg is not None
+    root = _assert_independent_svg(svg, painter.canvas)
+    candidates = [
+        element
+        for element in root.iter()
+        if _style_chain(root, element).get("stroke", "").lower()
+        == annotation.stroke_color.lower()
+    ]
+    assert candidates
+    style = _style_chain(root, candidates[0])
+    assert float(style["stroke-opacity"]) == pytest.approx(
+        annotation.stroke_alpha / 255.0, abs=0.002
+    )
+
+
 def test_rect_without_fill_has_no_svg_fill(request) -> None:
     annotation = ReportAnnotation.create(
         "rect",
