@@ -99,7 +99,7 @@ def physical_font(size_pt: float, family: str = "") -> QFont:
     return font
 
 
-def _title_height_mm(plot: PlotSnapshot, font_pt_scale: float = 1.0) -> float:
+def _title_height_mm(plot: PlotSnapshot, font_pt_scale: float) -> float:
     font = physical_font(
         plot.title_font_size_pt * font_pt_scale, plot.title_font_family
     )
@@ -503,23 +503,32 @@ class SnapshotScene:
             raise
 
     def _compute_style_scale(self) -> float:
-        """版框相对源控件放大的倍率；关闭开关或拉伸态返回 1。
+        """版框相对源控件放大的倍率；关闭开关时返回 1。
 
         源控件整块（含轴标签/图例）对应内容框，`plot_rect_normalized` 在同一坐标系下
-        切分子图，因此整页内容框 ÷ 源宽就是样式应该跟随的倍率。
+        切分子图，因此内容框 ÷ 源尺寸就是样式该跟随的倍率。含入/手动框保比例，两轴
+        倍率一致；拉伸填满会把内容压成页面比例，取两轴倍率的几何均值做各向同性折中。
         """
 
         if not bool(getattr(self.canvas, "scale_styles", True)):
             return 1.0
-        if self.canvas.layout_mode == CanvasLayoutMode.STRETCH:
-            # 拉伸态契约：只放大 ViewBox，轴条/字号保持源物理尺寸。
+        layout = self.snapshot.layout
+        frame = self.canvas.plot_frame
+        ratios: list[float] = []
+        for source_px, target_mm in (
+            (getattr(layout, "source_width_px", 0.0), frame.width_mm),
+            (getattr(layout, "source_height_px", 0.0), frame.height_mm),
+        ):
+            source_px = float(source_px or 0.0)
+            target_mm = float(target_mm or 0.0)
+            if not math.isfinite(source_px) or source_px <= 0.0 or target_mm <= 0.0:
+                continue
+            ratio = target_mm / (source_px * _PX_TO_MM)
+            if math.isfinite(ratio) and ratio > 0.0:
+                ratios.append(ratio)
+        if not ratios:
             return 1.0
-        source_px = float(getattr(self.snapshot.layout, "source_width_px", 0.0) or 0.0)
-        if not math.isfinite(source_px) or source_px <= 0.0:
-            return 1.0
-        scale = self.canvas.plot_frame.width_mm / (source_px * _PX_TO_MM)
-        if not math.isfinite(scale) or scale <= 0.0:
-            return 1.0
+        scale = math.sqrt(ratios[0] * ratios[1]) if len(ratios) == 2 else ratios[0]
         return min(4.0, max(0.05, scale))
 
     def _font(self, size_pt: float, family: str = "") -> QFont:

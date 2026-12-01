@@ -513,14 +513,6 @@ class CanvasPanel(QWidget):
             self.keep_radio.setChecked(self._mode != "stretch")
             self.stretch_radio.setChecked(self._mode == "stretch")
             self.scale_styles_check.setChecked(bool(spec.scale_styles))
-            stretch = self._mode == "stretch"
-            self.scale_styles_check.setEnabled(not stretch)
-            self.scale_styles_check.setToolTip(
-                "拉伸填满模式只放大数据区、轴条保持物理尺寸，样式不随画布缩放。"
-                if stretch
-                else "开启时字号、线宽、刻度与图例间距随版框一起缩放，"
-                "预览与实机观感一致；关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
-            )
         finally:
             self._updating = False
 

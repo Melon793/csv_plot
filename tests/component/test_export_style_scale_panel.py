@@ -32,14 +32,17 @@ def test_panel_toggle_updates_spec_and_reflects_state(demo_snapshot) -> None:
         panel.deleteLater()
 
 
-def test_panel_disables_switch_in_stretch_mode(demo_snapshot) -> None:
+def test_panel_switch_applies_in_stretch_mode(demo_snapshot) -> None:
+    """拉伸填满是面板默认档位：开关必须同样生效，不能显示开却实际关。"""
+
     panel = CanvasPanel()
     try:
         panel.sync_snapshot(demo_snapshot)
         panel._on_layout_action("stretch")
-        assert panel.scale_styles_check.isEnabled() is False
-        panel._on_layout_action("contain")
+        assert panel.canvas_spec.layout_mode is CanvasLayoutMode.STRETCH
         assert panel.scale_styles_check.isEnabled() is True
-        assert panel.canvas_spec.layout_mode is CanvasLayoutMode.CONTAIN
+        assert panel.canvas_spec.scale_styles is True
+        panel.scale_styles_check.setChecked(False)
+        assert panel.canvas_spec.scale_styles is False
     finally:
         panel.deleteLater()

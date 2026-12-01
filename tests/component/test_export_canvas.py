@@ -1123,7 +1123,7 @@ def test_blank_band_dots_only_for_opaque_keep_mode(snapshot, qtbot) -> None:
 
 
 def test_stretch_keeps_axis_strip_physical_size(snapshot) -> None:
-    """拉伸只放大 ViewBox；轴条按源物理尺寸固定，不随画布同比变粗。"""
+    """关闭样式缩放时：拉伸只放大 ViewBox，轴条按源物理尺寸固定。"""
 
     plot = snapshot.plots[0]
     axis = replace(
@@ -1141,6 +1141,7 @@ def test_stretch_keeps_axis_strip_physical_size(snapshot) -> None:
         ratio_locked=False,
         plot_frame=frame,
         layout_mode=CanvasLayoutMode.STRETCH,
+        scale_styles=False,
     )
     contain = replace(stretch, layout_mode=CanvasLayoutMode.CONTAIN)
     stretch_scene = SnapshotScene(snapshot, stretch)
@@ -1178,6 +1179,7 @@ def test_layout_mode_change_rebuilds_scene(snapshot, qtbot) -> None:
         ratio_locked=False,
         plot_frame=PlotFrame(0.0, 0.0, size.width_mm, size.height_mm),
         layout_mode=CanvasLayoutMode.CONTAIN,
+        scale_styles=False,
     )
     view = CanvasView(snapshot, keep)
     qtbot.addWidget(view)
