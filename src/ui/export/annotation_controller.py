@@ -152,6 +152,12 @@ class AnnotationController(QObject):
         )
 
     @property
+    def draft_space(self) -> str:
+        """当前草稿的坐标空间：data 记数据坐标，canvas 记画布归一化坐标。"""
+
+        return self._draft_space
+
+    @property
     def sketch_points(self) -> tuple[QPointF, ...]:
         """自由标记的预览点列（视口逻辑 px），松手后立即清空。"""
 

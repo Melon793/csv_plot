@@ -88,6 +88,18 @@ def _drag(view: CanvasView, start: QPoint, end: QPoint) -> None:
     QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
 
 
+def _paint_foreground(view: CanvasView) -> None:
+    """直接调 drawForeground：Qt 会吞掉虚函数异常，绕开绘制循环才暴露。"""
+
+    image = QImage(view.viewport().size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        view.drawForeground(painter, QRectF(view.viewport().rect()))
+    finally:
+        painter.end()
+
+
 def _send_mouse(
     view: CanvasView,
     event_type: QEvent.Type,
@@ -2160,6 +2172,32 @@ def test_shape_and_polyline_crossing_into_blank_page_use_canvas_anchor(
     polyline = controller.history.items[1]
     assert polyline.kind == "polyline" and polyline.anchor.value == "canvas"
     assert len(polyline.points) == 2
+
+
+def test_draft_preview_paints_in_data_and_canvas_space(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("rect")
+
+    start = _data_position(view, 30, 50)
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(view.viewport(), start + QPoint(30, 20))
+    assert controller.draft is not None
+    assert controller.draft_space == "data"
+    _paint_foreground(view)
+    QTest.mouseRelease(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=start + QPoint(30, 20)
+    )
+
+    start = _blank_position(view)
+    controller.set_tool("rect")
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(view.viewport(), start + QPoint(30, 20))
+    assert controller.draft is not None
+    assert controller.draft_space == "canvas"
+    _paint_foreground(view)
+    QTest.mouseRelease(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=start + QPoint(30, 20)
+    )
 
 
 def test_text_can_start_in_blank_page_as_unbound_canvas_anchor(
