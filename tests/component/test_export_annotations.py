@@ -7,7 +7,14 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QImage, QMouseEvent, QPainter, QTransform
+from PySide6.QtGui import (
+    QFocusEvent,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QTransform,
+    QWheelEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPlainTextEdit
 
@@ -2145,3 +2152,112 @@ def test_sketch_inherits_current_style(view: CanvasView) -> None:
     assert line.stroke_dash == "dash"
     assert line.fill_color is None
     assert line.fill_alpha == DEFAULT_FILL_ALPHA
+
+
+def _send_wheel(
+    view: CanvasView,
+    position: QPoint,
+    delta_y: int,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
+    pos = QPointF(position)
+    event = QWheelEvent(
+        pos,
+        QPointF(view.viewport().mapToGlobal(position)),
+        QPoint(0, 0),
+        QPoint(0, delta_y),
+        Qt.MouseButton.NoButton,
+        modifiers,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QCoreApplication.sendEvent(view.viewport(), event)
+
+
+def test_wheel_is_ignored_during_sketch(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    # fit 缩放下滚动条 maximum=0，"滚动条值不变"会是空断言；先放大到 200%。
+    view.set_zoom_percent(200.0)
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, center)
+    _send_mouse(view, QEvent.Type.MouseMove, center + QPoint(30, 10))
+    assert view.horizontalScrollBar().maximum() > 0
+    zoom_before = view.zoom_label()
+    h_before = view.horizontalScrollBar().value()
+    v_before = view.verticalScrollBar().value()
+
+    _send_wheel(view, center, 240, Qt.KeyboardModifier.ControlModifier)
+    _send_wheel(view, center, -240)
+
+    assert view.zoom_label() == zoom_before
+    assert view.horizontalScrollBar().value() == h_before
+    assert view.verticalScrollBar().value() == v_before
+
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        center + QPoint(30, 10),
+        buttons=Qt.MouseButton.NoButton,
+    )
+    _send_wheel(view, center, 240, Qt.KeyboardModifier.ControlModifier)
+    assert view.zoom_label() != zoom_before, "松手后滚轮必须恢复"
+
+
+def test_focus_out_cancels_the_sketch_gesture(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, center)
+    _send_mouse(view, QEvent.Type.MouseMove, center + QPoint(40, 20))
+    assert controller._gesture is not None
+
+    # offscreen 下 focusOut 依赖窗口激活；直接投递事件本身就覆盖兜底路径。
+    QCoreApplication.sendEvent(view, QFocusEvent(QEvent.Type.FocusOut))
+
+    assert controller._gesture is None
+    assert controller.sketch_points == ()
+    assert controller.history.items == ()
+
+
+def _accent_coverage(
+    view: CanvasView, y: int, x0: int, x1: int
+) -> tuple[int, int]:
+    """统计列覆盖：抗锯齿后的描边像素仍保留品牌蓝的蓝>>红/绿特征。"""
+
+    image = view.viewport().grab().toImage()
+    hits = 0
+    for x in range(x0, x1 + 1):
+        for offset in range(-3, 4):
+            color = image.pixelColor(x, y + offset)
+            if (
+                color.blue() - color.red() >= 60
+                and color.blue() - color.green() >= 40
+            ):
+                hits += 1
+                break
+    return hits, x1 - x0 + 1
+
+
+def test_sketch_preview_is_a_solid_accent_stroke(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+    y = center.y() - 150
+    x0, x1 = center.x() - 150, center.x() + 150
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, QPoint(x0, y))
+    for x in range(x0 + 10, x1 + 1, 10):
+        _send_mouse(view, QEvent.Type.MouseMove, QPoint(x, y))
+
+    hits, total = _accent_coverage(view, y, x0 + 5, x1 - 5)
+    assert hits / total >= 0.8, "预览必须是实线（虚线只覆盖一半列）"
+
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        QPoint(x1, y),
+        buttons=Qt.MouseButton.NoButton,
+    )

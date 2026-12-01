@@ -234,7 +234,29 @@ class CanvasView(QGraphicsView):
             self.fitInView(self.canvas_scene_rect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._prepare_preview_device()
 
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        # 丢失 release 的兜底：焦点走了就取消 sketch 手势，否则滚轮会被永久吞掉。
+        self._cancel_sketch_gesture()
+        super().focusOutEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._cancel_sketch_gesture()
+        super().hideEvent(event)
+
+    def _cancel_sketch_gesture(self) -> None:
+        controller = self.annotation_controller
+        gesture = controller._gesture if controller is not None else None
+        if gesture is not None and gesture.mode == "sketch":
+            controller.cancel_gesture()
+
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        controller = self.annotation_controller
+        gesture = controller._gesture if controller is not None else None
+        if gesture is not None and gesture.mode == "sketch":
+            # 预览点列是在当前 viewportTransform 下采样的：缩放和滚动都会
+            # 让松手时的逆映射错位，手势期间两种滚轮一律忽略。
+            event.accept()
+            return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y()
             if delta:
@@ -409,6 +431,23 @@ class CanvasView(QGraphicsView):
                     painter.setPen(QPen(QColor(ACCENT), 1.0))
                     painter.setBrush(QColor("#FFFFFF"))
                     painter.drawRect(handle)
+            sketch = controller.sketch_points
+            if len(sketch) >= 2:
+                # 实线只表达「松手一定会生成」；配色沿用 ACCENT，不套当前样式。
+                path = QPainterPath(sketch[0])
+                for point in sketch[1:]:
+                    path.lineTo(point)
+                painter.setPen(
+                    QPen(
+                        QColor(ACCENT),
+                        1.5,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                )
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
             if controller.draft is not None:
                 kind, _start, _end = controller.draft
                 plot = (
