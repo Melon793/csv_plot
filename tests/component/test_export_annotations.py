@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import pytest
@@ -1834,3 +1835,313 @@ def test_marker_physical_size_survives_dpi_and_canvas_resize(
     )
     resized = _red_ink_span(render(72.0))
     assert resized == pytest.approx(low, abs=1.5)
+
+
+# -- 自由标记（sketch）：视口采样 → 识别 → 逆映射 → 提交 -----------------
+
+
+def _sketch_stroke(view: CanvasView, points: list[QPoint], *, steps: int = 8) -> None:
+    """按视口坐标发送一条笔迹；每段插值成多个 move，模拟真实采样。"""
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, points[0])
+    previous = points[0]
+    for target in points[1:]:
+        for step in range(1, steps + 1):
+            _send_mouse(
+                view,
+                QEvent.Type.MouseMove,
+                QPoint(
+                    round(previous.x() + (target.x() - previous.x()) * step / steps),
+                    round(previous.y() + (target.y() - previous.y()) * step / steps),
+                ),
+            )
+        previous = target
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        points[-1],
+        buttons=Qt.MouseButton.NoButton,
+    )
+
+
+def _square_path(center: QPoint, half: int = 100, *, edge_start: bool = True):
+    left, top = center.x() - half, center.y() - half
+    right, bottom = center.x() + half, center.y() + half
+    corners = [
+        QPoint(right, top),
+        QPoint(right, bottom),
+        QPoint(left, bottom),
+        QPoint(left, top),
+    ]
+    if edge_start:
+        # 从上方边中起笔：边中 → 右上 → 右下 → 左下 → 左上 → 边中
+        start = QPoint(center.x(), top)
+        return [start, *corners, start]
+    return [*corners, corners[0]]
+
+
+def _plot_rect(view: CanvasView) -> QRectF:
+    box = view.scene_model.plot_items["plot-demo"].getViewBox().sceneBoundingRect()
+    return view.mapFromScene(box).boundingRect()
+
+
+def test_sketch_shortcut_sets_tool_and_message(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+
+    QTest.keyClick(view, Qt.Key.Key_K)
+
+    assert controller.tool == "sketch"
+    assert "当前工具：自由标记" in messages
+
+
+def test_sketch_square_from_edge_midpoint_commits_rect(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _sketch_stroke(view, _square_path(center, edge_start=True))
+
+    assert len(controller.history.items) == 1
+    item = controller.history.items[0]
+    assert item.kind == "rect"
+    assert controller.selected_id == item.id
+    assert "已识别：正方形" in messages
+    assert controller.tool == "select"
+    assert controller.history.undo_steps == 1
+
+    QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert controller.history.items == ()
+
+
+def test_sketch_fallback_polyline_is_editable(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+    zigzag = [
+        QPoint(center.x() - 120 + 30 * index, center.y() + (-60 if index % 2 else 40))
+        for index in range(9)
+    ]
+
+    _sketch_stroke(view, zigzag)
+
+    item = controller.history.items[0]
+    assert item.kind == "polyline"
+    assert 2 <= len(item.points) <= 64
+    assert "未识别为标准形状，已保留为折线" in messages
+
+    scene_point = controller._scene_point(item, item.points[0])
+    start = view.mapFromScene(scene_point)
+    _drag(
+        view,
+        QPoint(round(start.x()), round(start.y())),
+        QPoint(round(start.x()) + 12, round(start.y()) + 6),
+    )
+    assert controller.history.items[0].points != item.points
+    assert controller.history.undo_steps == 2
+
+
+def test_sketch_escape_and_out_of_plot_leave_no_item(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+    outside = QPoint(view.viewport().width() - 6, center.y())
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, center)
+    _send_mouse(view, QEvent.Type.MouseMove, outside)
+    assert controller._sketch_frozen is True
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert controller._gesture is None
+    assert controller.sketch_points == ()
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        outside,
+        buttons=Qt.MouseButton.NoButton,
+    )
+    assert controller.history.items == ()
+
+    controller.set_tool("sketch")
+    _send_mouse(view, QEvent.Type.MouseButtonPress, center)
+    _send_mouse(view, QEvent.Type.MouseMove, outside)
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        outside,
+        buttons=Qt.MouseButton.NoButton,
+    )
+    assert controller.history.items == ()
+    assert messages[-1] in {"笔迹太短", "笔迹太小（视为误触）"}
+
+
+def test_sketch_continuous_mode_keeps_tool(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_continuous(True)
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _sketch_stroke(view, _square_path(center))
+    assert len(controller.history.items) == 1
+    assert controller.tool == "sketch"
+
+    _sketch_stroke(view, _square_path(QPoint(center.x() + 130, center.y() + 130), 80))
+    assert len(controller.history.items) == 2
+    assert controller.tool == "sketch"
+
+
+def test_sketch_preview_points_are_viewport_and_cleared(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+    start = QPoint(center.x() - 80, center.y() - 80)
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, start)
+    for step in range(1, 6):
+        _send_mouse(
+            view, QEvent.Type.MouseMove, QPoint(start.x() + step * 20, start.y() + 10)
+        )
+
+    assert len(controller.sketch_points) > 2
+    assert controller.draft is None
+    # 预览点列是视口逻辑 px：首点就是按下位置本身。
+    assert controller.sketch_points[0].toPoint() == start
+
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        QPoint(start.x() + 100, start.y() + 10),
+        buttons=Qt.MouseButton.NoButton,
+    )
+    assert controller.sketch_points == ()
+
+
+def test_sketch_shortcut_is_isolated_in_text_editor(view: CanvasView) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("text")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 50)
+    )
+    editor = controller._editor
+    assert editor is not None
+
+    QTest.keyClick(editor, Qt.Key.Key_K)
+
+    assert controller.tool == "text"
+    assert editor.toPlainText().endswith("k")
+
+
+def test_sketch_per_plot_limit_does_not_raise(view: CanvasView) -> None:
+    from src.core.report_annotation import MAX_ANNOTATIONS_PER_PLOT
+
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    for index in range(MAX_ANNOTATIONS_PER_PLOT):
+        item = ReportAnnotation.create(
+            "line",
+            ((20.0 + index * 0.01, 40.0), (21.0 + index * 0.01, 45.0)),
+            plot_id="plot-demo",
+        )
+        controller.history = controller.history.add(item)
+    controller._sync_items()
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _sketch_stroke(view, _square_path(center))
+
+    assert len(controller.history.items) == MAX_ANNOTATIONS_PER_PLOT
+    assert messages[-1] == f"每个子图最多 {MAX_ANNOTATIONS_PER_PLOT} 条标注"
+
+
+def test_sketch_freeze_after_leaving_plot_does_not_resume(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("sketch")
+    plot_rect = _plot_rect(view)
+    y = round(plot_rect.center().y())
+    start = QPoint(round(plot_rect.left()) + 20, y)
+    outside = QPoint(view.viewport().width() - 6, y)
+    back = QPoint(round(plot_rect.center().x()), y)
+
+    _send_mouse(view, QEvent.Type.MouseButtonPress, start)
+    x = start.x()
+    while x < outside.x():
+        x = min(outside.x(), x + 40)
+        _send_mouse(view, QEvent.Type.MouseMove, QPoint(x, y))
+    _send_mouse(view, QEvent.Type.MouseMove, back)
+    frozen = controller.sketch_points[-1]
+    assert controller.sketch_points[-1] != QPointF(back)
+    _send_mouse(
+        view,
+        QEvent.Type.MouseButtonRelease,
+        back,
+        buttons=Qt.MouseButton.NoButton,
+    )
+
+    item = controller.history.items[0]
+    assert item.kind == "line"
+    box = view.scene_model.plot_items["plot-demo"].getViewBox()
+    ends = [
+        QPointF(view.mapFromScene(box.mapViewToScene(QPointF(*point))))
+        for point in item.points
+    ]
+    distances = [
+        math.hypot(point.x() - frozen.x(), point.y() - frozen.y()) for point in ends
+    ]
+    assert min(distances) <= 8.0, "直线末端必须落在冻结末点附近"
+    release = QPointF(back)
+    far = max(ends, key=lambda point: (point - release).manhattanLength())
+    assert (far - release).manhattanLength() >= 30.0, "不得把松手点补进几何"
+
+
+def test_sketch_inherits_current_style(view: CanvasView) -> None:
+    from src.core.report_annotation import DEFAULT_FILL_ALPHA, AnnotationStyle
+
+    controller = view.annotation_controller
+    controller.style = AnnotationStyle(
+        stroke_color="#B42318",
+        stroke_width_pt=2.0,
+        stroke_dash="dash",
+        fill_color="#18864B",
+        fill_alpha=32,
+    )
+    controller.set_tool("sketch")
+    center = view.viewport().rect().center()
+
+    _sketch_stroke(view, _square_path(center))
+    rect = controller.history.items[0]
+    assert rect.kind == "rect"
+    assert rect.stroke_color == "#B42318"
+    assert rect.stroke_width_pt == 2.0
+    assert rect.stroke_dash == "dash"
+    assert rect.fill_color == "#18864B"
+    assert rect.fill_alpha == 32
+
+    controller.set_tool("sketch")
+    _sketch_stroke(
+        view,
+        [
+            QPoint(center.x() - 150, center.y() - 140),
+            QPoint(center.x(), center.y() - 155),
+            QPoint(center.x() + 150, center.y() - 170),
+        ],
+    )
+    line = controller.history.items[1]
+    assert line.kind == "line"
+    assert line.stroke_color == "#B42318"
+    assert line.stroke_width_pt == 2.0
+    assert line.stroke_dash == "dash"
+    assert line.fill_color is None
+    assert line.fill_alpha == DEFAULT_FILL_ALPHA

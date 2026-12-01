@@ -414,3 +414,15 @@ def test_custom_thresholds_are_injectable() -> None:
     )
 
     assert strict.kind == "polyline"
+
+
+def test_six_hundred_points_under_component_budget() -> None:
+    """组件路径的软护栏：600 点笔迹单次识别 <0.1s（不做 5ms 目标）。"""
+
+    points = F.stroke_circle(300, 170, 95, n=600, seed=1)
+
+    start = time.perf_counter()
+    recognize_sketch(points)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 0.1

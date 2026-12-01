@@ -11,10 +11,12 @@ from PySide6.QtWidgets import QGraphicsItem, QPlainTextEdit
 
 from src.core.report_annotation import (
     AnnotationStyle,
+    MAX_ANNOTATIONS_PER_PLOT,
     MAX_POLYLINE_POINTS,
     ReportAnnotation,
     ReportAnnotationHistory,
 )
+from src.core.sketch_recognition import SketchResult, recognize_sketch
 from src.ui.export.annotation_items import annotation_text_layout
 
 
@@ -47,8 +49,10 @@ TOOL_LABELS = {
     "line": "直线",
     "polyline": "折线",
     "target": "标靶",
+    "sketch": "自由标记",
 }
 DRAW_TOOLS = frozenset({"arrow", "rect", "ellipse", "line", "target"})
+SKETCH_MAX_POINTS = 2000
 TOOL_KEYS = {
     Qt.Key.Key_V: "select",
     Qt.Key.Key_T: "text",
@@ -58,6 +62,7 @@ TOOL_KEYS = {
     Qt.Key.Key_L: "line",
     Qt.Key.Key_P: "polyline",
     Qt.Key.Key_G: "target",
+    Qt.Key.Key_K: "sketch",
 }
 
 
@@ -117,6 +122,9 @@ class AnnotationController(QObject):
         self._gesture: _Gesture | None = None
         self.draft: tuple[str, QPointF, QPointF] | None = None
         self._draft_points: tuple[QPointF, ...] = ()
+        # 自由标记的预览缓冲用视口逻辑 px，和 _draft_points（数据坐标）严格分开。
+        self._sketch_points: tuple[QPointF, ...] = ()
+        self._sketch_frozen = False
         self._polyline_points: tuple[QPointF, ...] = ()
         self._polyline_plot_id = ""
         self._editor: QPlainTextEdit | None = None
@@ -131,6 +139,12 @@ class AnnotationController(QObject):
         return next(
             (item for item in self.history.items if item.id == self.selected_id), None
         )
+
+    @property
+    def sketch_points(self) -> tuple[QPointF, ...]:
+        """自由标记的预览点列（视口逻辑 px），松手后立即清空。"""
+
+        return self._sketch_points
 
     def attach_scene(self, scene_model) -> None:
         self.cancel_gesture()
@@ -187,8 +201,10 @@ class AnnotationController(QObject):
             self._commit_editor()
         if self.tool == "polyline" and self._draft_points:
             self._finish_polyline()
-        self.cancel_gesture()
+        # 先落 tool 再 cancel：cancel 内的 changed 信号会让工作台按新工具
+        # 回勾按钮；反过来会把旧工具按钮重新点亮。
         self.tool = tool
+        self.cancel_gesture()
         self.message.emit(f"当前工具：{TOOL_LABELS[tool]}")
         self.view.viewport().update()
 
@@ -469,6 +485,18 @@ class AnnotationController(QObject):
                 QPointF(point),
             )
             return True
+        if self.tool == "sketch":
+            data = self._data_point(position)
+            if data is None:
+                return False
+            plot_id, point = data
+            self._gesture = _Gesture(
+                "sketch", kind="sketch", start_position=point, plot_id=plot_id
+            )
+            self._sketch_points = (QPointF(position),)
+            self._sketch_frozen = False
+            self.view.viewport().update()
+            return True
         if self.tool in DRAW_TOOLS:
             data = self._data_point(position)
             if data is None:
@@ -657,6 +685,23 @@ class AnnotationController(QObject):
             )
             self._draft_points = (gesture.start_position, current)
             self.draft = (gesture.kind, gesture.start_position, current)
+        elif gesture.mode == "sketch":
+            if not self._sketch_frozen:
+                data = self._data_point(event.position())
+                if data is None or data[0] != gesture.plot_id:
+                    # 首次离开子图即永久冻结：拖回也不续采，避免补一条跨空白弦。
+                    self._sketch_frozen = True
+                else:
+                    point = QPointF(event.position())
+                    last = (
+                        self._sketch_points[-1]
+                        if self._sketch_points
+                        else QPointF(event.position())
+                    )
+                    if math.hypot(point.x() - last.x(), point.y() - last.y()) >= 2.0:
+                        if len(self._sketch_points) < SKETCH_MAX_POINTS:
+                            self._sketch_points = (*self._sketch_points, point)
+                        self.view.viewport().update()
         elif item is not None:
             points = self._gesture_points(item, gesture, scene_point)
             if points is not None:
@@ -779,8 +824,62 @@ class AnnotationController(QObject):
                 self.selection_changed.emit(annotation)
                 if not self.continuous:
                     self.tool = "select"
+        elif gesture.mode == "sketch":
+            # 冻结标志必须先保存再复位：出界后松手在界内，也不能补松手点。
+            points = self._sketch_points
+            frozen = self._sketch_frozen
+            self._sketch_points = ()
+            self._sketch_frozen = False
+            self.view.viewport().update()
+            data = self._data_point(event.position())
+            if not frozen and data is not None and data[0] == gesture.plot_id:
+                end = QPointF(event.position())
+                if (
+                    not points
+                    or math.hypot(
+                        end.x() - points[-1].x(), end.y() - points[-1].y()
+                    )
+                    >= 1.0
+                ):
+                    points = (*points, end)
+            result = recognize_sketch([(point.x(), point.y()) for point in points])
+            if result.kind == "none":
+                self.message.emit(result.reason or "未生成标注")
+                self._sync_items()
+                return True
+            if (
+                sum(1 for item in self.history.items if item.plot_id == gesture.plot_id)
+                >= MAX_ANNOTATIONS_PER_PLOT
+            ):
+                self.message.emit(f"每个子图最多 {MAX_ANNOTATIONS_PER_PLOT} 条标注")
+                self._sync_items()
+                return True
+            view_box = self.scene_model.plot_items[gesture.plot_id].getViewBox()
+            mapped = tuple(
+                _xy(view_box.mapSceneToView(self._viewport_to_scene(QPointF(x, y))))
+                for x, y in result.points
+            )
+            annotation = ReportAnnotation.create(
+                result.kind,
+                mapped,
+                plot_id=gesture.plot_id,
+                **self.style.for_kind(result.kind),
+            )
+            self.history = self.history.add(annotation)
+            self.selected_id = annotation.id
+            self.selection_changed.emit(annotation)
+            self.message.emit(self._sketch_message(result))
+            if not self.continuous:
+                self.tool = "select"
         self._sync_items()
         return True
+
+    def _sketch_message(self, result: SketchResult) -> str:
+        """自由标记的唯一播报文案；P0 不承诺「可转换」。"""
+
+        if result.kind == "polyline":
+            return "未识别为标准形状，已保留为折线"
+        return f"已识别：{result.label}"
 
     def _finish_polyline(self) -> bool:
         if len(self._polyline_points) < 2:
@@ -815,6 +914,8 @@ class AnnotationController(QObject):
             self._gesture = None
         self.draft = None
         self._draft_points = ()
+        self._sketch_points = ()
+        self._sketch_frozen = False
         self._polyline_points = ()
         self._polyline_plot_id = ""
         self._sync_items()
@@ -1019,8 +1120,10 @@ class AnnotationController(QObject):
                 self._finish_polyline()
                 return True
             if event.key() == Qt.Key.Key_Escape:
-                self.cancel_gesture()
+                # 先切工具再取消：cancel 发出的 changed 让工作台按新工具
+                # 回勾按钮，否则旧工具按钮会保持点亮。
                 self.tool = "select"
+                self.cancel_gesture()
                 return True
             if (
                 event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
