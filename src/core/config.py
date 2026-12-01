@@ -169,6 +169,14 @@ CURVE_HIT_TOLERANCE_PX = 8      # plot 点击命中容差（逻辑像素，Qt �
 # 且位移未过 startDragDistance 时才做一次 hit_test_curve。
 CURVE_LIFT_LONG_PRESS_MS = 300
 UI_DEBOUNCE_DELAY_MS = 50  # UI事件防抖延迟时间
+# ---- Y 轴左边缘宽度自适应（列级实测 + 量化/死区，见 tmp/2026-12-02 方案 v2）----
+Y_AXIS_WIDTH_MIN_PX = 40        # 基础宽度：容纳 "0.0" 级刻度并留约一个半数字位余量
+Y_AXIS_WIDTH_MAX_PX = 160       # 绝对上限：极端数值下优先保绘图区
+Y_AXIS_WIDTH_MAX_RATIO = 0.35   # 占列宽比例上限（4 列布局仍留 65% 绘图区）
+Y_AXIS_WIDTH_QUANTUM = 8        # 宽度吸附网格（≈一个数字位，实测 8px）
+Y_AXIS_WIDTH_SHRINK_DEADBAND = 16  # 收缩死区（≈两个数字位），抑制缩放往返振荡
+Y_AXIS_WIDTH_PAD_PX = 2         # 防贴边余量（boundingRect 近似误差）
+Y_AXIS_WIDTH_SETTLE_MS = 400    # 静默落地：位移不与手势同帧
 # 枚举通道自动阶梯显示总开关：True 时 MDF/BLF 的枚举通道（is_enum）在
 # 绘图时自动用 step-post 连线（枚举码值离散、无中间态，线性插值会画出
 # 物理上不存在的过渡值）；False 完全回到直线默认。只影响通道类数据源

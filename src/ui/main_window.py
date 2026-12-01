@@ -603,6 +603,10 @@ class MainWindow(QMainWindow):
                 self.layout_manager.toggle_mark_region(True)
             if self.mark_region_btn.isChecked():
                 page.restore_mark_regions()
+            # 隐藏期间被跳过的 Y 轴宽度自适应：切回后静默补算一次
+            if getattr(page, "_axis_width_dirty", False):
+                page._axis_width_dirty = False
+                page.schedule_axis_width_sync()
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()

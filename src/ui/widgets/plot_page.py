@@ -17,9 +17,14 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtWidgets import QGridLayout, QWidget
 
-from src.core.config import safe_qt_op, widget_alive
+from src.core.config import (
+    Y_AXIS_WIDTH_SETTLE_MS,
+    safe_qt_op,
+    widget_alive,
+)
 from src.core.logger import get_logger
 from src.app.plot_context import PlotContext
+from src.ui.widgets.axis_width_solver import measure_y_axis_width, solve_width
 from src.ui.widgets.plot_container import PlotContainerWidget
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
@@ -99,6 +104,9 @@ class PlotPage:
         self._cursor_state_sig: tuple | None = None
         #: 页面级 XLink 防抖标志（§3）
         self._pending_xlink_sync = False
+        #: 页级 Y 轴宽度自适应防抖标志；隐藏页置脏，切页时消费
+        self._pending_axis_width_sync = False
+        self._axis_width_dirty = False
         #: 非活动页几何变化后待补对齐（§6.2）
         self._xlink_dirty = False
         #: 切页前的 master X 范围，用于“切页跟随”（§5.2）
@@ -399,6 +407,7 @@ class PlotPage:
             container.setVisible(row < rows and col < cols)
         self.sync_xlink_after_visibility_change(rows, cols)
         self.adjust_stretch_and_range(rows, cols)
+        self.schedule_axis_width_sync()
 
     def sync_xlink_after_visibility_change(self, rows: int, cols: int) -> None:
         """可见性变更后建立/断开本页 link（不跨页建 link）。"""
@@ -685,6 +694,83 @@ class PlotPage:
             self.schedule_xlink_sync()
             return
         self.sync_xlink()
+
+    # ------------------------------------------------------------------
+    # Y 轴左边缘宽度自适应（列级实测 + 量化/死区）
+    # ------------------------------------------------------------------
+    def schedule_axis_width_sync(self, delay_ms: int | None = None) -> None:
+        """页级静默防抖；回调按 epoch 作废。交互中由回调自行推迟。"""
+        if self._pending_axis_width_sync:
+            return
+        self._pending_axis_width_sync = True
+        epoch = self.epoch
+        delay = Y_AXIS_WIDTH_SETTLE_MS if delay_ms is None else delay_ms
+        QTimer.singleShot(delay, lambda: self._run_axis_width_sync(epoch))
+
+    @staticmethod
+    def _plot_has_visible_curve(pw) -> bool:
+        curves = getattr(pw, "curves", None)
+        if not curves:
+            return False
+        return any(bool(getattr(ci, "visible", False)) for ci in curves.values())
+
+    @staticmethod
+    def _column_fixed_width(containers) -> int | None:
+        values = {
+            container.plot_widget.axis_y.fixedWidth
+            for container in containers
+            if getattr(container.plot_widget, "axis_y", None) is not None
+        }
+        return values.pop() if len(values) == 1 else None
+
+    def _collect_visible_plot_containers(self) -> dict[int, list[PlotContainerWidget]]:
+        groups: dict[int, list[PlotContainerWidget]] = {}
+        grid_cols = self.grid_cols
+        for index, container in enumerate(self.plot_widgets):
+            if not self.cell_visible(index):
+                continue
+            if not widget_alive(container):
+                continue
+            pw = getattr(container, "plot_widget", None)
+            if pw is None or getattr(pw, "_is_being_destroyed", False):
+                continue
+            groups.setdefault(index % grid_cols, []).append(container)
+        return groups
+
+    def _run_axis_width_sync(self, epoch: int) -> None:
+        """同列取可见图候选宽度的 max，统一写入；隐藏页只置脏不写。"""
+        if epoch != self.epoch or not widget_alive(self.widget):
+            return
+        self._pending_axis_width_sync = False
+        if self.widget.isHidden():
+            self._axis_width_dirty = True
+            return
+        if self._has_active_interaction():
+            self.schedule_axis_width_sync()
+            return
+        changed = False
+        for containers in self._collect_visible_plot_containers().values():
+            candidates = []
+            for container in containers:
+                pw = container.plot_widget
+                if not self._plot_has_visible_curve(pw):
+                    continue
+                width = measure_y_axis_width(getattr(pw, "axis_y", None))
+                if width > 0:
+                    candidates.append(width)
+            target = solve_width(
+                candidates,
+                self._column_fixed_width(containers),
+                int(containers[0].width()),
+            )
+            for container in containers:
+                axis = getattr(container.plot_widget, "axis_y", None)
+                if axis is None or axis.fixedWidth == target:
+                    continue
+                axis.setWidth(target)
+                changed = True
+        if changed:
+            self.schedule_xlink_sync(50)
 
     # ------------------------------------------------------------------
     # 切页范围跟随（§5.2）

@@ -1,0 +1,157 @@
+"""Y 轴左边缘宽度自适应：求解规则与页级列同步边界。
+
+测量源是 ``AxisItem.textWidth``（pyqtgraph 每帧回写），测试用替身验证：
+同列取 max、隐藏行/无可见曲线排除、隐藏页置脏不写、epoch 作废。
+"""
+
+import types
+
+from PySide6.QtWidgets import QWidget
+
+from src.core.config import (
+    Y_AXIS_WIDTH_MAX_PX,
+    Y_AXIS_WIDTH_MIN_PX,
+)
+from src.ui.widgets.axis_width_solver import measure_y_axis_width, solve_width
+from src.ui.widgets.plot_page import PlotPage
+
+
+class FakeAxis:
+    def __init__(self, text_width, visible=True, fixed_width=Y_AXIS_WIDTH_MIN_PX):
+        self.textWidth = text_width
+        self.fixedWidth = fixed_width
+        self._visible = visible
+        self.style = {"tickTextOffset": [5, 2], "tickLength": -5}
+        self.widths = []
+
+    def isVisible(self):
+        return self._visible
+
+    def setWidth(self, width):
+        self.fixedWidth = int(width)
+        self.widths.append(int(width))
+
+
+class FakePW:
+    def __init__(self, text_width, visible_curves=1):
+        self.axis_y = FakeAxis(text_width)
+        self.curves = {
+            f"v{i}": types.SimpleNamespace(visible=True) for i in range(visible_curves)
+        }
+        self._is_being_destroyed = False
+
+
+class FakeContainer(QWidget):
+    def __init__(self, pw):
+        super().__init__()
+        self.plot_widget = pw
+
+
+def _page(qapp, containers, rows=2, cols=2):
+    parent = QWidget()
+    page = PlotPage(
+        parent=parent,
+        title="t",
+        rows_max=rows,
+        cols_max=cols,
+        rows_current=rows,
+        cols_current=cols,
+        plot_widgets=containers,
+    )
+    page._test_parent = parent  # 防临时 parent 被 GC 连带销毁 page.widget
+    page._built_rows = rows
+    page._built_cols = cols
+    page.widget.show()
+    return page
+
+
+def test_measure_adds_offset_and_clamps_negative_tick_length():
+    # textWidth 只含文本宽；extra = tickTextOffset(5) + max(0, tickLength=-5)
+    assert measure_y_axis_width(FakeAxis(20)) == 25
+
+
+def test_measure_returns_zero_when_hidden_unpainted_or_missing():
+    assert measure_y_axis_width(None) == 0
+    assert measure_y_axis_width(FakeAxis(20, visible=False)) == 0
+    assert measure_y_axis_width(FakeAxis(0)) == 0
+
+
+def test_solve_falls_back_to_min_when_no_candidates():
+    assert solve_width([], None, 640) == Y_AXIS_WIDTH_MIN_PX
+    assert solve_width([20], None, 640) == Y_AXIS_WIDTH_MIN_PX
+
+
+def test_solve_quantizes_growth_to_grid():
+    # 55 + PAD(2) = 57 → 吸附到 64（向上一格）
+    assert solve_width([55], None, 640) == 64
+
+
+def test_solve_clamps_to_absolute_and_ratio_upper_bounds():
+    assert solve_width([200], None, 640) == Y_AXIS_WIDTH_MAX_PX
+    # 列宽 200 → 比例上限 70，量化后不得越界
+    assert solve_width([100], None, 200) == 70
+
+
+def test_solve_shrink_deadband_keeps_current_within_two_digits():
+    assert solve_width([20], 48, 640) == 48  # 48→40 差 8 < 死区 16
+    assert solve_width([20], 56, 640) == 40  # 差 16 达阈值，允许收缩
+
+
+def test_solve_growth_is_immediate():
+    assert solve_width([100], 40, 640) == 104
+
+
+def test_column_unifies_visible_plots_to_same_max(qapp):
+    left, right = FakeContainer(FakePW(20)), FakeContainer(FakePW(100))
+    page = _page(qapp, [left, right], rows=2, cols=1)
+    page._run_axis_width_sync(page.epoch)
+    width = left.plot_widget.axis_y.fixedWidth
+    assert width == right.plot_widget.axis_y.fixedWidth == 112  # 105+2 → 112
+
+
+def test_plot_without_visible_curve_does_not_pollute_column(qapp):
+    normal = FakeContainer(FakePW(20))
+    empty = FakeContainer(FakePW(100, visible_curves=0))
+    page = _page(qapp, [normal, empty], rows=2, cols=1)
+    page._run_axis_width_sync(page.epoch)
+    assert normal.plot_widget.axis_y.fixedWidth == Y_AXIS_WIDTH_MIN_PX
+    assert empty.plot_widget.axis_y.fixedWidth == Y_AXIS_WIDTH_MIN_PX
+
+
+def test_hidden_row_container_is_excluded(qapp):
+    visible_row = FakeContainer(FakePW(20))
+    hidden_row = FakeContainer(FakePW(100))
+    page = _page(qapp, [visible_row, hidden_row], rows=2, cols=1)
+    page.rows_current = 1
+    page._run_axis_width_sync(page.epoch)
+    assert visible_row.plot_widget.axis_y.fixedWidth == Y_AXIS_WIDTH_MIN_PX
+    assert hidden_row.plot_widget.axis_y.widths == []
+
+
+def test_hidden_page_marks_dirty_without_write(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.widget.hide()
+    page._run_axis_width_sync(page.epoch)
+    assert container.plot_widget.axis_y.widths == []
+    assert page._axis_width_dirty is True
+
+
+def test_stale_epoch_is_ignored(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.epoch += 1
+    page._run_axis_width_sync(page.epoch - 1)
+    assert container.plot_widget.axis_y.widths == []
+
+
+def test_width_change_schedules_xlink_self_heal(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    calls = []
+    page.schedule_xlink_sync = lambda delay_ms=50: calls.append(delay_ms)
+    page._run_axis_width_sync(page.epoch)
+    assert calls == [50]
+    # 第二轮同值：不重复写、不重复自愈
+    page._run_axis_width_sync(page.epoch)
+    assert calls == [50]
