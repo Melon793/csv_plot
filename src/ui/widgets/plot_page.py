@@ -772,6 +772,15 @@ class PlotPage:
         if changed:
             self.schedule_xlink_sync(50)
 
+    def flush_axis_width_sync(self) -> None:
+        """同步收敛挂起的宽度同步（导出捕获前调用，仍受交互/隐藏守卫）。
+
+        ``fixed_width_px`` 在导出语义指纹内：若捕获后迟到的宽度落定再改值，
+        变更中心会误报「源已变更」，故捕获入口先 flush。
+        """
+        if self._pending_axis_width_sync:
+            self._run_axis_width_sync(self.epoch)
+
     # ------------------------------------------------------------------
     # 切页范围跟随（§5.2）
     # ------------------------------------------------------------------

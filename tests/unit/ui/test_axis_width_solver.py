@@ -1,7 +1,8 @@
-"""Y 轴左边缘宽度自适应：求解规则与页级列同步边界。
+"""Y 轴左边缘宽度自适应：求解规则、页级列同步边界与触发/收敛接口。
 
 测量源是 ``AxisItem.textWidth``（pyqtgraph 每帧回写），测试用替身验证：
-同列取 max、隐藏行/无可见曲线排除、隐藏页置脏不写、epoch 作废。
+同列取 max、隐藏行/无可见曲线排除、隐藏页置脏不写、epoch 作废、
+flush 同步收敛、update_legend 收尾调度。
 """
 
 import types
@@ -13,6 +14,7 @@ from src.core.config import (
     Y_AXIS_WIDTH_MIN_PX,
 )
 from src.ui.widgets.axis_width_solver import measure_y_axis_width, solve_width
+from src.ui.widgets.multi_curve_manager import MultiCurveManager
 from src.ui.widgets.plot_page import PlotPage
 
 
@@ -155,3 +157,42 @@ def test_width_change_schedules_xlink_self_heal(qapp):
     # 第二轮同值：不重复写、不重复自愈
     page._run_axis_width_sync(page.epoch)
     assert calls == [50]
+
+
+def test_flush_executes_pending_sync(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page._pending_axis_width_sync = True
+    page.flush_axis_width_sync()
+    assert container.plot_widget.axis_y.fixedWidth == 112
+    assert page._pending_axis_width_sync is False
+
+
+def test_flush_without_pending_is_noop(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.flush_axis_width_sync()
+    assert container.plot_widget.axis_y.widths == []
+
+
+def test_update_legend_schedules_axis_width_sync():
+    calls = []
+
+    class Page:
+        def schedule_axis_width_sync(self):
+            calls.append(True)
+
+    class PlotStub:
+        page = Page()
+
+        def update_legend_label(self, _html):
+            pass
+
+    class DataManagerStub:
+        pw = PlotStub()
+
+    manager = MultiCurveManager.__new__(MultiCurveManager)
+    manager._data_manager = DataManagerStub()
+    manager._build_legend_html = lambda: ""
+    manager.update_legend()
+    assert calls == [True]

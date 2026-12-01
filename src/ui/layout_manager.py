@@ -566,6 +566,11 @@ class LayoutManager(MainWindowBaseManager):
                 self.mw._pending_splitter_adjustment = True
                 QTimer.singleShot(0, self._apply_fixed_splitter_width)
         self._schedule_xlink_sync()
+        # 列宽变化影响 Y 轴宽度上限（MAX_RATIO）：静默后按新列宽重算
+        page = getattr(self.mw, "current_page", None)
+        schedule = getattr(page, "schedule_axis_width_sync", None)
+        if callable(schedule):
+            schedule()
 
     def _sync_linked_x_ranges(self):
         mw = self._mw_ref()

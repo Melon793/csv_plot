@@ -384,6 +384,11 @@ class MultiCurveManager:
             pw.update_legend_label(legend_html)
         else:
             pw.update_legend_label("channel name")
+        # 可见曲线集合变化会影响列宽候选（reload 也经此收尾）：静默后重算
+        page = getattr(pw, "page", None)
+        schedule = getattr(page, "schedule_axis_width_sync", None)
+        if callable(schedule):
+            schedule()
 
     def toggle_curve_visibility_by_name(self, var_name: str):
         """通过变量名切换曲线可见性（图例名称点击/拖拽恢复共用入口）。

@@ -40,12 +40,12 @@ def two_rows(loaded_window, qapp, qtbot):
             timeout=5000,
         )
     settle()
-    return page, top, bottom
+    return mw, page, top, bottom
 
 
 @pytest.mark.full_matrix
 def test_column_width_equal_and_quantized(two_rows, qapp):
-    page, top, bottom = two_rows
+    _mw, page, top, bottom = two_rows
     qapp.processEvents()
     page._run_axis_width_sync(page.epoch)
 
@@ -57,7 +57,7 @@ def test_column_width_equal_and_quantized(two_rows, qapp):
 
 @pytest.mark.full_matrix
 def test_large_tick_text_grows_column_width(two_rows, qapp, qtbot):
-    page, top, bottom = two_rows
+    _mw, page, top, bottom = two_rows
     qapp.processEvents()
     page._run_axis_width_sync(page.epoch)
     base = top.axis_y.fixedWidth
@@ -75,3 +75,49 @@ def test_large_tick_text_grows_column_width(two_rows, qapp, qtbot):
     assert grown > base
     assert grown == bottom.axis_y.fixedWidth
     assert grown % 8 == 0
+
+
+@pytest.mark.full_matrix
+def test_hiding_curve_triggers_shrink_after_settle(two_rows, qapp, qtbot):
+    """update_legend 收尾调度：最后一条可见曲线隐藏后，列宽回落基础值。"""
+    _mw, page, top, bottom = two_rows
+    qapp.processEvents()
+    page._run_axis_width_sync(page.epoch)
+    base = top.axis_y.fixedWidth
+
+    top.view_box.setLimits(yMin=None, yMax=None)
+    top.view_box.enableAutoRange(y=False)
+    top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
+    qtbot.wait(120)
+    qapp.processEvents()
+    _render_scene(top)
+    page._run_axis_width_sync(page.epoch)
+    assert top.axis_y.fixedWidth > base
+
+    top._multi_curve_manager.toggle_curve_visibility_by_name("speed")
+    qtbot.waitUntil(lambda: top.axis_y.fixedWidth == base, timeout=3000)
+    assert bottom.axis_y.fixedWidth == base
+
+
+@pytest.mark.full_matrix
+def test_reload_settles_width_without_interaction(two_rows, qapp, qtbot):
+    """reload 收尾兜底通道：无用户交互，宽度经数据重建钩子静默回落。"""
+    mw, page, top, _bottom = two_rows
+    qapp.processEvents()
+    page._run_axis_width_sync(page.epoch)
+    base = top.axis_y.fixedWidth
+
+    top.view_box.setLimits(yMin=None, yMax=None)
+    top.view_box.enableAutoRange(y=False)
+    top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
+    qtbot.wait(120)
+    qapp.processEvents()
+    _render_scene(top)
+    page._run_axis_width_sync(page.epoch)
+    assert top.axis_y.fixedWidth > base
+
+    version = mw._data_version
+    mw.file_loader_manager.reload_data()
+    qtbot.waitUntil(lambda: mw._data_version > version, timeout=5000)
+    qtbot.waitUntil(lambda: not mw._is_loading_new_data, timeout=5000)
+    qtbot.waitUntil(lambda: top.axis_y.fixedWidth == base, timeout=5000)
