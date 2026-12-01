@@ -46,6 +46,16 @@ def test_factory_uses_text_canvas_and_geometry_data_defaults() -> None:
     assert text.id != arrow.id
 
 
+def test_canvas_anchor_can_be_unbound_to_any_plot() -> None:
+    item = ReportAnnotation.create(
+        "line", [(0.1, 0.2), (0.9, 0.8)], coordinate_space="canvas"
+    )
+    assert item.plot_id == ""
+    assert item.anchor.value == "canvas"
+    assert ReportAnnotation.from_dict(item.to_dict()) == item
+    assert ReportAnnotation.from_dict(_payload(plot_id="")) is None, "数据锚仍需宿主子图"
+
+
 @pytest.mark.parametrize("invalid", ("", 0, False))
 def test_explicit_invalid_coordinate_space_is_not_replaced_by_default(
     invalid: object,

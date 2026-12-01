@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 
 import pytest
@@ -74,6 +73,13 @@ def _position(view: CanvasView, point: QPointF) -> QPoint:
 def _data_position(view: CanvasView, x: float, y: float) -> QPoint:
     box = view.scene_model.plot_items["plot-demo"].getViewBox()
     return _position(view, box.mapViewToScene(QPointF(x, y)))
+
+
+def _blank_position(view: CanvasView, *, fx: float = 0.92) -> QPoint:
+    """页内但子图外的空白带（版框两侧留白）。"""
+
+    size = view.canvas.size
+    return _position(view, QPointF(size.width_mm * fx, size.height_mm * 0.5))
 
 
 def _drag(view: CanvasView, start: QPoint, end: QPoint) -> None:
@@ -1955,35 +1961,37 @@ def test_sketch_fallback_polyline_is_editable(view: CanvasView) -> None:
     assert controller.history.undo_steps == 2
 
 
-def test_sketch_escape_and_out_of_plot_leave_no_item(view: CanvasView) -> None:
+def test_sketch_escape_and_page_outside_release_leave_no_item(
+    view: CanvasView,
+) -> None:
     controller = view.annotation_controller
     messages: list[str] = []
     controller.message.connect(messages.append)
     controller.set_tool("sketch")
     center = view.viewport().rect().center()
-    outside = QPoint(view.viewport().width() - 6, center.y())
+    outside_page = QPoint(center.x(), 3)
 
     _send_mouse(view, QEvent.Type.MouseButtonPress, center)
-    _send_mouse(view, QEvent.Type.MouseMove, outside)
-    assert controller._sketch_frozen is True
+    _send_mouse(view, QEvent.Type.MouseMove, outside_page)
+    assert controller._gesture is not None, "页外移动不冻结手势"
     QTest.keyClick(view, Qt.Key.Key_Escape)
     assert controller._gesture is None
     assert controller.sketch_points == ()
     _send_mouse(
         view,
         QEvent.Type.MouseButtonRelease,
-        outside,
+        outside_page,
         buttons=Qt.MouseButton.NoButton,
     )
     assert controller.history.items == ()
 
     controller.set_tool("sketch")
     _send_mouse(view, QEvent.Type.MouseButtonPress, center)
-    _send_mouse(view, QEvent.Type.MouseMove, outside)
+    _send_mouse(view, QEvent.Type.MouseMove, outside_page)
     _send_mouse(
         view,
         QEvent.Type.MouseButtonRelease,
-        outside,
+        outside_page,
         buttons=Qt.MouseButton.NoButton,
     )
     assert controller.history.items == ()
@@ -2071,46 +2079,121 @@ def test_sketch_per_plot_limit_does_not_raise(view: CanvasView) -> None:
     assert messages[-1] == f"每个子图最多 {MAX_ANNOTATIONS_PER_PLOT} 条标注"
 
 
-def test_sketch_freeze_after_leaving_plot_does_not_resume(
+def test_sketch_crossing_out_of_plot_creates_canvas_annotation(
     view: CanvasView,
 ) -> None:
     controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
     controller.set_tool("sketch")
     plot_rect = _plot_rect(view)
     y = round(plot_rect.center().y())
     start = QPoint(round(plot_rect.left()) + 20, y)
-    outside = QPoint(view.viewport().width() - 6, y)
-    back = QPoint(round(plot_rect.center().x()), y)
+    blank_right = QPoint(view.viewport().width() - 40, y)
 
     _send_mouse(view, QEvent.Type.MouseButtonPress, start)
     x = start.x()
-    while x < outside.x():
-        x = min(outside.x(), x + 40)
+    while x < blank_right.x():
+        x = min(blank_right.x(), x + 40)
         _send_mouse(view, QEvent.Type.MouseMove, QPoint(x, y))
-    _send_mouse(view, QEvent.Type.MouseMove, back)
-    frozen = controller.sketch_points[-1]
-    assert controller.sketch_points[-1] != QPointF(back)
     _send_mouse(
         view,
         QEvent.Type.MouseButtonRelease,
-        back,
+        blank_right,
         buttons=Qt.MouseButton.NoButton,
     )
 
     item = controller.history.items[0]
-    assert item.kind == "line"
-    box = view.scene_model.plot_items["plot-demo"].getViewBox()
-    ends = [
-        QPointF(view.mapFromScene(box.mapViewToScene(QPointF(*point))))
-        for point in item.points
-    ]
-    distances = [
-        math.hypot(point.x() - frozen.x(), point.y() - frozen.y()) for point in ends
-    ]
-    assert min(distances) <= 8.0, "直线末端必须落在冻结末点附近"
-    release = QPointF(back)
-    far = max(ends, key=lambda point: (point - release).manhattanLength())
-    assert (far - release).manhattanLength() >= 30.0, "不得把松手点补进几何"
+    assert item.anchor.value == "canvas"
+    assert item.plot_id == "plot-demo", "宿主子图保留，便于必要时切回数据锚"
+    assert all(0.0 <= x <= 1.0 and 0.0 <= y <= 1.0 for x, y in item.points)
+    assert messages[-1] == "已跨出子图，整条标注按画布锚创建"
+
+
+def test_sketch_can_start_in_blank_page_as_unbound_canvas_annotation(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("sketch")
+    center = _blank_position(view)
+    size = 40
+
+    _sketch_stroke(
+        view,
+        [
+            center,
+            QPoint(center.x() + size, center.y()),
+            QPoint(center.x() + size, center.y() + size),
+            QPoint(center.x(), center.y() + size),
+            center,
+        ],
+    )
+
+    item = controller.history.items[0]
+    assert item.anchor.value == "canvas"
+    assert item.plot_id == "", "空白起笔的标注不绑定任何子图"
+    assert all(0.0 <= x <= 1.0 and 0.0 <= y <= 1.0 for x, y in item.points)
+
+
+def test_shape_and_polyline_crossing_into_blank_page_use_canvas_anchor(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+
+    controller.set_tool("rect")
+    _drag(view, _data_position(view, 40, 50), _blank_position(view))
+    rect = controller.history.items[0]
+    assert rect.kind == "rect" and rect.anchor.value == "canvas"
+    assert rect.plot_id == "plot-demo"
+    assert messages[-1] == "已跨出子图，整条标注按画布锚创建"
+
+    controller.set_tool("polyline")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 20, 45)
+    )
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_blank_position(view)
+    )
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    polyline = controller.history.items[1]
+    assert polyline.kind == "polyline" and polyline.anchor.value == "canvas"
+    assert len(polyline.points) == 2
+
+
+def test_text_can_start_in_blank_page_as_unbound_canvas_anchor(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("text")
+
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_blank_position(view)
+    )
+    editor = controller._editor
+    assert editor is not None
+    editor.setPlainText("说明")
+    controller._commit_editor()
+
+    item = controller.history.items[0]
+    assert item.kind == "text" and item.anchor.value == "canvas"
+    assert item.plot_id == ""
+
+
+def test_unbound_canvas_annotation_is_rendered_without_plot(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    item = ReportAnnotation.create(
+        "line", ((0.1, 0.2), (0.9, 0.9)), coordinate_space="canvas"
+    )
+    controller.history = controller.history.add(item)
+    controller._sync_items()
+
+    graphics = controller.items[item.id]
+    assert graphics.annotation.plot_id == ""
+    assert graphics.parentItem() is view.scene_model._canvas_annotation_group
 
 
 def test_sketch_inherits_current_style(view: CanvasView) -> None:

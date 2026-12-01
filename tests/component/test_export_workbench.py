@@ -270,6 +270,30 @@ def test_source_resize_with_annotations_asks_before_refresh(
     assert controller.history.items == (annotation,)
 
 
+def test_refresh_keeps_unbound_canvas_annotations(qapp, qtbot, capture_spy):
+    from src.core.report_annotation import ReportAnnotation
+
+    source = QWidget()
+    host = QWidget()
+    qtbot.addWidget(source)
+    qtbot.addWidget(host)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source, main_window=host)
+    controller = wb.canvas_view.annotation_controller
+    canvas = ReportAnnotation.create(
+        "line", ((0.1, 0.2), (0.9, 0.9)), coordinate_space="canvas"
+    )
+    stale = ReportAnnotation.create("line", ((1, 2), (3, 4)), plot_id="plot-gone")
+    controller.history = controller.history.add(canvas)
+    controller.history = controller.history.add(stale)
+    controller._sync_items()
+
+    service.refresh()
+
+    assert controller.history.items == (canvas,), "无法匹配的旧子图标注才丢弃"
+    assert canvas.id in controller.items
+
+
 def test_ribbon_sizes_and_stage_gates(qapp):
     wb = ExportWorkbenchService.get_instance().workbench
     ribbon = wb.ribbon
