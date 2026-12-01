@@ -448,18 +448,38 @@ class CanvasView(QGraphicsView):
                 )
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawPath(path)
+            polyline = controller.polyline_preview_points
+            if len(polyline) >= 2:
+                path = QPainterPath(self.mapFromScene(polyline[0]))
+                for point in polyline[1:]:
+                    path.lineTo(self.mapFromScene(point))
+                painter.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
             if controller.draft is not None:
                 kind, _start, _end = controller.draft
-                plot = (
-                    self.scene_model.plot_items.get(controller._gesture.plot_id)
-                    if controller._gesture
-                    else None
-                )
-                if plot is not None and controller._draft_points:
-                    view_box = plot.getViewBox()
-                    points = tuple(
-                        QPointF(self.mapFromScene(view_box.mapViewToScene(point)))
+                scene_points: tuple[QPointF, ...] = ()
+                if controller.draft_space == "canvas":
+                    width = self.canvas.size.width_mm
+                    height = self.canvas.size.height_mm
+                    scene_points = tuple(
+                        QPointF(point.x() * width, point.y() * height)
                         for point in controller._draft_points
+                    )
+                elif controller._gesture is not None:
+                    plot = self.scene_model.plot_items.get(
+                        controller._gesture.plot_id
+                    )
+                    if plot is not None and controller._draft_points:
+                        view_box = plot.getViewBox()
+                        scene_points = tuple(
+                            view_box.mapViewToScene(point)
+                            for point in controller._draft_points
+                        )
+                if scene_points:
+                    points = tuple(
+                        QPointF(self.mapFromScene(point))
+                        for point in scene_points
                     )
                     painter.setPen(QPen(QColor(ACCENT), 1.5, Qt.PenStyle.DashLine))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -467,11 +487,6 @@ class CanvasView(QGraphicsView):
                         painter.drawRect(QRectF(points[0], points[-1]).normalized())
                     elif kind == "ellipse":
                         painter.drawEllipse(QRectF(points[0], points[-1]).normalized())
-                    elif kind == "polyline":
-                        path = QPainterPath(points[0])
-                        for point in points[1:]:
-                            path.lineTo(point)
-                        painter.drawPath(path)
                     elif kind == "target":
                         radius = (
                             DEFAULT_MARKER_SIZE_PT
