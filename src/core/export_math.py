@@ -182,6 +182,20 @@ def cover_frame(
     )
 
 
+def stretch_frame(canvas: Size2D, margin_mm: float = 0.0) -> PlotFrame:
+    """拉伸填满：版框恒为画布内缩边距的矩形，X/Y 各自映射，不留白不裁切。"""
+
+    margin = _finite(margin_mm, "边距")
+    if margin < 0 or margin * 2.0 >= min(canvas.width_mm, canvas.height_mm):
+        raise ValueError("边距过大")
+    return PlotFrame(
+        margin,
+        margin,
+        canvas.width_mm - margin * 2.0,
+        canvas.height_mm - margin * 2.0,
+    )
+
+
 def plot_frames_for_layout(
     layout: LayoutSnapshot, plot_frame: PlotFrame
 ) -> dict[str, PlotFrame]:

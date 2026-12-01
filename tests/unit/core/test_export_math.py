@@ -23,6 +23,7 @@ from src.core.export_math import (
     resize_canvas_side,
     round_half_up,
     step_window_size,
+    stretch_frame,
     to_mm,
 )
 from src.core.export_models import (
@@ -112,6 +113,22 @@ def test_contain_frame_preserves_aspect_and_margin():
     assert frame.y_mm >= 10.0
     assert frame.x_mm + frame.width_mm <= 290.0 + 1e-9
     assert frame.y_mm + frame.height_mm <= 190.0 + 1e-9
+
+
+def test_stretch_frame_fills_canvas_minus_margin():
+    canvas = Size2D(300.0, 200.0)
+    frame = stretch_frame(canvas)
+    assert (frame.x_mm, frame.y_mm) == (0.0, 0.0)
+    assert frame.width_mm == pytest.approx(300.0)
+    assert frame.height_mm == pytest.approx(200.0)
+
+    inset = stretch_frame(canvas, margin_mm=10.0)
+    assert (inset.x_mm, inset.y_mm) == (10.0, 10.0)
+    assert inset.width_mm == pytest.approx(280.0)
+    assert inset.height_mm == pytest.approx(180.0)
+
+    with pytest.raises(ValueError):
+        stretch_frame(canvas, margin_mm=100.0)
 
 
 def test_cover_frame_may_crop():

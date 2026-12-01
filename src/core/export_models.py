@@ -32,6 +32,12 @@ class CanvasPreset(StrEnum):
     CUSTOM = "custom"
 
 
+class CanvasLayoutMode(StrEnum):
+    # 保持比例：等比装进画布，可能留白；拉伸填满：X/Y 独立倍率，不留白。
+    CONTAIN = "contain"
+    STRETCH = "stretch"
+
+
 class BackgroundMode(StrEnum):
     TRANSPARENT = "transparent"
     WHITE = "white"
@@ -429,6 +435,9 @@ class AxisStyleSnapshot:
     fixed_height_px: float | None = None
     width_ratio: float | None = None
     height_ratio: float | None = None
+    # 源轴在 PlotItem 中的真实像素尺寸；拉伸态用它保持轴条物理尺寸。
+    source_width_px: float | None = None
+    source_height_px: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -454,6 +463,10 @@ class AxisStyleSnapshot:
                 if number > 1.0 + 1e-9:
                     raise ValueError("轴尺寸比例不能大于 1")
                 object.__setattr__(self, name, number)
+        for name in ("source_width_px", "source_height_px"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _nonnegative(value, "轴源尺寸"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -925,6 +938,9 @@ class CanvasSpec:
     margin_mm: float = 0.0
     background: BackgroundMode = BackgroundMode.TRANSPARENT
     background_color: str = "#FFFFFF"
+    # 画布面板的默认档位是“拉伸填满”；DTO 缺省仍保持“保持比例”，
+    # 避免非 UI 调用方（测试夹具/旧快照）被静默改变导出几何。
+    layout_mode: CanvasLayoutMode = CanvasLayoutMode.CONTAIN
 
     def __post_init__(self) -> None:
         # Qt 的 QComboBox.currentData() 可能把 StrEnum 返回为普通字符串；
@@ -932,8 +948,9 @@ class CanvasSpec:
         object.__setattr__(self, "unit", LengthUnit(self.unit))
         object.__setattr__(self, "preset", CanvasPreset(self.preset))
         object.__setattr__(self, "background", BackgroundMode(self.background))
-        # 铺满画布允许版框超出边界并由渲染器裁切；含入/居中模式由布局算法
-        # 保证版框在画布内。模型层不再重复限制，避免拒绝合法的铺满态。
+        object.__setattr__(self, "layout_mode", CanvasLayoutMode(self.layout_mode))
+        # 两档布局都由布局算法保证版框在画布内；模型层不再重复限制，
+        # 也允许旧调用传入手工版框（保留能力，无 UI 入口）。
         object.__setattr__(self, "margin_mm", _nonnegative(self.margin_mm, "画布边距"))
 
 

@@ -38,6 +38,7 @@ from src.core.report_annotation import ANNOTATION_KINDS, ReportAnnotation
 from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
 from src.core.export_models import (
     BrushSnapshot,
+    CanvasLayoutMode,
     CanvasSpec,
     CursorSnapshot,
     CursorTextSnapshot,
@@ -1252,11 +1253,16 @@ class SnapshotScene:
         )
         # 源轴尺寸按整个 PlotItem 布局归一化。水平轴宽度不能再次占满
         # frame.width，否则左右轴宽度会被叠加，重建后版框横向膨胀。
+        # 拉伸态改为按源轴绝对尺寸还原：轴条不随画布同比变粗，
+        # 只有 ViewBox（数据区）吃掉多出来的空间。
+        stretch = self.canvas.layout_mode == CanvasLayoutMode.STRETCH
         axis_widths: dict[str, float] = {}
         for name in ("left", "right"):
             style = getattr(plot.axis, name)
             if style.fixed_width_px is not None:
                 axis_widths[name] = style.fixed_width_px * _PX_TO_MM
+            elif stretch and style.source_width_px is not None:
+                axis_widths[name] = style.source_width_px * _PX_TO_MM
             elif style.width_ratio is not None:
                 axis_widths[name] = style.width_ratio * frame.width_mm
             else:
@@ -1269,6 +1275,8 @@ class SnapshotScene:
             style = getattr(plot.axis, name)
             if style.fixed_height_px is not None:
                 axis_heights[name] = style.fixed_height_px * _PX_TO_MM
+            elif stretch and style.source_height_px is not None:
+                axis_heights[name] = style.source_height_px * _PX_TO_MM
             elif style.height_ratio is not None:
                 axis_heights[name] = style.height_ratio * frame.height_mm
             else:

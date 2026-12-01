@@ -544,6 +544,11 @@ def test_capture_preserves_all_four_axis_styles_and_region_pen(
         )
         assert style.width_ratio is not None
         assert style.height_ratio is not None
+        # 拉伸态依赖源轴绝对像素；四轴都必须记录（隐藏轴可为 0）。
+        assert style.source_width_px is not None
+        assert style.source_height_px is not None
+        assert style.source_width_px >= 0.0
+        assert style.source_height_px >= 0.0
     assert plot.regions[0].pen.color == "#B40A78E6"
     assert plot.regions[0].pen.width_px == 2.25
 

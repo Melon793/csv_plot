@@ -10,6 +10,7 @@ from src.core.export_models import (
     AxisSnapshot,
     BackgroundMode,
     BrushSnapshot,
+    CanvasLayoutMode,
     CanvasPreset,
     CanvasSpec,
     CaptureReason,
@@ -84,6 +85,26 @@ def test_export_task_accepts_independent_axis_ranges_and_freezes_them() -> None:
     assert canvas.unit is LengthUnit.MM
     assert canvas.preset is CanvasPreset.CUSTOM
     assert canvas.background is BackgroundMode.TRANSPARENT
+    # 旧调用不传 layout_mode 时默认保持比例；字符串在 DTO 边界恢复枚举。
+    assert canvas.layout_mode is CanvasLayoutMode.CONTAIN
+    stretched = CanvasSpec(
+        size=Size2D(25.4, 25.4),
+        preset=CanvasPreset.CUSTOM,
+        unit="mm",
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+        layout_mode="stretch",
+    )
+    assert stretched.layout_mode is CanvasLayoutMode.STRETCH
+    with pytest.raises(ValueError):
+        CanvasSpec(
+            size=Size2D(25.4, 25.4),
+            preset=CanvasPreset.CUSTOM,
+            unit="mm",
+            ratio_locked=True,
+            plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+            layout_mode="zoom",
+        )
     ranges = [["plot-1", 100.0, 200.0, 0.0, 10.0]]
     task = ExportTask(
         "task-1",
