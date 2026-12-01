@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPen,
     QTransform,
 )
+from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QGraphicsItem
 
 from src.core.export_math import MM_PER_INCH, POINTS_PER_INCH
@@ -442,7 +443,13 @@ class AnnotationItem(QGraphicsItem):
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             dash_pattern = DASH_PATTERNS.get(annotation.stroke_dash)
             if dash_pattern is not None:
-                pen.setDashPattern(list(dash_pattern))
+                pattern = list(dash_pattern)
+                # QSvgGenerator 对宽度 < 0.5 用户单位的笔不按笔宽展开
+                # dash 模式（实测 0.49→"5,3"、0.5→"2.5,1.5"）；预乘笔宽
+                # 才能让 SVG 的虚线周期与预览/PNG 一致。
+                if isinstance(painter.device(), QSvgGenerator) and pen.widthF() < 0.5:
+                    pattern = [value * pen.widthF() for value in pattern]
+                pen.setDashPattern(pattern)
             painter.setPen(pen)
             if annotation.kind == "text":
                 font = annotation_font(annotation, px_per_mm)

@@ -44,7 +44,7 @@ FONT_SIZES: tuple[int, ...] = (10, 12, 14, 18)
 DASH_PATTERNS: dict[str, tuple[float, ...] | None] = {
     "solid": None,
     "dash": (5.0, 3.0),
-    "dot": (1.0, 2.0),
+    "dot": (1.0, 3.0),
 }
 DASH_LABELS = {"solid": "实线", "dash": "虚线", "dot": "点线"}
 

@@ -728,12 +728,15 @@ def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible()
     assert wb.ribbon.style_hairline.isVisible()
+    assert wb.ribbon.style_button.with_text is False
 
     wb.resize(640, 480)
     for _ in range(6):
         qapp.processEvents()
     assert wb.ribbon.style_bar.isVisible() is False
     assert wb.ribbon.style_hairline.isVisible() is False
+    assert wb.ribbon.style_button.with_text is True
+    assert wb.ribbon.style_button.width() > 30
 
     strip = wb.ribbon.tool_strip
     left = [
@@ -767,7 +770,9 @@ def test_current_style_applies_to_new_annotation(qapp, capture_spy):
     wb = _open_workbench(qapp)
     view = wb.canvas_view
     controller = view.annotation_controller
+    before = controller.history.undo_steps
     wb.ribbon.style_bar.style_changed.emit({"stroke_color": "#B42318"})
+    assert controller.history.undo_steps == before, "无选中改样式不得写入历史"
 
     controller.set_tool("rect")
     _drag(view, _viewport_point(view, 20, 40), _viewport_point(view, 45, 55))
@@ -775,6 +780,32 @@ def test_current_style_applies_to_new_annotation(qapp, capture_spy):
     assert len(controller.history.items) == 1
     assert controller.history.items[0].stroke_color == "#B42318"
     assert wb.ribbon.style_bar.line_button.isEnabled()
+
+
+def test_current_style_font_applies_to_new_text(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    wb.ribbon.style_bar.style_changed.emit(
+        {"font_size_pt": 18.0, "font_bold": True}
+    )
+
+    controller.set_tool("text")
+    QTest.mouseClick(
+        view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=_viewport_point(view, 30, 45),
+    )
+    editor = controller._editor
+    assert editor is not None
+    QTest.keyClicks(editor, "Demo")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+
+    assert len(controller.history.items) == 1
+    item = controller.history.items[0]
+    assert item.kind == "text"
+    assert item.font_size_pt == 18.0
+    assert item.font_bold is True
 
 
 def test_style_edit_is_single_undo_step(qapp, capture_spy):
@@ -923,12 +954,18 @@ def test_format_picker_applies_size_and_bold(qapp, capture_spy):
     assert not wb.format_popover.isVisible()
 
     wb.ribbon.style_bar.format_button.click()
+    assert wb.format_popover.isVisible()
     wb.format_picker.rows["bold"].click()
 
     assert controller.selected.font_bold is True
+    assert wb.format_popover.isVisible()
     assert controller.history.undo_steps == before + 2
     assert wb._annotation_style.font_bold is True
     assert "粗体" in wb.ribbon.style_bar.format_button.toolTip()
+
+    wb.format_picker.rows["bold"].click()
+    assert controller.selected.font_bold is False
+    assert controller.history.undo_steps == before + 3
 
 
 def test_panel_and_style_bar_stay_in_sync(qapp, capture_spy):

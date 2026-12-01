@@ -438,7 +438,13 @@ def test_annotation_dash_and_weight_in_svg(request) -> None:
         == annotation.stroke_color.lower()
     ]
     assert candidates
-    assert _style_chain(root, candidates[0]).get("stroke-dasharray")
+    style = _style_chain(root, candidates[0])
+    assert style.get("stroke-dasharray")
+    dash_values = [float(value) for value in style["stroke-dasharray"].split(",")]
+    expected_width_mm = 1.25 * MM_PER_INCH / POINTS_PER_INCH
+    assert dash_values == pytest.approx(
+        [5.0 * expected_width_mm, 3.0 * expected_width_mm], rel=1e-3
+    )
 
     bold = ReportAnnotation.create(
         "text",
@@ -465,6 +471,34 @@ def test_annotation_dash_and_weight_in_svg(request) -> None:
     ]
     assert text_elements
     assert _style_chain(text_root, text_elements[0])["font-weight"] == "700"
+
+
+def test_dashed_line_png_has_gap_runs(request) -> None:
+    annotation = ReportAnnotation.create(
+        "line",
+        [(10.0, 47.0), (90.0, 47.0)],
+        plot_id="plot-demo",
+        stroke_color="#000000",
+        stroke_width_pt=1.25,
+        stroke_dash="dash",
+    )
+    painter = _painter(annotation, dpi=120.0)
+    request.addfinalizer(painter.scene.scene.clear)
+    image = CanvasPainter(painter.scene, painter.canvas, painter.output).render_png_image()
+    assert image is not None
+    pixels = _pixels(image)
+    best = None
+    for y in range(image.height() // 5, image.height() * 4 // 5):
+        row = pixels[y]
+        mask = (row[:, :3].max(axis=1) < 60) & (row[:, 3] > 40)
+        span = mask[image.width() // 10 : image.width() * 9 // 10]
+        count = int(span.sum())
+        if best is None or count > best[1]:
+            best = (y, count, span)
+    assert best is not None and best[1] > 0
+    span = best[2]
+    runs = int(np.sum(span & ~np.r_[False, span[:-1]]))
+    assert 5 <= runs < 80, (best[0], runs, best[1])
 
 
 def test_rect_without_fill_has_no_svg_fill(request) -> None:

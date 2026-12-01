@@ -1425,7 +1425,12 @@ def test_bold_text_hit_covers_latin_tail(view: CanvasView) -> None:
     )
     controller.history = controller.history.add(item)
     controller._sync_items()
-    scale = 1.459
+    scale = 4.0
+    bold_width = annotation_text_device_layout(item, scale)[3]
+    plain_width = annotation_text_device_layout(
+        replace(item, font_bold=False), scale
+    )[3]
+    assert bold_width > plain_width + 2.0, "前置：粗体排版必须比常规宽出 padding"
     view.setTransform(QTransform().scale(scale, scale))
     view.scene_model.prepare_preview_device(view.transform(), scale, pixel_dpr=1.0)
     render_item = AnnotationItem(

@@ -432,8 +432,8 @@ class ExportWorkbench(QWidget):
         self.format_popover.close()
 
     def _on_format_bold(self, _option_id: str, enabled: bool) -> None:
+        # 粗体是开关而不是一次落定的选项；保持弹层打开，便于连续调整。
         self._apply_style_change({"font_bold": enabled})
-        self.format_popover.close()
 
     def _sync_canvas_button(self) -> None:
         spec = self.canvas_panel.canvas_spec

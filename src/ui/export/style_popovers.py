@@ -182,12 +182,12 @@ class _OptionRow(QAbstractButton):
                     pen.setStyle(Qt.PenStyle.DotLine)
                 painter.setPen(pen)
                 center_y = rect.center().y()
-                painter.drawLine(QPointF(10.0, center_y), QPointF(40.0, center_y))
+                painter.drawLine(QPointF(24.0, center_y), QPointF(48.0, center_y))
             painter.setFont(self._label_font())
             painter.setPen(QColor(TEXT_PRIMARY))
-            text_left = 48.0 if self.option.width_pt is not None else 12.0
+            text_left = 56.0 if self.option.width_pt is not None else 24.0
             painter.drawText(
-                QRectF(text_left, 0.0, rect.width() - text_left - 24.0, rect.height()),
+                QRectF(text_left, 0.0, rect.width() - text_left - 8.0, rect.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                 self.option.label,
             )
@@ -201,13 +201,12 @@ class _OptionRow(QAbstractButton):
                         Qt.PenJoinStyle.RoundJoin,
                     )
                 )
-                right = rect.width() - 12.0
                 center_y = rect.center().y()
                 painter.drawPolyline(
                     [
-                        QPointF(right - 8.0, center_y),
-                        QPointF(right - 4.0, center_y + 4.0),
-                        QPointF(right + 3.0, center_y - 5.0),
+                        QPointF(7.0, center_y),
+                        QPointF(11.0, center_y + 4.0),
+                        QPointF(18.0, center_y - 5.0),
                     ]
                 )
         finally:
