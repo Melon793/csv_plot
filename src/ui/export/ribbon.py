@@ -448,6 +448,17 @@ class RibbonButton(QToolButton):
             painter.drawEllipse(QRectF(5, 5, 14, 14))
             painter.drawLine(QPointF(12, 2), QPointF(12, 22))
             painter.drawLine(QPointF(2, 12), QPointF(22, 12))
+        elif kind == "sketch":
+            # 一笔画出的松软方框：表达「手绘后自动校正成形状」。
+            path = QPainterPath(QPointF(4.6, 7.2))
+            path.cubicTo(7.0, 6.0, 9.4, 7.8, 12.0, 7.0)
+            path.cubicTo(14.6, 6.2, 17.2, 6.6, 19.2, 6.4)
+            path.cubicTo(19.8, 9.2, 19.4, 12.0, 19.6, 14.8)
+            path.cubicTo(19.8, 17.0, 19.0, 18.8, 18.4, 19.2)
+            path.cubicTo(15.4, 19.8, 12.2, 18.8, 9.0, 19.4)
+            path.cubicTo(7.6, 19.6, 6.6, 18.2, 6.6, 16.6)
+            path.cubicTo(6.6, 13.6, 5.6, 10.4, 4.6, 7.2)
+            painter.drawPath(path)
         elif kind == "refresh":
             path = QPainterPath()
             path.arcMoveTo(QRectF(4, 4, 16, 16), 120.0)
@@ -708,6 +719,11 @@ class _ToolRow(_RowChrome):
                 self._style_entry.set_entry_mode(with_text=False, indicator=False)
             self._expanded_min = self._content_min_width()
         compact = self.width() < self._expanded_min
+        # 间距必须在量完 _expanded_min 之后、提前返回之前收放，否则阈值会
+        # 用收紧后的间距量出来，705–727 区间会「展开但裁切」。
+        spacing = 2 if compact else 4
+        self.left_layout.setSpacing(spacing)
+        self.right_layout.setSpacing(spacing)
         if compact == self._compact:
             return
         self._compact = compact
@@ -830,6 +846,14 @@ class ExportRibbon(QObject):
             "target",
             "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
         )
+        # 必须插在 target 之后、样式组之前：否则会被样式组挤到右侧簇。
+        self.sketch_button = self._tool(
+            self.tool_strip,
+            tools_layout,
+            "手绘",
+            "sketch",
+            "手绘识别：随手画直线/圆/方框/箭头，松手自动校正（K）",
+        )
         from src.ui.export.style_bar import StyleBar
 
         self.style_hairline = _hairline(self.tool_strip, height=26)
@@ -845,6 +869,7 @@ class ExportRibbon(QObject):
             (self.line_button, "line"),
             (self.polyline_button, "polyline"),
             (self.target_button, "target"),
+            (self.sketch_button, "sketch"),
         ):
             button.setCheckable(True)
             button.clicked.connect(

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QImage
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -282,6 +282,7 @@ def test_ribbon_sizes_and_stage_gates(qapp):
         ribbon.line_button,
         ribbon.polyline_button,
         ribbon.target_button,
+        ribbon.sketch_button,
     ):
         assert button.icon_size == TOOL_ICON_SIZE == 20
         assert button.size().toTuple() == (TOOL_BUTTON_SIZE, TOOL_BUTTON_SIZE)
@@ -758,6 +759,8 @@ def test_style_group_compact_fold_keeps_tools_unclipped(qapp, capture_spy):
     assert last_right.mapTo(strip, QPoint(last_right.width(), 0)).x() <= (
         strip.width() - 12
     )
+    # 9 枚按钮 + 折叠后仍要给 Windows 字体度量留余量（640 - 8px 门禁）。
+    assert strip._content_min_width() <= 632
 
     wb.resize(1200, 760)
     for _ in range(6):
@@ -1281,6 +1284,7 @@ def test_anchor_combo_and_export_busy_state_are_wired(qapp, capture_spy):
         wb.ribbon.line_button,
         wb.ribbon.polyline_button,
         wb.ribbon.target_button,
+        wb.ribbon.sketch_button,
     )
     wb.set_export_busy(True)
     assert all(not button.isEnabled() for button in tools)
@@ -2087,3 +2091,68 @@ def test_open_uses_first_visible_container(qapp, monkeypatch):
     MainWindow.open_export_workbench(fake_window)
     assert len(messages) == 1
     assert "没有可导出" in messages[0]
+
+
+def test_sketch_button_toggles_and_follows_busy_state(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    ribbon = wb.ribbon
+    controller = wb.canvas_view.annotation_controller
+    assert ribbon.sketch_button.text() == "手绘"
+    assert ribbon.sketch_button.isEnabled()
+
+    ribbon.sketch_button.click()
+    assert controller.tool == "sketch"
+    assert ribbon.sketch_button.isChecked()
+    assert not ribbon.select_button.isChecked()
+    assert not ribbon.target_button.isChecked()
+
+    wb.set_export_busy(True)
+    assert not ribbon.sketch_button.isEnabled()
+    wb.set_export_busy(False)
+    assert ribbon.sketch_button.isEnabled()
+
+    controller.set_tool("select")
+    assert ribbon.sketch_button.isChecked() is False
+
+
+def test_sketch_button_unchecked_after_escape(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    ribbon = wb.ribbon
+    controller = wb.canvas_view.annotation_controller
+
+    ribbon.sketch_button.click()
+    assert ribbon.sketch_button.isChecked()
+
+    QTest.keyClick(wb.canvas_view, Qt.Key.Key_Escape)
+
+    assert controller.tool == "select"
+    assert ribbon.sketch_button.isChecked() is False
+
+
+def test_tool_shortcut_checks_ribbon_button(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+
+    QTest.keyClick(view, Qt.Key.Key_K)
+
+    assert view.annotation_controller.tool == "sketch"
+    assert wb.ribbon.sketch_button.isChecked()
+    assert not wb.ribbon.target_button.isChecked()
+    assert not wb.ribbon.select_button.isChecked()
+
+
+def test_sketch_icon_branch_exists(qapp):
+    wb = ExportWorkbenchService.get_instance().workbench
+    button = wb.ribbon.sketch_button
+    image = QImage(24, 24, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        # 缺少 sketch 分支时 _paint_icon 会抛 ValueError；grab() 抓不到这种错。
+        button._paint_icon(painter, 0.0, 0.0, QColor("black"))
+    finally:
+        painter.end()
+
+    assert any(
+        image.pixelColor(x, y).alpha() > 0 for x in range(24) for y in range(24)
+    )

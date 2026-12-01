@@ -614,6 +614,7 @@ class ExportWorkbench(QWidget):
             self.ribbon.line_button,
             self.ribbon.polyline_button,
             self.ribbon.target_button,
+            self.ribbon.sketch_button,
         ):
             button.setEnabled(self.canvas_view is not None and not busy)
         for button in (
@@ -709,6 +710,7 @@ class ExportWorkbench(QWidget):
             (self.ribbon.line_button, "line"),
             (self.ribbon.polyline_button, "polyline"),
             (self.ribbon.target_button, "target"),
+            (self.ribbon.sketch_button, "sketch"),
         ):
             button.setChecked(value == tool)
 
@@ -1001,6 +1003,7 @@ class ExportWorkbench(QWidget):
             self.ribbon.line_button,
             self.ribbon.polyline_button,
             self.ribbon.target_button,
+            self.ribbon.sketch_button,
         ):
             button.setEnabled(enabled and not self._export_busy)
         self._sync_style_bar()
