@@ -187,9 +187,6 @@ class ExportWorkbench(QWidget):
         self.annotation_panel = AnnotationPanel(self)
         self.annotation_panel.changed.connect(self._on_annotation_changed)
         self.annotation_panel.preset_requested.connect(self._on_annotation_preset)
-        self.annotation_panel.continuous_requested.connect(
-            self._on_continuous_requested
-        )
         self.annotation_panel.anchor_requested.connect(self._on_anchor_requested)
         self.annotation_panel.delete_requested.connect(self._delete_annotation)
         self.annotation_panel.undo_requested.connect(self._undo_annotation)
@@ -672,9 +669,6 @@ class ExportWorkbench(QWidget):
         controller.changed.connect(self._on_annotations_changed)
         controller.selection_changed.connect(self._on_annotation_selection)
         controller.message.connect(self.status_bar.showMessage)
-        self.annotation_panel.continuous_check.blockSignals(True)
-        self.annotation_panel.continuous_check.setChecked(controller.continuous)
-        self.annotation_panel.continuous_check.blockSignals(False)
         self._on_annotations_changed()
 
     def _on_annotations_changed(self) -> None:
@@ -727,13 +721,11 @@ class ExportWorkbench(QWidget):
 
     def _on_tool_requested(self, tool: str) -> None:
         if self.canvas_view is not None:
-            self.canvas_view.annotation_controller.set_tool(tool)
-            self._sync_tool_buttons(tool)
+            controller = self.canvas_view.annotation_controller
+            target = "select" if tool == controller.tool and tool != "select" else tool
+            controller.set_tool(target)
+            self._sync_tool_buttons(target)
             self.canvas_view.setFocus()
-
-    def _on_continuous_requested(self, enabled: bool) -> None:
-        if self.canvas_view is not None:
-            self.canvas_view.annotation_controller.set_continuous(enabled)
 
     def _on_anchor_requested(self, anchor: str) -> None:
         if self.canvas_view is not None:

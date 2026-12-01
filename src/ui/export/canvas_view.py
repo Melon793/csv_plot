@@ -528,10 +528,12 @@ class CanvasView(QGraphicsView):
                 painter.setPen(QPen(QColor(ACCENT), 1.0, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(rect)
-                for handle in controller.handle_rects().values():
-                    painter.setPen(QPen(QColor(ACCENT), 1.0))
-                    painter.setBrush(QColor("#FFFFFF"))
-                    painter.drawRect(handle)
+                # 绘制工具激活时拖动只会画出新图形，手柄不可用就不该出现。
+                if controller.tool == "select":
+                    for handle in controller.handle_rects().values():
+                        painter.setPen(QPen(QColor(ACCENT), 1.0))
+                        painter.setBrush(QColor("#FFFFFF"))
+                        painter.drawRect(handle)
             sketch = controller.sketch_points
             if len(sketch) >= 2:
                 # 实线只表达「松手一定会生成」；配色沿用 ACCENT，不套当前样式。

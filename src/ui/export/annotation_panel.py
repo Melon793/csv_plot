@@ -31,7 +31,6 @@ from src.ui.theme import TEXT_MUTED
 class AnnotationPanel(QWidget):
     changed = Signal(dict)
     preset_requested = Signal(str)
-    continuous_requested = Signal(bool)
     anchor_requested = Signal(str)
     delete_requested = Signal()
     undo_requested = Signal()
@@ -48,11 +47,6 @@ class AnnotationPanel(QWidget):
         self.summary.setStyleSheet(f"color: {TEXT_MUTED};")
         self.summary.setAccessibleName("当前标注")
         root.addWidget(self.summary)
-        self.continuous_check = QCheckBox("连续绘制", self)
-        self.continuous_check.setMinimumHeight(20)
-        self.continuous_check.setToolTip("默认单次绘制；开启后保持当前几何工具")
-        self.continuous_check.setAccessibleName("连续绘制模式")
-        root.addWidget(self.continuous_check)
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.setSpacing(7)
@@ -153,7 +147,6 @@ class AnnotationPanel(QWidget):
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset)
         self.anchor_combo.currentIndexChanged.connect(self._on_anchor)
-        self.continuous_check.toggled.connect(self.continuous_requested.emit)
         self.text_edit.editingFinished.connect(
             lambda: self._emit({"text": self.text_edit.text()})
         )

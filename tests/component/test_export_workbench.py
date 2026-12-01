@@ -1455,24 +1455,55 @@ def test_clear_canvas_closes_style_popover_and_resets_selection(qapp, capture_sp
     assert not wb.ribbon.style_button.isEnabled()
 
 
-def test_geometry_ribbon_and_continuous_switch_share_controller_state(
-    qapp, capture_spy
-):
+def test_ribbon_tool_click_toggles_back_to_select(qapp, capture_spy):
     source = QWidget()
     wb = ExportWorkbenchService.get_instance().open(source)
     wb.show()
     qapp.processEvents()
     controller = wb.canvas_view.annotation_controller
+    assert controller.continuous is True
     wb.ribbon.ellipse_button.click()
     assert controller.tool == "ellipse"
     assert wb.ribbon.ellipse_button.isChecked()
     assert not wb.ribbon.select_button.isChecked()
-    wb.annotation_panel.continuous_check.setChecked(True)
-    assert controller.continuous
+    wb.ribbon.ellipse_button.click()
+    assert controller.tool == "select"
+    assert wb.ribbon.select_button.isChecked()
+    assert not wb.ribbon.ellipse_button.isChecked()
     wb.ribbon.target_button.click()
     assert controller.tool == "target"
     assert wb.ribbon.target_button.isChecked()
-    assert not wb.ribbon.ellipse_button.isChecked()
+    assert not wb.ribbon.select_button.isChecked()
+    wb.ribbon.target_button.click()
+    assert controller.tool == "select"
+    assert wb.ribbon.select_button.isChecked()
+
+
+def test_polyline_button_click_finishes_or_cancels_pending(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    wb.ribbon.polyline_button.click()
+    assert controller.tool == "polyline"
+    for x, y in ((20, 40), (35, 50)):
+        QTest.mouseClick(
+            view.viewport(), Qt.MouseButton.LeftButton, pos=_viewport_point(view, x, y)
+        )
+    wb.ribbon.polyline_button.click()
+    assert controller.tool == "select"
+    assert len(controller.history.items) == 1
+
+    wb.ribbon.polyline_button.click()
+    assert controller.tool == "polyline"
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_viewport_point(view, 25, 45)
+    )
+    wb.ribbon.polyline_button.click()
+    assert any("折线至少需要两个顶点" in message for message in messages)
+    assert controller.tool == "select"
+    assert controller._polyline_points == ()
 
 
 def test_anchor_combo_and_export_busy_state_are_wired(qapp, capture_spy):

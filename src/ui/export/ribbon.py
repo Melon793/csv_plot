@@ -820,7 +820,7 @@ class ExportRibbon(QObject):
             tools_layout,
             "直线",
             "line",
-            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；默认单次绘制",
+            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；再点本按钮或按 Esc 回到选择",
         )
         self.arrow_button = self._tool(
             self.tool_strip,
@@ -841,7 +841,7 @@ class ExportRibbon(QObject):
             tools_layout,
             "椭圆",
             "ellipse",
-            "拖动绘制椭圆（E）；Shift 约束等宽高；默认单次，可开启连续绘制",
+            "拖动绘制椭圆（E）；Shift 约束等宽高；再点本按钮或按 Esc 回到选择",
         )
         self.text_button = self._tool(
             self.tool_strip,

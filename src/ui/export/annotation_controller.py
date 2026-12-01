@@ -118,7 +118,8 @@ class AnnotationController(QObject):
         self.history = ReportAnnotationHistory()
         self.style = AnnotationStyle()
         self.tool = "select"
-        self.continuous = False
+        # 默认保持当前工具，连续标注；文字提交仍固定回选择。
+        self.continuous = True
         self.selected_id = ""
         self.scene_model = None
         self.items: dict[str, object] = {}
@@ -689,12 +690,32 @@ class AnnotationController(QObject):
         if event.button() != Qt.MouseButton.LeftButton:
             return False
         if self.tool == "polyline":
+            self._drop_duplicate_tail()
+            if len(self._polyline_points) >= 2:
+                self._finish_polyline()
+                return True
+            # 0/1 点：本次双击首击留下的无效单点。命中已有折线时按
+            # 「双击加点」处理，保住粘性模式下完成折线后立即加点的入口。
+            hit = self.hit_item(event.position())
+            if hit is not None and hit.kind == "polyline":
+                self.cancel_gesture()
+                points = self._insert_polyline_vertex(hit, event.position())
+                if points is not None:
+                    self.history = self.history.update(hit.id, points=points)
+                    self.selected_id = hit.id
+                    self._sync_items()
+                    self.selection_changed.emit(self.selected)
+                    self.message.emit("已在最近线段插入折线顶点")
+                return True
             self._finish_polyline()
+            self.view.viewport().update()
             return True
         hit = self.hit_item(event.position())
         if hit is None:
             return False
         if hit.kind == "polyline":
+            if self.tool != "select":
+                return False
             points = self._insert_polyline_vertex(hit, event.position())
             if points is not None:
                 self.history = self.history.update(hit.id, points=points)
@@ -712,6 +733,19 @@ class AnnotationController(QObject):
         self._show_editor(hit, hit.points[0], existing=True)
         self.view.viewport().update()
         return True
+
+    def _drop_duplicate_tail(self) -> None:
+        """双击首击的 press/release 会在同一位置落下两枚顶点；按视口 2px 去重。"""
+
+        transform = self.view.viewportTransform()
+        points = list(self._polyline_points)
+        while len(points) >= 2:
+            tail = transform.map(points[-1])
+            previous = transform.map(points[-2])
+            if math.hypot(tail.x() - previous.x(), tail.y() - previous.y()) > 2.0:
+                break
+            points.pop()
+        self._polyline_points = tuple(points)
 
     def _insert_polyline_vertex(
         self, item: ReportAnnotation, position: QPointF
