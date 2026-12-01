@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -87,7 +88,25 @@ def commit_prepared(
                 # 硬链接把已完整校验的暂存文件原子发布为新目标；目标若被其他
                 # 进程抢先创建，link 会失败，绝不能退回复核后覆盖。暂存链接
                 # 统一交给 finally 清理，删除失败只告警，不推翻已发布事实。
-                os.link(temp, target)
+                try:
+                    os.link(temp, target)
+                except OSError:
+                    # FAT/exFAT U 盘、部分 SMB 网络盘不支持硬链接；改用独占
+                    # 创建发布，仍保证「绝不覆盖并发新文件」。复制失败时删除
+                    # 自己刚创建的目标，避免留下截断文件；若目标已被并发创建，
+                    # open("xb") 抛 FileExistsError，目标原样保留。
+                    published = open(target, "xb")
+                    try:
+                        with published, Path(temp).open("rb") as source:
+                            shutil.copyfileobj(source, published, 1024 * 1024)
+                            published.flush()
+                            os.fsync(published.fileno())
+                    except BaseException:
+                        try:
+                            target.unlink()
+                        except OSError:
+                            pass
+                        raise
             result = FileCommitResult(
                 prepared.format, target, CommitStatus.COMMITTED
             )

@@ -210,6 +210,58 @@ def test_double_format_commit_reports_partial_failure(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == [tmp_path / "plot.png"]
 
 
+def test_no_overwrite_commit_falls_back_when_hardlink_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FAT/exFAT/SMB 等不支持硬链接的卷仍能发布新文件（P1-01）。"""
+
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"exported")
+
+    def unsupported(_source: Path, _target: Path) -> None:
+        raise OSError("Operation not supported")
+
+    monkeypatch.setattr("src.ui.export.file_commit.os.link", unsupported)
+    prepared = PreparedFile(
+        OutputFormat.PNG, target, temp, lambda _path: None, overwrite_existing=False
+    )
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.COMMITTED
+    assert target.read_bytes() == b"exported"
+    assert not temp.exists()
+
+
+def test_hardlink_fallback_removes_partial_target_on_copy_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """硬链接回退复制中途失败时，不留下截断的目标文件。"""
+
+    target = tmp_path / "plot.png"
+    temp = create_temp_file(target)
+    write_temp_bytes(temp, b"exported")
+
+    def unsupported(_source: Path, _target: Path) -> None:
+        raise OSError("Operation not supported")
+
+    def fail_copy(*_args, **_kwargs) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("src.ui.export.file_commit.os.link", unsupported)
+    monkeypatch.setattr("src.ui.export.file_commit.shutil.copyfileobj", fail_copy)
+    prepared = PreparedFile(
+        OutputFormat.PNG, target, temp, lambda _path: None, overwrite_existing=False
+    )
+
+    result = commit_prepared(prepared)
+
+    assert result.status is CommitStatus.FAILED
+    assert not target.exists()
+    assert not temp.exists()
+
+
 def test_temp_file_outside_target_directory_is_rejected(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
