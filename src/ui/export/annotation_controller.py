@@ -837,10 +837,9 @@ class AnnotationController(QObject):
             else:
                 index = {"tl": 0, "tr": 1, "br": 1, "bl": 0}[gesture.corner]
             if item.anchor.value == "canvas":
-                point = (
-                    scene_point.x() / self.view.canvas.size.width_mm,
-                    scene_point.y() / self.view.canvas.size.height_mm,
-                )
+                # 与整体拖动同一套裁剪：越界点会被 DTO 校验拒绝，
+                # 而该异常会被 Qt 虚函数吞掉，表现为手势静默失效。
+                point = self._canvas_local(scene_point)
             else:
                 point = (
                     self.scene_model.plot_items[item.plot_id]

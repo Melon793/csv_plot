@@ -2175,6 +2175,72 @@ def test_shape_and_polyline_crossing_into_blank_page_use_canvas_anchor(
     assert len(polyline.points) == 2
 
 
+def test_canvas_anchor_rect_corner_resize_is_a_real_gesture(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("rect")
+    _drag(view, _data_position(view, 40, 50), _blank_position(view))
+    drawn = controller.history.items[0]
+    assert drawn.anchor.value == "canvas"
+
+    handle = controller.handle_rects()["br"].center()
+    start = QPoint(round(handle.x()), round(handle.y()))
+    _drag(view, start, start + QPoint(-30, -20))
+
+    resized = controller.history.items[0]
+    assert resized.points[0] == drawn.points[0]
+    assert resized.points[1][0] < drawn.points[1][0]
+    assert resized.points[1][1] < drawn.points[1][1]
+    assert controller.history.undo_steps == 2, "一次缩放只能增加一步"
+
+
+def test_canvas_anchor_resize_clamps_to_page_instead_of_raising(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("rect")
+    _drag(view, _data_position(view, 40, 50), _blank_position(view))
+    drawn = controller.history.items[0]
+    assert drawn.anchor.value == "canvas"
+
+    outside = QPoint(4, 4)
+    assert view.viewport().rect().contains(outside)
+    assert not view.canvas_scene_rect().contains(view.mapToScene(outside))
+
+    handle = controller.handle_rects()["br"].center()
+    start = QPoint(round(handle.x()), round(handle.y()))
+    _drag(view, start, outside)
+
+    resized = controller.history.items[0]
+    assert resized.points != drawn.points
+    assert resized.points[1] == (0.0, 0.0), "越界角点应收敛到页面边界"
+
+
+def test_canvas_anchor_polyline_vertex_drag_moves_only_that_vertex(
+    view: CanvasView,
+) -> None:
+    controller = view.annotation_controller
+    controller.set_tool("polyline")
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 20, 45)
+    )
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_blank_position(view)
+    )
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    polyline = controller.history.items[0]
+    assert polyline.anchor.value == "canvas"
+
+    handle = controller.handle_rects()["vertex-0"].center()
+    start = QPoint(round(handle.x()), round(handle.y()))
+    _drag(view, start, start + QPoint(0, 24))
+
+    moved = controller.history.items[0]
+    assert moved.points[0] != polyline.points[0]
+    assert moved.points[1] == polyline.points[1]
+
+
 def test_draft_preview_paints_in_data_and_canvas_space(view: CanvasView) -> None:
     controller = view.annotation_controller
     controller.set_tool("rect")
