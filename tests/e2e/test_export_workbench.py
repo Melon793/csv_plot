@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize
@@ -143,7 +145,7 @@ def test_export_button_writes_independently_validated_png(
     assert wb.ribbon.export_button.isEnabled()
 
 
-def test_source_resize_controls_refresh_real_snapshot_and_keep_close_size(
+def test_text_scale_controls_do_not_touch_main_window(
     plotted_window, qapp, qtbot
 ):
     mw = plotted_window
@@ -154,28 +156,46 @@ def test_source_resize_controls_refresh_real_snapshot_and_keep_close_size(
     mw._on_export_workbench_shortcut()
     wb = service.workbench
     qtbot.waitUntil(lambda: wb.isVisible())
-    first = service.controller.snapshot
-    assert first is not None
-    baseline = QSize(mw.size())
-    center = mw.frameGeometry().center()
-    assert wb.ribbon.source_minus_button.isEnabled()
+    snapshot = service.controller.snapshot
+    assert snapshot is not None
+    original = QSize(mw.size())
 
-    wb.ribbon.source_minus_button.click()
-    qtbot.waitUntil(lambda: service.controller.snapshot.revision == 2)
-    assert mw.width() < baseline.width()
-    assert mw.height() < baseline.height()
-    assert abs(mw.frameGeometry().center().x() - center.x()) <= 2
-    assert abs(mw.frameGeometry().center().y() - center.y()) <= 2
+    assert wb.ribbon.text_larger_button.isEnabled()
+    wb.ribbon.text_larger_button.click()
+    qapp.processEvents()
+    assert mw.size() == original
+    assert service.controller.snapshot is snapshot
+    assert wb.canvas_spec.text_scale == pytest.approx(1.1)
+    assert "110%" in wb.text_scale_label.text()
 
-    wb.ribbon.source_restore_button.click()
-    qtbot.waitUntil(lambda: service.controller.snapshot.revision == 3)
-    assert mw.size() == baseline
-    adjusted = QSize(mw.size())
-    wb.ribbon.source_minus_button.click()
-    qtbot.waitUntil(lambda: mw.size() != adjusted)
-    kept = QSize(mw.size())
+    wb.ribbon.text_reset_button.click()
+    qapp.processEvents()
+    assert mw.size() == original
+    assert wb.canvas_spec.text_scale == pytest.approx(1.0)
+    assert "100%" in wb.text_scale_label.text()
+
+    spec = replace(wb.canvas_spec, text_scale=1.3)
+    scene = SnapshotScene(snapshot, spec)
+    assert scene.plot_items
+    for plot_id, item in scene.plot_items.items():
+        assert item.getViewBox().width() > 0.0
+        assert item.getViewBox().height() > 0.0
+        clip = scene.legend_items.get(plot_id)
+        if clip is not None:
+            assert clip.geometry().height() > 0.0
+            assert clip.geometry().bottom() <= item.geometry().top() + 1e-6
+
     wb.close()
-    assert mw.size() == kept
+    assert mw.size() == original
+
+    mw.showMaximized()
+    qapp.processEvents()
+    mw._on_export_workbench_shortcut()
+    qtbot.waitUntil(lambda: service.workbench.isVisible())
+    assert wb.ribbon.text_larger_button.isEnabled()
+    assert wb.ribbon.text_smaller_button.isEnabled()
+    mw.showNormal()
+    qapp.processEvents()
 
 
 def test_context_menu_request_reaches_real_host(plotted_window, qapp, qtbot):

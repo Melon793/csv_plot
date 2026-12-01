@@ -259,44 +259,6 @@ def resize_canvas_side(
 
 
 @dataclass(frozen=True, slots=True)
-class WindowResizeResult:
-    width: int
-    height: int
-    at_available_boundary: bool = False
-    at_minimum_boundary: bool = False
-
-
-def step_window_size(
-    current: tuple[int, int],
-    factor: float,
-    *,
-    available: tuple[int, int],
-    minimum: tuple[int, int],
-) -> WindowResizeResult:
-    """按当前尺寸步进，并钳制到屏幕可用区和应用最小尺寸。"""
-
-    if current[0] < 1 or current[1] < 1:
-        raise ValueError("当前窗口尺寸非法")
-    if available[0] < 1 or available[1] < 1:
-        raise ValueError("屏幕可用区非法")
-    if minimum[0] < 1 or minimum[1] < 1:
-        raise ValueError("应用最小尺寸非法")
-    scale = _positive(factor, "窗口缩放倍数")
-    target_width = max(1, round_half_up(current[0] * scale))
-    target_height = max(1, round_half_up(current[1] * scale))
-    lower_width = min(max(1, minimum[0]), available[0])
-    lower_height = min(max(1, minimum[1]), available[1])
-    width = min(max(target_width, lower_width), available[0])
-    height = min(max(target_height, lower_height), available[1])
-    return WindowResizeResult(
-        width,
-        height,
-        at_available_boundary=(width == available[0] or height == available[1]),
-        at_minimum_boundary=(width == lower_width or height == lower_height),
-    )
-
-
-@dataclass(frozen=True, slots=True)
 class RasterEstimate:
     width_px: int
     height_px: int

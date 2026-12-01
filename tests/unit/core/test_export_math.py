@@ -23,7 +23,6 @@ from src.core.export_math import (
     preset_size,
     resize_canvas_side,
     round_half_up,
-    step_window_size,
     stretch_frame,
     to_mm,
 )
@@ -157,36 +156,6 @@ def test_resize_canvas_side_with_and_without_ratio_lock():
     )
     with pytest.raises(ValueError):
         resize_canvas_side(size, width_mm=320.0, height_mm=180.0, ratio_locked=True)
-
-
-def test_window_step_clamps_to_screen_and_minimum():
-    result = step_window_size(
-        (900, 700),
-        1.1,
-        available=(1000, 800),
-        minimum=(600, 400),
-    )
-    assert (result.width, result.height) == (990, 770)
-    assert not result.at_available_boundary
-    assert not result.at_minimum_boundary
-
-    at_screen = step_window_size(
-        (990, 770),
-        1.1,
-        available=(1000, 800),
-        minimum=(600, 400),
-    )
-    assert (at_screen.width, at_screen.height) == (1000, 800)
-    assert at_screen.at_available_boundary
-
-    at_minimum = step_window_size(
-        (600, 400),
-        0.9,
-        available=(1000, 800),
-        minimum=(600, 400),
-    )
-    assert (at_minimum.width, at_minimum.height) == (600, 400)
-    assert at_minimum.at_minimum_boundary
 
 
 def test_raster_budget_boundary_and_memory_estimate():

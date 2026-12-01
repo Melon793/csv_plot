@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import fields, replace
 
 from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QGuiApplication,
+    QKeySequence,
+    QShortcut,
+)
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +29,9 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.export_models import (
+    TEXT_SCALE_DEFAULT,
+    TEXT_SCALE_MAX,
+    TEXT_SCALE_MIN,
     CanvasSpec,
     ExportSnapshot,
     ExportScope,
@@ -60,8 +69,6 @@ class ExportWorkbench(QWidget):
 
     close_requested = Signal()
     refresh_requested = Signal()
-    source_resize_requested = Signal(float)
-    source_restore_requested = Signal()
     export_requested = Signal()
     copy_requested = Signal()
     export_cancel_requested = Signal()
@@ -93,8 +100,8 @@ class ExportWorkbench(QWidget):
 
         self.ribbon = ExportRibbon(self)
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
-        self.ribbon.source_resize_requested.connect(self.source_resize_requested.emit)
-        self.ribbon.source_restore_requested.connect(self.source_restore_requested.emit)
+        self.ribbon.text_scale_step_requested.connect(self._step_text_scale)
+        self.ribbon.text_scale_reset_requested.connect(self._reset_text_scale)
         self.ribbon.tool_requested.connect(self._on_tool_requested)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.zoom_out_button.clicked.connect(self._zoom_out_preview)
@@ -265,7 +272,6 @@ class ExportWorkbench(QWidget):
         self._export_busy = False
         self._stale = False
         self._refresh_enabled = True
-        self._source_control_state: dict | None = None
         self._badge_base = "尚未捕获快照"
         self._restore_canvas_preferences = True
         self._initial_preferences = ExportPreferences()
@@ -282,16 +288,20 @@ class ExportWorkbench(QWidget):
         self.style_notice.setStyleSheet(f"color: {TEXT_MUTED};")
         self.style_notice.setAccessibleName(self.style_notice.text())
         self.status_bar.addWidget(self.style_notice)
-        self.source_label = QLabel("主窗口", self)
-        self.source_label.setStyleSheet(
+        self.text_scale_label = QLabel("文字 —", self)
+        self.text_scale_label.setStyleSheet(
             f"color: {TEXT_MUTED}; font-size: 11px;"
         )
-        self.source_label.setAccessibleName("主窗口尺寸控制")
-        self.status_bar.addPermanentWidget(self.source_label)
+        self.text_scale_label.setAccessibleName("导出文字大小")
+        self.text_scale_label.setMinimumWidth(
+            QFontMetrics(self.text_scale_label.font()).horizontalAdvance("文字 130%")
+            + 8
+        )
+        self.status_bar.addPermanentWidget(self.text_scale_label)
         for button in (
-            self.ribbon.source_minus_button,
-            self.ribbon.source_plus_button,
-            self.ribbon.source_restore_button,
+            self.ribbon.text_smaller_button,
+            self.ribbon.text_larger_button,
+            self.ribbon.text_reset_button,
         ):
             self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
@@ -301,6 +311,7 @@ class ExportWorkbench(QWidget):
         self._sync_style_bar()
         self._setup_shortcuts()
         self._apply_narrow_layout()
+        self._sync_text_scale_controls()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
@@ -309,7 +320,7 @@ class ExportWorkbench(QWidget):
     def _apply_narrow_layout(self) -> None:
         narrow = self.width() < 720
         self.snapshot_value.setVisible(not narrow)
-        self.source_label.setVisible(not narrow)
+        self.text_scale_label.setVisible(not narrow)
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -534,6 +545,7 @@ class ExportWorkbench(QWidget):
                 margin_mm=spec.margin_mm,
                 ratio_locked=spec.ratio_locked,
                 scale_styles=spec.scale_styles,
+                text_scale=spec.text_scale,
                 include_elements=self.output_panel.include_elements,
                 budget=self.output_panel.budget,
                 office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
@@ -608,7 +620,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.refresh_button.setEnabled(
             self._refresh_enabled and not busy
         )
-        self._apply_source_controls()
+        self._sync_text_scale_controls()
         self.ribbon.canvas_menu_button.setEnabled(not busy)
         self.ribbon.export_menu_button.setEnabled(not busy)
         self.output_panel.set_busy(busy)
@@ -780,78 +792,64 @@ class ExportWorkbench(QWidget):
         if self.canvas_view is not None:
             self.canvas_view.annotation_controller.redo()
 
-    def set_source_controls(
-        self,
-        *,
-        enabled: bool,
-        minus_enabled: bool,
-        plus_enabled: bool,
-        restore_enabled: bool,
-        reason: str,
-    ) -> None:
-        self._source_control_state = {
-            "enabled": enabled,
-            "minus_enabled": minus_enabled,
-            "plus_enabled": plus_enabled,
-            "restore_enabled": restore_enabled,
-            "reason": reason,
-        }
-        self._apply_source_controls()
-
-    def _apply_source_controls(self) -> None:
-        state = self._source_control_state
-        if state is None:
-            return
+    def _step_text_scale(self, delta: float) -> None:
         if self._export_busy:
-            for button in (
-                self.ribbon.source_minus_button,
-                self.ribbon.source_plus_button,
-                self.ribbon.source_restore_button,
-            ):
-                button.setEnabled(False)
             return
-        enabled = state["enabled"]
-        minus_enabled = state["minus_enabled"]
-        plus_enabled = state["plus_enabled"]
-        restore_enabled = state["restore_enabled"]
-        reason = state["reason"]
-        for button in (
-            self.ribbon.source_minus_button,
-            self.ribbon.source_plus_button,
-            self.ribbon.source_restore_button,
-        ):
-            button.setEnabled(enabled)
-        self.ribbon.source_minus_button.setEnabled(enabled and minus_enabled)
-        self.ribbon.source_plus_button.setEnabled(enabled and plus_enabled)
-        self.ribbon.source_restore_button.setEnabled(enabled and restore_enabled)
-        boundary_reasons = (
-            (self.ribbon.source_minus_button, minus_enabled, "已达应用最小尺寸"),
-            (self.ribbon.source_plus_button, plus_enabled, "已达屏幕边界"),
-            (
-                self.ribbon.source_restore_button,
-                restore_enabled,
-                "当前已是本次会话基线",
-            ),
-        )
-        if reason:
-            for button in (
-                self.ribbon.source_minus_button,
-                self.ribbon.source_plus_button,
-                self.ribbon.source_restore_button,
-            ):
-                button.setToolTip(
-                    f"{button.base_tooltip}；{reason}"
-                    if reason
-                    else button.base_tooltip
-                )
+        spec = self.canvas_panel.canvas_spec
+        if spec is None or not spec.scale_styles:
+            return
+        self.canvas_panel.set_text_scale(spec.text_scale + delta)
+
+    def _reset_text_scale(self) -> None:
+        if self._export_busy:
+            return
+        spec = self.canvas_panel.canvas_spec
+        if spec is None or not spec.scale_styles:
+            return
+        self.canvas_panel.set_text_scale(TEXT_SCALE_DEFAULT)
+
+    def _sync_text_scale_controls(self) -> None:
+        spec = self.canvas_panel.canvas_spec
+        has_canvas = self.canvas_view is not None and spec is not None
+        if not has_canvas:
+            label = "文字 —"
+            reason = "先捕获快照"
+        elif not spec.scale_styles:
+            label = "文字 固定"
+            reason = "固定 96DPI 物理尺寸，文字大小不可调"
         else:
-            for button, at_boundary, boundary_reason in boundary_reasons:
-                suffix = boundary_reason if not at_boundary else ""
-                button.setToolTip(
-                    f"{button.base_tooltip}；{suffix}"
-                    if suffix
-                    else button.base_tooltip
-                )
+            label = f"文字 {round(spec.text_scale * 100)}%"
+            reason = ""
+        self.text_scale_label.setText(label)
+        self.text_scale_label.setAccessibleName(f"导出文字大小：{label[3:]}")
+        scale = spec.text_scale if spec is not None else TEXT_SCALE_DEFAULT
+        base_enabled = (
+            has_canvas
+            and spec is not None
+            and spec.scale_styles
+            and not self._export_busy
+        )
+        smaller = base_enabled and scale > TEXT_SCALE_MIN + 1e-9
+        larger = base_enabled and scale < TEXT_SCALE_MAX - 1e-9
+        reset = base_enabled and abs(scale - TEXT_SCALE_DEFAULT) > 1e-9
+        current = f"当前 {label[3:]}"
+        hints = (
+            (self.ribbon.text_smaller_button, smaller, "已到最小 80%"),
+            (self.ribbon.text_larger_button, larger, "已到最大 130%"),
+            (self.ribbon.text_reset_button, reset, "当前已是标准 100%"),
+        )
+        for button, enabled, boundary in hints:
+            button.setEnabled(enabled)
+            if not base_enabled:
+                suffix = reason
+            else:
+                suffix = boundary if not enabled else ""
+            parts = [button.base_tooltip]
+            if base_enabled:
+                parts.append(current)
+            if suffix:
+                parts.append(suffix)
+            button.setToolTip("；".join(parts))
 
     def set_scope(self, scope: ExportScope) -> None:
         self.canvas_panel.set_scope(scope)
@@ -943,6 +941,7 @@ class ExportWorkbench(QWidget):
                 margin_mm=preferences.margin_mm,
                 layout_mode=preferences.layout_mode,
                 scale_styles=preferences.scale_styles,
+                text_scale=preferences.text_scale,
             )
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec
@@ -1012,6 +1011,7 @@ class ExportWorkbench(QWidget):
         ):
             button.setEnabled(enabled and not self._export_busy)
         self._sync_style_bar()
+        self._sync_text_scale_controls()
 
     def _on_canvas_spec_changed(self, spec: CanvasSpec) -> None:
         if self.canvas_view is not None:
@@ -1020,6 +1020,7 @@ class ExportWorkbench(QWidget):
         self._save_export_preferences(spec)
         self._sync_canvas_button()
         self._refresh_export_availability()
+        self._sync_text_scale_controls()
 
     def _fit_preview(self) -> None:
         if self.canvas_view is not None:

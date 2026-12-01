@@ -241,42 +241,6 @@ def test_capture_failure_is_reported_in_workbench_not_modal(qapp, qtbot, capture
     assert wb.ribbon.refresh_button.isEnabled()
 
 
-def test_source_resize_with_annotations_refreshes_without_prompt(
-    qapp, qtbot, monkeypatch, capture_spy
-):
-    from src.core.report_annotation import ReportAnnotation
-
-    source = QWidget()
-    host = QWidget()
-    qtbot.addWidget(source)
-    qtbot.addWidget(host)
-    service = ExportWorkbenchService.get_instance()
-    wb = service.open(source, main_window=host)
-    controller = wb.canvas_view.annotation_controller
-    annotation = ReportAnnotation.create(
-        "rect", ((20, 40), (40, 60)), plot_id="plot-demo"
-    )
-    controller.history = controller.history.add(annotation)
-    controller._sync_items()
-
-    def _no_dialog(*_args, **_kwargs):
-        raise AssertionError("尺寸变化不应再弹确认框")
-
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(_no_dialog))
-
-    service.resize_source(1.1)
-    assert capture_spy.calls == 2
-    assert service.controller.snapshot.revision == 2
-    assert controller.history.items == (annotation,)
-    assert "标注已按新视图重新定位" in wb.status_bar.currentMessage()
-
-    service.restore_source()
-    assert capture_spy.calls == 3
-    assert service.controller.snapshot.revision == 3
-    assert controller.history.items == (annotation,)
-    assert "标注已按新视图重新定位" in wb.status_bar.currentMessage()
-
-
 def test_refresh_keeps_unbound_canvas_annotations(qapp, qtbot, capture_spy):
     from src.core.report_annotation import ReportAnnotation
 
@@ -630,7 +594,7 @@ def test_canvas_fills_width_and_three_popovers_open(qapp, capture_spy, size):
     assert wb.canvas_view.width() > 0
     narrow = size[0] < 720
     assert wb.snapshot_value.isVisible() is not narrow
-    assert wb.source_label.isVisible() is not narrow
+    assert wb.text_scale_label.isVisible() is not narrow
     assert wb.ribbon.top_bar.width() == wb.width()
 
     wb.ribbon.canvas_menu_button.click()
@@ -1400,15 +1364,10 @@ def test_export_busy_closes_and_disables_param_entries(qapp, qtbot, capture_spy)
     wb.ribbon.canvas_menu_button.click()
     assert wb.canvas_popover.isVisible()
 
-    wb.set_source_controls(
-        enabled=True,
-        minus_enabled=True,
-        plus_enabled=True,
-        restore_enabled=False,
-        reason="",
-    )
-    assert wb.ribbon.source_minus_button.isEnabled()
-    assert not wb.ribbon.source_restore_button.isEnabled()
+    assert wb.ribbon.text_smaller_button.isEnabled()
+    assert wb.ribbon.text_larger_button.isEnabled()
+    assert not wb.ribbon.text_reset_button.isEnabled()
+    assert wb.text_scale_label.text() == "文字 100%"
 
     wb.set_export_busy(True)
     assert not wb.canvas_popover.isVisible()
@@ -1418,16 +1377,16 @@ def test_export_busy_closes_and_disables_param_entries(qapp, qtbot, capture_spy)
     assert not wb.ribbon.redo_button.isEnabled()
     assert not wb.ribbon.delete_button.isEnabled()
     assert not wb.ribbon.refresh_button.isEnabled()
-    assert not wb.ribbon.source_minus_button.isEnabled()
-    assert not wb.ribbon.source_plus_button.isEnabled()
+    assert not wb.ribbon.text_smaller_button.isEnabled()
+    assert not wb.ribbon.text_larger_button.isEnabled()
 
     wb.set_export_busy(False)
     assert wb.ribbon.canvas_menu_button.isEnabled()
     assert wb.ribbon.export_menu_button.isEnabled()
     assert wb.ribbon.refresh_button.isEnabled()
-    assert wb.ribbon.source_minus_button.isEnabled()
-    assert wb.ribbon.source_plus_button.isEnabled()
-    assert not wb.ribbon.source_restore_button.isEnabled()
+    assert wb.ribbon.text_smaller_button.isEnabled()
+    assert wb.ribbon.text_larger_button.isEnabled()
+    assert not wb.ribbon.text_reset_button.isEnabled()
 
 
 def test_clear_canvas_closes_style_popover_and_resets_selection(qapp, capture_spy):

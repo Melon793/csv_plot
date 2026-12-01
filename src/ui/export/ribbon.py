@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.export_models import TEXT_SCALE_STEP
 from src.ui.export.swatch_paint import draw_no_fill
 from src.ui.theme import (
     ACCENT,
@@ -562,17 +563,6 @@ class RibbonButton(QToolButton):
             painter.drawLine(QPointF(11, 17), QPointF(21, 17))
             painter.drawEllipse(QRectF(12.5, 4.5, 5, 5))
             painter.drawEllipse(QRectF(5.5, 14.5, 5, 5))
-        elif kind in {"window_minus", "window_plus"}:
-            painter.drawRect(QRectF(3.5, 5.5, 17, 13))
-            sign_y = 12.0
-            painter.drawLine(QPointF(7.5, sign_y), QPointF(16.5, sign_y))
-            if kind == "window_plus":
-                painter.drawLine(QPointF(12.0, 7.5), QPointF(12.0, 16.5))
-        elif kind == "window_restore":
-            painter.drawRect(QRectF(3.5, 5.5, 13, 12))
-            painter.drawPolyline(
-                [QPointF(8, 21), QPointF(21, 21), QPointF(21, 8), QPointF(8, 21)]
-            )
         else:
             raise ValueError(f"未知 Ribbon 图标：{kind}")
         painter.restore()
@@ -746,8 +736,8 @@ class ExportRibbon(QObject):
     """顶栏 + 工具条；按钮属性名保持与旧 ribbon 一致，便于渐进迁移。"""
 
     refresh_requested = Signal()
-    source_resize_requested = Signal(float)
-    source_restore_requested = Signal()
+    text_scale_step_requested = Signal(float)
+    text_scale_reset_requested = Signal()
     tool_requested = Signal(str)
 
     def __init__(self, host: QWidget) -> None:
@@ -765,35 +755,35 @@ class ExportRibbon(QObject):
             indicator=True,
         )
 
-        self.source_minus_button = self.compact_button(
+        self.text_smaller_button = self.compact_button(
             host,
-            "减小主窗口 10%",
-            "window_minus",
-            "主窗口每次减小 10%，保持中心并受屏幕与最小尺寸限制",
+            "文字更小",
+            "minus",
+            "文字更小 10%",
         )
-        self.source_plus_button = self.compact_button(
+        self.text_larger_button = self.compact_button(
             host,
-            "增大主窗口 10%",
-            "window_plus",
-            "主窗口每次增大 10%，保持中心并受屏幕可用区域限制",
+            "文字更大",
+            "plus",
+            "文字更大 10%",
         )
-        self.source_restore_button = self.compact_button(
+        self.text_reset_button = self.compact_button(
             host,
-            "恢复源窗口",
-            "window_restore",
-            "只恢复本次工作台会话打开时的主窗口尺寸",
+            "恢复标准文字",
+            "undo",
+            "恢复标准文字 100%",
         )
-        self.source_minus_button.clicked.connect(
-            lambda: self.source_resize_requested.emit(0.9)
+        self.text_smaller_button.clicked.connect(
+            lambda: self.text_scale_step_requested.emit(-TEXT_SCALE_STEP)
         )
-        self.source_plus_button.clicked.connect(
-            lambda: self.source_resize_requested.emit(1.1)
+        self.text_larger_button.clicked.connect(
+            lambda: self.text_scale_step_requested.emit(TEXT_SCALE_STEP)
         )
-        self.source_restore_button.clicked.connect(self.source_restore_requested.emit)
+        self.text_reset_button.clicked.connect(self.text_scale_reset_requested.emit)
         for button in (
-            self.source_minus_button,
-            self.source_plus_button,
-            self.source_restore_button,
+            self.text_smaller_button,
+            self.text_larger_button,
+            self.text_reset_button,
         ):
             button.setEnabled(False)
 
