@@ -46,7 +46,7 @@ from src.ui.theme import TEXT_MUTED
 PRESET_LABELS = {
     CanvasPreset.CURRENT: "当前图",
     CanvasPreset.PPT_16_9: "PPT 16:9",
-    CanvasPreset.PPT_16_9_PLOT: "PPT 16:9 图区",
+    CanvasPreset.PPT_16_9_PLOT: "PPT 20:9",
     CanvasPreset.PPT_4_3: "PPT 4:3",
     CanvasPreset.DOC_3_2: "文稿 3:2",
     CanvasPreset.A4_LANDSCAPE: "A4 横向",
