@@ -10,6 +10,9 @@ import math
 from src.core.export_math import preset_size
 from src.core.export_models import (
     DEFAULT_EXPORT_ELEMENTS,
+    TEXT_SCALE_DEFAULT,
+    TEXT_SCALE_MAX,
+    TEXT_SCALE_MIN,
     BackgroundMode,
     CanvasLayoutMode,
     CanvasPreset,
@@ -38,6 +41,7 @@ class ExportPreferences:
     margin_mm: float = 0.0
     ratio_locked: bool = True
     scale_styles: bool = True
+    text_scale: float = TEXT_SCALE_DEFAULT
     include_elements: frozenset[str] = field(
         default_factory=lambda: DEFAULT_EXPORT_ELEMENTS
     )
@@ -205,6 +209,12 @@ def parse_export_preferences(raw: object) -> ExportPreferences:
             if isinstance(data.get("scale_styles"), bool)
             else True
         ),
+        text_scale=_number(
+            data.get("text_scale"),
+            TEXT_SCALE_DEFAULT,
+            minimum=TEXT_SCALE_MIN,
+            maximum=TEXT_SCALE_MAX,
+        ),
         include_elements=_elements(data.get("include_elements")),
         budget=_budget(data.get("budget")),
         office_notice_dismissed=(
@@ -274,6 +284,12 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             if isinstance(preferences.scale_styles, bool)
             else True
         ),
+        text_scale=_number(
+            preferences.text_scale,
+            TEXT_SCALE_DEFAULT,
+            minimum=TEXT_SCALE_MIN,
+            maximum=TEXT_SCALE_MAX,
+        ),
         include_elements=(
             _elements(list(elements))
             if isinstance(elements, (set, frozenset, list, tuple))
@@ -307,6 +323,7 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             "margin_mm": normalized.margin_mm,
             "ratio_locked": normalized.ratio_locked,
             "scale_styles": normalized.scale_styles,
+            "text_scale": normalized.text_scale,
             "include_elements": sorted(normalized.include_elements),
             "budget": {
                 "pixel_limit": normalized.budget.pixel_limit,

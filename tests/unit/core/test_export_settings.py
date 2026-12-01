@@ -64,6 +64,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         margin_mm=12.5,
         ratio_locked=False,
         scale_styles=False,
+        text_scale=1.2,
         include_elements=frozenset({"curves", "legend"}),
         budget=RasterBudget(
             pixel_limit=50_000_000,
@@ -89,6 +90,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         "margin_mm",
         "ratio_locked",
         "scale_styles",
+        "text_scale",
         "include_elements",
         "budget",
         "office_notice_dismissed",
@@ -122,6 +124,11 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         ("canvas_height_mm", -1),
         ("margin_mm", -0.1),
         ("ratio_locked", "false"),
+        ("text_scale", 0.79),
+        ("text_scale", 1.31),
+        ("text_scale", True),
+        ("text_scale", "1.1"),
+        ("text_scale", float("nan")),
         ("office_notice_dismissed", 1),
         ("include_elements", "curves"),
         ("include_elements", ["curves", "unknown"]),
@@ -179,6 +186,15 @@ def test_serializer_normalizes_invalid_dto_values() -> None:
     assert payload["dpi"] == 300.0
     assert payload["include_elements"] == sorted(DEFAULT_EXPORT_ELEMENTS)
     assert payload["layout_mode"] == "stretch"
+
+
+@pytest.mark.parametrize("value", [True, 0.79, 1.31, float("nan")])
+def test_serializer_normalizes_invalid_text_scale(value) -> None:
+    payload = json.loads(
+        export_preferences_to_json(ExportPreferences(text_scale=value))
+    )
+
+    assert payload["text_scale"] == 1.0
 
 
 def test_layout_mode_defaults_to_stretch_and_roundtrips() -> None:

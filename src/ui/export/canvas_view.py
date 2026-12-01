@@ -165,7 +165,10 @@ class CanvasView(QGraphicsView):
             or canvas.layout_mode != self.canvas.layout_mode
         )
         # 样式开关只改变字号/线宽，场景矩形不变；重建但不重置用户缩放。
-        style_changed = canvas.scale_styles != self.canvas.scale_styles
+        style_changed = (
+            canvas.scale_styles != self.canvas.scale_styles
+            or canvas.text_scale != self.canvas.text_scale
+        )
         rebuild = geometry_changed or style_changed
         ranges = self.current_ranges() if rebuild else None
         self.canvas = canvas

@@ -44,6 +44,7 @@ from src.core.export_models import (
     CursorTextSnapshot,
     CurveSnapshot,
     DEFAULT_EXPORT_ELEMENTS,
+    TEXT_SCALE_DEFAULT,
     ExportSnapshot,
     LegendEntrySnapshot,
     PenSnapshot,
@@ -440,6 +441,15 @@ class SnapshotScene:
             QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
         )
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
+        style_on = bool(getattr(canvas, "scale_styles", True))
+        value = (
+            float(getattr(canvas, "text_scale", TEXT_SCALE_DEFAULT))
+            if style_on
+            else 1.0
+        )
+        if abs(value - 1.0) < 1e-9:
+            value = 1.0
+        self._text_scale = value
         # 版框相对源控件放大的比例；开关关闭时为 1，拉伸态取两轴几何均值。
         self._style_scale = self._compute_style_scale()
         self._px_to_mm = _PX_TO_MM * self._style_scale
@@ -482,14 +492,10 @@ class SnapshotScene:
             for plot in snapshot.plots:
                 content_frame = plot_frames[plot.plot_id]
                 self.plot_frames[plot.plot_id] = content_frame
-                x, y, width, height = plot.plot_rect_normalized
-                frame = PlotFrame(
-                    content_frame.x_mm + x * content_frame.width_mm,
-                    content_frame.y_mm + y * content_frame.height_mm,
-                    width * content_frame.width_mm,
-                    height * content_frame.height_mm,
+                base_frame, frame = self._plot_frame_for(
+                    content_frame, plot.plot_rect_normalized
                 )
-                item = self._create_plot(plot, frame, content_frame)
+                item = self._create_plot(plot, frame, content_frame, base_frame)
                 self.plot_items[plot.plot_id] = item
 
             self._apply_xlinks()
@@ -527,9 +533,29 @@ class SnapshotScene:
             if math.isfinite(ratio) and ratio > 0.0:
                 ratios.append(ratio)
         if not ratios:
-            return 1.0
+            return min(4.0, max(0.05, self._text_scale))
         scale = math.sqrt(ratios[0] * ratios[1]) if len(ratios) == 2 else ratios[0]
-        return min(4.0, max(0.05, scale))
+        return min(4.0, max(0.05, scale * self._text_scale))
+
+    def _plot_frame_for(
+        self, content_frame: PlotFrame, normalized: tuple[float, float, float, float]
+    ) -> tuple[PlotFrame, PlotFrame]:
+        """返回 (base_frame, frame)；frame 只把顶部内缩按文字倍率缩放。"""
+
+        x, y, width, height = normalized
+        base = PlotFrame(
+            content_frame.x_mm + x * content_frame.width_mm,
+            content_frame.y_mm + y * content_frame.height_mm,
+            width * content_frame.width_mm,
+            height * content_frame.height_mm,
+        )
+        if self._text_scale == 1.0 or y <= 0.0:
+            return base, base
+        top = content_frame.y_mm + y * content_frame.height_mm * self._text_scale
+        bottom = content_frame.y_mm + (y + height) * content_frame.height_mm
+        if bottom - top <= 0.0:
+            return base, base
+        return base, PlotFrame(base.x_mm, top, base.width_mm, bottom - top)
 
     def _font(self, size_pt: float, family: str = "") -> QFont:
         return physical_font(float(size_pt) * self._style_scale, family)
@@ -1094,7 +1120,11 @@ class SnapshotScene:
                 axis.update()
 
     def _create_plot(
-        self, plot: PlotSnapshot, frame: PlotFrame, content_frame: PlotFrame
+        self,
+        plot: PlotSnapshot,
+        frame: PlotFrame,
+        content_frame: PlotFrame,
+        base_frame: PlotFrame,
     ) -> pg.PlotItem:
         item = pg.PlotItem(
             axisItems={
@@ -1118,7 +1148,7 @@ class SnapshotScene:
         view.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         view.disableAutoRange()
 
-        axis_visible = self._configure_axes(plot, item, frame)
+        axis_visible = self._configure_axes(plot, item, frame, base_frame)
         item.layout.activate()
         if "curves" in self.include_elements:
             for curve in plot.curves:
@@ -1207,7 +1237,7 @@ class SnapshotScene:
             item.titleLabel.setMaximumHeight(title_height)
 
         if "legend" in self.include_elements and plot.show_legend:
-            self._create_legend(plot, item, content_frame)
+            self._create_legend(plot, item, content_frame, frame)
         if "cursors" in self.include_elements and plot.show_cursors:
             for cursor in plot.cursors:
                 if (
@@ -1288,7 +1318,11 @@ class SnapshotScene:
             self._owned_graphics_items.append(group)
 
     def _configure_axes(
-        self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame
+        self,
+        plot: PlotSnapshot,
+        item: pg.PlotItem,
+        frame: PlotFrame,
+        base_frame: PlotFrame,
     ) -> dict[str, bool]:
         axes_visible = "axes" in self.include_elements
         visible_map: dict[str, bool] = {}
@@ -1310,12 +1344,16 @@ class SnapshotScene:
             elif stretch and style.source_width_px is not None:
                 axis_widths[name] = style.source_width_px * self._px_to_mm
             elif style.width_ratio is not None:
-                axis_widths[name] = style.width_ratio * frame.width_mm
+                axis_widths[name] = (
+                    style.width_ratio * base_frame.width_mm * self._text_scale
+                )
             else:
                 has_extent = (
                     style.show_values or style.show_label or style.tick_length_px != 0
                 )
-                axis_widths[name] = frame.width_mm * (0.08 if has_extent else 0.0)
+                axis_widths[name] = base_frame.width_mm * (
+                    0.08 if has_extent else 0.0
+                ) * self._text_scale
         axis_heights: dict[str, float] = {}
         for name in ("top", "bottom"):
             style = getattr(plot.axis, name)
@@ -1324,12 +1362,16 @@ class SnapshotScene:
             elif stretch and style.source_height_px is not None:
                 axis_heights[name] = style.source_height_px * self._px_to_mm
             elif style.height_ratio is not None:
-                axis_heights[name] = style.height_ratio * frame.height_mm
+                axis_heights[name] = (
+                    style.height_ratio * base_frame.height_mm * self._text_scale
+                )
             else:
                 has_extent = (
                     style.show_values or style.show_label or style.tick_length_px != 0
                 )
-                axis_heights[name] = frame.height_mm * (0.12 if has_extent else 0.0)
+                axis_heights[name] = base_frame.height_mm * (
+                    0.12 if has_extent else 0.0
+                ) * self._text_scale
         for name in ("bottom", "left", "top", "right"):
             style = getattr(plot.axis, name)
             axis = item.getAxis(name)
@@ -1539,7 +1581,11 @@ class SnapshotScene:
         return item
 
     def _create_legend(
-        self, plot: PlotSnapshot, item: pg.PlotItem, frame: PlotFrame
+        self,
+        plot: PlotSnapshot,
+        item: pg.PlotItem,
+        frame: PlotFrame,
+        plot_frame: PlotFrame,
     ) -> None:
         legend = plot.legend
         if not legend.entries or not legend.visible:
@@ -1547,6 +1593,11 @@ class SnapshotScene:
         x_norm, y_norm, width_norm, height_norm = legend.rect_normalized
         width = max(0.1, width_norm * frame.width_mm)
         height = max(0.1, height_norm * frame.height_mm)
+        clip_y = frame.y_mm + y_norm * frame.height_mm
+        if self._text_scale != 1.0 and legend.align_to_viewbox:
+            band = plot_frame.y_mm - clip_y
+            if band > 1e-6:
+                height = max(0.1, min(height * self._text_scale, band))
         # 源图例按设计恒定与 viewbox 左右边界对齐（header 左右 spacer 维护）；
         # 重建后轴宽随字体/尺寸重排，冻结的源比例会让图例相对轴线漂移，
         # 所以横向锚点改读重建后的 viewbox，纵向仍沿用源比例。
@@ -1561,7 +1612,7 @@ class SnapshotScene:
         clip.setGeometry(
             QRectF(
                 clip_x,
-                frame.y_mm + y_norm * frame.height_mm,
+                clip_y,
                 clip_width,
                 height,
             )

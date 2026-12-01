@@ -938,6 +938,12 @@ class ExportSnapshot:
         )
 
 
+TEXT_SCALE_MIN = 0.8
+TEXT_SCALE_MAX = 1.3
+TEXT_SCALE_STEP = 0.1
+TEXT_SCALE_DEFAULT = 1.0
+
+
 @dataclass(frozen=True, slots=True)
 class CanvasSpec:
     size: Size2D
@@ -953,6 +959,8 @@ class CanvasSpec:
     layout_mode: CanvasLayoutMode = CanvasLayoutMode.CONTAIN
     # 字号/线宽是否随版框缩放（所见即所得）；关闭时按 96DPI 物理尺寸出图。
     scale_styles: bool = True
+    # 导出图文的相对大小；随画布缩放开启时乘在样式倍率上。
+    text_scale: float = TEXT_SCALE_DEFAULT
 
     def __post_init__(self) -> None:
         # Qt 的 QComboBox.currentData() 可能把 StrEnum 返回为普通字符串；
@@ -962,6 +970,13 @@ class CanvasSpec:
         object.__setattr__(self, "background", BackgroundMode(self.background))
         object.__setattr__(self, "layout_mode", CanvasLayoutMode(self.layout_mode))
         object.__setattr__(self, "scale_styles", bool(self.scale_styles))
+        value = self.text_scale
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("文字倍率必须是 0.8–1.3 的数字")
+        scale = float(value)
+        if not math.isfinite(scale) or not (TEXT_SCALE_MIN <= scale <= TEXT_SCALE_MAX):
+            raise ValueError("文字倍率必须在 0.8–1.3 之间")
+        object.__setattr__(self, "text_scale", scale)
         # 两档布局都由布局算法保证版框在画布内；模型层不再重复限制，
         # 也允许旧调用传入手工版框（保留能力，无 UI 入口）。
         object.__setattr__(self, "margin_mm", _nonnegative(self.margin_mm, "画布边距"))

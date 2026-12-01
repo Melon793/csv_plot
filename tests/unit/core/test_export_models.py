@@ -118,6 +118,22 @@ def test_export_task_accepts_independent_axis_ranges_and_freezes_them() -> None:
     assert task.view_ranges == (("plot-1", 100.0, 200.0, 0.0, 10.0),)
 
 
+def test_canvas_text_scale_defaults_and_validates_range() -> None:
+    base = dict(
+        size=Size2D(25.4, 25.4),
+        preset=CanvasPreset.CUSTOM,
+        unit="mm",
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+    )
+    assert CanvasSpec(**base).text_scale == 1.0
+    assert CanvasSpec(**base, text_scale=0.8).text_scale == 0.8
+    assert CanvasSpec(**base, text_scale=1.3).text_scale == 1.3
+    for value in (0.79, 1.31, float("nan"), float("inf"), True, "1.1"):
+        with pytest.raises(ValueError, match="文字倍率"):
+            CanvasSpec(**base, text_scale=value)
+
+
 def test_size_rejects_non_positive_and_non_finite():
     for width, height in ((0, 1), (1, -1), (float("nan"), 1), (1, float("inf"))):
         with pytest.raises(ValueError):

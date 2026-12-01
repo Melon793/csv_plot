@@ -30,6 +30,10 @@ from src.core.export_math import (
     to_mm,
 )
 from src.core.export_models import (
+    TEXT_SCALE_DEFAULT,
+    TEXT_SCALE_MAX,
+    TEXT_SCALE_MIN,
+    TEXT_SCALE_STEP,
     BackgroundMode,
     CanvasLayoutMode,
     CanvasPreset,
@@ -311,6 +315,7 @@ class CanvasPanel(QWidget):
         margin_mm: float = 0.0,
         layout_mode: CanvasLayoutMode = CanvasLayoutMode.STRETCH,
         scale_styles: bool = True,
+        text_scale: float = TEXT_SCALE_DEFAULT,
     ) -> None:
         """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
 
@@ -335,6 +340,7 @@ class CanvasPanel(QWidget):
             margin_mm=margin_mm,
             background=background,
             scale_styles=bool(scale_styles),
+            text_scale=self._quantize_text_scale(text_scale),
         )
         self._spec = replace(
             self._spec,
@@ -380,6 +386,7 @@ class CanvasPanel(QWidget):
             background=self.background_combo.currentData(),
             layout_mode=self._layout_mode(),
             scale_styles=self.scale_styles_check.isChecked(),
+            text_scale=TEXT_SCALE_DEFAULT,
         )
 
     def _layout_frame(self, spec: CanvasSpec) -> PlotFrame:
@@ -398,6 +405,21 @@ class CanvasPanel(QWidget):
                 )
             return frame
         return contain_frame(spec.size, self._content_aspect, spec.margin_mm)
+
+    @staticmethod
+    def _quantize_text_scale(value: float) -> float:
+        steps = round(float(value) / TEXT_SCALE_STEP)
+        clamped = min(TEXT_SCALE_MAX, max(TEXT_SCALE_MIN, steps * TEXT_SCALE_STEP))
+        return round(clamped, 2)
+
+    def set_text_scale(self, value: float) -> None:
+        if self._spec is None:
+            return
+        scale = self._quantize_text_scale(value)
+        if abs(scale - self._spec.text_scale) < 1e-9:
+            return
+        self._spec = replace(self._spec, text_scale=scale)
+        self._emit()
 
     def _emit(self) -> None:
         if self._updating or self._spec is None:
