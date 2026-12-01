@@ -115,13 +115,40 @@ def pen_style(pen: QPen | None) -> str:
         raise CaptureStyleError(f"未知画笔线型: {pen.style()}") from exc
 
 
-def pen_snapshot(pen: Any, *, width_fallback: float = 1.0) -> PenSnapshot:
+def logical_cosmetic_width(pen: QPen, dpr: float) -> float:
+    """把 cosmetic 笔宽折回 96DPI 逻辑像素。
+
+    pyqtgraph 的 mkPen 默认 cosmetic，笔宽按设备像素绘制。抓取侧若直接把 widthF
+    当逻辑像素，Retina 上所有笔画会粗一倍。下限 0.5 只兜底 DPR>=3 的极细笔，且保持
+    单调（1→0.5、1.25→0.5、2→0.667），不会让细线比粗线更细。
+    """
+
+    width = float(pen.widthF())
+    if not pen.isCosmetic():
+        return width
+    ratio = float(dpr)
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        ratio = 1.0
+    # 下限只兜“被 DPR 除细”的笔：1× 屏原样返回，3× 屏 1px 不再低于 0.5。
+    return max(width / ratio, min(width, 0.5))
+
+
+def pen_snapshot(
+    pen: Any, *, width_fallback: float = 1.0, dpr: float | None = None
+) -> PenSnapshot:
+    """规范化画笔；dpr 仅由捕获侧传入，提取/校验路径必须保持 None（原样 widthF）。"""
+
     normalized = as_pen(pen)
     if normalized is None:
         return PenSnapshot(width_px=width_fallback, visible=False)
+    width = (
+        float(normalized.widthF())
+        if dpr is None
+        else logical_cosmetic_width(normalized, dpr)
+    )
     return PenSnapshot(
         color=color_name(normalized.color()),
-        width_px=float(normalized.widthF()),
+        width_px=width,
         style=pen_style(normalized),
         visible=normalized.style() != Qt.PenStyle.NoPen,
         dash_pattern=tuple(float(value) for value in normalized.dashPattern()),

@@ -78,9 +78,20 @@ def _pen_style(pen) -> str:
         raise SnapshotCaptureError(str(exc)) from exc
 
 
-def _pen_snapshot(pen, *, width_fallback: float = 1.0) -> PenSnapshot:
+def _source_dpr(widget) -> float:
+    """取被捕获控件的设备像素比；取不到按 1 处理，保证捕获不因控件状态中断。"""
+
+    getter = getattr(widget, "devicePixelRatioF", None)
     try:
-        return _normalize_pen_snapshot(pen, width_fallback=width_fallback)
+        ratio = float(getter()) if callable(getter) else 1.0
+    except (RuntimeError, TypeError, ValueError):
+        ratio = 1.0
+    return ratio if math.isfinite(ratio) and ratio > 0.0 else 1.0
+
+
+def _pen_snapshot(pen, *, dpr: float, width_fallback: float = 1.0) -> PenSnapshot:
+    try:
+        return _normalize_pen_snapshot(pen, width_fallback=width_fallback, dpr=dpr)
     except CaptureStyleError as exc:
         raise SnapshotCaptureError(str(exc)) from exc
 
@@ -92,7 +103,9 @@ def _brush_snapshot(brush) -> BrushSnapshot:
         raise SnapshotCaptureError(str(exc)) from exc
 
 
-def _text_style_snapshot(item, fallback_color: str = "#FF000000") -> TextStyleSnapshot:
+def _text_style_snapshot(
+    item, fallback_color: str = "#FF000000", *, dpr: float
+) -> TextStyleSnapshot:
     text_item = item.textItem
     document = text_item.document()
     frame = document.rootFrame()
@@ -101,7 +114,7 @@ def _text_style_snapshot(item, fallback_color: str = "#FF000000") -> TextStyleSn
         font_size_pt=_font_size_pt(text_item.font()),
         color=_color_name(getattr(item, "color", fallback_color)),
         fill=_brush_snapshot(getattr(item, "fill", None)),
-        border=_pen_snapshot(getattr(item, "border", None)),
+        border=_pen_snapshot(getattr(item, "border", None), dpr=dpr),
         anchor=tuple(float(value) for value in getattr(item, "anchor", (0.0, 0.5))),
         opacity=float(item.opacity()),
         angle=float(item.rotation()),
@@ -109,7 +122,7 @@ def _text_style_snapshot(item, fallback_color: str = "#FF000000") -> TextStyleSn
     )
 
 
-def _axis_style_snapshot(axis, plot_item) -> AxisStyleSnapshot:
+def _axis_style_snapshot(axis, plot_item, *, dpr: float) -> AxisStyleSnapshot:
     style = axis.style
     # sceneBoundingRect 包含旋转标签等子项，不能代表布局分配给轴的空间；
     # 左轴旋转后尤其会把整图高度误算成轴宽，重建布局时撑爆画布。
@@ -133,9 +146,9 @@ def _axis_style_snapshot(axis, plot_item) -> AxisStyleSnapshot:
         tick_text_offset_px=(float(tick_text_offset[0]), float(tick_text_offset[1])),
         font_family=(style.get("tickFont") or axis.font()).family(),
         font_size_pt=_font_size_pt(style.get("tickFont") or axis.font()),
-        pen=_pen_snapshot(axis.pen()),
-        text_pen=_pen_snapshot(axis.textPen()),
-        tick_pen=_pen_snapshot(axis.tickPen()),
+        pen=_pen_snapshot(axis.pen(), dpr=dpr),
+        text_pen=_pen_snapshot(axis.textPen(), dpr=dpr),
+        tick_pen=_pen_snapshot(axis.tickPen(), dpr=dpr),
         label_font_family=label_font.family(),
         label_font_size_pt=_font_size_pt(label_font),
         label_angle=float(axis.label.rotation()),
@@ -245,7 +258,7 @@ def _curve_by_var(curves: list[CurveSnapshot]) -> dict[str, CurveSnapshot]:
 
 
 def _cursor_points(
-    pool, cursor_index: int, plot_id: str, curves
+    pool, cursor_index: int, plot_id: str, curves, *, dpr: float
 ) -> tuple[CursorPointSnapshot, ...]:
     points: list[CursorPointSnapshot] = []
     known = _curve_by_var(curves)
@@ -269,14 +282,16 @@ def _cursor_points(
                 symbol=str(opts.get("symbol") or "o"),
                 size_px=float(opts.get("size") or 8.0),
                 px_mode=bool(opts.get("pxMode", True)),
-                pen=_pen_snapshot(opts.get("pen")),
+                pen=_pen_snapshot(opts.get("pen"), dpr=dpr),
                 brush=_brush_snapshot(opts.get("brush")),
             )
         )
     return tuple(points)
 
 
-def _cursor_leaders(pool, cursor_index: int, plot_id: str, curves) -> tuple:
+def _cursor_leaders(
+    pool, cursor_index: int, plot_id: str, curves, *, dpr: float
+) -> tuple:
     leaders = []
     known = _curve_by_var(curves)
     for item in pool.get("leaders", ()):
@@ -296,7 +311,7 @@ def _cursor_leaders(pool, cursor_index: int, plot_id: str, curves) -> tuple:
                 points=tuple(
                     (float(x), float(y)) for x, y in zip(x_data, y_data, strict=True)
                 ),
-                pen=_pen_snapshot(item.opts.get("pen")),
+                pen=_pen_snapshot(item.opts.get("pen"), dpr=dpr),
             )
         )
     return tuple(leaders)
@@ -402,7 +417,9 @@ class SnapshotService:
         row_weights = tuple(float(value) for value in metrics["row_heights"][:rows])
         if len(row_weights) != rows:
             raise SnapshotCaptureError("页面行高测量结果不完整")
-        source_size = getattr(page, "widget", source_window).size()
+        source_widget = getattr(page, "widget", source_window)
+        dpr = _source_dpr(source_widget)
+        source_size = source_widget.size()
         layout = LayoutSnapshot(
             rows=rows,
             cols=cols,
@@ -417,6 +434,7 @@ class SnapshotService:
             plots=tuple(plots),
             layout=layout,
             window_size=(int(source_window.width()), int(source_window.height())),
+            source_dpr=dpr,
         )
         signature = SourceSignature(
             data_version=int(data_version),
@@ -430,6 +448,7 @@ class SnapshotService:
             window_size=(int(source_window.width()), int(source_window.height())),
             semantic_digest=semantic_digest,
             structure_digest=structure_digest,
+            source_dpr=dpr,
         )
         return ExportSnapshot(
             snapshot_id=uuid4().hex,
@@ -476,6 +495,8 @@ class SnapshotService:
             raise SnapshotCaptureError("源子图缺少绘图对象")
         if not getattr(pw, "curves", None):
             raise SnapshotCaptureError("当前子图没有可导出的曲线")
+        # cosmetic 笔宽按设备像素绘制；统一在这里折回 96DPI 逻辑像素。
+        dpr = _source_dpr(pw)
 
         plot_id = str(
             getattr(container, "export_plot_id", "") or f"container-{id(container):x}"
@@ -529,7 +550,7 @@ class SnapshotService:
                 display_name = f"{var_name} ({unit})" if unit else var_name
             curve_id = _curve_id(plot_id, var_name)
             curve_ids[var_name] = curve_id
-            pen_spec = _pen_snapshot(pen)
+            pen_spec = _pen_snapshot(pen, dpr=dpr)
             curves.append(
                 CurveSnapshot(
                     curve_id=curve_id,
@@ -543,9 +564,7 @@ class SnapshotService:
                     ),
                     has_pen=has_pen,
                     line_width=(
-                        float(pen.widthF())
-                        if pen is not None and pen.widthF() > 0
-                        else 1.0
+                        pen_spec.width_px if pen_spec.width_px > 0 else 1.0
                     ),
                     line_style=_pen_style(pen),
                     dash_pattern=tuple(float(value) for value in pen.dashPattern())
@@ -563,7 +582,7 @@ class SnapshotService:
                     transform_offset=float(getattr(info, "offset", 0.0)),
                     px_mode=px_mode,
                     scatter_use_cache=scatter_use_cache,
-                    symbol_pen=_pen_snapshot(symbol_pen),
+                    symbol_pen=_pen_snapshot(symbol_pen, dpr=dpr),
                     symbol_brush=_brush_snapshot(symbol_brush),
                     step_mode=step_mode,
                     connect=connect,
@@ -687,10 +706,10 @@ class SnapshotService:
             y_unit=str(left.labelUnits or ""),
             font_family=axis_font.family(),
             font_size_pt=_font_size_pt(axis_font),
-            bottom=_axis_style_snapshot(bottom, plot_item),
-            left=_axis_style_snapshot(left, plot_item),
-            top=_axis_style_snapshot(plot_item.getAxis("top"), plot_item),
-            right=_axis_style_snapshot(plot_item.getAxis("right"), plot_item),
+            bottom=_axis_style_snapshot(bottom, plot_item, dpr=dpr),
+            left=_axis_style_snapshot(left, plot_item, dpr=dpr),
+            top=_axis_style_snapshot(plot_item.getAxis("top"), plot_item, dpr=dpr),
+            right=_axis_style_snapshot(plot_item.getAxis("right"), plot_item, dpr=dpr),
             x_log=bool(state["logMode"][0]),
             y_log=bool(state["logMode"][1]),
             x_inverted=bool(state["xInverted"]),
@@ -745,7 +764,7 @@ class SnapshotService:
                     x_value=float(item.pos().x()),
                     y_value=float(item.pos().y()),
                     color=known_curves[var_name].color,
-                    style=_text_style_snapshot(item, known_curves[var_name].color),
+                    style=_text_style_snapshot(item, known_curves[var_name].color, dpr=dpr),
                 )
                 for item in visible_labels
                 if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
@@ -759,15 +778,15 @@ class SnapshotService:
                         x_value=(item.pos().x() - plot_rect.left()) / plot_rect.width(),
                         y_value=(item.pos().y() - plot_rect.top()) / plot_rect.height(),
                         space="plot",
-                        style=_text_style_snapshot(item, "#FFFFFFFF"),
+                        style=_text_style_snapshot(item, "#FFFFFFFF", dpr=dpr),
                     )
                     for item in visible_x_labels
                     if int(getattr(item, "_export_cursor_id", -1)) == cursor_index
                 ),
                 None,
             )
-            points = _cursor_points(pool, cursor_index, plot_id, curves)
-            leaders = _cursor_leaders(pool, cursor_index, plot_id, curves)
+            points = _cursor_points(pool, cursor_index, plot_id, curves, dpr=dpr)
+            leaders = _cursor_leaders(pool, cursor_index, plot_id, curves, dpr=dpr)
             if labels:
                 primary_y = labels[0].y_value
             else:
@@ -813,7 +832,7 @@ class SnapshotService:
                     ),
                 )
             )
-            pen_spec = _pen_snapshot(pen)
+            pen_spec = _pen_snapshot(pen, dpr=dpr)
             cursors.append(
                 CursorSnapshot(
                     slot=line_name,
@@ -822,7 +841,7 @@ class SnapshotService:
                     x_label=x_label_item.text if x_label_item is not None else "",
                     labels=labels,
                     color=_color_name(pen.color()),
-                    line_width=max(0.01, pen.widthF()),
+                    line_width=max(0.01, pen_spec.width_px),
                     line_style=_pen_style(pen),
                     dash_pattern=pen_spec.dash_pattern,
                     line_cap=pen_spec.cap,
@@ -846,7 +865,7 @@ class SnapshotService:
                     x_max=high,
                     color=_color_name(color),
                     alpha=color.alphaF(),
-                    pen=_pen_snapshot(region.lines[0].pen)
+                    pen=_pen_snapshot(region.lines[0].pen, dpr=dpr)
                     if region.lines
                     else PenSnapshot(),
                 )
@@ -897,6 +916,7 @@ class SnapshotService:
                 source_height_px=float(pw.height()),
             ),
             window_size=(int(source_window.width()), int(source_window.height())),
+            source_dpr=dpr,
         )
         signature = SourceSignature(
             data_version=data_version,
@@ -906,6 +926,7 @@ class SnapshotService:
             window_size=(int(source_window.width()), int(source_window.height())),
             semantic_digest=semantic_digest,
             structure_digest=structure_digest,
+            source_dpr=dpr,
         )
         layout = LayoutSnapshot(
             rows=1,

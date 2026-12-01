@@ -790,10 +790,17 @@ class SourceSignature:
 
     structure_digest: str = ""
 
+    # 捕获时的设备像素比：cosmetic 笔宽的折算基准；换屏后据此判快照过期。
+    source_dpr: float = 1.0
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "curve_tokens", _immutable_sequence(self.curve_tokens))
         object.__setattr__(self, "view_ranges", _immutable_sequence(self.view_ranges))
         object.__setattr__(self, "layout", _immutable_sequence(self.layout))
+        ratio = float(self.source_dpr)
+        if not math.isfinite(ratio) or ratio <= 0.0:
+            raise ValueError("源设备像素比必须为正")
+        object.__setattr__(self, "source_dpr", ratio)
         window_size = tuple(int(value) for value in self.window_size)
         if len(window_size) != 2 or any(value < 0 for value in window_size):
             raise ValueError("源窗口尺寸必须是非负宽高")
@@ -852,6 +859,7 @@ def compute_source_digests(
     plots: tuple[PlotSnapshot, ...],
     layout: LayoutSnapshot,
     window_size: tuple[int, int],
+    source_dpr: float = 1.0,
 ) -> tuple[str, str]:
     semantic = hashlib.sha256()
     for value in (
@@ -862,6 +870,7 @@ def compute_source_digests(
         layout.row_weights,
         layout.grid_positions,
         window_size,
+        source_dpr,
     ):
         _feed_fingerprint(semantic, value, ignore_data_fields=True)
     structure = hashlib.sha256()
