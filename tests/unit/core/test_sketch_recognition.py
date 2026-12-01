@@ -426,3 +426,16 @@ def test_six_hundred_points_under_component_budget() -> None:
     elapsed = time.perf_counter() - start
 
     assert elapsed < 0.1
+
+
+def test_sparse_fast_swing_samples_stay_under_soft_budget() -> None:
+    """极稀疏采样（相邻 600px）曾让补点/RDP 跑出秒级卡顿。"""
+
+    points = [(0.0 if index % 2 else 600.0, 0.0) for index in range(2000)]
+
+    start = time.perf_counter()
+    result = recognize_sketch(points)
+    elapsed = time.perf_counter() - start
+
+    assert result.kind in VALID_KINDS
+    assert elapsed < 0.5

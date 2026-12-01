@@ -16,6 +16,7 @@ Point = tuple[float, float]
 
 _TIE_MARGIN = 0.08
 _MAX_DIAGONAL_PX = 1e7
+_MAX_DENSIFIED_POINTS = 4096
 _COMPLEXITY = {"line": 1.0, "arrow": 1.2, "ellipse": 1.25, "rect": 1.5}
 _DEFAULT_LABELS = {
     "line": "直线",
@@ -132,11 +133,23 @@ def _percentile_box(
     return xs[low], ys[low], xs[high], ys[high]
 
 
-def _densify(points: Sequence[Point], max_gap: float) -> list[Point]:
-    """相邻点间距超过 max_gap 时线性补点，修复低采样率快甩。"""
+def _densify(
+    points: Sequence[Point],
+    max_gap: float,
+    limit: int = _MAX_DENSIFIED_POINTS,
+) -> list[Point]:
+    """相邻点间距超过 max_gap 时线性补点，修复低采样率快甩。
+
+    总长 / 间距可能让补点数量爆炸（快速甩线 + 极稀疏采样），这里按总长
+    自适应放大间距，保证结果不超过 ``limit``；否则 RDP 会在 GUI 线程里
+    跑出秒级卡顿。
+    """
 
     if len(points) < 2:
         return [(float(x), float(y)) for x, y in points]
+    total = _path_len(points)
+    if total > max_gap * (limit - 1):
+        max_gap = total / (limit - 1)
     result: list[Point] = [points[0]]
     for index in range(1, len(points)):
         a = points[index - 1]
@@ -144,6 +157,8 @@ def _densify(points: Sequence[Point], max_gap: float) -> list[Point]:
         gap = _dist(a, b)
         steps = max(1, math.ceil(gap / max_gap))
         for step in range(1, steps + 1):
+            if len(result) >= limit:
+                return result
             t = step / steps
             result.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
     return result
