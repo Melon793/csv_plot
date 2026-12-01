@@ -37,6 +37,7 @@ class ExportPreferences:
     canvas_height_mm: float = _DEFAULT_CANVAS_SIZE.height_mm
     margin_mm: float = 0.0
     ratio_locked: bool = True
+    scale_styles: bool = True
     include_elements: frozenset[str] = field(
         default_factory=lambda: DEFAULT_EXPORT_ELEMENTS
     )
@@ -199,6 +200,11 @@ def parse_export_preferences(raw: object) -> ExportPreferences:
             if isinstance(data.get("ratio_locked"), bool)
             else True
         ),
+        scale_styles=(
+            data.get("scale_styles")
+            if isinstance(data.get("scale_styles"), bool)
+            else True
+        ),
         include_elements=_elements(data.get("include_elements")),
         budget=_budget(data.get("budget")),
         office_notice_dismissed=(
@@ -263,6 +269,11 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             if isinstance(preferences.ratio_locked, bool)
             else True
         ),
+        scale_styles=(
+            preferences.scale_styles
+            if isinstance(preferences.scale_styles, bool)
+            else True
+        ),
         include_elements=(
             _elements(list(elements))
             if isinstance(elements, (set, frozenset, list, tuple))
@@ -295,6 +306,7 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             "canvas_height_mm": normalized.canvas_height_mm,
             "margin_mm": normalized.margin_mm,
             "ratio_locked": normalized.ratio_locked,
+            "scale_styles": normalized.scale_styles,
             "include_elements": sorted(normalized.include_elements),
             "budget": {
                 "pixel_limit": normalized.budget.pixel_limit,

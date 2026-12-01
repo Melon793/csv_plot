@@ -164,13 +164,17 @@ class CanvasView(QGraphicsView):
             or canvas.plot_frame != self.canvas.plot_frame
             or canvas.layout_mode != self.canvas.layout_mode
         )
-        ranges = self.current_ranges() if geometry_changed else None
+        # 样式开关只改变字号/线宽，场景矩形不变；重建但不重置用户缩放。
+        style_changed = canvas.scale_styles != self.canvas.scale_styles
+        rebuild = geometry_changed or style_changed
+        ranges = self.current_ranges() if rebuild else None
         self.canvas = canvas
-        if geometry_changed:
+        if rebuild:
             self._rebuild_scene(preserve_ranges=True)
             if ranges is not None:
                 self._restore_ranges(ranges)
-            self.fit_canvas()
+            if geometry_changed:
+                self.fit_canvas()
         else:
             if self.scene_model is not None:
                 self.scene_model.canvas = canvas

@@ -144,6 +144,17 @@ class CanvasPanel(QWidget):
         self.background_combo.setAccessibleName("成品背景")
         form.addRow("背景", self.background_combo)
 
+        self.scale_styles_check = QCheckBox("字号/线宽随画布缩放", self)
+        self.scale_styles_check.setChecked(True)
+        self.scale_styles_check.setAccessibleName(
+            "字号与线宽随画布缩放；关闭时按 96DPI 物理尺寸出图"
+        )
+        self.scale_styles_check.setToolTip(
+            "开启时字号、线宽、刻度与图例间距随版框一起缩放，预览与实机观感一致；"
+            "关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
+        )
+        form.addRow("", self.scale_styles_check)
+
         self.preview_checker = QCheckBox("透明背景棋盘格", self)
         self.preview_checker.setChecked(True)
         form.addRow("", self.preview_checker)
@@ -152,6 +163,7 @@ class CanvasPanel(QWidget):
 
         for check in (
             self.ratio_check,
+            self.scale_styles_check,
             self.preview_checker,
             self.preview_dark,
         ):
@@ -200,6 +212,7 @@ class CanvasPanel(QWidget):
         self.margin_spin.valueChanged.connect(self._on_margin)
         self.background_combo.currentIndexChanged.connect(self._on_background)
         self.ratio_check.toggled.connect(self._on_ratio_lock)
+        self.scale_styles_check.toggled.connect(self._on_scale_styles)
         self.keep_radio.toggled.connect(
             lambda checked: checked and self._on_layout_action("contain")
         )
@@ -297,6 +310,7 @@ class CanvasPanel(QWidget):
         ratio_locked: bool = True,
         margin_mm: float = 0.0,
         layout_mode: CanvasLayoutMode = CanvasLayoutMode.STRETCH,
+        scale_styles: bool = True,
     ) -> None:
         """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
 
@@ -320,6 +334,7 @@ class CanvasPanel(QWidget):
             ratio_locked=ratio_locked,
             margin_mm=margin_mm,
             background=background,
+            scale_styles=bool(scale_styles),
         )
         self._spec = replace(
             self._spec,
@@ -364,6 +379,7 @@ class CanvasPanel(QWidget):
             plot_frame=frame,
             background=self.background_combo.currentData(),
             layout_mode=self._layout_mode(),
+            scale_styles=self.scale_styles_check.isChecked(),
         )
 
     def _layout_frame(self, spec: CanvasSpec) -> PlotFrame:
@@ -466,6 +482,12 @@ class CanvasPanel(QWidget):
         self._spec = replace(self._spec, background=self.background_combo.currentData())
         self._emit()
 
+    def _on_scale_styles(self, checked: bool) -> None:
+        if self._updating or self._spec is None:
+            return
+        self._spec = replace(self._spec, scale_styles=bool(checked))
+        self._emit()
+
     def _on_ratio_lock(self, _checked: bool) -> None:
         if self._updating or self._spec is None:
             return
@@ -490,6 +512,15 @@ class CanvasPanel(QWidget):
             self.background_combo.setCurrentIndex(self.background_combo.findData(spec.background))
             self.keep_radio.setChecked(self._mode != "stretch")
             self.stretch_radio.setChecked(self._mode == "stretch")
+            self.scale_styles_check.setChecked(bool(spec.scale_styles))
+            stretch = self._mode == "stretch"
+            self.scale_styles_check.setEnabled(not stretch)
+            self.scale_styles_check.setToolTip(
+                "拉伸填满模式只放大数据区、轴条保持物理尺寸，样式不随画布缩放。"
+                if stretch
+                else "开启时字号、线宽、刻度与图例间距随版框一起缩放，"
+                "预览与实机观感一致；关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
+            )
         finally:
             self._updating = False
 

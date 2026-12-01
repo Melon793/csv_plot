@@ -527,6 +527,7 @@ class ExportWorkbench(QWidget):
                 canvas_height_mm=spec.size.height_mm,
                 margin_mm=spec.margin_mm,
                 ratio_locked=spec.ratio_locked,
+                scale_styles=spec.scale_styles,
                 include_elements=self.output_panel.include_elements,
                 budget=self.output_panel.budget,
                 office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
@@ -940,6 +941,7 @@ class ExportWorkbench(QWidget):
                 ratio_locked=preferences.ratio_locked,
                 margin_mm=preferences.margin_mm,
                 layout_mode=preferences.layout_mode,
+                scale_styles=preferences.scale_styles,
             )
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec

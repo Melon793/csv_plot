@@ -63,6 +63,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         canvas_height_mm=180.0,
         margin_mm=12.5,
         ratio_locked=False,
+        scale_styles=False,
         include_elements=frozenset({"curves", "legend"}),
         budget=RasterBudget(
             pixel_limit=50_000_000,
@@ -87,6 +88,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         "canvas_height_mm",
         "margin_mm",
         "ratio_locked",
+        "scale_styles",
         "include_elements",
         "budget",
         "office_notice_dismissed",
