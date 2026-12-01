@@ -7,7 +7,8 @@ import threading
 
 import pandas as pd
 import pytest
-from PySide6.QtCore import QCoreApplication
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QObject, Signal
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QMessageBox
 
@@ -238,6 +239,34 @@ def test_hub_debounces_and_merges_reasons_without_reporting_same_signature(
     assert len(events) == 1
     assert events[0][0] == ("视图范围",)
     assert events[0][1] is True
+    hub.unbind()
+    hub.deleteLater()
+
+
+class _LegendDocStub(QObject):
+    contentsChanged = Signal()
+
+
+class _LegendLabelStub(QObject):
+    def __init__(self) -> None:
+        super().__init__()
+        self._document = _LegendDocStub()
+
+    def document(self):
+        return self._document
+
+
+def test_bind_plot_tolerates_destroyed_child():
+    """源存活但子控件 C++ 已删除时，绑定不得抛 RuntimeError（P2-05）。"""
+
+    label = _LegendLabelStub()
+    stub = SimpleNamespace(legend_label=label)
+    hub = ExportChangeHub()
+    hub._bind_plot(stub)
+
+    shiboken6.delete(label)
+    hub._bind_plot(stub)  # 修复前：label.document() 抛 RuntimeError
+
     hub.unbind()
     hub.deleteLater()
 

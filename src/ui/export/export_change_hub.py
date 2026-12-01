@@ -47,14 +47,19 @@ class ExportChangeHub(QObject):
         if self._snapshot is None or not widget_alive(source):
             return
         pw = getattr(source, "plot_widget", source)
+        if not widget_alive(pw):
+            return
         page = getattr(pw, "page", None)
+        if page is not None and not widget_alive(page):
+            page = None
         if self._snapshot.scope == ExportScope.VISIBLE_PAGE and page is not None:
             containers = page.visible_containers()
         else:
             containers = [source]
         for container in containers:
             other = getattr(container, "plot_widget", container)
-            self._bind_plot(other)
+            if widget_alive(other):
+                self._bind_plot(other)
         candidates = (
             getattr(page, "plot_widgets", ())
             if page is not None
@@ -62,27 +67,30 @@ class ExportChangeHub(QObject):
         )
         for container in candidates:
             other = getattr(container, "plot_widget", container)
-            self._connect(other, "source_candidate_changed", self._candidate)
+            if widget_alive(other):
+                self._connect(other, "source_candidate_changed", self._candidate)
 
     def _bind_plot(self, pw) -> None:
+        if not widget_alive(pw):
+            return
         self._connect(pw, "curves_changed", lambda: self._candidate("曲线"))
         view_box = getattr(pw, "view_box", None)
-        if view_box is not None:
+        if view_box is not None and widget_alive(view_box):
             self._connect(
                 view_box, "sigRangeChanged", lambda *_: self._candidate("视图范围")
             )
         region = getattr(pw, "mark_region", None)
-        if region is not None:
+        if region is not None and widget_alive(region):
             self._connect(
                 region, "sigRegionChanged", lambda *_: self._candidate("标记区域")
             )
         label = getattr(pw, "legend_label", None)
-        if label is not None:
+        if label is not None and widget_alive(label):
             document = label.document()
             self._connect(document, "contentsChanged", lambda: self._candidate("图例"))
         for name in ("vline", "vline2"):
             line = getattr(pw, name, None)
-            if line is not None:
+            if line is not None and widget_alive(line):
                 self._connect(
                     line, "sigPositionChanged", lambda *_: self._candidate("游标")
                 )
@@ -153,8 +161,11 @@ class ExportChangeHub(QObject):
         try:
             if snapshot.scope == ExportScope.VISIBLE_PAGE:
                 pw = getattr(source, "plot_widget", source)
+                page = getattr(pw, "page", None) if widget_alive(pw) else None
+                if page is None or not widget_alive(page):
+                    return
                 candidate = SnapshotService.capture_page(
-                    pw.page, capture_reason=snapshot.capture_reason, include_data=False
+                    page, capture_reason=snapshot.capture_reason, include_data=False
                 )
             else:
                 candidate = SnapshotService.capture_single(
