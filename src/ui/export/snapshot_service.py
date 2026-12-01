@@ -163,7 +163,7 @@ def _axis_style_snapshot(axis, plot_item, *, dpr: float) -> AxisStyleSnapshot:
         fixed_height_px=float(axis.fixedHeight) if axis.fixedHeight else None,
         width_ratio=width_ratio,
         height_ratio=height_ratio,
-        # 拉伸态按绝对物理尺寸还原轴条，避免轴区随画布同比变粗。
+        # 轴条按源像素尺寸记录；是否随画布放大由场景的样式倍率决定。
         source_width_px=float(axis_size.width()),
         source_height_px=float(axis_size.height()),
     )

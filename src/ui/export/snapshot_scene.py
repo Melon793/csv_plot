@@ -440,7 +440,7 @@ class SnapshotScene:
             QRectF(0.0, 0.0, canvas.size.width_mm, canvas.size.height_mm)
         )
         self.scene.setBackgroundBrush(Qt.BrushStyle.NoBrush)
-        # 版框相对源控件放大的比例；开关关闭或拉伸态保持 1（见 _compute_style_scale）。
+        # 版框相对源控件放大的比例；开关关闭时为 1，拉伸态取两轴几何均值。
         self._style_scale = self._compute_style_scale()
         self._px_to_mm = _PX_TO_MM * self._style_scale
         self.plot_items: dict[str, pg.PlotItem] = {}
@@ -1299,8 +1299,8 @@ class SnapshotScene:
         )
         # 源轴尺寸按整个 PlotItem 布局归一化。水平轴宽度不能再次占满
         # frame.width，否则左右轴宽度会被叠加，重建后版框横向膨胀。
-        # 拉伸态改为按源轴绝对尺寸还原：轴条不随画布同比变粗，
-        # 只有 ViewBox（数据区）吃掉多出来的空间。
+        # 拉伸态按源轴绝对尺寸还原再乘样式倍率：轴条不随画布宽度同比变粗，
+        # 只随字号/线宽的统一样式倍率 k 等比放大，其余空间交给 ViewBox。
         stretch = self.canvas.layout_mode == CanvasLayoutMode.STRETCH
         axis_widths: dict[str, float] = {}
         for name in ("left", "right"):

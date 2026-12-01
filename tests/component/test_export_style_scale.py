@@ -1,4 +1,4 @@
-"""版框样式缩放 k：字号/线宽随内容框放大，开关关闭与拉伸态保持物理尺寸。"""
+"""版框样式缩放 k：字号/线宽随内容框放大；关闭开关回到 96DPI 物理尺寸。"""
 
 from __future__ import annotations
 
@@ -214,3 +214,32 @@ def test_multi_plot_shares_one_style_scale(demo_snapshot) -> None:
     }
     assert len(fonts) == 2
     assert len(set(fonts.values())) == 1
+
+
+def test_raster_stroke_width_follows_style_scale_in_stretch(demo_snapshot) -> None:
+    """拉伸填满是面板默认档位，光栅笔画同样要吃 k（几何均值）。"""
+
+    snapshot = _horizontal_curve_snapshot(demo_snapshot)
+    source_mm = 800.0 * PX_TO_MM
+    width = source_mm * 2.0
+    height = 600.0 * PX_TO_MM
+    canvas = _canvas(width, height_mm=height, mode=CanvasLayoutMode.STRETCH)
+    assert SnapshotScene(snapshot, canvas)._style_scale == pytest.approx(2.0 ** 0.5)
+    assert _curve_ink_rows(snapshot, canvas) == pytest.approx(6.0, abs=1.5)
+
+
+def test_stretch_axis_strip_scales_with_style_scale(demo_snapshot) -> None:
+    plot = demo_snapshot.plots[0]
+    axis = replace(
+        plot.axis,
+        left=replace(plot.axis.left, width_ratio=0.045, source_width_px=59.0),
+    )
+    snapshot = replace(demo_snapshot, plots=(replace(plot, axis=axis),))
+    width = 800.0 * PX_TO_MM * 2.0
+    height = 600.0 * PX_TO_MM
+    canvas = _canvas(width, height_mm=height, mode=CanvasLayoutMode.STRETCH)
+    scene = SnapshotScene(snapshot, canvas)
+    expected_mm = 59.0 * PX_TO_MM * (2.0 ** 0.5)
+    assert scene.plot_items[plot.plot_id].getAxis("left").width() == pytest.approx(
+        expected_mm
+    )
