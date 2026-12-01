@@ -264,6 +264,12 @@ class ExportController(QObject):
                 raise SnapshotCaptureError("快照刷新已取消")
             self._snapshot = snapshot
             return snapshot
+        except SnapshotCaptureError:
+            raise
+        except Exception as exc:
+            # 非预期异常（如快照 DTO 校验失败）统一收口为可展示的捕获错误，
+            # 避免逃逸出 Qt 槽后表现为“点击无反应”且会话半初始化。
+            raise SnapshotCaptureError(f"导出快照捕获失败：{exc}") from exc
         finally:
             self._capturing = False
 

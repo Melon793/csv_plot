@@ -517,6 +517,27 @@ def test_failed_refresh_preserves_snapshot_and_invalidates_active_task(
     controller.shutdown()
 
 
+def test_unexpected_capture_error_is_wrapped_for_display(
+    make_controller, monkeypatch
+) -> None:
+    """捕获期的非预期异常应转成可展示的 SnapshotCaptureError（P2-04）。"""
+
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    source = QWidget()
+    controller.capture(source)
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("空数据曲线")
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(boom),
+    )
+    with pytest.raises(SnapshotCaptureError, match="导出快照捕获失败"):
+        controller.refresh()
+
+
 @pytest.mark.parametrize("output_format", [OutputFormat.PNG, OutputFormat.SVG])
 def test_disk_full_preserves_old_target_and_releases_task(
     qtbot, tmp_path, monkeypatch, make_controller, output_format
