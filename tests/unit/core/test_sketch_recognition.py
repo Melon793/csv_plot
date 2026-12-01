@@ -54,6 +54,15 @@ def test_line_variants(name, start, end, kwargs, tolerance) -> None:
     assert 0.0 <= result.score <= 1.0
 
 
+def test_two_point_quick_swipe_is_densified_into_a_line() -> None:
+    # 计划 §3.1.2 写「<3 点 → none」，但插值在第 2 步、先于门限：
+    # 两个真实采样点仍应还原成直线（v2 参考实现同样如此）。
+    result = recognize_sketch([(100.0, 200.0), (400.0, 120.0)])
+
+    assert result.kind == "line"
+    assert _endpoint_error(result.points, ((100.0, 200.0), (400.0, 120.0))) <= 2.0
+
+
 def test_three_point_fast_swipe_is_densified_into_a_line() -> None:
     result = recognize_sketch([(100.0, 200.0), (250.0, 160.0), (400.0, 120.0)])
 
@@ -116,6 +125,7 @@ def test_rect_from_each_edge_midpoint(index) -> None:
     [
         (60.0, 1.0, 8),
         (90.0, 1.5, 11),
+        (140.0, 1.5, 18),
         (200.0, 1.5, 25),
     ],
 )
@@ -169,6 +179,19 @@ def test_reversed_traversal_is_still_an_arrow() -> None:
     assert result.kind == "arrow"
     assert math.dist(result.points[0], (100.0, 240.0)) <= 3.0
     assert math.dist(result.points[1], (500.0, 120.0)) <= 3.0
+
+
+def test_arrow_barb_span_uses_the_minimum_bound() -> None:
+    # 展幅 = 倒钩半宽相对轴长的两倍：0.14 通过，0.10 低于 0.12 的下限。
+    wide = recognize_sketch(
+        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.14, seed=0)
+    )
+    narrow = recognize_sketch(
+        F.stroke_arrow((100.0, 240.0), (500.0, 120.0), head=0.10, seed=0)
+    )
+
+    assert wide.kind == "arrow"
+    assert narrow.kind == "polyline"
 
 
 def test_short_arrow_with_small_head() -> None:
@@ -439,3 +462,28 @@ def test_sparse_fast_swing_samples_stay_under_soft_budget() -> None:
 
     assert result.kind in VALID_KINDS
     assert elapsed < 0.5
+
+
+def test_default_thresholds_are_locked() -> None:
+    """阈值固化：调参必须显式改这里，避免识别行为被无意漂移。"""
+
+    thresholds = DEFAULT_THRESHOLDS
+
+    assert thresholds.resample_n == 160
+    assert thresholds.min_diagonal_px == 12.0
+    assert thresholds.min_path_px == 16.0
+    assert thresholds.close_gap_ratio == 0.12
+    assert thresholds.line_err == 0.035
+    assert thresholds.line_straight == 0.90
+    assert thresholds.ellipse_err == 0.10
+    assert thresholds.circle_snap_ratio == 0.90
+    assert thresholds.rect_err == 0.05
+    assert thresholds.rect_tilt_deg == 15.0
+    assert thresholds.rect_angle_tol_deg == 25.0
+    assert thresholds.rect_min_edge_ratio == 0.12
+    assert thresholds.arrow_body_err == 0.06
+    assert thresholds.arrow_barb == 0.05
+    assert thresholds.arrow_span_min == 0.12
+    assert thresholds.arrow_span_max == 0.60
+    assert thresholds.tie_margin == 0.08
+    assert thresholds.max_points == MAX_POLYLINE_POINTS
