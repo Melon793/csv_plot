@@ -1097,6 +1097,7 @@ class ExportWorkbench(QWidget):
         self._set_checker(not self.canvas_panel.preview_checker.isChecked())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.output_panel.elements_dialog.close()
         self.popovers.close_all()
         self.close_requested.emit()
         event.accept()

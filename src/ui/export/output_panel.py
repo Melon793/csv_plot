@@ -130,8 +130,9 @@ class OutputPanel(QWidget):
         self.format_combo.addItem("PNG 图像", OutputFormat.PNG.value)
         self.format_combo.addItem("SVG 矢量图", OutputFormat.SVG.value)
         self.format_combo.setAccessibleName("导出格式")
-        self.elements_button = QToolButton(self)
-        self.elements_button.setText("元素…")
+        self.elements_button = QPushButton("元素…", self)
+        # 浮层宿主是 QDialog：不关 autoDefault 会被 macOS 渲染成蓝色默认按钮
+        self.elements_button.setAutoDefault(False)
         self.elements_button.setToolTip(
             "选择进入成品的曲线、图例、标题、轴、网格、游标和区域"
         )
@@ -193,7 +194,7 @@ class OutputPanel(QWidget):
         self.items_layout.setContentsMargins(0, 0, 0, 0)
         self.items_layout.setSpacing(3)
         self.items_container.hide()
-        self.elements_dialog = QDialog(self)
+        self.elements_dialog = QDialog(self, Qt.WindowType.Tool)
         self.elements_dialog.setWindowTitle("包含元素")
         self.elements_dialog.setModal(False)
         dialog_layout = QVBoxLayout(self.elements_dialog)
@@ -226,7 +227,7 @@ class OutputPanel(QWidget):
         self.dpi_combo.currentIndexChanged.connect(self._on_dpi_preset)
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         self.custom_dpi_spin.valueChanged.connect(self._on_custom_dpi)
-        self.elements_button.clicked.connect(self.elements_dialog.show)
+        self.elements_button.clicked.connect(self._show_elements_dialog)
         self.open_button.clicked.connect(self.open_last)
         self.location_button.clicked.connect(self.open_last_location)
         self._update_dpi_visibility()
@@ -389,6 +390,12 @@ class OutputPanel(QWidget):
     def open_last_location(self) -> None:
         if self._last_path:
             self.location_requested.emit(self._last_path)
+
+    def _show_elements_dialog(self) -> None:
+        # Tool 层窗口：必须跟着工作台浮层抬升，否则会被浮层压在下面看不见
+        self.elements_dialog.show()
+        self.elements_dialog.raise_()
+        self.elements_dialog.activateWindow()
 
     def _on_element_toggled(self) -> None:
         self._update_item_controls_enabled()

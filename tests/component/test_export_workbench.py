@@ -1363,6 +1363,31 @@ def test_elements_dialog_stays_a_top_level_window(qapp, capture_spy):
     wb.popovers.close_all()
 
 
+def test_elements_dialog_floats_with_workbench_and_closes_with_it(qapp, capture_spy):
+    """对话框须与 Qt.Tool 工作台同层，且随工作台关闭，避免藏到浮层背后或残留。"""
+
+    wb = ExportWorkbenchService.get_instance().open(QWidget())
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    dialog = wb.output_panel.elements_dialog
+    assert dialog.windowType() & Qt.WindowType.Tool
+    assert not wb.output_panel.elements_button.autoDefault()
+
+    wb.ribbon.export_menu_button.click()
+    wb.output_panel.elements_button.click()
+    for _ in range(4):
+        qapp.processEvents()
+    assert dialog.isVisible()
+
+    wb.close()
+    for _ in range(4):
+        qapp.processEvents()
+    assert not dialog.isVisible()
+
+
 def test_export_busy_closes_and_disables_param_entries(qapp, qtbot, capture_spy):
     source = QWidget()
     qtbot.addWidget(source)
