@@ -20,6 +20,8 @@ DEFAULT_DPI = 300.0
 
 # 13⅓ × 7.5 inch：常见 16:9 宽屏演示文稿；内部保留精确比例。
 PPT_16_9_SIZE_MM = Size2D(40.0 / 3.0 * MM_PER_INCH, 7.5 * MM_PER_INCH)
+# 20:9：16:9 页面去掉标题带与底栏色标后的贴图区；与 16:9 预设同宽。
+PPT_16_9_PLOT_SIZE_MM = Size2D(40.0 / 3.0 * MM_PER_INCH, 6.0 * MM_PER_INCH)
 PPT_4_3_SIZE_MM = Size2D(10.0 * MM_PER_INCH, 7.5 * MM_PER_INCH)
 DOC_3_2_LONG_EDGE_MM = 3200.0 / DEFAULT_DPI * MM_PER_INCH
 DOC_3_2_SIZE_MM = Size2D(DOC_3_2_LONG_EDGE_MM, DOC_3_2_LONG_EDGE_MM * 2.0 / 3.0)
@@ -127,6 +129,8 @@ def preset_size(
         return current
     if preset == CanvasPreset.PPT_16_9:
         return PPT_16_9_SIZE_MM
+    if preset == CanvasPreset.PPT_16_9_PLOT:
+        return PPT_16_9_PLOT_SIZE_MM
     if preset == CanvasPreset.PPT_4_3:
         return PPT_4_3_SIZE_MM
     if preset == CanvasPreset.DOC_3_2:

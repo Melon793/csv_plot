@@ -26,6 +26,7 @@ class LengthUnit(StrEnum):
 class CanvasPreset(StrEnum):
     CURRENT = "current"
     PPT_16_9 = "ppt_16_9"
+    PPT_16_9_PLOT = "ppt_16_9_plot"
     PPT_4_3 = "ppt_4_3"
     DOC_3_2 = "doc_3_2"
     A4_LANDSCAPE = "a4_landscape"

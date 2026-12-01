@@ -108,6 +108,18 @@ def test_default_canvas_is_ppt_16_9_transparent_and_reports_300dpi(panel) -> Non
     assert "4000 × 2250 px" in panel.output_value.text()
 
 
+def test_plot_preset_is_20_by_9_and_keeps_ppt_width(panel) -> None:
+    panel.preset_combo.setCurrentIndex(
+        panel.preset_combo.findData(CanvasPreset.PPT_16_9_PLOT)
+    )
+    spec = panel.canvas_spec
+    assert spec is not None
+    assert spec.preset == CanvasPreset.PPT_16_9_PLOT
+    assert spec.size.width_mm == pytest.approx(PPT_16_9_SIZE_MM.width_mm)
+    assert spec.size.width_mm / spec.size.height_mm == pytest.approx(20.0 / 9.0)
+    assert "4000 × 1800 px" in panel.output_value.text()
+
+
 def test_presets_ratio_lock_and_unit_switch_keep_physical_size(panel) -> None:
     panel.preset_combo.setCurrentIndex(
         panel.preset_combo.findData(CanvasPreset.PPT_4_3)

@@ -7,6 +7,7 @@ import pytest
 from src.core.export_math import (
     A4_LANDSCAPE_SIZE_MM,
     DOC_3_2_SIZE_MM,
+    PPT_16_9_PLOT_SIZE_MM,
     PPT_16_9_SIZE_MM,
     PPT_4_3_SIZE_MM,
     contain_frame,
@@ -79,6 +80,7 @@ def test_point_unit_conversion():
     ("preset", "expected"),
     [
         (CanvasPreset.PPT_16_9, PPT_16_9_SIZE_MM),
+        (CanvasPreset.PPT_16_9_PLOT, PPT_16_9_PLOT_SIZE_MM),
         (CanvasPreset.PPT_4_3, PPT_4_3_SIZE_MM),
         (CanvasPreset.DOC_3_2, DOC_3_2_SIZE_MM),
         (CanvasPreset.A4_LANDSCAPE, A4_LANDSCAPE_SIZE_MM),
@@ -86,6 +88,12 @@ def test_point_unit_conversion():
 )
 def test_canvas_presets(preset, expected):
     assert preset_size(preset) is expected
+
+
+def test_ppt_plot_preset_is_20_by_9():
+    size = preset_size(CanvasPreset.PPT_16_9_PLOT)
+    assert size.width_mm / size.height_mm == pytest.approx(20.0 / 9.0)
+    assert size.width_mm == pytest.approx(preset_size(CanvasPreset.PPT_16_9).width_mm)
 
 
 def test_current_and_custom_canvas_presets():
