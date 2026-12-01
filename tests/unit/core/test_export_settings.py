@@ -11,6 +11,7 @@ import pytest
 from src.core.export_models import (
     DEFAULT_EXPORT_ELEMENTS,
     BackgroundMode,
+    CanvasLayoutMode,
     CanvasPreset,
     LengthUnit,
     OutputFormat,
@@ -56,6 +57,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         dpi=220.0,
         preset=CanvasPreset.CUSTOM,
         background=BackgroundMode.WHITE,
+        layout_mode=CanvasLayoutMode.CONTAIN,
         unit=LengthUnit.CM,
         canvas_width_mm=320.0,
         canvas_height_mm=180.0,
@@ -79,6 +81,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         "dpi",
         "preset",
         "background",
+        "layout_mode",
         "unit",
         "canvas_width_mm",
         "canvas_height_mm",
@@ -109,6 +112,8 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         ("canvas_width_mm", 10**1000),
         ("preset", "unknown"),
         ("background", "unknown"),
+        ("layout_mode", "unknown"),
+        ("layout_mode", 1),
         ("unit", "unknown"),
         ("canvas_width_mm", True),
         ("canvas_width_mm", 0),
@@ -164,12 +169,22 @@ def test_serializer_normalizes_invalid_dto_values() -> None:
     preferences = ExportPreferences(
         dpi=True,
         include_elements=frozenset({"curves", "unknown"}),
+        layout_mode="unknown",  # type: ignore[arg-type]
     )
 
     payload = json.loads(export_preferences_to_json(preferences))
 
     assert payload["dpi"] == 300.0
     assert payload["include_elements"] == sorted(DEFAULT_EXPORT_ELEMENTS)
+    assert payload["layout_mode"] == "stretch"
+
+
+def test_layout_mode_defaults_to_stretch_and_roundtrips() -> None:
+    assert ExportPreferences().layout_mode is CanvasLayoutMode.STRETCH
+    payload = json.loads(export_preferences_to_json(ExportPreferences()))
+    assert payload["layout_mode"] == "stretch"
+    keep = parse_export_preferences(json.dumps({"layout_mode": "contain"}))
+    assert keep.layout_mode is CanvasLayoutMode.CONTAIN
 
 
 @pytest.mark.parametrize(

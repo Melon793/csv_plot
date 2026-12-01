@@ -521,6 +521,7 @@ class ExportWorkbench(QWidget):
                 dpi=self.output_panel.dpi,
                 preset=spec.preset,
                 background=spec.background,
+                layout_mode=spec.layout_mode,
                 unit=spec.unit,
                 canvas_width_mm=spec.size.width_mm,
                 canvas_height_mm=spec.size.height_mm,
@@ -938,6 +939,7 @@ class ExportWorkbench(QWidget):
                 unit=preferences.unit,
                 ratio_locked=preferences.ratio_locked,
                 margin_mm=preferences.margin_mm,
+                layout_mode=preferences.layout_mode,
             )
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec

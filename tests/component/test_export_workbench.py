@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QWidget,
 )
 from shiboken6 import delete, isValid
@@ -27,6 +28,7 @@ from shiboken6 import delete, isValid
 from src.core.export_math import pixels_per_meter_to_dpi
 from src.core.export_models import (
     BackgroundMode,
+    CanvasLayoutMode,
     CanvasPreset,
     CanvasSpec,
     CommitStatus,
@@ -39,8 +41,10 @@ from src.core.export_models import (
     Size2D,
 )
 from src.core.export_png import parse_png
+from src.core.export_settings import parse_export_preferences
 from src.core.export_svg import parse_svg
 from src.core.report_annotation import ReportAnnotation
+from src.core.settings import ConfigKey
 from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.output_panel import OutputPanel
@@ -602,7 +606,7 @@ def test_canvas_popover_keeps_controls_inside_its_width(qapp, capture_spy):
     assert popover.isVisible()
     assert popover.width() == 352
 
-    widget_types = (QCheckBox, QComboBox, QDoubleSpinBox, QPushButton)
+    widget_types = (QCheckBox, QComboBox, QDoubleSpinBox, QPushButton, QRadioButton)
     controls = [
         control
         for control in wb.canvas_popover.findChildren(QWidget)
@@ -618,6 +622,27 @@ def test_canvas_popover_keeps_controls_inside_its_width(qapp, capture_spy):
         checked += 1
     assert checked >= 10
     wb.popovers.close_all()
+
+
+def test_layout_mode_preference_survives_reopen(qapp, capture_spy):
+    import src.ui.export.workbench as workbench_module
+
+    wb = _open_workbench(qapp)
+    assert wb.canvas_panel.layout_mode is CanvasLayoutMode.STRETCH
+
+    wb.canvas_panel.keep_radio.setChecked(True)
+    raw = workbench_module.AppSettings().get_value(
+        ConfigKey.EXPORT_WORKBENCH_PREFERENCES, ""
+    )
+    assert parse_export_preferences(raw).layout_mode is CanvasLayoutMode.CONTAIN
+
+    wb.close()
+    flush_deferred_deletes()
+    ExportWorkbenchService._reset_for_tests()
+
+    reopened = _open_workbench(qapp)
+    assert reopened.canvas_panel.keep_radio.isChecked()
+    assert reopened.canvas_panel.layout_mode is CanvasLayoutMode.CONTAIN
 
 
 def test_style_popover_follows_selection_and_kind(qapp, capture_spy):

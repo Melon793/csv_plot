@@ -10,9 +10,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QHBoxLayout,
     QLabel,
-    QPushButton,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -27,10 +26,12 @@ from src.core.export_math import (
     pixels_to_physical,
     preset_size,
     resize_canvas_side,
+    stretch_frame,
     to_mm,
 )
 from src.core.export_models import (
     BackgroundMode,
+    CanvasLayoutMode,
     CanvasPreset,
     CanvasSpec,
     ExportScope,
@@ -89,7 +90,7 @@ class CanvasPanel(QWidget):
         self._snapshot: ExportSnapshot | None = None
         self._source_size = Size2D(800.0 * MM_PER_INCH / 96.0, 600.0 * MM_PER_INCH / 96.0)
         self._content_aspect = 4.0 / 3.0
-        self._mode = "contain"
+        self._mode = "stretch"
         self._spec: CanvasSpec | None = None
         self._scope: ExportScope | None = None
         self._updating = False
@@ -157,17 +158,33 @@ class CanvasPanel(QWidget):
 
         root.addLayout(form)
 
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(5)
-        for text, mode in (("含入", "contain"), ("居中", "center"), ("铺满", "cover")):
-            button = QPushButton(text, self)
-            button.clicked.connect(lambda _checked=False, value=mode: self._on_layout_action(value))
-            actions.addWidget(button)
-        root.addLayout(actions)
+        mode_box = QVBoxLayout()
+        mode_box.setContentsMargins(0, 0, 0, 0)
+        mode_box.setSpacing(1)
+        mode_title = QLabel("布局", self)
+        mode_title.setStyleSheet(f"color: {TEXT_MUTED};")
+        mode_box.addWidget(mode_title)
+        self.keep_radio = QRadioButton("保持比例", self)
+        self.keep_radio.setAccessibleName("布局：保持比例，完整显示，可能留白")
+        self.keep_hint = QLabel("完整显示，可能留白", self)
+        self.keep_hint.setStyleSheet(f"color: {TEXT_MUTED}; margin-left: 20px;")
+        self.stretch_radio = QRadioButton("拉伸填满", self)
+        self.stretch_radio.setAccessibleName("布局：拉伸填满，不留白，图形会变形")
+        self.stretch_radio.setChecked(True)
+        self.stretch_hint = QLabel("不留白，图形会变形", self)
+        self.stretch_hint.setStyleSheet(f"color: {TEXT_MUTED}; margin-left: 20px;")
+        for widget in (
+            self.keep_radio,
+            self.keep_hint,
+            self.stretch_radio,
+            self.stretch_hint,
+        ):
+            mode_box.addWidget(widget)
+        root.addLayout(mode_box)
 
-        self.mode_value = QLabel("含入画布", self)
+        self.mode_value = QLabel("拉伸填满", self)
         self.mode_value.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.mode_value.setWordWrap(True)
         root.addWidget(self.mode_value)
         self.output_value = QLabel(self)
         self.output_value.setWordWrap(True)
@@ -182,6 +199,12 @@ class CanvasPanel(QWidget):
         self.margin_spin.valueChanged.connect(self._on_margin)
         self.background_combo.currentIndexChanged.connect(self._on_background)
         self.ratio_check.toggled.connect(self._on_ratio_lock)
+        self.keep_radio.toggled.connect(
+            lambda checked: checked and self._on_layout_action("contain")
+        )
+        self.stretch_radio.toggled.connect(
+            lambda checked: checked and self._on_layout_action("stretch")
+        )
         self.preview_checker.toggled.connect(self.preview_checker_changed.emit)
         self.preview_dark.toggled.connect(self.preview_dark_changed.emit)
 
@@ -196,6 +219,10 @@ class CanvasPanel(QWidget):
     @property
     def content_aspect(self) -> float:
         return self._content_aspect
+
+    @property
+    def layout_mode(self) -> CanvasLayoutMode:
+        return self._layout_mode()
 
     def sync_snapshot(self, snapshot: ExportSnapshot) -> CanvasSpec:
         """更新“当前图”尺寸；已有用户画布设置在刷新后继续保留。"""
@@ -223,7 +250,11 @@ class CanvasPanel(QWidget):
                 preset=CanvasPreset.CURRENT,
                 margin_mm=margin,
             )
-        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._spec = replace(
+            self._spec,
+            plot_frame=self._layout_frame(self._spec),
+            layout_mode=self._layout_mode(),
+        )
         self._sync_controls()
         self._update_summary()
         self._refresh_scope_label()
@@ -264,6 +295,7 @@ class CanvasPanel(QWidget):
         unit: LengthUnit = LengthUnit.MM,
         ratio_locked: bool = True,
         margin_mm: float = 0.0,
+        layout_mode: CanvasLayoutMode = CanvasLayoutMode.STRETCH,
     ) -> None:
         """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
 
@@ -276,7 +308,9 @@ class CanvasPanel(QWidget):
         )
         if margin_mm < 0.0 or margin_mm * 2.0 >= min(size.width_mm, size.height_mm):
             margin_mm = 0.0
-        self._mode = "contain" if preset != CanvasPreset.CUSTOM else self._mode
+        self._mode = (
+            "stretch" if layout_mode == CanvasLayoutMode.STRETCH else "contain"
+        )
         self._spec = replace(
             self._spec,
             size=size,
@@ -286,7 +320,11 @@ class CanvasPanel(QWidget):
             margin_mm=margin_mm,
             background=background,
         )
-        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._spec = replace(
+            self._spec,
+            plot_frame=self._layout_frame(self._spec),
+            layout_mode=self._layout_mode(),
+        )
         self._sync_controls()
         self._update_summary()
 
@@ -296,23 +334,40 @@ class CanvasPanel(QWidget):
         if self._spec is None:
             return
         self._mode = "manual"
-        self._spec = replace(self._spec, plot_frame=frame)
+        self._spec = replace(
+            self._spec, plot_frame=frame, layout_mode=CanvasLayoutMode.CONTAIN
+        )
         self._update_summary()
 
     def set_snapshot_enabled(self, enabled: bool) -> None:
         self.setEnabled(enabled)
 
+    def _layout_mode(self) -> CanvasLayoutMode:
+        return (
+            CanvasLayoutMode.STRETCH
+            if self._mode == "stretch"
+            else CanvasLayoutMode.CONTAIN
+        )
+
     def _make_spec(self, size: Size2D, preset: CanvasPreset) -> CanvasSpec:
+        frame = (
+            stretch_frame(size)
+            if self._mode == "stretch"
+            else contain_frame(size, self._content_aspect)
+        )
         return CanvasSpec(
             size=size,
             preset=preset,
             unit=self.unit_combo.currentData(),
             ratio_locked=self.ratio_check.isChecked(),
-            plot_frame=contain_frame(size, self._content_aspect),
+            plot_frame=frame,
             background=self.background_combo.currentData(),
+            layout_mode=self._layout_mode(),
         )
 
     def _layout_frame(self, spec: CanvasSpec) -> PlotFrame:
+        if self._mode == "stretch":
+            return stretch_frame(spec.size, spec.margin_mm)
         if self._mode == "cover":
             return cover_frame(spec.size, self._content_aspect, spec.margin_mm)
         if self._mode in {"manual", "center"}:
@@ -330,13 +385,17 @@ class CanvasPanel(QWidget):
     def _emit(self) -> None:
         if self._updating or self._spec is None:
             return
-        self._spec = replace(self._spec, plot_frame=self._layout_frame(self._spec))
+        self._spec = replace(
+            self._spec,
+            plot_frame=self._layout_frame(self._spec),
+            layout_mode=self._layout_mode(),
+        )
         self._sync_controls()
         self._update_summary()
         self.spec_changed.emit(self._spec)
 
     def _on_layout_action(self, mode: str) -> None:
-        if self._spec is None:
+        if self._updating or self._spec is None:
             return
         self._mode = mode
         self._emit()
@@ -349,7 +408,9 @@ class CanvasPanel(QWidget):
             self._spec = replace(self._spec, preset=preset)
         else:
             size = preset_size(preset, current=self._source_size)
-            self._mode = "contain"
+            # 两档布局都由画布尺寸推导版框，换预设不应丢掉用户选的档位。
+            if self._mode not in {"contain", "stretch"}:
+                self._mode = "stretch"
             self._spec = replace(self._spec, size=size, preset=preset)
         self._emit()
 
@@ -369,7 +430,8 @@ class CanvasPanel(QWidget):
             width_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
             ratio_locked=self.ratio_check.isChecked(),
         )
-        self._mode = "contain"
+        if self._mode not in {"contain", "stretch"}:
+            self._mode = "stretch"
         self._spec = replace(self._spec, size=size, preset=CanvasPreset.CUSTOM)
         self._emit()
 
@@ -381,14 +443,16 @@ class CanvasPanel(QWidget):
             height_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
             ratio_locked=self.ratio_check.isChecked(),
         )
-        self._mode = "contain"
+        if self._mode not in {"contain", "stretch"}:
+            self._mode = "stretch"
         self._spec = replace(self._spec, size=size, preset=CanvasPreset.CUSTOM)
         self._emit()
 
     def _on_margin(self, value: float) -> None:
         if self._updating or self._spec is None or value < 0.0:
             return
-        self._mode = "contain"
+        if self._mode not in {"contain", "stretch"}:
+            self._mode = "stretch"
         self._spec = replace(
             self._spec,
             margin_mm=to_mm(value, self._spec.unit, dpi=DEFAULT_DPI),
@@ -423,8 +487,41 @@ class CanvasPanel(QWidget):
             self.margin_spin.setValue(from_mm(spec.margin_mm, spec.unit, dpi=DEFAULT_DPI))
             self.ratio_check.setChecked(spec.ratio_locked)
             self.background_combo.setCurrentIndex(self.background_combo.findData(spec.background))
+            self.keep_radio.setChecked(self._mode != "stretch")
+            self.stretch_radio.setChecked(self._mode == "stretch")
         finally:
             self._updating = False
+
+    def _band_summary(self, spec: CanvasSpec) -> str:
+        """保持比例时的留白读数；左右/上下各自成对（版框居中）。"""
+
+        frame = spec.plot_frame
+        left = frame.x_mm
+        right = spec.size.width_mm - (frame.x_mm + frame.width_mm)
+        top = frame.y_mm
+        bottom = spec.size.height_mm - (frame.y_mm + frame.height_mm)
+        parts: list[str] = []
+        if left > 0.05 or right > 0.05:
+            side = (left + right) / 2.0
+            parts.append(
+                f"左右各 {side:.1f} mm（{side / spec.size.width_mm * 100.0:.1f}%）"
+            )
+        if top > 0.05 or bottom > 0.05:
+            side = (top + bottom) / 2.0
+            parts.append(
+                f"上下各 {side:.1f} mm（{side / spec.size.height_mm * 100.0:.1f}%）"
+            )
+        return "｜".join(parts) if parts else "无留白"
+
+    def _stretch_factors(self, spec: CanvasSpec) -> tuple[float, float]:
+        """拉伸倍率＝画布内缩矩形 ÷ 内容等比装入矩形。"""
+
+        inset = stretch_frame(spec.size, spec.margin_mm)
+        contain = contain_frame(spec.size, self._content_aspect, spec.margin_mm)
+        return (
+            inset.width_mm / contain.width_mm,
+            inset.height_mm / contain.height_mm,
+        )
 
     def _update_summary(self) -> None:
         spec = self._spec
@@ -434,12 +531,19 @@ class CanvasPanel(QWidget):
             return
         width_px, height_px = physical_to_pixels(spec.size, DEFAULT_DPI)
         labels = {
-            "contain": "含入画布",
             "center": "居中版框",
             "cover": "铺满画布（超出部分会裁切）",
             "manual": "手动版框",
         }
-        self.mode_value.setText(labels[self._mode])
+        if self._mode == "stretch":
+            factor_x, factor_y = self._stretch_factors(spec)
+            self.mode_value.setText(
+                f"拉伸填满 · X ×{factor_x:.2f}｜Y ×{factor_y:.2f}"
+            )
+        elif self._mode == "contain":
+            self.mode_value.setText(f"保持比例 · {self._band_summary(spec)}")
+        else:
+            self.mode_value.setText(labels[self._mode])
         self.output_value.setText(
             f"{spec.size.width_mm:.2f} × {spec.size.height_mm:.2f} mm\n"
             f"{int(DEFAULT_DPI)} DPI 下为 {width_px} × {height_px} px"

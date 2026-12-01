@@ -11,6 +11,7 @@ from src.core.export_math import preset_size
 from src.core.export_models import (
     DEFAULT_EXPORT_ELEMENTS,
     BackgroundMode,
+    CanvasLayoutMode,
     CanvasPreset,
     LengthUnit,
     OutputFormat,
@@ -30,6 +31,7 @@ class ExportPreferences:
     dpi: float = 300.0
     preset: CanvasPreset = CanvasPreset.PPT_16_9
     background: BackgroundMode = BackgroundMode.TRANSPARENT
+    layout_mode: CanvasLayoutMode = CanvasLayoutMode.STRETCH
     unit: LengthUnit = LengthUnit.MM
     canvas_width_mm: float = _DEFAULT_CANVAS_SIZE.width_mm
     canvas_height_mm: float = _DEFAULT_CANVAS_SIZE.height_mm
@@ -178,6 +180,11 @@ def parse_export_preferences(raw: object) -> ExportPreferences:
             data.get("background"),
             BackgroundMode.TRANSPARENT,
         ),
+        layout_mode=_enum_value(
+            CanvasLayoutMode,
+            data.get("layout_mode"),
+            CanvasLayoutMode.STRETCH,
+        ),
         unit=_enum_value(LengthUnit, data.get("unit"), LengthUnit.MM),
         canvas_width_mm=canvas_width_mm,
         canvas_height_mm=canvas_height_mm,
@@ -233,6 +240,11 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             _enum_token(preferences.background),
             BackgroundMode.TRANSPARENT,
         ),
+        layout_mode=_enum_value(
+            CanvasLayoutMode,
+            _enum_token(preferences.layout_mode),
+            CanvasLayoutMode.STRETCH,
+        ),
         unit=_enum_value(
             LengthUnit,
             _enum_token(preferences.unit),
@@ -277,6 +289,7 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             "dpi": normalized.dpi,
             "preset": normalized.preset.value,
             "background": normalized.background.value,
+            "layout_mode": normalized.layout_mode.value,
             "unit": normalized.unit.value,
             "canvas_width_mm": normalized.canvas_width_mm,
             "canvas_height_mm": normalized.canvas_height_mm,
