@@ -419,8 +419,13 @@ class PlotPage:
     def _notify_layout_changed(self) -> None:
         for container in self.plot_widgets:
             pw = getattr(container, "plot_widget", None)
-            if pw is not None:
-                pw.notify_source_candidate("页面布局")
+            notify = getattr(pw, "notify_source_candidate", None)
+            if not callable(notify):
+                continue
+            try:
+                notify("页面布局")
+            except RuntimeError:
+                continue
 
     def _notify_axis_width_changed(self) -> None:
         """轴宽落定后通知导出会话（捕获前 flush 会抑制本次通知）。"""
@@ -1066,6 +1071,7 @@ class PlotPage:
                 self.plot_layout.setRowStretch(row, max(1, pct // 25))
             else:
                 self.plot_layout.setRowStretch(row, 0)
+        self._notify_layout_changed()
 
     def get_row_height(self, row: int) -> int:
         return self.row_height_factors.get(row, 100)

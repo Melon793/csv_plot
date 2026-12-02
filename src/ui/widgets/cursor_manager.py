@@ -371,7 +371,9 @@ class CursorManager:
             safe_qt_op(self._update_multi_curve_cursor_label)
         finally:
             self._cursor_label_busy = False
-            self.pw.notify_source_candidate("游标")
+            # 游标不可见时无 sigPositionChanged 可依赖，显式通知导出会话；
+            # 退出/销毁期的死包装在这里也不能再抛。
+            safe_qt_op(self.pw.notify_source_candidate, "游标")
 
     def _is_cursor_update_locked(self) -> bool:
         """判断 cursor 相关回调是否需要被暂时禁用"""
@@ -1916,6 +1918,9 @@ class CursorManager:
                 self.pinned_index_values = []
             else:
                 self.update_cursor_label()
+        # 隐藏游标/仅隐藏数值不会触发位置信号，必须显式通知导出会话；
+        # 显示路径的重复通知由变更中心按原因合并。
+        self.pw.notify_source_candidate("游标")
 
     def pin_cursor(self, x_value: float):
         """固定光标到指定位置"""

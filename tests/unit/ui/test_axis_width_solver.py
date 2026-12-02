@@ -280,6 +280,15 @@ def test_flush_suppresses_source_candidate_notification(qapp):
     assert reasons == []
 
 
+def test_set_all_row_height_notifies_layout(qapp):
+    container = FakeContainer(FakePW(20))
+    reasons = []
+    container.plot_widget.notify_source_candidate = reasons.append
+    page = _page(qapp, [container])
+    page.set_all_row_height(150)
+    assert reasons == ["页面布局"]
+
+
 def test_flush_executes_pending_sync(qapp):
     container = FakeContainer(FakePW(100))
     page = _page(qapp, [container])
