@@ -618,7 +618,7 @@ def test_canvas_popover_keeps_controls_inside_its_width(qapp, capture_spy):
     wb.ribbon.canvas_menu_button.click()
     popover = wb.canvas_popover
     assert popover.isVisible()
-    assert popover.width() == 352
+    assert popover.width() == 380
 
     widget_types = (QCheckBox, QComboBox, QDoubleSpinBox, QPushButton, QRadioButton)
     controls = [

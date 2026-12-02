@@ -177,6 +177,45 @@ def test_stretch_is_default_and_keep_has_distinct_geometry(panel) -> None:
     assert "左右各" in panel.mode_value.text()
 
 
+def test_layout_mode_cards_are_clickable_across_full_card(panel, qtbot) -> None:
+    """卡片内容自绘、QRadioButton 文字为空，整块卡片都必须响应点击。"""
+
+    panel.resize(380, 700)
+    qtbot.addWidget(panel)
+    panel.show()
+    qtbot.waitExposed(panel)
+    corner = QPoint(panel.keep_radio.width() - 6, panel.keep_radio.height() - 6)
+    # 点右下角：远离原生 indicator/text 的默认命中矩形。
+    qtbot.mouseClick(panel.keep_radio, Qt.MouseButton.LeftButton, pos=corner)
+    assert panel.keep_radio.isChecked()
+    assert panel.layout_mode is CanvasLayoutMode.CONTAIN
+    # 已选中的卡再点不会取消选中。
+    qtbot.mouseClick(panel.keep_radio, Qt.MouseButton.LeftButton, pos=corner)
+    assert panel.keep_radio.isChecked()
+    # 右侧卡同样整块可点，切回拉伸填满。
+    qtbot.mouseClick(panel.stretch_radio, Qt.MouseButton.LeftButton, pos=corner)
+    assert panel.stretch_radio.isChecked()
+    assert panel.layout_mode is CanvasLayoutMode.STRETCH
+
+
+def test_layout_mode_card_click_is_ignored_when_disabled(qtbot) -> None:
+    """未捕获快照时面板禁用，点击卡片不得改变布局模式。"""
+
+    panel = CanvasPanel()
+    panel.resize(380, 700)
+    qtbot.addWidget(panel)
+    panel.show()
+    qtbot.waitExposed(panel)
+    card = panel.keep_radio
+    qtbot.mouseClick(
+        card,
+        Qt.MouseButton.LeftButton,
+        pos=QPoint(card.width() - 6, card.height() - 6),
+    )
+    assert not card.isChecked()
+    assert panel.layout_mode is CanvasLayoutMode.STRETCH
+
+
 def test_margin_and_background_changes_emit_new_spec(panel) -> None:
     changes = []
     panel.spec_changed.connect(changes.append)

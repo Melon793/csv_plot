@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QLocale, Qt, Signal
+from PySide6.QtCore import QLocale, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
     QLabel,
     QRadioButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -44,7 +48,7 @@ from src.core.export_models import (
     PlotFrame,
     Size2D,
 )
-from src.ui.theme import TEXT_MUTED
+from src.ui.theme import ACCENT, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
 
 
 PRESET_LABELS = {
@@ -68,9 +72,41 @@ BACKGROUND_LABELS = {
     BackgroundMode.THEME: "主题背景",
 }
 
+# 卡片/摘要的内容面与模式卡自绘色。集中在这里，避免同一块色值散落在
+# 布局、自绘与 QSS 三处漂移。
+_CARD_BORDER = "#EAECEF"
+_SUMMARY_BG = "#F7F8FA"
+_SUMMARY_BORDER = "#EDEFF2"
+_TEXT_BODY = "#3C4043"
+_TEXT_SECONDARY = "#6B7280"
+_TEXT_DISABLED = "#B0B5BD"
+_MODE_BORDER = "#DFE3E8"
+_MODE_HOVER_BG = "#FAFBFD"
+_MODE_HOVER_BORDER = "#B9C6D6"
+_THUMB_BORDER = "#C9CDD4"
+_THUMB_FILL = "#D6E4F4"
+_THUMB_FILL_BORDER = "#8FB0D2"
+
+
+def _set_text_color(widget: QWidget, color: str) -> None:
+    """静态文字色走调色板而不是内联 QSS：内联 color 会压过父级 :disabled，
+    导致面板禁用时这些标签仍是启用色，与原生控件的灰态不一致。"""
+
+    palette = widget.palette()
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+        palette.setColor(group, QPalette.ColorRole.WindowText, QColor(color))
+    palette.setColor(
+        QPalette.ColorGroup.Disabled,
+        QPalette.ColorRole.WindowText,
+        QColor(_TEXT_DISABLED),
+    )
+    widget.setPalette(palette)
+
 
 class _SizeSpin(QDoubleSpinBox):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, stretchable: bool = False
+    ) -> None:
         super().__init__(parent)
         self.setDecimals(3)
         self.setRange(0.001, 100_000.0)
@@ -79,8 +115,132 @@ class _SizeSpin(QDoubleSpinBox):
         self.setKeyboardTracking(False)
         # 固定小数点语义，避免中文输入法把逗号解释为 1,5 → 15。
         self.setLocale(QLocale(QLocale.Language.C, QLocale.Country.UnitedStates))
-        self.setFixedWidth(104)
+        if stretchable:
+            # 宽/高并排时由列宽决定宽度，边距等单值输入仍保持 104 定宽。
+            self.setMinimumWidth(104)
+            self.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+        else:
+            self.setFixedWidth(104)
         self.setAlignment(Qt.AlignmentFlag.AlignRight)
+
+
+class _LayoutModeCard(QRadioButton):
+    """排版模式卡：缩略图 + 标题 + 说明，保留 QRadioButton 的互斥与键盘语义。
+
+    缩略图只表达「有留白 / 铺满」这一信息通道，原生 radio 画不出来，因此
+    自绘卡片内容；按钮壳仍是 QRadioButton 本身（空格切换、方向键互斥、
+    accessibleName 全部沿用原生行为）。
+    """
+
+    HEIGHT = 88
+
+    def __init__(
+        self,
+        title: str,
+        desc: str,
+        *,
+        stretched: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("", parent)
+        self._title = title
+        self._desc = desc
+        self._stretched = stretched
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.setFixedHeight(self.HEIGHT)
+
+    def sizeHint(self) -> QSize:
+        return QSize(150, self.HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(120, self.HEIGHT)
+
+    def enterEvent(self, event):  # noqa: N802 - Qt 命名
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802 - Qt 命名
+        self.update()
+        super().leaveEvent(event)
+
+    def hitButton(self, pos) -> bool:  # noqa: N802 - Qt 命名
+        # QRadioButton 默认只认 indicator+文字矩形；卡片内容全部自绘、文字为空，
+        # 不重写时只有左侧十几像素可点（真机反馈「保持比例点不动」）。
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            # 未捕获快照时整块面板禁用：卡片随之降透明度，与原生控件的灰态一致。
+            if not self.isEnabled():
+                painter.setOpacity(0.55)
+            rect = QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75)
+            checked = self.isChecked()
+            if checked:
+                painter.setBrush(QColor(TINT_SOFT))
+                border = QPen(QColor(ACCENT), 1.5)
+            elif self.underMouse():
+                painter.setBrush(QColor(_MODE_HOVER_BG))
+                border = QPen(QColor(_MODE_HOVER_BORDER), 1.0)
+            else:
+                painter.setBrush(QColor("#FFFFFF"))
+                border = QPen(QColor(_MODE_BORDER), 1.0)
+            painter.setPen(border)
+            painter.drawRoundedRect(rect, 7.0, 7.0)
+
+            thumb = QRectF(
+                rect.left() + 8.0, rect.top() + 8.0, rect.width() - 16.0, 34.0
+            )
+            painter.setPen(QPen(QColor(_THUMB_BORDER), 1.0))
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.drawRoundedRect(thumb, 3.0, 3.0)
+            pad_x = 3.0 if self._stretched else 12.0
+            painter.setPen(QPen(QColor(_THUMB_FILL_BORDER), 1.0))
+            painter.setBrush(QColor(_THUMB_FILL))
+            painter.drawRect(thumb.adjusted(pad_x, 3.0, -pad_x, -3.0))
+
+            font = self.font()
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor(TEXT_PRIMARY))
+            text_rect = QRectF(
+                rect.left() + 8.0, thumb.bottom() + 5.0, rect.width() - 16.0, 16.0
+            )
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self._title,
+            )
+
+            font.setPixelSize(10)
+            font.setWeight(QFont.Weight.Normal)
+            painter.setFont(font)
+            painter.setPen(QColor(TEXT_MUTED))
+            desc_rect = QRectF(
+                text_rect.left(), text_rect.bottom() + 1.0, text_rect.width(), 14.0
+            )
+            painter.drawText(
+                desc_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self._desc,
+            )
+
+            if self.hasFocus():
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(ACCENT), 1.0, Qt.PenStyle.DashLine))
+                painter.drawRoundedRect(
+                    rect.adjusted(2.0, 2.0, -2.0, -2.0), 5.0, 5.0
+                )
+        finally:
+            painter.end()
 
 
 class CanvasPanel(QWidget):
@@ -103,111 +263,31 @@ class CanvasPanel(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
-        form = QFormLayout()
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(7)
 
+        # 范围只读文案由浮层标题行承载（workbench 把它挂到 Popover 副标题），
+        # 面板本体不再为它占一行表单位置。未挂进标题行前保持隐藏，避免以
+        # 未布局子控件身份浮在 (0,0) 盖住「尺寸」卡。
         self.scope_label = QLabel("尚未捕获", self)
-        self.scope_label.setStyleSheet(f"color: {TEXT_MUTED};")
+        _set_text_color(self.scope_label, TEXT_MUTED)
+        font = self.scope_label.font()
+        font.setPixelSize(11)
+        self.scope_label.setFont(font)
         self.scope_label.setAccessibleName("捕获范围")
-        form.addRow("范围", self.scope_label)
+        self.scope_label.hide()
 
-        self.preset_combo = QComboBox(self)
-        for preset in PRESET_LABELS:
-            self.preset_combo.addItem(PRESET_LABELS[preset], preset)
-        self.preset_combo.setCurrentIndex(1)
-        self.preset_combo.setAccessibleName("画布比例预设")
-        form.addRow("比例", self.preset_combo)
-
-        self.unit_combo = QComboBox(self)
-        for unit in UNIT_LABELS:
-            self.unit_combo.addItem(UNIT_LABELS[unit], unit)
-        self.unit_combo.setAccessibleName("画布尺寸单位")
-        form.addRow("单位", self.unit_combo)
-
-        self.width_spin = _SizeSpin(self)
-        self.width_spin.setAccessibleName("画布宽度")
-        self.height_spin = _SizeSpin(self)
-        self.height_spin.setAccessibleName("画布高度")
-        form.addRow("宽度", self.width_spin)
-        form.addRow("高度", self.height_spin)
-
-        self.ratio_check = QCheckBox("锁定宽高比例", self)
-        self.ratio_check.setChecked(True)
-        form.addRow("", self.ratio_check)
-
-        self.margin_spin = _SizeSpin(self)
-        self.margin_spin.setRange(0.0, 100_000.0)
-        self.margin_spin.setValue(0.0)
-        self.margin_spin.setAccessibleName("画布边距")
-        form.addRow("边距", self.margin_spin)
-
-        self.background_combo = QComboBox(self)
-        for background in BACKGROUND_LABELS:
-            self.background_combo.addItem(BACKGROUND_LABELS[background], background)
-        self.background_combo.setAccessibleName("成品背景")
-        form.addRow("背景", self.background_combo)
-
-        self.scale_styles_check = QCheckBox("字号/线宽随画布缩放", self)
-        self.scale_styles_check.setChecked(True)
-        self.scale_styles_check.setAccessibleName(
-            "字号与线宽随画布缩放；关闭时按 96DPI 物理尺寸出图"
-        )
-        self.scale_styles_check.setToolTip(
-            "开启时字号、线宽、刻度与图例间距随版框一起缩放，预览与实机观感一致；"
-            "关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
-        )
-        form.addRow("", self.scale_styles_check)
-
-        self.preview_checker = QCheckBox("透明背景棋盘格", self)
-        self.preview_checker.setChecked(True)
-        form.addRow("", self.preview_checker)
-        self.preview_dark = QCheckBox("深色查看底", self)
-        form.addRow("", self.preview_dark)
-
-        for check in (
-            self.ratio_check,
-            self.scale_styles_check,
-            self.preview_checker,
-            self.preview_dark,
-        ):
-            check.setMinimumHeight(20)
-
-        root.addLayout(form)
-
-        mode_box = QVBoxLayout()
-        mode_box.setContentsMargins(0, 0, 0, 0)
-        mode_box.setSpacing(1)
-        mode_title = QLabel("布局", self)
-        mode_title.setStyleSheet(f"color: {TEXT_MUTED};")
-        mode_box.addWidget(mode_title)
-        self.keep_radio = QRadioButton("保持比例", self)
-        self.keep_radio.setAccessibleName("布局：保持比例，完整显示，可能留白")
-        self.keep_hint = QLabel("完整显示，可能留白", self)
-        self.keep_hint.setStyleSheet(f"color: {TEXT_MUTED}; margin-left: 20px;")
-        self.stretch_radio = QRadioButton("拉伸填满", self)
-        self.stretch_radio.setAccessibleName("布局：拉伸填满，不留白，图形会变形")
-        self.stretch_radio.setChecked(True)
-        self.stretch_hint = QLabel("不留白，图形会变形", self)
-        self.stretch_hint.setStyleSheet(f"color: {TEXT_MUTED}; margin-left: 20px;")
-        for widget in (
-            self.keep_radio,
-            self.keep_hint,
-            self.stretch_radio,
-            self.stretch_hint,
-        ):
-            mode_box.addWidget(widget)
-        root.addLayout(mode_box)
-
-        self.mode_value = QLabel("拉伸填满", self)
-        self.mode_value.setStyleSheet(f"color: {TEXT_MUTED};")
-        self.mode_value.setWordWrap(True)
-        root.addWidget(self.mode_value)
-        self.output_value = QLabel(self)
-        self.output_value.setWordWrap(True)
-        self.output_value.setAccessibleName("输出物理尺寸与像素尺寸")
-        root.addWidget(self.output_value)
+        self._build_size_card(root)
+        self._build_layout_card(root)
+        self._build_preview_card(root)
         root.addStretch(1)
+
+        # 卡片/摘要只画容器面，复选框、下拉等仍走平台原生壳。
+        self.setStyleSheet(
+            f"QFrame#canvasCard {{"
+            f" background: #FFFFFF; border: 1px solid {_CARD_BORDER}; border-radius: 8px; }}"
+            f"QFrame#canvasSummary {{"
+            f" background: {_SUMMARY_BG}; border: 1px solid {_SUMMARY_BORDER};"
+            " border-radius: 7px; }"
+        )
 
         self.preset_combo.currentIndexChanged.connect(self._on_preset)
         self.unit_combo.currentIndexChanged.connect(self._on_unit)
@@ -229,6 +309,237 @@ class CanvasPanel(QWidget):
         self._sync_controls()
         self._update_summary()
         self.setEnabled(False)
+
+    # -- 三卡结构 -------------------------------------------------------
+    def _new_card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+        card = QFrame(self)
+        card.setObjectName("canvasCard")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(10, 8, 10, 10)
+        box.setSpacing(8)
+        title_label = QLabel(title, card)
+        font = title_label.font()
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.DemiBold)
+        title_label.setFont(font)
+        _set_text_color(title_label, _TEXT_SECONDARY)
+        box.addWidget(title_label)
+        return card, box
+
+    @staticmethod
+    def _field_label(
+        text: str,
+        *,
+        above: bool = False,
+        buddy: QWidget | None = None,
+    ) -> QLabel:
+        label = QLabel(text)
+        font = label.font()
+        font.setPixelSize(11 if above else 12)
+        label.setFont(font)
+        _set_text_color(label, _TEXT_SECONDARY if above else _TEXT_BODY)
+        if buddy is not None:
+            label.setBuddy(buddy)
+        return label
+
+    @staticmethod
+    def _switch_row(
+        text: str, check: QCheckBox, parent: QWidget
+    ) -> QHBoxLayout:
+        """标签在左、原生复选框靠右，与上方「标签 + 字段」形成不同节奏。"""
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        label = QLabel(text, parent)
+        font = label.font()
+        font.setPixelSize(12)
+        label.setFont(font)
+        _set_text_color(label, _TEXT_BODY)
+        label.setBuddy(check)
+        check.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.addWidget(label)
+        row.addStretch(1)
+        row.addWidget(check)
+        return row
+
+    def _build_size_card(self, root: QVBoxLayout) -> None:
+        card, box = self._new_card("尺寸")
+
+        preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(8)
+        self.preset_combo = QComboBox(card)
+        for preset in PRESET_LABELS:
+            self.preset_combo.addItem(PRESET_LABELS[preset], preset)
+        self.preset_combo.setCurrentIndex(1)
+        self.preset_combo.setAccessibleName("画布比例预设")
+        self.preset_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        preset_label = self._field_label("比例", buddy=self.preset_combo)
+        preset_label.setFixedWidth(44)
+        preset_row.addWidget(preset_label, 0)
+        preset_row.addWidget(self.preset_combo, 1)
+        self.unit_combo = QComboBox(card)
+        for unit in UNIT_LABELS:
+            self.unit_combo.addItem(UNIT_LABELS[unit], unit)
+        self.unit_combo.setAccessibleName("画布尺寸单位")
+        self.unit_combo.setFixedWidth(82)
+        preset_row.addWidget(self.unit_combo, 0)
+        box.addLayout(preset_row)
+
+        # 宽 × 高并排：字段标签移到输入框上方，省掉两行标签列。
+        size_grid = QGridLayout()
+        size_grid.setContentsMargins(0, 0, 0, 0)
+        size_grid.setHorizontalSpacing(8)
+        size_grid.setVerticalSpacing(3)
+        self.width_spin = _SizeSpin(card, stretchable=True)
+        self.width_spin.setAccessibleName("画布宽度")
+        self.height_spin = _SizeSpin(card, stretchable=True)
+        self.height_spin.setAccessibleName("画布高度")
+        size_grid.addWidget(
+            self._field_label("宽度", above=True, buddy=self.width_spin), 0, 0
+        )
+        size_grid.addWidget(
+            self._field_label("高度", above=True, buddy=self.height_spin), 0, 2
+        )
+        size_grid.addWidget(self.width_spin, 1, 0)
+        size_grid.addWidget(self.height_spin, 1, 2)
+        x_label = QLabel("×", card)
+        _set_text_color(x_label, TEXT_MUTED)
+        font = x_label.font()
+        font.setPixelSize(11)
+        x_label.setFont(font)
+        x_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        size_grid.addWidget(x_label, 1, 1)
+        size_grid.setColumnStretch(0, 1)
+        size_grid.setColumnStretch(2, 1)
+        size_grid.setColumnMinimumWidth(1, 12)
+        box.addLayout(size_grid)
+
+        self.ratio_check = QCheckBox("锁定宽高比例", card)
+        self.ratio_check.setChecked(True)
+        box.addWidget(self.ratio_check)
+
+        margin_row = QHBoxLayout()
+        margin_row.setContentsMargins(0, 0, 0, 0)
+        margin_row.setSpacing(8)
+        self.margin_spin = _SizeSpin(card)
+        self.margin_spin.setRange(0.0, 100_000.0)
+        self.margin_spin.setValue(0.0)
+        self.margin_spin.setAccessibleName("画布边距")
+        margin_row.addWidget(
+            self._field_label("边距", buddy=self.margin_spin), 0
+        )
+        margin_row.addWidget(self.margin_spin, 0)
+        margin_row.addStretch(1)
+        box.addLayout(margin_row)
+
+        bg_row = QHBoxLayout()
+        bg_row.setContentsMargins(0, 0, 0, 0)
+        bg_row.setSpacing(8)
+        self.background_combo = QComboBox(card)
+        for background in BACKGROUND_LABELS:
+            self.background_combo.addItem(
+                BACKGROUND_LABELS[background], background
+            )
+        self.background_combo.setAccessibleName("成品背景")
+        bg_row.addWidget(
+            self._field_label("背景", buddy=self.background_combo), 0
+        )
+        bg_row.addWidget(self.background_combo, 1)
+        box.addLayout(bg_row)
+
+        root.addWidget(card)
+
+    def _build_layout_card(self, root: QVBoxLayout) -> None:
+        card, box = self._new_card("排版")
+        modes = QHBoxLayout()
+        modes.setContentsMargins(0, 0, 0, 0)
+        modes.setSpacing(8)
+        self.keep_radio = _LayoutModeCard(
+            "保持比例", "完整显示，可能留白", stretched=False, parent=card
+        )
+        self.keep_radio.setAccessibleName("布局：保持比例，完整显示，可能留白")
+        self.stretch_radio = _LayoutModeCard(
+            "拉伸填满", "不留白，图形会变形", stretched=True, parent=card
+        )
+        self.stretch_radio.setAccessibleName(
+            "布局：拉伸填满，不留白，图形会变形"
+        )
+        self.stretch_radio.setChecked(True)
+        modes.addWidget(self.keep_radio, 1)
+        modes.addWidget(self.stretch_radio, 1)
+        box.addLayout(modes)
+
+        self.mode_value = QLabel("拉伸填满", card)
+        _set_text_color(self.mode_value, TEXT_MUTED)
+        font = self.mode_value.font()
+        font.setPixelSize(11)
+        self.mode_value.setFont(font)
+        self.mode_value.setWordWrap(True)
+        box.addWidget(self.mode_value)
+        root.addWidget(card)
+
+    def _build_preview_card(self, root: QVBoxLayout) -> None:
+        card, box = self._new_card("预览与输出")
+
+        self.scale_styles_check = QCheckBox(card)
+        self.scale_styles_check.setChecked(True)
+        self.scale_styles_check.setAccessibleName(
+            "字号与线宽随画布缩放；关闭时按 96DPI 物理尺寸出图"
+        )
+        self.scale_styles_check.setToolTip(
+            "开启时字号、线宽、刻度与图例间距随版框一起缩放，预览与实机观感一致；"
+            "关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
+        )
+        box.addLayout(
+            self._switch_row("字号/线宽随画布缩放", self.scale_styles_check, card)
+        )
+
+        self.preview_checker = QCheckBox(card)
+        self.preview_checker.setChecked(True)
+        self.preview_checker.setAccessibleName("透明背景棋盘格")
+        box.addLayout(
+            self._switch_row("透明背景棋盘格", self.preview_checker, card)
+        )
+
+        self.preview_dark = QCheckBox(card)
+        self.preview_dark.setAccessibleName("深色查看底")
+        box.addLayout(self._switch_row("深色查看底", self.preview_dark, card))
+
+        for check in (
+            self.ratio_check,
+            self.scale_styles_check,
+            self.preview_checker,
+            self.preview_dark,
+        ):
+            check.setMinimumHeight(20)
+
+        summary = QFrame(card)
+        summary.setObjectName("canvasSummary")
+        summary_box = QVBoxLayout(summary)
+        summary_box.setContentsMargins(9, 7, 9, 8)
+        summary_box.setSpacing(2)
+        self.output_size_value = QLabel("捕获快照后调整画布", summary)
+        size_font = self.output_size_value.font()
+        size_font.setPixelSize(13)
+        size_font.setWeight(QFont.Weight.DemiBold)
+        self.output_size_value.setFont(size_font)
+        self.output_size_value.setAccessibleName("输出物理尺寸")
+        summary_box.addWidget(self.output_size_value)
+        self.output_value = QLabel("", summary)
+        value_font = self.output_value.font()
+        value_font.setPixelSize(11)
+        self.output_value.setFont(value_font)
+        _set_text_color(self.output_value, TEXT_MUTED)
+        self.output_value.setWordWrap(True)
+        self.output_value.setAccessibleName("输出像素尺寸")
+        summary_box.addWidget(self.output_value)
+        box.addWidget(summary)
+
+        root.addWidget(card)
 
     @property
     def canvas_spec(self) -> CanvasSpec | None:
@@ -572,7 +883,8 @@ class CanvasPanel(QWidget):
     def _update_summary(self) -> None:
         spec = self._spec
         if spec is None:
-            self.output_value.setText("捕获快照后调整画布")
+            self.output_size_value.setText("捕获快照后调整画布")
+            self.output_value.setText("")
             self.mode_value.setText("尚未捕获快照")
             return
         width_px, height_px = physical_to_pixels(spec.size, DEFAULT_DPI)
@@ -590,7 +902,9 @@ class CanvasPanel(QWidget):
             self.mode_value.setText(f"保持比例 · {self._band_summary(spec)}")
         else:
             self.mode_value.setText(labels[self._mode])
+        self.output_size_value.setText(
+            f"{spec.size.width_mm:.2f} × {spec.size.height_mm:.2f} mm"
+        )
         self.output_value.setText(
-            f"{spec.size.width_mm:.2f} × {spec.size.height_mm:.2f} mm\n"
             f"{int(DEFAULT_DPI)} DPI 下为 {width_px} × {height_px} px"
         )

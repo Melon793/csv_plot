@@ -188,7 +188,13 @@ class ExportWorkbench(QWidget):
         canvas_body_layout.setContentsMargins(0, 0, 0, 0)
         canvas_body_layout.setSpacing(8)
         canvas_body_layout.addWidget(self.canvas_panel)
-        self.canvas_popover = Popover(self, width=352, title="画布")
+        # 380：方案 B 三卡结构下的内容宽度；范围只读文案挂在标题行副标题。
+        self.canvas_popover = Popover(
+            self,
+            width=380,
+            title="画布",
+            subtitle=self.canvas_panel.scope_label,
+        )
         self.canvas_popover.set_content(canvas_body)
 
         self.annotation_panel = AnnotationPanel(self)

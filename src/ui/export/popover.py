@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QScrollArea,
     QSizePolicy,
@@ -45,6 +46,7 @@ class Popover(QDialog):
         *,
         width: int,
         title: str | None = None,
+        subtitle: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowFlags(
@@ -70,12 +72,32 @@ class Popover(QDialog):
         self._layout.setContentsMargins(inset, inset, inset, inset)
         self._layout.setSpacing(8)
         self.title_label: QLabel | None = None
-        if title:
-            self.title_label = QLabel(title, self)
-            font = self.title_label.font()
-            font.setBold(True)
-            self.title_label.setFont(font)
-            self._layout.addWidget(self.title_label)
+        self._title_row: QWidget | None = None
+        if title or subtitle is not None:
+            # 标题与副标题同一行：副标题承载只读上下文（如捕获范围），
+            # 不再占用内容区的表单行。
+            self._title_row = QWidget(self)
+            title_row = QHBoxLayout(self._title_row)
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(8)
+            if title:
+                self.title_label = QLabel(title, self._title_row)
+                font = self.title_label.font()
+                font.setBold(True)
+                self.title_label.setFont(font)
+                title_row.addWidget(self.title_label)
+            title_row.addStretch(1)
+            if subtitle is not None:
+                subtitle.setParent(self._title_row)
+                title_row.addWidget(
+                    subtitle,
+                    0,
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                )
+                # 调用方常把副标题建好后先隐藏（避免独立显示时浮在左上角），
+                # 挂进标题行后才允许出现。
+                subtitle.show()
+            self._layout.addWidget(self._title_row)
         self._scroll = QScrollArea(self)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
@@ -136,8 +158,8 @@ class Popover(QDialog):
         hint = self.sizeHint().height()
         if self.content is not None:
             extra = 2 * (CONTENT_MARGIN + _BORDER_INSET) + 8
-            if self.title_label is not None:
-                extra += self.title_label.sizeHint().height() + 8
+            if self._title_row is not None:
+                extra += self._title_row.sizeHint().height() + 8
             content_hint = self.content.sizeHint().expandedTo(
                 self.content.minimumSize()
             )
