@@ -103,6 +103,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.text_scale_step_requested.connect(self._step_text_scale)
         self.ribbon.text_scale_reset_requested.connect(self._reset_text_scale)
         self.ribbon.tool_requested.connect(self._on_tool_requested)
+        self.ribbon.tool_lock_requested.connect(self._on_tool_lock_requested)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.zoom_out_button.clicked.connect(self._zoom_out_preview)
         self.ribbon.zoom_in_button.clicked.connect(self._zoom_in_preview)
@@ -724,6 +725,10 @@ class ExportWorkbench(QWidget):
         self._on_annotations_changed()
 
     def _sync_tool_buttons(self, tool: str) -> None:
+        locked = (
+            self.canvas_view is not None
+            and self.canvas_view.annotation_controller.continuous
+        )
         for button, value in (
             (self.ribbon.select_button, "select"),
             (self.ribbon.text_button, "text"),
@@ -736,6 +741,7 @@ class ExportWorkbench(QWidget):
             (self.ribbon.sketch_button, "sketch"),
         ):
             button.setChecked(value == tool)
+            button.set_locked(locked and value == tool)
 
     def _on_tool_requested(self, tool: str) -> None:
         if self.canvas_view is not None:
@@ -743,6 +749,16 @@ class ExportWorkbench(QWidget):
             target = "select" if tool == controller.tool and tool != "select" else tool
             controller.set_tool(target)
             self._sync_tool_buttons(target)
+            self.canvas_view.setFocus()
+
+    def _on_tool_lock_requested(self, tool: str) -> None:
+        if self.canvas_view is not None:
+            controller = self.canvas_view.annotation_controller
+            # set_tool 会复位 continuous；必须在其后显式锁定。
+            controller.set_tool(tool)
+            controller.set_continuous(True)
+            # set_continuous 不发 changed，角标需要手动同步一次。
+            self._sync_tool_buttons(tool)
             self.canvas_view.setFocus()
 
     def _on_anchor_requested(self, anchor: str) -> None:

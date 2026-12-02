@@ -1473,7 +1473,7 @@ def test_ribbon_tool_click_toggles_back_to_select(qapp, capture_spy):
     wb.show()
     qapp.processEvents()
     controller = wb.canvas_view.annotation_controller
-    assert controller.continuous is True
+    assert controller.continuous is False
     wb.ribbon.ellipse_button.click()
     assert controller.tool == "ellipse"
     assert wb.ribbon.ellipse_button.isChecked()
@@ -1516,6 +1516,210 @@ def test_polyline_button_click_finishes_or_cancels_pending(qapp, capture_spy):
     assert any("折线至少需要两个顶点" in message for message in messages)
     assert controller.tool == "select"
     assert controller._polyline_points == ()
+
+
+def _real_double_click(button: RibbonButton) -> None:
+    """真实双击序列：click + DblClick + 末尾 release。"""
+
+    pos = button.rect().center()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=pos)
+    QTest.mouseDClick(button, Qt.MouseButton.LeftButton, pos=pos)
+    QTest.mouseRelease(button, Qt.MouseButton.LeftButton, pos=pos)
+
+
+def _accent_pixels(image: QImage, rect: QRect) -> int:
+    count = 0
+    for y in range(rect.top(), rect.bottom() + 1):
+        for x in range(rect.left(), rect.right() + 1):
+            color = image.pixelColor(x, y)
+            if color.blue() - color.red() >= 60 and color.blue() - color.green() >= 40:
+                count += 1
+    return count
+
+
+def test_double_click_tool_locks_continuous(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    _real_double_click(wb.ribbon.line_button)
+    assert controller.tool == "line"
+    assert controller.continuous is True
+    assert wb.ribbon.line_button.locked is True
+    assert wb.ribbon.line_button.isChecked()
+    assert "已锁定连续绘制" in wb.ribbon.line_button.toolTip()
+
+    _drag(view, _viewport_point(view, 20, 40), _viewport_point(view, 40, 50))
+    assert controller.tool == "line"
+    assert len(controller.history.items) == 1
+
+
+def test_bare_double_click_signal_locks_from_select(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    button = wb.ribbon.polyline_button
+    QTest.mouseDClick(
+        button, Qt.MouseButton.LeftButton, pos=button.rect().center()
+    )
+    assert controller.tool == "polyline"
+    assert controller.continuous is True
+    assert button.locked is True
+
+
+def test_single_click_locked_tool_returns_to_select(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    _real_double_click(wb.ribbon.arrow_button)
+    assert controller.continuous is True
+
+    wb.ribbon.arrow_button.click()
+    assert controller.tool == "select"
+    assert controller.continuous is False
+    assert wb.ribbon.arrow_button.locked is False
+    assert "已锁定连续绘制" not in wb.ribbon.arrow_button.toolTip()
+
+
+def test_escape_clears_lock_and_announces(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    view = wb.canvas_view
+    controller = view.annotation_controller
+    messages: list[str] = []
+    controller.message.connect(messages.append)
+    _real_double_click(wb.ribbon.rectangle_button)
+    assert controller.continuous is True
+
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert controller.tool == "select"
+    assert controller.continuous is False
+    assert wb.ribbon.rectangle_button.locked is False
+    assert "连续绘制已解除" in messages
+
+
+def test_switch_tool_clears_lock(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    _real_double_click(wb.ribbon.line_button)
+    assert controller.continuous is True
+
+    wb.ribbon.rectangle_button.click()
+    assert controller.tool == "rect"
+    assert controller.continuous is False
+    assert wb.ribbon.line_button.locked is False
+
+
+def test_text_tool_cannot_lock(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    _real_double_click(wb.ribbon.text_button)
+    assert controller.tool == "select"
+    assert controller.continuous is False
+    assert wb.ribbon.text_button.locked is False
+
+
+def test_disabled_tool_does_not_lock(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    controller = wb.canvas_view.annotation_controller
+    wb.set_export_busy(True)
+    assert not wb.ribbon.sketch_button.isEnabled()
+    QTest.mouseDClick(
+        wb.ribbon.sketch_button,
+        Qt.MouseButton.LeftButton,
+        pos=wb.ribbon.sketch_button.rect().center(),
+    )
+    assert controller.tool == "select"
+    assert controller.continuous is False
+    wb.set_export_busy(False)
+
+
+def test_ribbon_lockable_flags(qapp, capture_spy):
+    wb = _open_workbench(qapp)
+    for button in (
+        wb.ribbon.line_button,
+        wb.ribbon.arrow_button,
+        wb.ribbon.rectangle_button,
+        wb.ribbon.ellipse_button,
+        wb.ribbon.polyline_button,
+        wb.ribbon.target_button,
+        wb.ribbon.sketch_button,
+    ):
+        assert button.lockable is True
+    assert wb.ribbon.text_button.lockable is False
+    assert wb.ribbon.select_button.lockable is False
+
+
+def test_only_lockable_tools_swallow_second_click(qapp, qtbot):
+    lockable = RibbonButton("直线", "line", "tip", variant="tool", lockable=True)
+    plain = RibbonButton("文字", "text", "tip", variant="tool")
+    for button in (lockable, plain):
+        qtbot.addWidget(button)
+        button.setCheckable(True)
+        button.show()
+    clicks = {"lockable": 0, "plain": 0}
+    doubles = {"lockable": 0, "plain": 0}
+    lockable.clicked.connect(
+        lambda: clicks.__setitem__("lockable", clicks["lockable"] + 1)
+    )
+    plain.clicked.connect(lambda: clicks.__setitem__("plain", clicks["plain"] + 1))
+    lockable.double_clicked.connect(
+        lambda: doubles.__setitem__("lockable", doubles["lockable"] + 1)
+    )
+    plain.double_clicked.connect(
+        lambda: doubles.__setitem__("plain", doubles["plain"] + 1)
+    )
+
+    _real_double_click(lockable)
+    _real_double_click(plain)
+
+    assert clicks == {"lockable": 1, "plain": 2}
+    assert doubles == {"lockable": 1, "plain": 0}
+
+
+def test_locked_badge_paints_accent_pixels(qapp, qtbot):
+    button = RibbonButton("直线", "line", "tip", variant="tool", lockable=True)
+    qtbot.addWidget(button)
+    button.setCheckable(True)
+    button.setChecked(True)
+    button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    button.show()
+    qapp.processEvents()
+    region = QRect(TOOL_BUTTON_SIZE - 10, 3, 9, 9)
+    assert _accent_pixels(button.grab().toImage(), region) == 0
+
+    button.set_locked(True)
+    locked_pixels = _accent_pixels(button.grab().toImage(), region)
+    assert locked_pixels > 0
+
+    button.setEnabled(False)
+    assert _accent_pixels(button.grab().toImage(), region) == 0
+
+    button.setEnabled(True)
+    image = QImage(
+        TOOL_BUTTON_SIZE * 2,
+        TOOL_BUTTON_SIZE * 2,
+        QImage.Format.Format_ARGB32,
+    )
+    image.setDevicePixelRatio(2.0)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        button.render(painter, QPoint(0, 0))
+    finally:
+        painter.end()
+    doubled = _accent_pixels(image, QRect((TOOL_BUTTON_SIZE - 10) * 2, 6, 18, 18))
+    assert doubled > locked_pixels
+
+
+def test_locked_tooltip_and_accessible_name(qapp, qtbot):
+    button = RibbonButton("直线", "line", "拖动绘制直线", variant="tool", lockable=True)
+    qtbot.addWidget(button)
+    base = button.toolTip()
+    button.set_locked(True)
+    assert "已锁定连续绘制" in button.toolTip()
+    assert "已锁定连续绘制" in button.accessibleName()
+    button.set_locked(True)
+    assert button.toolTip().count("已锁定连续绘制") == 1
+    button.set_locked(False)
+    assert button.toolTip() == base
+    assert "已锁定连续绘制" not in button.accessibleName()
 
 
 def test_anchor_combo_and_export_busy_state_are_wired(qapp, capture_spy):

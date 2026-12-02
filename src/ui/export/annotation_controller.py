@@ -118,8 +118,8 @@ class AnnotationController(QObject):
         self.history = ReportAnnotationHistory()
         self.style = AnnotationStyle()
         self.tool = "select"
-        # 默认保持当前工具，连续标注；文字提交仍固定回选择。
-        self.continuous = True
+        # 默认单次；双击工具按钮可锁定连续绘制，换工具即失效。
+        self.continuous = False
         self.selected_id = ""
         self.scene_model = None
         self.items: dict[str, object] = {}
@@ -220,12 +220,14 @@ class AnnotationController(QObject):
     def set_continuous(self, enabled: bool) -> None:
         self.continuous = bool(enabled)
         self.message.emit(
-            "连续绘制已开启" if self.continuous else "单次绘制：完成后回到选择"
+            "连续绘制已锁定" if self.continuous else "单次绘制：完成后回到选择"
         )
 
     def set_tool(self, tool: str) -> None:
         if tool not in TOOL_LABELS:
             raise ValueError(f"不支持工具 {tool}")
+        # 每次激活/切换工具都从单次开始；锁定由工作台在 set_tool 后显式开启。
+        self.continuous = False
         if self._editor is not None:
             self._commit_editor()
         if self.tool == "polyline" and self._polyline_points:
@@ -1248,6 +1250,7 @@ class AnnotationController(QObject):
             else:
                 self.history = self.history.update(old_id, text=text)
             self.selection_changed.emit(self.selected)
+            self.continuous = False
             self.tool = "select"
         elif not new and old_id:
             self.history = self.history.remove(old_id)
@@ -1337,8 +1340,12 @@ class AnnotationController(QObject):
             if event.key() == Qt.Key.Key_Escape:
                 # 先切工具再取消：cancel 发出的 changed 让工作台按新工具
                 # 回勾按钮，否则旧工具按钮会保持点亮。
+                was_locked = self.continuous
+                self.continuous = False
                 self.tool = "select"
                 self.cancel_gesture()
+                if was_locked:
+                    self.message.emit("连续绘制已解除")
                 return True
             if (
                 event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}

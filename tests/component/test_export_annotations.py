@@ -168,7 +168,7 @@ def test_rectangle_draw_move_resize_delete_are_real_gestures(view: CanvasView) -
     controller = view.annotation_controller
     controller.set_tool("rect")
     _drag(view, _data_position(view, 20, 42), _data_position(view, 40, 58))
-    assert controller.tool == "rect"
+    assert controller.tool == "select"
     assert len(controller.history.items) == 1
     first = controller.history.items[0]
     assert first.kind == "rect"
@@ -176,7 +176,6 @@ def test_rectangle_draw_move_resize_delete_are_real_gestures(view: CanvasView) -
     assert first.points[1] == pytest.approx((40, 58), abs=0.1)
     assert controller.history.undo_steps == 1
 
-    controller.set_tool("select")
     start = _data_position(view, 30, 50)
     assert controller.hit_item(QPointF(start)) is not None
     _drag(view, start, start + QPoint(20, 10))
@@ -203,13 +202,16 @@ def test_rectangle_draw_move_resize_delete_are_real_gestures(view: CanvasView) -
     assert controller.history.items == ()
 
 
-def test_single_shot_opt_out_still_returns_to_select(view: CanvasView) -> None:
+def test_escape_unlocks_continuous_and_announces(view: CanvasView) -> None:
     controller = view.annotation_controller
-    controller.set_continuous(False)
+    messages: list[str] = []
+    controller.message.connect(messages.append)
     controller.set_tool("rect")
-    _drag(view, _data_position(view, 20, 42), _data_position(view, 40, 58))
-    assert len(controller.history.items) == 1
+    controller.set_continuous(True)
+    QTest.keyClick(view, Qt.Key.Key_Escape)
     assert controller.tool == "select"
+    assert controller.continuous is False
+    assert "连续绘制已解除" in messages
 
 
 def test_handles_not_painted_while_drawing_tool_active(view: CanvasView) -> None:
@@ -279,6 +281,7 @@ def test_ellipse_line_target_use_real_gestures_shift_and_continuous_mode(
 ) -> None:
     controller = view.annotation_controller
     controller.set_tool("ellipse")
+    controller.set_continuous(True)
     start = _data_position(view, 20, 40)
     end = _data_position(view, 35, 50)
     _send_mouse(view, QEvent.Type.MouseButtonPress, start)
@@ -310,6 +313,7 @@ def test_ellipse_line_target_use_real_gestures_shift_and_continuous_mode(
     view.setFocus()
     QTest.keyClick(view, Qt.Key.Key_L)
     assert controller.tool == "line"
+    controller.set_continuous(True)
     start = _data_position(view, 20, 45)
     end = _data_position(view, 34, 46)
     _send_mouse(view, QEvent.Type.MouseButtonPress, start)
@@ -349,6 +353,7 @@ def test_ellipse_line_target_use_real_gestures_shift_and_continuous_mode(
 
     view.setFocus()
     QTest.keyClick(view, Qt.Key.Key_G)
+    controller.set_continuous(True)
     for x in (25, 45):
         QTest.mouseClick(
             view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, x, 50)
@@ -405,8 +410,7 @@ def test_polyline_click_vertices_insert_delete_and_cancel(view: CanvasView) -> N
     QTest.keyClick(view, Qt.Key.Key_Return)
     item = controller.history.items[0]
     assert item.kind == "polyline" and len(item.points) == 3
-    assert controller.history.undo_steps == 1 and controller.tool == "polyline"
-    controller.set_tool("select")
+    assert controller.history.undo_steps == 1 and controller.tool == "select"
     assert set(controller.handle_rects()) == {"vertex-0", "vertex-1", "vertex-2"}
 
     handle = controller.handle_rects()["vertex-1"].center()
@@ -452,6 +456,7 @@ def test_polyline_keeps_tool_after_finish(
 ) -> None:
     controller = view.annotation_controller
     controller.set_tool("polyline")
+    controller.set_continuous(True)
     view.setFocus()
     for expected_count in (1, 2):
         for x, y in ((20.0, 45.0), (35.0, 55.0)):
@@ -473,6 +478,7 @@ def test_polyline_double_click_adds_vertex_while_tool_stays_armed(
     messages: list[str] = []
     controller.message.connect(messages.append)
     controller.set_tool("polyline")
+    controller.set_continuous(True)
     for x, y in ((20, 45), (35, 55), (50, 42)):
         QTest.mouseClick(
             view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, x, y)
@@ -497,6 +503,7 @@ def test_polyline_double_click_adds_vertex_while_tool_stays_armed(
 def test_polyline_double_click_discards_jitter_tail(view: CanvasView) -> None:
     controller = view.annotation_controller
     controller.set_tool("polyline")
+    controller.set_continuous(True)
     for x, y in ((20, 45), (35, 55), (50, 42)):
         QTest.mouseClick(
             view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, x, y)
@@ -583,7 +590,7 @@ def test_target_marker_size_panel_and_degenerate_draw_cancellation(
         view.viewport(), Qt.MouseButton.LeftButton, pos=_data_position(view, 50, 50)
     )
     item = controller.history.items[0]
-    assert controller.tool == "target", "默认保持工具，可连续放置"
+    assert controller.tool == "select", "默认单次绘制完成后回到选择"
     panel = AnnotationPanel(view)
     qtbot.addWidget(panel)
     panel.show()
@@ -2038,7 +2045,7 @@ def test_sketch_square_from_edge_midpoint_commits_rect(
     assert item.kind == "rect"
     assert controller.selected_id == item.id
     assert "已识别：正方形" in messages
-    assert controller.tool == "sketch"
+    assert controller.tool == "select"
     assert controller.history.undo_steps == 1
 
     QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
@@ -2063,7 +2070,6 @@ def test_sketch_fallback_polyline_is_editable(view: CanvasView) -> None:
     assert 2 <= len(item.points) <= 64
     assert "未识别为标准形状，已保留为折线" in messages
 
-    controller.set_tool("select")
     scene_point = controller._scene_point(item, item.points[0])
     start = view.mapFromScene(scene_point)
     _drag(
@@ -2114,8 +2120,8 @@ def test_sketch_escape_and_page_outside_release_leave_no_item(
 
 def test_sketch_continuous_mode_keeps_tool(view: CanvasView) -> None:
     controller = view.annotation_controller
-    controller.set_continuous(True)
     controller.set_tool("sketch")
+    controller.set_continuous(True)
     center = view.viewport().rect().center()
 
     _sketch_stroke(view, _square_path(center))
@@ -2285,7 +2291,6 @@ def test_canvas_anchor_rect_corner_resize_is_a_real_gesture(
     drawn = controller.history.items[0]
     assert drawn.anchor.value == "canvas"
 
-    controller.set_tool("select")
     handle = controller.handle_rects()["br"].center()
     start = QPoint(round(handle.x()), round(handle.y()))
     _drag(view, start, start + QPoint(-30, -20))
@@ -2310,7 +2315,6 @@ def test_canvas_anchor_resize_clamps_to_page_instead_of_raising(
     assert view.viewport().rect().contains(outside)
     assert not view.canvas_scene_rect().contains(view.mapToScene(outside))
 
-    controller.set_tool("select")
     handle = controller.handle_rects()["br"].center()
     start = QPoint(round(handle.x()), round(handle.y()))
     _drag(view, start, outside)
@@ -2335,7 +2339,6 @@ def test_canvas_anchor_polyline_vertex_drag_moves_only_that_vertex(
     polyline = controller.history.items[0]
     assert polyline.anchor.value == "canvas"
 
-    controller.set_tool("select")
     handle = controller.handle_rects()["vertex-0"].center()
     start = QPoint(round(handle.x()), round(handle.y()))
     _drag(view, start, start + QPoint(0, 24))

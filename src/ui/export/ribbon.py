@@ -64,6 +64,8 @@ class RibbonButton(QToolButton):
     - ``swatch``：工具条样式控件，固定 32×32，右下角小 chevron。
     """
 
+    double_clicked = Signal()
+
     def __init__(
         self,
         text: str,
@@ -74,6 +76,7 @@ class RibbonButton(QToolButton):
         with_text: bool = True,
         indicator: bool = False,
         primary: bool = False,
+        lockable: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -82,6 +85,8 @@ class RibbonButton(QToolButton):
         self.with_text = with_text
         self.indicator = indicator
         self.primary = primary
+        self.lockable = lockable
+        self.locked = False
         self._compact = False
         self.swatch_color: QColor | None = None
         self.swatch_line_px: float | None = None
@@ -159,6 +164,33 @@ class RibbonButton(QToolButton):
         self.indicator = indicator
         self._apply_bar_width()
         self.update()
+
+    def set_locked(self, locked: bool) -> None:
+        """锁定连续绘制：角标 + tooltip 后缀；幂等，拖动每帧同步也不重排文本。"""
+
+        locked = bool(locked)
+        if self.locked == locked:
+            return
+        self.locked = locked
+        tooltip = self.base_tooltip
+        if locked:
+            tooltip = f"{tooltip}；已锁定连续绘制，单击本按钮退出"
+        self.setToolTip(tooltip)
+        self.setAccessibleName(f"{self.text()}。{tooltip}" if self.text() else tooltip)
+        self.update()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        # 只有可锁定工具吞掉第二击，避免末尾 release 再发一次 clicked；
+        # 其它按钮（撤销、文字、选择、顶栏）保持平台默认双击行为。
+        if (
+            self.lockable
+            and self.isEnabled()
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def _apply_bar_width(self) -> None:
         if not self.with_text or self._compact:
@@ -238,6 +270,8 @@ class RibbonButton(QToolButton):
                     glyph,
                 )
                 self._paint_tool_label(painter, enabled, checked)
+                if self.lockable and self.locked and enabled:
+                    self._paint_lock_badge(painter)
             elif self.variant == "bar":
                 # 只有「图标 + 文字」态才左对齐 10pt；图标态（含无文字按钮）
                 # 必须居中，否则字形相对 30pt 按钮与选中底/焦点环右偏 3pt。
@@ -263,6 +297,28 @@ class RibbonButton(QToolButton):
                 )
         finally:
             painter.end()
+
+    def _paint_lock_badge(self, painter: QPainter) -> None:
+        """右上角 7×8 小锁：半圆锁梁 + 实心锁体，不与 20px 图标重叠。"""
+
+        painter.save()
+        accent = QColor(ACCENT)
+        left = self.width() - 10.0
+        top = 3.5
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(
+            QPen(
+                accent,
+                1.2,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        painter.drawArc(QRectF(left + 1.2, top, 4.6, 4.6), 0, 180 * 16)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawRoundedRect(QRectF(left, top + 3.2, 7.0, 5.0), 1.2, 1.2)
+        painter.restore()
 
     def _paint_tool_label(self, painter: QPainter, enabled: bool, checked: bool) -> None:
         painter.setFont(self._tool_font())
@@ -739,6 +795,7 @@ class ExportRibbon(QObject):
     text_scale_step_requested = Signal(float)
     text_scale_reset_requested = Signal()
     tool_requested = Signal(str)
+    tool_lock_requested = Signal(str)
 
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)
@@ -800,7 +857,8 @@ class ExportRibbon(QObject):
             tools_layout,
             "手绘",
             "sketch",
-            "手绘识别：随手画直线/圆/方框/箭头，松手自动校正（K）",
+            "手绘识别：随手画直线/圆/方框/箭头，松手自动校正（K）；双击本按钮锁定连续绘制",
+            lockable=True,
         )
         # 手绘是「智能」入口，与后面的几何工具之间用发丝线分组。
         self.tools_hairline = _hairline(self.tool_strip, height=26)
@@ -810,28 +868,32 @@ class ExportRibbon(QObject):
             tools_layout,
             "直线",
             "line",
-            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；再点本按钮或按 Esc 回到选择",
+            "拖动绘制直线（L）；Shift 按 45° 增量吸附方向；双击本按钮锁定连续绘制；再点或 Esc 回选择",
+            lockable=True,
         )
         self.arrow_button = self._tool(
             self.tool_strip,
             tools_layout,
             "箭头",
             "arrow",
-            "拖动绘制箭头（A）；Shift 按 45° 增量吸附方向；箭头头保持固定物理尺寸",
+            "拖动绘制箭头（A）；Shift 按 45° 增量吸附方向；箭头头保持固定物理尺寸；双击本按钮锁定连续绘制",
+            lockable=True,
         )
         self.rectangle_button = self._tool(
             self.tool_strip,
             tools_layout,
             "矩形",
             "rectangle",
-            "拖动绘制矩形（R）；Shift 约束正方形；取消拖动不生成标注",
+            "拖动绘制矩形（R）；Shift 约束正方形；取消拖动不生成标注；双击本按钮锁定连续绘制",
+            lockable=True,
         )
         self.ellipse_button = self._tool(
             self.tool_strip,
             tools_layout,
             "椭圆",
             "ellipse",
-            "拖动绘制椭圆（E）；Shift 约束等宽高；再点本按钮或按 Esc 回到选择",
+            "拖动绘制椭圆（E）；Shift 约束等宽高；双击本按钮锁定连续绘制；再点或 Esc 回选择",
+            lockable=True,
         )
         self.text_button = self._tool(
             self.tool_strip,
@@ -845,14 +907,16 @@ class ExportRibbon(QObject):
             tools_layout,
             "折线",
             "polyline",
-            "逐点绘制折线（P）；双击或 Enter 完成；选中后双击加点、Alt+点顶点删点",
+            "逐点绘制折线（P）；双击或 Enter 完成；双击本按钮锁定连续绘制；选中后双击加点、Alt+点顶点删点",
+            lockable=True,
         )
         self.target_button = self._tool(
             self.tool_strip,
             tools_layout,
             "标靶",
             "target",
-            "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放",
+            "点击放置固定尺寸标靶（G）；尺寸在属性面板调整，不随框选缩放；双击本按钮锁定连续绘制",
+            lockable=True,
         )
         from src.ui.export.style_bar import StyleBar
 
@@ -875,6 +939,10 @@ class ExportRibbon(QObject):
             button.clicked.connect(
                 lambda _checked=False, value=tool: self.tool_requested.emit(value)
             )
+            if button.lockable:
+                button.double_clicked.connect(
+                    lambda value=tool: self.tool_lock_requested.emit(value)
+                )
         self.select_button.setChecked(True)
 
         actions = self.top_bar.right_layout
@@ -1027,8 +1095,17 @@ class ExportRibbon(QObject):
         text: str,
         kind: str,
         tooltip: str,
+        *,
+        lockable: bool = False,
     ) -> RibbonButton:
-        button = RibbonButton(text, kind, tooltip, variant="tool", parent=parent)
+        button = RibbonButton(
+            text,
+            kind,
+            tooltip,
+            variant="tool",
+            lockable=lockable,
+            parent=parent,
+        )
         layout.addWidget(button)
         return button
 
