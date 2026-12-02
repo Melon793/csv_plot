@@ -589,6 +589,20 @@ def test_top_bar_and_tool_strip_heights_and_compact_fold(qapp):
     assert not wb.ribbon.refresh_button.is_compact
 
 
+def test_copy_is_primary_action_right_of_export(qapp):
+    """高频动作「复制」在最右并承担主按钮视觉，导出在其左侧。"""
+
+    wb = ExportWorkbenchService.get_instance().workbench
+    layout = wb.ribbon.top_bar.right_layout
+    widgets = [layout.itemAt(index).widget() for index in range(layout.count())]
+
+    assert wb.ribbon.copy_button.primary
+    assert not wb.ribbon.export_button.primary
+    assert widgets.index(wb.ribbon.export_split) < widgets.index(
+        wb.ribbon.copy_button
+    )
+
+
 def test_default_export_name_caps_multi_plot_suffix(qapp):
     wb = ExportWorkbenchService.get_instance().workbench
     ranges = {

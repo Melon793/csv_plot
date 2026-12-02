@@ -926,9 +926,6 @@ class ExportRibbon(QObject):
         )
         self.refresh_button.clicked.connect(self.refresh_requested.emit)
         actions.addWidget(_hairline(self.top_bar))
-        self.copy_button = self._bar(
-            self.top_bar, actions, "复制", "copy", "按当前画布复制高清 PNG 到剪贴板"
-        )
         self.export_split = QWidget(self.top_bar)
         self.export_split.setFixedHeight(BAR_BUTTON_HEIGHT)
         split_layout = QHBoxLayout(self.export_split)
@@ -940,11 +937,8 @@ class ExportRibbon(QObject):
             "导出",
             "export",
             "按当前画布导出 PNG 或 SVG 文件",
-            primary=True,
         )
-        split_layout.addWidget(
-            _hairline(self.export_split, height=16, color="#9DBEDC")
-        )
+        split_layout.addWidget(_hairline(self.export_split, height=16))
         self.export_menu_button = self._bar(
             self.export_split,
             split_layout,
@@ -952,9 +946,17 @@ class ExportRibbon(QObject):
             "chevron",
             "导出参数：格式、DPI、包含元素",
             with_text=False,
-            primary=True,
         )
         actions.addWidget(self.export_split)
+        # 复制是高频动作：放到最右并承担主按钮视觉，导出退为次级分体按钮。
+        self.copy_button = self._bar(
+            self.top_bar,
+            actions,
+            "复制",
+            "copy",
+            "按当前画布复制高清 PNG 到剪贴板",
+            primary=True,
+        )
 
         strip_actions = self.tool_strip.right_layout
         self.style_button = self._bar(
