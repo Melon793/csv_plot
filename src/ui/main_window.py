@@ -51,7 +51,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
     QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
-    QSizePolicy,
+    QSizePolicy, QToolButton,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -220,6 +220,7 @@ class MainWindow(QMainWindow):
         "mark_region": "mark_region_btn",
         "grid_layout": "grid_layout_btn",
         "curve_shelf": "curve_shelf_btn",
+        "export": "export_btn",
     }
     _ASSET_ACTIONS = frozenset({"clear_plots", "curve_shelf"})
     # 加载期间右区文案的秒表步进，只用于"还在干活吗"，不表示百分比
@@ -606,6 +607,9 @@ class MainWindow(QMainWindow):
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()
+
+        # 页面矩阵已就绪：同步导出按钮等依赖「可见容器」的启用态。
+        self.sync_action_buttons()
 
     def _align_restored_page_range(self, page: PlotPage) -> None:
         """消费模板恢复遗留的 _range_dirty：视图对齐恢复后的数据域。
@@ -1025,6 +1029,10 @@ class MainWindow(QMainWindow):
         )
         if not available:
             return "no_data"
+        if action == "export":
+            page = getattr(self, "_current_page", None)
+            if page is None or not page.visible_containers():
+                return "no_visible_plot"
         if action == "auto_range" and self._x_axis_locked:
             return "x_locked"
         return None
@@ -1039,6 +1047,11 @@ class MainWindow(QMainWindow):
             btn = getattr(self, button_name, None)
             if btn is not None:
                 btn.setEnabled(self.can_execute(action))
+        # QToolButton.setDefaultAction 会用 action.enabled 覆盖按钮启用态，
+        # 必须同步 default action，避免绕过 _ACTION_BUTTONS 门控。
+        export_action = getattr(self, "_export_open_action", None)
+        if export_action is not None:
+            export_action.setEnabled(self.can_execute("export"))
         auto_range_btn = getattr(self, "auto_range_btn", None)
         if auto_range_btn is not None:
             auto_range_btn.setToolTip(
@@ -1713,6 +1726,36 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.auto_y_btn)
         top_bar.addWidget(self.auto_range_btn)
 
+        # 导出入口：主体打开工作台，右侧箭头展开动作菜单。
+        self._export_separator = self._vline_separator()
+        self._export_separator.setFixedHeight(18)
+        top_bar.addWidget(self._export_separator)
+
+        self._quick_copy = None
+        self._quick_cancel_btn = None
+
+        self._export_menu = QMenu(self.plot_widget)
+        self._export_menu.aboutToShow.connect(self._refresh_export_menu)
+
+        self._export_open_action = QAction("导出", self.plot_widget)
+        self._export_open_action.setToolTip(
+            "打开导出工作台"
+            f"（{self._shortcut_text('Ctrl+Shift+E')}）；"
+            "下拉可复制当前页为图片"
+            f"（{self._shortcut_text('Ctrl+Shift+C')}）"
+        )
+        self._export_open_action.triggered.connect(self._on_export_main_clicked)
+
+        self.export_btn = QToolButton(self.plot_widget)
+        self.export_btn.setDefaultAction(self._export_open_action)
+        self.export_btn.setPopupMode(
+            QToolButton.ToolButtonPopupMode.MenuButtonPopup
+        )
+        self.export_btn.setMenu(self._export_menu)
+        self.export_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.export_btn.setFixedHeight(native_push_height())
+        top_bar.addWidget(self.export_btn)
+
         root_layout.addLayout(top_bar)
 
         # 绘图页标签容器：首个页与后续页都挂在 tab 栈里（§4.4）
@@ -1815,6 +1858,9 @@ class MainWindow(QMainWindow):
         self._export_workbench_shortcut.activated.connect(
             self._on_export_workbench_shortcut
         )
+
+        self._copy_page_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self._copy_page_shortcut.activated.connect(self._on_copy_page_shortcut)
 
         # 绘图页切换（T3）：顺序切页 + MRU 对比翻切，窗口级快捷键
         self._page_prev_shortcut = QShortcut(QKeySequence("Ctrl+PgUp"), self)
@@ -2183,6 +2229,8 @@ class MainWindow(QMainWindow):
             "[ARRANGE] 应用完成：pages=%s plots=%s cross_page=%s",
             summary.get("pages"), summary.get("plots"), cross,
         )
+        # 可见行列变化会改变 visible_containers()，同步导出按钮启用态。
+        self.sync_action_buttons()
 
     def _update_title(self, file_path: str = ""):
         """标题只承载三件事：当前文件名、软件名、版本号。"""
@@ -2485,6 +2533,7 @@ class MainWindow(QMainWindow):
             self.plot_config_manager.save_auto_save(self)
         self._shutdown_var_info_worker()
         self._shutdown_data_load_thread()
+        self._shutdown_quick_export()
         self.layout_manager._handle_close()
         # 退出前释放 loader 资源（文件句柄、内存映射等）
         try:
@@ -2916,12 +2965,22 @@ class MainWindow(QMainWindow):
             return True
         return super().eventFilter(obj, event)
 
+    def _first_visible_export_source(self):
+        """当前页第一个仍存活的可见子图；无可用子图时返回 None。"""
+
+        page = self.current_page
+        if page is None:
+            return None
+        for container in page.visible_containers():
+            source = getattr(container, "plot_widget", None)
+            if source is not None and widget_alive(source):
+                return source
+        return None
+
     def open_export_workbench(self, source=None):
         """打开指定子图；省略 source 时取当前页第一个可见子图。"""
         if source is None:
-            page = self.current_page
-            containers = page.visible_containers() if page is not None else []
-            source = containers[0].plot_widget if containers else None
+            source = self._first_visible_export_source()
         if source is None or not widget_alive(source):
             self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
             return None
@@ -2941,6 +3000,125 @@ class MainWindow(QMainWindow):
 
     def _on_export_workbench_shortcut(self):
         self.open_export_workbench()
+
+    # ------------------------------------------------------------------
+    # 导出入口与当前页快速复制
+    # ------------------------------------------------------------------
+    def _shortcut_text(self, sequence: str) -> str:
+        """按平台原生写法展示快捷键（macOS 为 ⌘⇧C，Windows 为 Ctrl+Shift+C）。"""
+
+        return QKeySequence(sequence).toString(
+            QKeySequence.SequenceFormat.NativeText
+        )
+
+    def _on_export_main_clicked(self, _checked: bool = False):
+        self.open_export_workbench()
+
+    def _refresh_export_menu(self) -> None:
+        """每次展开时重建，避免「上次导出位置」与启用态陈旧。"""
+
+        menu = self._export_menu
+        menu.clear()
+
+        act_workbench = menu.addAction(
+            f"导出工作台…\t{self._shortcut_text('Ctrl+Shift+E')}"
+        )
+        act_workbench.triggered.connect(
+            lambda _checked=False: self.open_export_workbench()
+        )
+
+        act_copy = menu.addAction(
+            f"复制当前页为图片\t{self._shortcut_text('Ctrl+Shift+C')}"
+        )
+        act_copy.setEnabled(self.can_execute("export"))
+        act_copy.triggered.connect(
+            lambda _checked=False: self._start_copy_page()
+        )
+
+        menu.addSeparator()
+
+        service = getattr(self, "_export_workbench_service", None)
+        last = service.last_export_path if service is not None else None
+        if last is None:
+            act_last = menu.addAction("打开上次导出位置（暂无记录）")
+            act_last.setEnabled(False)
+        else:
+            act_last = menu.addAction(f"打开上次导出位置（{last.name}）")
+            act_last.triggered.connect(
+                lambda _checked=False: self._open_last_export_location()
+            )
+
+    def _open_last_export_location(self) -> None:
+        service = getattr(self, "_export_workbench_service", None)
+        if service is not None:
+            service.open_last_export_location()
+
+    def _on_copy_page_shortcut(self):
+        self._start_copy_page()
+
+    def _start_copy_page(self) -> None:
+        reason = self._action_block_reason("export")
+        if reason == "no_visible_plot":
+            self._show_status_message("当前页没有可复制的可见子图")
+            return
+        if reason is not None:
+            return
+        source = self._first_visible_export_source()
+        if source is None:
+            self._show_status_message("当前页没有可复制的可见子图")
+            return
+        quick = self._ensure_quick_copy()
+        if not quick.start(source):
+            self._broadcast("正在生成上一次复制，请稍候", level="warn")
+
+    def _ensure_quick_copy(self):
+        if self._quick_copy is None:
+            from src.ui.export.quick_copy import QuickPageCopy
+
+            self._quick_copy = QuickPageCopy(self)
+            self._quick_copy.started.connect(self._on_quick_copy_started)
+            self._quick_copy.finished.connect(self._on_quick_copy_finished)
+        return self._quick_copy
+
+    def _on_quick_copy_started(self, message: str) -> None:
+        self._show_status_message(message)
+        self._show_quick_cancel_button()
+
+    def _on_quick_copy_finished(
+        self, ok: bool, message: str, cancelled: bool
+    ) -> None:
+        self._hide_quick_cancel_button()
+        level = "info" if ok else ("warn" if cancelled else "error")
+        self._broadcast(message, level=level)
+
+    def _show_quick_cancel_button(self) -> None:
+        if self._quick_cancel_btn is not None:
+            return
+        btn = QPushButton("取消", self)
+        btn.setToolTip("取消本次复制")
+        btn.clicked.connect(self._cancel_quick_copy)
+        self.statusBar().insertPermanentWidget(0, btn)
+        self._quick_cancel_btn = btn
+
+    def _hide_quick_cancel_button(self) -> None:
+        btn = self._quick_cancel_btn
+        self._quick_cancel_btn = None
+        if btn is not None:
+            self.statusBar().removeWidget(btn)
+            btn.deleteLater()
+
+    def _cancel_quick_copy(self) -> None:
+        quick = self._quick_copy
+        if quick is not None and quick.busy:
+            self._broadcast("正在取消复制…", level="info")
+            quick.cancel()
+
+    def _shutdown_quick_export(self) -> None:
+        quick = getattr(self, "_quick_copy", None)
+        self._quick_copy = None
+        self._hide_quick_cancel_button()
+        if quick is not None:
+            quick.shutdown()
 
     def _on_cursor_shortcut(self):
         """Ctrl+R 快捷键：切换光标显示状态"""

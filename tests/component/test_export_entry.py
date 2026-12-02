@@ -1,0 +1,210 @@
+"""主窗口导出入口：按钮、菜单、快捷键与状态栏反馈。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from tests.fixtures.waits import flush_deferred_deletes
+
+
+@pytest.fixture()
+def isolated_settings(qapp, app_settings, monkeypatch, tmp_path):
+    monkeypatch.setenv("CSV_PLOT_CONFIG_DIR", str(tmp_path / "config"))
+    from src.core.settings import AppSettings
+
+    AppSettings._reset_for_tests()
+    yield AppSettings()
+    AppSettings._reset_for_tests()
+
+
+def _build_window(monkeypatch, qtbot):
+    import src.ui.main_window as main_window_mod
+
+    for name in (
+        "PLOT_ROW_MAX_DEFAULT",
+        "PLOT_COL_MAX_DEFAULT",
+        "PLOT_ROW_CURRENT_DEFAULT",
+        "PLOT_COL_CURRENT_DEFAULT",
+    ):
+        monkeypatch.setattr(main_window_mod, name, 1)
+    monkeypatch.setattr("sys.argv", ["csv_plot_export_entry_test"])
+    mw = main_window_mod.MainWindow()
+    mw.resize(1200, 800)
+    mw.show()
+    QApplication.processEvents()
+    # 无数据时启动页不建矩阵；入口测试显式建 1×1，模拟已有绘图区。
+    mw.current_page.ensure_matrix(1, 1)
+    mw.sync_action_buttons()
+    QApplication.processEvents()
+    return mw
+
+
+def _close_window(mw, qapp):
+    try:
+        mw.close()
+    except RuntimeError:
+        pass
+    QApplication.processEvents()
+    flush_deferred_deletes()
+
+
+@pytest.fixture()
+def export_env(isolated_settings, monkeypatch, qtbot, qapp):
+    mw = _build_window(monkeypatch, qtbot)
+    yield mw
+    _close_window(mw, qapp)
+
+
+def test_export_button_disabled_without_data(export_env):
+    mw = export_env
+    mw.set_action_availability(False)
+    assert mw.export_btn.isEnabled() is False
+
+
+def test_export_button_enabled_after_action_availability(export_env):
+    mw = export_env
+    mw.set_action_availability(True)
+    assert mw.current_page.visible_containers()
+    assert mw.export_btn.isEnabled() is True
+
+
+def test_export_button_disabled_when_no_visible_page(export_env, monkeypatch):
+    mw = export_env
+    mw.set_action_availability(True)
+    monkeypatch.setattr(
+        mw.current_page, "visible_containers", lambda: []
+    )
+    mw.sync_action_buttons()
+    assert mw.export_btn.isEnabled() is False
+    assert mw._action_block_reason("export") == "no_visible_plot"
+
+
+def test_export_main_action_opens_workbench(export_env, monkeypatch):
+    mw = export_env
+    mw.set_action_availability(True)
+    calls = []
+    monkeypatch.setattr(
+        mw, "open_export_workbench", lambda *a, **k: calls.append((a, k))
+    )
+    mw._export_open_action.trigger()
+    assert calls
+
+
+def test_export_menu_contains_three_actions(export_env):
+    mw = export_env
+    mw.set_action_availability(True)
+    mw._refresh_export_menu()
+    actions = [act for act in mw._export_menu.actions() if not act.isSeparator()]
+    assert len(actions) == 3
+    assert "导出工作台" in actions[0].text()
+    assert "复制当前页为图片" in actions[1].text()
+    assert "打开上次导出位置" in actions[2].text()
+    assert actions[2].isEnabled() is False
+
+
+def test_export_menu_copy_action_starts_quick_copy(export_env, monkeypatch):
+    mw = export_env
+    mw.set_action_availability(True)
+    calls = []
+    monkeypatch.setattr(mw, "_start_copy_page", lambda: calls.append(True))
+    mw._refresh_export_menu()
+    actions = [act for act in mw._export_menu.actions() if not act.isSeparator()]
+    actions[1].trigger()
+    assert calls == [True]
+
+
+def test_copy_shortcut_triggers_quick_copy(export_env, monkeypatch):
+    mw = export_env
+    mw.set_action_availability(True)
+    calls = []
+    monkeypatch.setattr(mw, "_start_copy_page", lambda: calls.append(True))
+    mw._copy_page_shortcut.activated.emit()
+    assert calls == [True]
+
+
+def test_copy_shortcut_keypress(export_env, monkeypatch):
+    mw = export_env
+    mw.set_action_availability(True)
+    mw.activateWindow()
+    QApplication.processEvents()
+    calls = []
+    monkeypatch.setattr(mw, "_start_copy_page", lambda: calls.append(True))
+    QTest.keyClick(
+        mw,
+        Qt.Key.Key_C,
+        Qt.KeyboardModifier.ControlModifier
+        | Qt.KeyboardModifier.ShiftModifier,
+    )
+    QApplication.processEvents()
+    assert calls == [True]
+
+
+def test_copy_shortcut_respects_disabled_gate(export_env):
+    mw = export_env
+    mw.set_action_availability(False)
+    mw._copy_page_shortcut.activated.emit()
+    assert mw._quick_copy is None
+
+
+def test_quick_copy_started_shows_cancel_and_finished_removes_it(export_env):
+    mw = export_env
+    mw._on_quick_copy_started("正在生成…")
+    assert mw._quick_cancel_btn is not None
+    assert mw.statusBar().isAncestorOf(mw._quick_cancel_btn)
+
+    mw._on_quick_copy_finished(True, "已复制当前页 PNG", False)
+    assert mw._quick_cancel_btn is None
+
+
+def test_quick_copy_finished_uses_error_level_for_failure(
+    export_env, monkeypatch
+):
+    mw = export_env
+    seen = []
+    monkeypatch.setattr(
+        mw, "_broadcast", lambda message, level="info": seen.append((message, level))
+    )
+    mw._on_quick_copy_finished(False, "复制失败：预算不足", False)
+    mw._on_quick_copy_finished(False, "复制已取消", True)
+    assert seen == [
+        ("复制失败：预算不足", "error"),
+        ("复制已取消", "warn"),
+    ]
+
+
+def test_shutdown_quick_export_calls_component(export_env):
+    mw = export_env
+    calls = []
+    mw._quick_copy = SimpleNamespace(shutdown=lambda: calls.append(True))
+    mw._shutdown_quick_export()
+    assert calls == [True]
+    assert mw._quick_copy is None
+
+
+def test_close_event_shuts_down_quick_copy(export_env):
+    mw = export_env
+    calls = []
+    mw._quick_copy = SimpleNamespace(shutdown=lambda: calls.append(True))
+    mw.close()
+    QApplication.processEvents()
+    assert calls == [True]
+
+
+def test_sync_action_buttons_follows_current_page(export_env):
+    mw = export_env
+    mw.set_action_availability(True)
+    page = mw.current_page
+
+    mw._current_page = None
+    mw.sync_action_buttons()
+    assert mw.export_btn.isEnabled() is False
+
+    mw._current_page = page
+    mw.sync_action_buttons()
+    assert mw.export_btn.isEnabled() is True

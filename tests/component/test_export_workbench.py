@@ -2540,6 +2540,11 @@ def test_open_uses_first_visible_container(qapp, monkeypatch):
         visible_containers=lambda: [SimpleNamespace(plot_widget=expected)]
     )
     fake_window = SimpleNamespace(current_page=page)
+    fake_window._first_visible_export_source = lambda: (
+        fake_window.current_page.visible_containers()[0].plot_widget
+        if fake_window.current_page.visible_containers()
+        else None
+    )
     opened = []
     service = SimpleNamespace(
         open=lambda source, *, main_window: opened.append((source, main_window))
