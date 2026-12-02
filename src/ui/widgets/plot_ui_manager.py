@@ -1182,7 +1182,9 @@ class PlotUIManager(BasePlotManager):
         self._setup_interaction(pw)
         self._init_ui_refresh_coordinator(pw)
 
-        pw.ci.layout.setContentsMargins(0, 0, 10, 5)
+        # 下边距 3px：光标 X 徽标（21px）压在 X 轴（20px）下方时，
+        # 盒底余量与现状持平（离屏 3 / Windows 125% 约 2.4）
+        pw.ci.layout.setContentsMargins(0, 0, 10, 3)
         pw.ci.layout.setSpacing(0)
         pw.ci.layout.setRowStretchFactor(1, 1)
 
@@ -1201,6 +1203,7 @@ class PlotUIManager(BasePlotManager):
         font = QApplication.font()
         fm = QFontMetrics(font)
         base_spacing = fm.horizontalAdvance("-10000.01")
+        # 初始值；show/resize 后由 update_legend_height 收敛到 legend 高度
         header.setFixedHeight(fm.height() * 2)
         # 清零默认 margin/spacing（样式默认各 ~12/10px），
         # 保证 legend 右缘可精确对齐 plot 右边界黑线
@@ -1303,10 +1306,11 @@ class PlotUIManager(BasePlotManager):
                 proxy.setMinimumHeight(legend_h)
                 proxy.setMaximumHeight(legend_h)
             # 同步增高 header 容器，避免 legend 溢出入侵绘图区；
-            # 下限保持 2 行高（维持单行/空状态的旧版外观）
+            # header 与 legend 等高：单行/空图不再保留 2 行下限，
+            # 与多行图例的顶部留白一致，回收单行上方 1 行高
             header = getattr(pw, "_header_widget", None)
             if header is not None:
-                header.setFixedHeight(max(line_h * 2, legend_h))
+                header.setFixedHeight(legend_h)
             label.setVerticalScrollBarPolicy(
                 Qt.ScrollBarPolicy.ScrollBarAsNeeded
                 if content_h > max_h
