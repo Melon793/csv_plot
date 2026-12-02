@@ -290,10 +290,10 @@ class ExportWorkbench(QWidget):
 
         self.status_bar = QStatusBar(self)
         self.status_bar.setSizeGripEnabled(False)
-        self.style_notice = QLabel("样式与当前视图一致，版式按导出画布重新排版")
-        self.style_notice.setStyleSheet(f"color: {TEXT_MUTED};")
-        self.style_notice.setAccessibleName(self.style_notice.text())
-        self.status_bar.addWidget(self.style_notice)
+        # 提示与后续状态消息共用同一条临时消息通道：QStatusBar 只在普通控件
+        # 当前可见时才隐藏它，若用 addWidget 的 QLabel 承载提示，窗口隐藏期间
+        # 设置 showMessage 会被跳过隐藏，显示后两层文字叠画。
+        self.status_bar.showMessage("样式与当前视图一致，版式按导出画布重新排版")
         self.text_scale_label = QLabel("文字 —", self)
         self.text_scale_label.setStyleSheet(
             f"color: {TEXT_MUTED}; font-size: 11px;"

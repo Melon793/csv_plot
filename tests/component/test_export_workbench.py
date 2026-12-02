@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QLabel,
     QMessageBox,
     QPushButton,
     QRadioButton,
@@ -140,12 +141,50 @@ def test_workbench_is_tool_nonmodal_and_reuses_same_source(qapp, qtbot, capture_
     assert host.isEnabled()
     assert capture_spy.calls == 1
     assert first_controller.snapshot.revision == 1
-    assert wb.style_notice.text() == "样式与当前视图一致，版式按导出画布重新排版"
-    assert wb.style_notice.isVisible()
+    assert "已捕获第 1 版独立快照" in wb.status_bar.currentMessage()
+    assert not [
+        label
+        for label in wb.status_bar.findChildren(QLabel)
+        if label.isVisible()
+        and label.text() == "样式与当前视图一致，版式按导出画布重新排版"
+    ], "静态提示不得与临时消息同时绘制"
 
     assert service.open(source, main_window=host) is wb
     assert service.controller is first_controller
     assert capture_spy.calls == 1, "同一源重复打开不得重新捕获"
+
+
+def test_status_message_set_before_show_does_not_overlap_hint(qapp, qtbot, capture_spy):
+    """回归：隐藏期间设置状态消息，显示后不得与静态提示叠画。
+
+    QStatusBar 的普通控件只有当前可见时才会被临时消息隐藏；style_notice
+    曾用 addWidget 承载，窗口隐藏时 showMessage 无法隐藏它，show 后两层
+    文字叠在同一区域。
+    """
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)  # 内部先 set_snapshot_state 再 show
+    for _ in range(4):
+        qapp.processEvents()
+
+    def _visible_hint_labels():
+        return [
+            label
+            for label in wb.status_bar.findChildren(QLabel)
+            if label.isVisible()
+            and label.text() == "样式与当前视图一致，版式按导出画布重新排版"
+        ]
+
+    assert "已捕获第 1 版独立快照" in wb.status_bar.currentMessage()
+    assert not _visible_hint_labels()
+
+    wb.close()
+    service.open(source)  # 关闭后重开：同样先设消息再 show
+    for _ in range(4):
+        qapp.processEvents()
+    assert "已捕获第 1 版独立快照" in wb.status_bar.currentMessage()
+    assert not _visible_hint_labels()
 
 
 def test_early_change_event_before_panel_setup_is_ignored(qapp, qtbot, monkeypatch):
