@@ -42,6 +42,9 @@ class FakePW:
         }
         self._is_being_destroyed = False
 
+    def width(self):
+        return 640
+
 
 class FakeContainer(QWidget):
     def __init__(self, pw):
@@ -90,8 +93,8 @@ def test_solve_quantizes_growth_to_grid():
 
 def test_solve_clamps_to_absolute_and_ratio_upper_bounds():
     assert solve_width([200], None, 640) == Y_AXIS_WIDTH_MAX_PX
-    # 列宽 200 → 比例上限 70，量化后不得越界
-    assert solve_width([100], None, 200) == 70
+    # 列宽 200 → 比例上限 70 向下吸附网格为 64，量化后不得越界
+    assert solve_width([100], None, 200) == 64
 
 
 def test_solve_shrink_deadband_keeps_current_within_two_digits():
@@ -104,8 +107,8 @@ def test_solve_no_shrink_keeps_current_but_allows_growth():
     # 交互期策略：只增不减
     assert solve_width([20], 64, 640, allow_shrink=False) == 64
     assert solve_width([100], 48, 640, allow_shrink=False) == 104
-    # 比例上限优先于"不收缩"：列宽缩小时允许被动收窄
-    assert solve_width([20], 160, 200, allow_shrink=False) == 70
+    # 比例上限优先于"不收缩"：列宽缩小时允许被动收窄（上限向下吸附网格）
+    assert solve_width([20], 160, 200, allow_shrink=False) == 64
 
 
 def test_solve_growth_is_immediate():
@@ -175,12 +178,35 @@ def test_pending_schedule_merge_allows_shrink(qapp):
     assert page._axis_width_allow_shrink is True
 
 
-def test_stale_epoch_is_ignored(qapp):
+def test_stale_epoch_releases_pending(qapp):
     container = FakeContainer(FakePW(100))
     page = _page(qapp, [container])
+    page.schedule_axis_width_sync(60000)
     page.epoch += 1
-    page._run_axis_width_sync(page.epoch - 1)
+    page._run_axis_width_sync(page.epoch - 1, page._axis_width_sync_token)
     assert container.plot_widget.axis_y.widths == []
+    assert page._pending_axis_width_sync is False
+    assert page._axis_width_dirty is True
+
+
+def test_superseded_token_is_ignored(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(60000)
+    stale = page._axis_width_sync_token
+    page.schedule_axis_width_sync(60000, allow_shrink=False)
+    page._run_axis_width_sync(page.epoch, stale)
+    assert container.plot_widget.axis_y.widths == []
+    assert page._pending_axis_width_sync is True
+
+
+def test_cancel_pending_marks_axis_width_dirty(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(60000)
+    page.cancel_pending()
+    assert page._pending_axis_width_sync is False
+    assert page._axis_width_dirty is True
 
 
 def test_width_change_schedules_xlink_self_heal(qapp):

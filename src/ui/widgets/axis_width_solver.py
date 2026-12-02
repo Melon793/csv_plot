@@ -57,6 +57,8 @@ def solve_width(
     else:
         upper = Y_AXIS_WIDTH_MAX_PX
     upper = max(min_px, upper)
+    upper = (upper // Y_AXIS_WIDTH_QUANTUM) * Y_AXIS_WIDTH_QUANTUM
+    upper = max(min_px, upper)
 
     target = min(max(target, min_px), upper)
     target = int(math.ceil(target / Y_AXIS_WIDTH_QUANTUM) * Y_AXIS_WIDTH_QUANTUM)
@@ -65,5 +67,5 @@ def solve_width(
         if not allow_shrink:
             return min(max(target, current), upper)
         if target < current and current - target < Y_AXIS_WIDTH_SHRINK_DEADBAND:
-            return current
+            return min(current, upper)
     return min(target, upper)

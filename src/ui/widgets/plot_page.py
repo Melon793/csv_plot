@@ -109,6 +109,8 @@ class PlotPage:
         self._axis_width_dirty = False
         #: 交互期只增不减；上下文变化（reload/显隐/切页/布局）才允许收缩
         self._axis_width_allow_shrink = True
+        #: 调度序号：尾沿防抖 + 迟到回调作废（epoch 只挡跨页，挡不住同页重排）
+        self._axis_width_sync_token = 0
         #: 非活动页几何变化后待补对齐（§6.2）
         self._xlink_dirty = False
         #: 切页前的 master X 范围，用于“切页跟随”（§5.2）
@@ -701,19 +703,22 @@ class PlotPage:
     # Y 轴左边缘宽度自适应（列级实测 + 量化/死区）
     # ------------------------------------------------------------------
     def schedule_axis_width_sync(self, delay_ms: int | None = None, *, allow_shrink: bool = True) -> None:
-        """页级静默防抖；回调按 epoch 作废。交互中由回调自行推迟。
+        """页级静默防抖（尾沿）；回调按 epoch/token 作废。交互中由回调自行推迟。
 
         ``allow_shrink=False`` 用于交互结束：放大后的宽度不在缩放往返中回缩。
-        同一防抖窗口内多次调度按"或"合并——只要有上下文变化就允许收缩。
+        同一防抖窗口内多次调度按"或"合并，并以最后一次调度重新计时——
+        连续拖窗口/拖分隔条期间不会每 400ms 落一次宽。
         """
         if self._pending_axis_width_sync:
             self._axis_width_allow_shrink = self._axis_width_allow_shrink or allow_shrink
-            return
-        self._pending_axis_width_sync = True
-        self._axis_width_allow_shrink = bool(allow_shrink)
+        else:
+            self._pending_axis_width_sync = True
+            self._axis_width_allow_shrink = bool(allow_shrink)
+        self._axis_width_sync_token += 1
+        token = self._axis_width_sync_token
         epoch = self.epoch
         delay = Y_AXIS_WIDTH_SETTLE_MS if delay_ms is None else delay_ms
-        QTimer.singleShot(delay, lambda: self._run_axis_width_sync(epoch))
+        QTimer.singleShot(delay, lambda: self._run_axis_width_sync(epoch, token))
 
     @staticmethod
     def _plot_has_visible_curve(pw) -> bool:
@@ -724,12 +729,11 @@ class PlotPage:
 
     @staticmethod
     def _column_fixed_width(containers) -> int | None:
-        values = {
-            container.plot_widget.axis_y.fixedWidth
-            for container in containers
-            if getattr(container.plot_widget, "axis_y", None) is not None
-        }
-        return values.pop() if len(values) == 1 else None
+        for container in containers:
+            axis = getattr(container.plot_widget, "axis_y", None)
+            if axis is not None and axis.fixedWidth is not None:
+                return int(axis.fixedWidth)
+        return None
 
     def _collect_visible_plot_containers(self) -> dict[int, list[PlotContainerWidget]]:
         groups: dict[int, list[PlotContainerWidget]] = {}
@@ -745,9 +749,14 @@ class PlotPage:
             groups.setdefault(index % grid_cols, []).append(container)
         return groups
 
-    def _run_axis_width_sync(self, epoch: int) -> None:
+    def _run_axis_width_sync(self, epoch: int, token: int | None = None) -> None:
         """同列取可见图候选宽度的 max，统一写入；隐藏页只置脏不写。"""
+        if token is not None and token != self._axis_width_sync_token:
+            return  # 已有更新的调度，本次作废
         if epoch != self.epoch or not widget_alive(self.widget):
+            # 迟到回调必须释放 pending，否则同页后续调度永久被吞，宽度僵死
+            self._pending_axis_width_sync = False
+            self._axis_width_dirty = True
             return
         self._pending_axis_width_sync = False
         allow_shrink = self._axis_width_allow_shrink
@@ -770,7 +779,7 @@ class PlotPage:
             target = solve_width(
                 candidates,
                 self._column_fixed_width(containers),
-                int(containers[0].width()),
+                int(containers[0].plot_widget.width()),
                 allow_shrink=allow_shrink,
             )
             for container in containers:
@@ -1135,6 +1144,13 @@ class PlotPage:
         """作废本页已排队的防抖动作（定时器由持有方的 epoch 兜底）。"""
         self._pending_xlink_sync = False
         self._xlink_dirty = False
+        self.discard_pending_axis_width()
+
+    def discard_pending_axis_width(self) -> None:
+        """作废挂起的宽度同步并置脏：切页/销毁后由补算通道兜底。"""
+        if self._pending_axis_width_sync:
+            self._pending_axis_width_sync = False
+            self._axis_width_dirty = True
 
     # ------------------------------------------------------------------
     # 生命周期
