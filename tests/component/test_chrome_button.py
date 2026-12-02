@@ -14,7 +14,7 @@ import pytest
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QStyleFactory
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QStyle, QStyleFactory
 
 from src.ui import theme
 from src.ui.widgets.chrome_button import ChromeButton
@@ -230,12 +230,18 @@ def test_mac_normal_size_attribute_on_consumers(qapp):
     猜档：CT_ToolButton 恒 Small→壳矮 4 逻辑 px）；四消费方全覆盖。
     F1 默认分支 Mini 优先级高于 Normal（探针 Normal+Mini==Mini-only），不误伤。
     """
+    from src.ui.widgets.export_split_button import ExportSplitButton
     from src.ui.widgets.plot_tabs import _PageDirectoryButton, _ShelfCapsuleButton
     from src.ui.widgets.var_pane_rail import VarPaneRail
 
     # 自然高分支：Normal 钉 Large（mac 尺寸属性互斥，Normal-only）
     rail = VarPaneRail(chip_height=32)
-    for w in (rail.expand_btn, _PageDirectoryButton(), _ShelfCapsuleButton()):
+    for w in (
+        rail.expand_btn,
+        _PageDirectoryButton(),
+        _ShelfCapsuleButton(),
+        ExportSplitButton(QMenu()),
+    ):
         assert w.testAttribute(Qt.WidgetAttribute.WA_MacNormalSize)
         assert not w.testAttribute(Qt.WidgetAttribute.WA_MacMiniSize)
     # F1 默认分支：Mini-only（setAttribute(Mini) 会清 Normal，Qt 互斥语义）；
