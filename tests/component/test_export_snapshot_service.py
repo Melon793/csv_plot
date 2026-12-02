@@ -352,10 +352,53 @@ def test_capture_reads_both_cursor_labels_without_creating_items(
         assert all(label.style.border.width_px == 1.5 for label in cursor.labels)
         assert all(label.style.fill.style == "gradient" for label in cursor.labels)
         assert cursor.x_label_item is not None
-        assert cursor.x_label_item.space == "plot"
+        assert cursor.x_label_item.space == "viewbox"
         assert cursor.x_label_item.style.anchor == (0.5, 0.0)
     after = tuple(tuple(pool) for pool in pw._cursor_item_pool.values())
     assert [len(pool) for pool in before] == [len(pool) for pool in after]
+
+
+def test_captured_x_label_rebuilds_on_cursor_line_at_large_text_scale(
+    source_container,
+) -> None:
+    """捕获→重建端到端：字号 130% 下 x 值标签仍与游标线共线并贴住轴底。"""
+
+    container, pw, _x, _y = source_container
+    pw.vline.setValue(25.0)
+    pw.vline.setVisible(True)
+    manager = pw._cursor_manager
+    manager._is_interacting = False
+    manager.show_values_only = True
+    pw._last_cursor_update_time = 0.0
+    manager._update_multi_curve_cursor_label()
+    settle()
+
+    snapshot = SnapshotService.capture_single(container)
+    cursor = snapshot.plots[0].cursors[0]
+    assert cursor.x_label_item is not None
+    assert cursor.x_label_item.space == "viewbox"
+    canvas = CanvasSpec(
+        size=Size2D(200.0, 150.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 200.0, 150.0),
+        layout_mode=CanvasLayoutMode.CONTAIN,
+        scale_styles=True,
+        text_scale=1.3,
+    )
+    scene = SnapshotScene(
+        snapshot, canvas, include_elements=frozenset({"axes", "cursors"})
+    )
+    plot_id = snapshot.plots[0].plot_id
+    view = scene.plot_items[plot_id].getViewBox()
+    view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+    line = scene.cursor_items[(plot_id, cursor.slot)]["line"][0]
+    cursor_pt = view.mapViewToScene(QPointF(float(line.value()), 0.0))
+    text = scene.cursor_x_items[(plot_id, cursor.slot)]
+
+    assert text.pos().x() == pytest.approx(cursor_pt.x(), abs=1e-6)
+    assert abs(text.pos().y() - view_rect.bottom()) < 0.2
 
 
 def test_capture_excludes_unstable_tick_font_and_restores_integer_overlap(

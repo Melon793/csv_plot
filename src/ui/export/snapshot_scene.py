@@ -1238,16 +1238,6 @@ class SnapshotScene:
 
         if "legend" in self.include_elements and plot.show_legend:
             self._create_legend(plot, item, content_frame, frame)
-        if "cursors" in self.include_elements and plot.show_cursors:
-            for cursor in plot.cursors:
-                if (
-                    cursor.visible
-                    and (plot.plot_id, cursor.slot) not in self.hidden_cursors
-                ):
-                    self._create_cursor(cursor, item, plot.plot_id)
-                    x_label = self._create_cursor_x_label(cursor, item, frame)
-                    if x_label is not None:
-                        self.cursor_x_items[(plot.plot_id, cursor.slot)] = x_label
         if "regions" in self.include_elements and plot.show_regions:
             for index, region in enumerate(plot.regions):
                 if region.visible and (plot.plot_id, index) not in self.hidden_regions:
@@ -1270,6 +1260,18 @@ class SnapshotScene:
         if item.titleLabel.isVisible():
             item.titleLabel.resizeEvent(None)
         self._create_frame_lines(plot, item, axis_visible)
+        # 游标 x 值标签按 ViewBox 实际几何定位，必须等最终布局（标题行高、
+        # 固定尺寸、版框几何）全部落定后再建，否则字号/标题会把标签推离轴底。
+        if "cursors" in self.include_elements and plot.show_cursors:
+            for cursor in plot.cursors:
+                if (
+                    cursor.visible
+                    and (plot.plot_id, cursor.slot) not in self.hidden_cursors
+                ):
+                    self._create_cursor(cursor, item, plot.plot_id)
+                    x_label = self._create_cursor_x_label(cursor, item, frame)
+                    if x_label is not None:
+                        self.cursor_x_items[(plot.plot_id, cursor.slot)] = x_label
         return item
 
     def _create_frame_lines(
@@ -1882,6 +1884,15 @@ class SnapshotScene:
             text.setPos(
                 plot_rect.left() + spec.x_value * plot_rect.width(),
                 plot_rect.top() + spec.y_value * plot_rect.height(),
+            )
+        elif spec.space == "viewbox":
+            # 标签锚定 ViewBox：字号倍率加宽轴带后，用成品 ViewBox 的实际
+            # 几何还原，标签才继续与游标线共线并贴住轴底。
+            view = item.getViewBox()
+            view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+            text.setPos(
+                view_rect.left() + spec.x_value * view_rect.width(),
+                view_rect.top() + spec.y_value * view_rect.height(),
             )
         else:
             text.setPos(spec.x_value, spec.y_value)

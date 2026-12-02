@@ -231,6 +231,15 @@ def _plot_layout_rect(plot_item) -> QRectF:
     return plot_item.sceneBoundingRect()
 
 
+def _viewbox_layout_rect(view_box) -> QRectF:
+    """ViewBox 自身几何矩形，不含 boundingRect 的 0.5 描边外扩。
+
+    游标 x 值标签锚定在 ViewBox 底边（x 随数据坐标映射）。捕获与重建必须
+    使用同一定义：若按整图归一化，字号倍率加宽轴带后标签会被推离游标线。
+    """
+    return view_box.mapRectToScene(view_box.mapRectFromParent(view_box.geometry()))
+
+
 def _normalized_rect(
     rect: QRectF, base_rect: QRectF
 ) -> tuple[float, float, float, float]:
@@ -766,6 +775,7 @@ class SnapshotService:
         )
 
         pool = getattr(pw, "_cursor_item_pool", {}) or {}
+        cursor_view_rect = _viewbox_layout_rect(plot_item.getViewBox())
         visible_labels = [
             item
             for item in pool.get("labels", ())
@@ -789,7 +799,6 @@ class SnapshotService:
         visible_curves = [curve for curve in curves if curve.visible]
         known_curves = _curve_by_var(curves)
         cursors: list[CursorSnapshot] = []
-        plot_rect = _plot_layout_rect(plot_item)
         for cursor_index, line_name in enumerate(("vline", "vline2")):
             line = getattr(pw, line_name, None)
             if line is None or not line.isVisible():
@@ -814,9 +823,13 @@ class SnapshotService:
                 (
                     CursorTextSnapshot(
                         text=_item_text(item),
-                        x_value=(item.pos().x() - plot_rect.left()) / plot_rect.width(),
-                        y_value=(item.pos().y() - plot_rect.top()) / plot_rect.height(),
-                        space="plot",
+                        # 相对 ViewBox 归一化：标签随轴带变宽/变窄时仍钉在游标线
+                        # 与轴底上，而不会被整图比例推偏。
+                        x_value=(item.pos().x() - cursor_view_rect.left())
+                        / cursor_view_rect.width(),
+                        y_value=(item.pos().y() - cursor_view_rect.top())
+                        / cursor_view_rect.height(),
+                        space="viewbox",
                         style=_text_style_snapshot(item, "#FFFFFFFF", dpr=dpr),
                     )
                     for item in visible_x_labels

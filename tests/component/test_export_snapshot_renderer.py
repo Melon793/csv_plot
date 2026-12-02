@@ -12,7 +12,7 @@ import zlib
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, QTimer, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QTransform
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsTextItem
 
@@ -1379,6 +1379,63 @@ def test_cursor_x_label_anchors_to_plot_scene_rect(snapshot, canvas) -> None:
     text = scene.cursor_x_items[(plot.plot_id, "vline")]
     assert text.pos().x() == pytest.approx(rect.left() + 0.5 * rect.width())
     assert text.pos().y() == pytest.approx(rect.top() + 0.9 * rect.height())
+
+
+@pytest.mark.parametrize("text_scale", [1.0, 1.3])
+def test_cursor_x_label_viewbox_space_stays_aligned_when_text_scaled(
+    snapshot, text_scale
+) -> None:
+    """字号倍率加宽轴带（含标题行）后，x 值标签仍与游标线共线并贴住 ViewBox 底边。"""
+
+    plot = snapshot.plots[0]
+    axis = replace(
+        plot.axis,
+        left=replace(plot.axis.left, width_ratio=0.055, fixed_width_px=None),
+        right=replace(plot.axis.right, width_ratio=0.0, fixed_width_px=None),
+        bottom=replace(
+            plot.axis.bottom, height_ratio=0.06, fixed_height_px=None
+        ),
+        top=replace(plot.axis.top, height_ratio=0.0, fixed_height_px=None),
+    )
+    x_label = CursorTextSnapshot(
+        text="60",
+        x_value=0.6,
+        y_value=1.0,
+        space="viewbox",
+        style=TextStyleSnapshot(
+            color="#FFFFFFFF",
+            fill=BrushSnapshot(color="#FF404040"),
+            border=PenSnapshot(color="#FF808080", width_px=1.0),
+            anchor=(0.5, 0.0),
+        ),
+    )
+    cursor = CursorSnapshot("vline", 60.0, x_label="60", x_label_item=x_label)
+    changed = replace(
+        snapshot,
+        plots=(replace(plot, axis=axis, cursors=(cursor,), show_cursors=True),),
+    )
+    canvas = CanvasSpec(
+        size=Size2D(200.0, 150.0),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 200.0, 150.0),
+        scale_styles=True,
+        text_scale=text_scale,
+    )
+    # 带上标题：标题行高会改变最终 ViewBox 几何，标签必须在布局落定后定位。
+    scene = SnapshotScene(
+        changed, canvas, include_elements=frozenset({"axes", "cursors", "title"})
+    )
+    item = scene.plot_items[plot.plot_id]
+    view = item.getViewBox()
+    view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+    line = scene.cursor_items[(plot.plot_id, "vline")]["line"][0]
+    cursor_pt = view.mapViewToScene(QPointF(float(line.value()), 0.0))
+    text = scene.cursor_x_items[(plot.plot_id, "vline")]
+
+    assert text.pos().x() == pytest.approx(cursor_pt.x(), abs=1e-6)
+    assert text.pos().y() == pytest.approx(view_rect.bottom(), abs=1e-6)
 
 
 def test_renderer_rejects_cursor_visibility_mismatch(snapshot, canvas) -> None:
