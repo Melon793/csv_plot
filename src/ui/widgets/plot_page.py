@@ -107,6 +107,8 @@ class PlotPage:
         #: 页级 Y 轴宽度自适应防抖标志；隐藏页置脏，切页时消费
         self._pending_axis_width_sync = False
         self._axis_width_dirty = False
+        #: 交互期只增不减；上下文变化（reload/显隐/切页/布局）才允许收缩
+        self._axis_width_allow_shrink = True
         #: 非活动页几何变化后待补对齐（§6.2）
         self._xlink_dirty = False
         #: 切页前的 master X 范围，用于“切页跟随”（§5.2）
@@ -698,11 +700,17 @@ class PlotPage:
     # ------------------------------------------------------------------
     # Y 轴左边缘宽度自适应（列级实测 + 量化/死区）
     # ------------------------------------------------------------------
-    def schedule_axis_width_sync(self, delay_ms: int | None = None) -> None:
-        """页级静默防抖；回调按 epoch 作废。交互中由回调自行推迟。"""
+    def schedule_axis_width_sync(self, delay_ms: int | None = None, *, allow_shrink: bool = True) -> None:
+        """页级静默防抖；回调按 epoch 作废。交互中由回调自行推迟。
+
+        ``allow_shrink=False`` 用于交互结束：放大后的宽度不在缩放往返中回缩。
+        同一防抖窗口内多次调度按"或"合并——只要有上下文变化就允许收缩。
+        """
         if self._pending_axis_width_sync:
+            self._axis_width_allow_shrink = self._axis_width_allow_shrink or allow_shrink
             return
         self._pending_axis_width_sync = True
+        self._axis_width_allow_shrink = bool(allow_shrink)
         epoch = self.epoch
         delay = Y_AXIS_WIDTH_SETTLE_MS if delay_ms is None else delay_ms
         QTimer.singleShot(delay, lambda: self._run_axis_width_sync(epoch))
@@ -742,11 +750,12 @@ class PlotPage:
         if epoch != self.epoch or not widget_alive(self.widget):
             return
         self._pending_axis_width_sync = False
+        allow_shrink = self._axis_width_allow_shrink
         if self.widget.isHidden():
             self._axis_width_dirty = True
             return
         if self._has_active_interaction():
-            self.schedule_axis_width_sync()
+            self.schedule_axis_width_sync(allow_shrink=allow_shrink)
             return
         changed = False
         for containers in self._collect_visible_plot_containers().values():
@@ -762,6 +771,7 @@ class PlotPage:
                 candidates,
                 self._column_fixed_width(containers),
                 int(containers[0].width()),
+                allow_shrink=allow_shrink,
             )
             for container in containers:
                 axis = getattr(container.plot_widget, "axis_y", None)

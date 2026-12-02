@@ -9,6 +9,7 @@ import pytest
 
 from PySide6.QtGui import QImage, QPainter
 
+from src.core.config import Y_AXIS_WIDTH_MAX_PX, Y_AXIS_WIDTH_MIN_PX
 from tests.fixtures.waits import settle
 
 
@@ -51,7 +52,7 @@ def test_column_width_equal_and_quantized(two_rows, qapp):
 
     width = top.axis_y.fixedWidth
     assert width == bottom.axis_y.fixedWidth
-    assert 40 <= width <= 160
+    assert Y_AXIS_WIDTH_MIN_PX <= width <= Y_AXIS_WIDTH_MAX_PX
     assert width % 8 == 0
 
 
@@ -121,3 +122,34 @@ def test_reload_settles_width_without_interaction(two_rows, qapp, qtbot):
     qtbot.waitUntil(lambda: mw._data_version > version, timeout=5000)
     qtbot.waitUntil(lambda: not mw._is_loading_new_data, timeout=5000)
     qtbot.waitUntil(lambda: top.axis_y.fixedWidth == base, timeout=5000)
+
+
+@pytest.mark.full_matrix
+def test_interaction_grow_does_not_shrink_back(two_rows, qapp, qtbot):
+    """消极回缩：放大变宽后缩回小范围，宽度保持；上下文变化才允许收缩。"""
+    _mw, page, top, _bottom = two_rows
+    qapp.processEvents()
+    page._run_axis_width_sync(page.epoch)
+    base = top.axis_y.fixedWidth
+
+    top.view_box.setLimits(yMin=None, yMax=None)
+    top.view_box.enableAutoRange(y=False)
+    top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
+    qtbot.wait(120)
+    qapp.processEvents()
+    _render_scene(top)
+    page._run_axis_width_sync(page.epoch)
+    grown = top.axis_y.fixedWidth
+    assert grown > base
+
+    # 缩回小范围并走一次交互收尾：宽度不回缩
+    top.view_box.setYRange(0.0, 50.0, padding=0.0)
+    qtbot.wait(120)
+    qapp.processEvents()
+    _render_scene(top)
+    page._run_axis_width_sync(page.epoch)
+    assert top.axis_y.fixedWidth == grown
+
+    # 上下文变化（显隐）允许收缩回基础值
+    top._multi_curve_manager.toggle_curve_visibility_by_name("speed")
+    qtbot.waitUntil(lambda: top.axis_y.fixedWidth == base, timeout=3000)

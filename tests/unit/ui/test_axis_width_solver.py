@@ -95,8 +95,17 @@ def test_solve_clamps_to_absolute_and_ratio_upper_bounds():
 
 
 def test_solve_shrink_deadband_keeps_current_within_two_digits():
-    assert solve_width([20], 48, 640) == 48  # 48→40 差 8 < 死区 16
-    assert solve_width([20], 56, 640) == 40  # 差 16 达阈值，允许收缩
+    assert solve_width([20], 48, 640) == 48  # 48→48 无变化
+    assert solve_width([20], 56, 640) == 56  # 56→48 差 8 < 死区 16
+    assert solve_width([20], 64, 640) == 48  # 差 16 达阈值，允许收缩
+
+
+def test_solve_no_shrink_keeps_current_but_allows_growth():
+    # 交互期策略：只增不减
+    assert solve_width([20], 64, 640, allow_shrink=False) == 64
+    assert solve_width([100], 48, 640, allow_shrink=False) == 104
+    # 比例上限优先于"不收缩"：列宽缩小时允许被动收窄
+    assert solve_width([20], 160, 200, allow_shrink=False) == 70
 
 
 def test_solve_growth_is_immediate():
@@ -137,6 +146,33 @@ def test_hidden_page_marks_dirty_without_write(qapp):
     page._run_axis_width_sync(page.epoch)
     assert container.plot_widget.axis_y.widths == []
     assert page._axis_width_dirty is True
+
+
+def test_interaction_policy_does_not_shrink_column(qapp):
+    container = FakeContainer(FakePW(20))
+    container.plot_widget.axis_y.fixedWidth = 64
+    page = _page(qapp, [container])
+    page._axis_width_allow_shrink = False
+    page._run_axis_width_sync(page.epoch)
+    assert container.plot_widget.axis_y.fixedWidth == 64
+
+
+def test_context_policy_shrinks_column(qapp):
+    container = FakeContainer(FakePW(20))
+    container.plot_widget.axis_y.fixedWidth = 64
+    page = _page(qapp, [container])
+    page._axis_width_allow_shrink = True
+    page._run_axis_width_sync(page.epoch)
+    assert container.plot_widget.axis_y.fixedWidth == 48
+
+
+def test_pending_schedule_merge_allows_shrink(qapp):
+    container = FakeContainer(FakePW(20))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(60000, allow_shrink=False)
+    assert page._axis_width_allow_shrink is False
+    page.schedule_axis_width_sync(60000, allow_shrink=True)
+    assert page._axis_width_allow_shrink is True
 
 
 def test_stale_epoch_is_ignored(qapp):

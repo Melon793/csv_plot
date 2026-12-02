@@ -181,10 +181,11 @@ class EventHandler:
                 and hasattr(page, "schedule_xlink_sync")
             ):
                 page.schedule_xlink_sync()
-                # 缩放/拖拽会改变刻度文本宽度：静默后按列重算左轴宽度
+                # 缩放/拖拽会改变刻度文本宽度：静默后按列重算左轴宽度。
+                # 交互期只增不减——回缩留给显隐/切页/重载等上下文变化
                 schedule_width = getattr(page, "schedule_axis_width_sync", None)
                 if callable(schedule_width):
-                    schedule_width()
+                    schedule_width(allow_shrink=False)
             if getattr(self.pw, '_pending_cursor_geometry_update', False):
                 self.pw._pending_cursor_geometry_update = False
                 self._schedule_cursor_geometry_update()

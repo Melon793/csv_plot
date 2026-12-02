@@ -31,11 +31,20 @@ def measure_y_axis_width(axis) -> int:
     return text_w + extra
 
 
-def solve_width(candidates, current, col_width, *, min_px: int = Y_AXIS_WIDTH_MIN_PX) -> int:
+def solve_width(
+    candidates,
+    current,
+    col_width,
+    *,
+    min_px: int = Y_AXIS_WIDTH_MIN_PX,
+    allow_shrink: bool = True,
+) -> int:
     """由候选宽度求列级目标宽度：量化吸附 + 收缩死区 + 上下限夹断。
 
     ``candidates`` 为空表示该列当前没有可测量的可见图，回落 ``min_px``。
     增长不设死区——宽度不足会让 pyqtgraph 整条丢弃刻度文本。
+    ``allow_shrink=False`` 时只增不减（交互期策略）；比例/绝对上限仍优先，
+    列宽缩小时允许被动收窄。
     """
     largest = max(candidates, default=0)
     if largest > 0:
@@ -51,6 +60,10 @@ def solve_width(candidates, current, col_width, *, min_px: int = Y_AXIS_WIDTH_MI
 
     target = min(max(target, min_px), upper)
     target = int(math.ceil(target / Y_AXIS_WIDTH_QUANTUM) * Y_AXIS_WIDTH_QUANTUM)
-    if current is not None and target < current and current - target < Y_AXIS_WIDTH_SHRINK_DEADBAND:
-        return int(current)
+    if current is not None:
+        current = int(current)
+        if not allow_shrink:
+            return min(max(target, current), upper)
+        if target < current and current - target < Y_AXIS_WIDTH_SHRINK_DEADBAND:
+            return current
     return min(target, upper)
