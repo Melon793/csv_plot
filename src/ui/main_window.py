@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
     QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
-    QSizePolicy, QSpacerItem,
+    QSizePolicy,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -112,7 +112,12 @@ class _ExportCluster(QPushButton):
     QMacStyle 下 QWidget 容器的 layout hint 高 32，QPushButton 高 20；
     同一行按 hint 垂直居中，前者会让导出按钮比邻钮高 2px。容器本身不画壳、
     不抢焦点，只负责摆竖线与导出按钮。**不要改回 QWidget**，否则 2px 错位
-    复现；同时顶栏必须保留 0 宽撑杆，否则整行会矮 12px。
+    复现。
+
+    也不要再加“撑杆”把行高顶回 44：真实应用外观（``_apply_appearance`` 的
+    应用级 QSS + macOS 13px / Windows 12px）下左侧标题行高 32，撑杆会把
+    右侧整行压到 y=6，反而比左侧低 6px。该对齐依赖应用级 QSS，清理全局
+    样式表前必须重测。
     """
 
     def __init__(self, parent=None):
@@ -1714,17 +1719,6 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self._template_menu_btn)
 
         top_bar.addStretch(1)
-        # 0 宽撑杆：导出簇容器改成 QPushButton 后 layout hint 从 32 变 20，
-        # 顶栏行高会从 44 缩到 32；这根撑杆保住原行高，右侧按钮才继续与
-        # 左侧「分身/？」同 y。与 _ExportCluster 的 QPushButton 类型缺一不可。
-        top_bar.addItem(
-            QSpacerItem(
-                0,
-                native_push_height(),
-                QSizePolicy.Policy.Minimum,
-                QSizePolicy.Policy.Fixed,
-            )
-        )
 
         self.auto_range_btn = QPushButton("自动缩放", self.plot_widget)
         self.auto_range_btn.setToolTip("自动缩放XY轴 (Ctrl+Shift+Y)")

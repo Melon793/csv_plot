@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,6 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from src.ui.widgets.chrome_button import native_push_height
 from tests.fixtures.waits import flush_deferred_deletes
 
 
@@ -135,6 +135,48 @@ def test_export_button_vertically_aligned_with_neighbor(export_env):
     assert export_y == neighbor_y
 
 
+def test_left_right_rows_align_with_real_appearance(
+    isolated_settings, monkeypatch, qtbot, qapp
+):
+    """红线回归：真实应用外观下左侧标题行与右侧顶栏必须同高同 y。
+
+    仅复刻字体不够：``_apply_appearance`` 的应用级 QSS 会激活
+    QStyleSheetStyle，macOS 左侧标题行高从 44 变 32；只有 cocoa 能复现。
+    """
+    if sys.platform != "darwin" or QApplication.platformName() != "cocoa":
+        pytest.skip("需要 cocoa + QMacStyle + 应用级 QSS")
+
+    from src.ui import theme
+
+    old_font = qapp.font()
+    old_qss = qapp.styleSheet()
+    old_quit = qapp.quitOnLastWindowClosed()
+    qapp.setStyleSheet(theme.TOOLTIP_QSS)
+    font = qapp.font()
+    font.setPixelSize(13)
+    qapp.setFont(font)
+    mw = None
+    try:
+        mw = _build_window(monkeypatch, qtbot)
+        top_height = mw.plot_widget.layout().itemAt(0).geometry().height()
+        left_row = mw.clone_btn.parentWidget().layout().itemAt(0)
+        assert top_height == left_row.geometry().height() == mw.export_btn.height()
+        for name in (
+            "clone_btn",
+            "help_btn_small",
+            "var_collapse_btn",
+            "auto_range_btn",
+            "export_btn",
+        ):
+            assert getattr(mw, name).mapTo(mw, QPoint(0, 0)).y() == 0
+    finally:
+        if mw is not None:
+            _close_window(mw, qapp)
+        qapp.setFont(old_font)
+        qapp.setStyleSheet(old_qss)
+        qapp.setQuitOnLastWindowClosed(old_quit)
+
+
 def test_export_cluster_fits_button(export_env):
     mw = export_env
     QApplication.processEvents()
@@ -147,19 +189,14 @@ def test_export_cluster_fits_button(export_env):
     assert export_right <= mw._export_cluster.width()
 
 
-def test_top_bar_has_height_strut(export_env):
-    """撑杆被删会让顶栏整行上移 12px；结构断言锁住它。"""
+def test_top_bar_has_no_height_strut(export_env):
+    """真实应用外观（应用级 QSS）下左侧行高 32；撑杆会把右侧压到 y=6。"""
     mw = export_env
     top_bar = mw.plot_widget.layout().itemAt(0).layout()
-    struts = [
-        top_bar.itemAt(i).spacerItem()
+    assert all(
+        top_bar.itemAt(i).spacerItem() is None
+        or top_bar.itemAt(i).spacerItem().sizeHint().height() == 0
         for i in range(top_bar.count())
-        if top_bar.itemAt(i).spacerItem() is not None
-    ]
-    assert any(
-        spacer.sizeHint().height() == native_push_height()
-        and spacer.sizeHint().width() == 0
-        for spacer in struts
     )
 
 
