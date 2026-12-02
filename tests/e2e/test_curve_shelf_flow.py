@@ -387,9 +387,12 @@ def test_top_bar_shelf_button_is_replaced_by_capsule(loaded_window):
     capsule = mw.plot_tabs.shelf_capsule
     assert capsule is not None and capsule.isVisible() is True
     assert capsule.isEnabled() is True
-    # top_bar 可见按钮 8 → 7（撤下的正是「暂存区」）
+    # top_bar 可见按钮 8 → 7（撤下的正是「暂存区」）；排除导出簇容器
+    # （QPushButton 家族，仅用于布局 hint 对齐，不是用户按钮）
     visible_buttons = [
-        b for b in mw.plot_widget.findChildren(QPushButton) if b.isVisible()
+        b
+        for b in mw.plot_widget.findChildren(QPushButton)
+        if b.isVisible() and b is not mw._export_cluster
     ]
     assert len(visible_buttons) == 7
 

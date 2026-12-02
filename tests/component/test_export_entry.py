@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
+from src.ui.widgets.chrome_button import native_push_height
 from tests.fixtures.waits import flush_deferred_deletes
 
 
@@ -118,6 +119,48 @@ def test_export_button_matches_neighbor_height(export_env):
     mw = export_env
     QApplication.processEvents()
     assert mw.export_btn.height() == mw.auto_range_btn.height()
+
+
+def test_export_cluster_is_qpushbutton_container(export_env):
+    """QWidget 容器 hint 32、QPushButton hint 20；后者才能与邻钮同 y。"""
+    mw = export_env
+    assert isinstance(mw._export_cluster, QPushButton)
+
+
+def test_export_button_vertically_aligned_with_neighbor(export_env):
+    mw = export_env
+    QApplication.processEvents()
+    export_y = mw.export_btn.mapTo(mw.plot_widget, QPoint(0, 0)).y()
+    neighbor_y = mw.auto_range_btn.mapTo(mw.plot_widget, QPoint(0, 0)).y()
+    assert export_y == neighbor_y
+
+
+def test_export_cluster_fits_button(export_env):
+    mw = export_env
+    QApplication.processEvents()
+    assert mw._export_cluster.height() == mw.export_btn.height()
+    assert mw._export_cluster.width() == mw._export_cluster.sizeHint().width()
+    export_right = (
+        mw.export_btn.mapTo(mw._export_cluster, QPoint(0, 0)).x()
+        + mw.export_btn.width()
+    )
+    assert export_right <= mw._export_cluster.width()
+
+
+def test_top_bar_has_height_strut(export_env):
+    """撑杆被删会让顶栏整行上移 12px；结构断言锁住它。"""
+    mw = export_env
+    top_bar = mw.plot_widget.layout().itemAt(0).layout()
+    struts = [
+        top_bar.itemAt(i).spacerItem()
+        for i in range(top_bar.count())
+        if top_bar.itemAt(i).spacerItem() is not None
+    ]
+    assert any(
+        spacer.sizeHint().height() == native_push_height()
+        and spacer.sizeHint().width() == 0
+        for spacer in struts
+    )
 
 
 def test_export_button_tooltip_has_shortcuts(export_env):

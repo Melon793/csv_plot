@@ -37,7 +37,7 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
 from src.ui.widgets.export_split_button import ExportSplitButton  # noqa: E402
 from src.ui import action_receipts, theme  # noqa: E402  # 段间竖线色值与抽屉共用同一份色板
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QPointF, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPointF, QSize, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import (  # noqa: E402
     QColor,
     QIcon,
@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
     QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
-    QSizePolicy,
+    QSizePolicy, QSpacerItem,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -106,18 +106,38 @@ class _CompactTitleButton(QPushButton):
         return hint
 
 
-class _ExportCluster(QWidget):
-    """导出簇容器：天然宽含 10px 留白，最小宽贡献为 0。
+class _ExportCluster(QPushButton):
+    """导出簇容器：借用 QPushButton 的布局 hint 与原生邻钮对齐。
 
-    簇内两个 10px spacer 会进入 QHBoxLayout 的最小宽；不裁掉的话，窄窗下
-    主窗最小宽比替换前多 20px，暂存区胶囊锚点会被顶出屏。高度沿用布局
-    自然高（= max(竖线 18, 按钮自然高)）。
+    QMacStyle 下 QWidget 容器的 layout hint 高 32，QPushButton 高 20；
+    同一行按 hint 垂直居中，前者会让导出按钮比邻钮高 2px。容器本身不画壳、
+    不抢焦点，只负责摆竖线与导出按钮。**不要改回 QWidget**，否则 2px 错位
+    复现；同时顶栏必须保留 0 宽撑杆，否则整行会矮 12px。
     """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        self.setAccessibleName("导出操作组")
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+
+    def sizeHint(self):
+        base = super().sizeHint()
+        layout = self.layout()
+        width = layout.sizeHint().width() if layout is not None else base.width()
+        return QSize(width, base.height())
 
     def minimumSizeHint(self):
         hint = super().minimumSizeHint()
         hint.setWidth(0)
         return hint
+
+    def paintEvent(self, event):
+        pass  # 容器不画壳
 
 
 class _TitleCollapseChip(ChromeButton):
@@ -1694,6 +1714,17 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self._template_menu_btn)
 
         top_bar.addStretch(1)
+        # 0 宽撑杆：导出簇容器改成 QPushButton 后 layout hint 从 32 变 20，
+        # 顶栏行高会从 44 缩到 32；这根撑杆保住原行高，右侧按钮才继续与
+        # 左侧「分身/？」同 y。与 _ExportCluster 的 QPushButton 类型缺一不可。
+        top_bar.addItem(
+            QSpacerItem(
+                0,
+                native_push_height(),
+                QSizePolicy.Policy.Minimum,
+                QSizePolicy.Policy.Fixed,
+            )
+        )
 
         self.auto_range_btn = QPushButton("自动缩放", self.plot_widget)
         self.auto_range_btn.setToolTip("自动缩放XY轴 (Ctrl+Shift+Y)")
@@ -1764,6 +1795,8 @@ class MainWindow(QMainWindow):
             f"（{self._shortcut_text('Ctrl+Shift+C')}）"
         )
         cluster_layout.addWidget(self.export_btn)
+        # 与导出按钮同高：Fusion 下带文字按钮比空按钮高 2px
+        self._export_cluster.setFixedHeight(self.export_btn.sizeHint().height())
         top_bar.addWidget(self._export_cluster)
 
         root_layout.addLayout(top_bar)
