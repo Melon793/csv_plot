@@ -727,17 +727,37 @@ def test_min_segment_distance_matches_scalar_reference():
     assert _min_segment_distance_px(px, py, empty, empty, empty, empty) == math.inf
 
 
-def test_hit_exact_endpoints_both_ends(hit_plot):
-    """RC2：精确点击首/尾数据点必须命中（float32 往返误差不得拒绝）。"""
-    pw = hit_plot
+def _endpoint_round_trip(pw):
     ci = pw.curves["c"]
     vb = pw.view_box
-    round_trip_err = 0.0
+    pairs = []
+    err = 0.0
     for i in (0, len(ci.x_data) - 1):
         vx, vy = float(ci.x_data[i]), float(ci.y_data[i])
         p = vb.mapViewToScene(QPointF(vx, vy))
         back = vb.mapSceneToView(p).x()
-        round_trip_err = max(round_trip_err, abs(back - vx))
+        err = max(err, abs(back - vx))
+        pairs.append((p, back, vx))
+    return pairs, err
+
+
+def test_hit_exact_endpoints_both_ends(hit_plot):
+    """RC2：精确点击首/尾数据点必须命中（float32 往返误差不得拒绝）。"""
+    pw = hit_plot
+    vb = pw.view_box
+    pairs, round_trip_err = _endpoint_round_trip(pw)
+    if round_trip_err == 0.0:
+        # 映射是否精确可逆取决于视图刻度的舍入（整除时恰好无损）。
+        # 扫描几个非整除跨度，取第一个能复现 float32 往返误差的视图；
+        # 先清 limits：auto_range 留下的 xLimits 会把 setXRange 钳回原跨度。
+        xmin, xmax = vb.viewRange()[0]
+        vb.setLimits(xMin=None, xMax=None)
+        for delta in (0.35, 0.05, 0.11, 0.23, 0.41, 0.67, 0.97):
+            vb.setXRange(xmin, xmax + delta, padding=0)
+            pairs, round_trip_err = _endpoint_round_trip(pw)
+            if round_trip_err > 0.0:
+                break
+    for i, (p, back, vx) in enumerate(pairs):
         assert hit_test_curve(pw, p) == "c", f"端点 i={i} 反解 vx={back!r}"
     # 钉住前提：scene→view 往返确有误差，严格闭区间会因此拒绝端点点击
     assert round_trip_err > 0.0, "往返无误差，本例检不出 RC2 的浮点边界分支"
