@@ -659,6 +659,20 @@ class SnapshotService:
             if legend_scene_rect.height() > 0
             else 0.0
         )
+        doc_height = (
+            float(document.size().height()) if document is not None else 0.0
+        )
+        # label 盒底与文档底的差值就是文字下方的固定内边距；proxy 缺失时
+        # legend_scene_rect 会退化为 PlotItem 版框，必须显式排除。
+        # 上限取一行高：文档未按 viewport 重排时差值会虚高。
+        bottom_padding_px = (
+            min(
+                max(0.0, float(legend_scene_rect.height()) - doc_height),
+                max(0.0, float(line_height)),
+            )
+            if legend_visible and legend_proxy is not None and doc_height > 0.0
+            else 0.0
+        )
         legend = LegendSnapshot(
             entries=tuple(
                 LegendEntrySnapshot(
@@ -691,6 +705,7 @@ class SnapshotService:
             wrap_width_ratio=wrap_width_ratio,
             line_height_px=line_height,
             text_alignment=alignment,
+            bottom_padding_px=bottom_padding_px,
         )
 
         x_range = _normal_range(view_box.viewRange()[0])

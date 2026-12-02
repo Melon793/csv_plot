@@ -432,3 +432,11 @@ def test_content_fingerprint_covers_all_visual_semantics(mutate) -> None:
     assert changed.content_fingerprint != original.content_fingerprint
     assert changed.source_signature.content_fingerprint == changed.content_fingerprint
     assert signature.content_fingerprint == ""
+
+
+def test_legend_bottom_padding_defaults_zero_and_rejects_negative():
+    from src.core.export_models import LegendSnapshot
+
+    assert LegendSnapshot().bottom_padding_px == 0.0
+    with pytest.raises(ValueError):
+        LegendSnapshot(bottom_padding_px=-1.0)

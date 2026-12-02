@@ -796,3 +796,20 @@ def test_source_and_export_pixels_preserve_key_visual_roles(
         for py in range(axes_image.height())
         for px in range(axes_image.width())
     ), "axes-only 输出必须包含深色轴线或刻度文字"
+
+
+def test_capture_legend_bottom_padding(source_container) -> None:
+    container, _pw, _x, _y = source_container
+    snapshot = SnapshotService.capture_single(container)
+    legend = snapshot.plots[0].legend
+
+    assert legend.bottom_padding_px == pytest.approx(4.0, abs=1.5)
+    assert legend.bottom_padding_px <= legend.line_height_px
+
+
+def test_capture_legend_padding_zero_without_proxy(source_container) -> None:
+    container, pw, _x, _y = source_container
+    pw._legend_proxy = None
+    snapshot = SnapshotService.capture_single(container)
+
+    assert snapshot.plots[0].legend.bottom_padding_px == 0.0

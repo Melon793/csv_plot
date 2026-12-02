@@ -371,6 +371,8 @@ class LegendSnapshot:
     font_weight: int = 400
     #: 源图例是否与 viewbox 左右边界对齐（导出的横向锚点据此选择）
     align_to_viewbox: bool = False
+    #: 源图例 label 盒底 - 文档内容底(px);文字与盒底之间的固定内边距
+    bottom_padding_px: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "entries", _immutable_sequence(self.entries))
@@ -411,6 +413,11 @@ class LegendSnapshot:
             self,
             "scroll_value_ratio",
             _nonnegative(self.scroll_value_ratio, "图例相对滚动位置"),
+        )
+        object.__setattr__(
+            self,
+            "bottom_padding_px",
+            _nonnegative(self.bottom_padding_px, "图例底部内边距"),
         )
         if self.text_alignment not in {"left", "center", "right"}:
             raise ValueError("图例对齐方式非法")
