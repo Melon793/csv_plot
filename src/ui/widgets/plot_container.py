@@ -22,7 +22,8 @@ class PlotContainerWidget(QWidget):
         # 设置容器的大小策略，允许拉伸
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(QMargins(0, 0, 5, 5))
+        # 下边距 3px：压缩单元格底部留白；右侧保持 5px 不变
+        layout.setContentsMargins(QMargins(0, 0, 5, 3))
         layout.setSpacing(0)
         layout.addWidget(plot_widget, 1)  # 拉伸因子1，让plot占用所有空间
         self._init_indicator()
