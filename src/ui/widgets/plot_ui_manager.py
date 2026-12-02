@@ -47,6 +47,7 @@ from src.core.config import (
     DEFAULT_PADDING_VAL_Y,
     DEFAULT_SHOW_X_AXIS_LABEL,
     UI_DEBOUNCE_DELAY_MS,
+    Y_AXIS_WIDTH_MIN_PX,
     widget_alive,
 )
 from src.core.logger import get_logger
@@ -93,6 +94,7 @@ from src.ui.widgets.base_manager import BasePlotManager
 
 LEGEND_MAX_LINES = 3  # legend 最大显示行数，超出部分通过滚动条查看
 LEGEND_BOTTOM_PAD = 0  # legend 底部留白，保证末行文字不与 plot 上边框接触
+LEGEND_TOP_PAD = 4  # legend 顶部呼吸留白（header 高出 legend 的部分）
 
 # legend 滚动条样式：细条圆角灰色、无箭头按钮
 LEGEND_SCROLLBAR_QSS = """
@@ -1181,7 +1183,9 @@ class PlotUIManager(BasePlotManager):
         self._setup_interaction(pw)
         self._init_ui_refresh_coordinator(pw)
 
-        pw.ci.layout.setContentsMargins(0, 0, 10, 5)
+        # 下边距 3px：光标 X 徽标（21px）压在 X 轴（20px）下方时，
+        # 盒底余量与现状持平（离屏 3 / Windows 125% 约 2.4）
+        pw.ci.layout.setContentsMargins(0, 0, 10, 3)
         pw.ci.layout.setSpacing(0)
         pw.ci.layout.setRowStretchFactor(1, 1)
 
@@ -1200,6 +1204,7 @@ class PlotUIManager(BasePlotManager):
         font = QApplication.font()
         fm = QFontMetrics(font)
         base_spacing = fm.horizontalAdvance("-10000.01")
+        # 初始值；show/resize 后由 update_legend_height 收敛到 legend 高度
         header.setFixedHeight(fm.height() * 2)
         # 清零默认 margin/spacing（样式默认各 ~12/10px），
         # 保证 legend 右缘可精确对齐 plot 右边界黑线
@@ -1302,10 +1307,11 @@ class PlotUIManager(BasePlotManager):
                 proxy.setMinimumHeight(legend_h)
                 proxy.setMaximumHeight(legend_h)
             # 同步增高 header 容器，避免 legend 溢出入侵绘图区；
-            # 下限保持 2 行高（维持单行/空状态的旧版外观）
+            # header = legend 高度 + 顶部呼吸留白：单行/空图不再保留 2 行下限，
+            # 与多行图例的顶部留白一致，回收单行上方 1 行高
             header = getattr(pw, "_header_widget", None)
             if header is not None:
-                header.setFixedHeight(max(line_h * 2, legend_h))
+                header.setFixedHeight(legend_h + LEGEND_TOP_PAD)
             label.setVerticalScrollBarPolicy(
                 Qt.ScrollBarPolicy.ScrollBarAsNeeded
                 if content_h > max_h
@@ -1443,8 +1449,7 @@ class PlotUIManager(BasePlotManager):
             ax.setPen(QPen(QColor("black"), 1))
 
         font = QApplication.font()
-        fm = QFontMetrics(font)
-        pw.axis_y.setWidth(fm.horizontalAdvance("-10000.01"))
+        pw.axis_y.setWidth(Y_AXIS_WIDTH_MIN_PX)
 
         font_family = font.family()
         pixel_size = font.pixelSize() + 2

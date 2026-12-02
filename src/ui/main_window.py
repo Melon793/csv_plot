@@ -546,6 +546,11 @@ class MainWindow(QMainWindow):
             old.epoch += 1            # 作废旧页已排队的迟到回调（v0.1 漏项）
             old.cancel_pending()
         new.epoch += 1                # 作废新页在本次切页前残留的回调
+        # 新页可能带着切页前排队的宽度同步：epoch 一变它就永远不会落地，
+        # 必须显式作废并置脏，由本次激活的补算通道重新调度（评审 P0）
+        discard_width = getattr(new, "discard_pending_axis_width", None)
+        if callable(discard_width):
+            discard_width()
         if old_range is not None and self._x_range_follow_enabled:
             # “跟随”= 新页沿用旧页当前的 X 范围；关闭跟随时各页保留各自范围
             new.saved_x_range = old_range
@@ -644,6 +649,10 @@ class MainWindow(QMainWindow):
                 self.layout_manager.toggle_mark_region(True)
             if self.mark_region_btn.isChecked():
                 page.restore_mark_regions()
+            # 隐藏期间被跳过的 Y 轴宽度自适应：切回后静默补算一次
+            if getattr(page, "_axis_width_dirty", False):
+                page._axis_width_dirty = False
+                page.schedule_axis_width_sync()
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()

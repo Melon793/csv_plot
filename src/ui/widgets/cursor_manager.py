@@ -466,6 +466,9 @@ class CursorManager:
             font = QApplication.font()
             font.setPixelSize(12)
             x_label.setFont(font)
+            # 文档边距 4 → 3：徽标高 23 → 21px，配合 ci 下边距 3px
+            # 盒底余量与现状持平（离屏 3 / Windows 125% 约 2.4）；水平方向同步收 2px
+            x_label.textItem.document().setDocumentMargin(3)
             pool.append(x_label)
         return pool[index]
 

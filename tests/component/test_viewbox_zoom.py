@@ -13,6 +13,7 @@
 """
 
 import math
+import sys
 
 import pandas as pd
 import pytest
@@ -54,6 +55,7 @@ def _wheel_event(
     modifiers=Qt.KeyboardModifier.NoModifier,
     delta_x: int = 0,
     phase: Qt.ScrollPhase = Qt.ScrollPhase.NoScrollPhase,
+    buttons: Qt.MouseButton = Qt.MouseButton.NoButton,
 ) -> QWheelEvent:
     """构造一个落在 pw 指定局部坐标的滚轮事件（每齿 120）"""
     pos = QPointF(local_pos)
@@ -63,10 +65,29 @@ def _wheel_event(
         global_pos,
         QPoint(0, 0),                    # pixelDelta
         QPoint(delta_x, delta_y),        # angleDelta（>0 向前=放大）
-        Qt.MouseButton.NoButton,
+        buttons,
         modifiers,
         phase,
         False,
+    )
+
+
+def _trackpad_event(
+    pw,
+    local_pos: QPoint,
+    delta_y: int,
+    modifiers=Qt.KeyboardModifier.NoModifier,
+    delta_x: int = 0,
+    buttons: Qt.MouseButton = Qt.MouseButton.NoButton,
+) -> QWheelEvent:
+    return _wheel_event(
+        pw,
+        local_pos,
+        delta_y,
+        modifiers,
+        delta_x=delta_x,
+        phase=Qt.ScrollPhase.ScrollUpdate,
+        buttons=buttons,
     )
 
 
@@ -361,7 +382,7 @@ def test_native_gesture_begin_discards_pending_wheel_zoom(shown_plot, monkeypatc
     pw = shown_plot
     calls = []
     monkeypatch.setattr(pw._axis_manager, "zoom_x", lambda *args: calls.append(args))
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 1))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 1))
     assert pw._scroll_apply_timer.isActive()
 
     begin = _native_gesture_event(
@@ -390,7 +411,7 @@ def test_modifier_change_flushes_pending_scroll_before_reset(shown_plot, monkeyp
     monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
     pos = QPoint(400, 300)
 
-    pw.wheelEvent(_wheel_event(pw, pos, 1))
+    pw.wheelEvent(_trackpad_event(pw, pos, 1))
     assert calls == []
     now[0] = 5
     pw.wheelEvent(_wheel_event(pw, pos, 120, Qt.KeyboardModifier.ControlModifier))
@@ -410,8 +431,12 @@ def test_modifier_change_flushes_pending_scroll_before_reset(shown_plot, monkeyp
     "modifiers",
     [Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier],
 )
+@pytest.mark.parametrize(
+    "buttons",
+    [Qt.MouseButton.NoButton, Qt.MouseButton.MiddleButton],
+)
 def test_modified_wheel_on_y_axis_delegates_and_keeps_x_unchanged(
-    shown_plot, qapp, monkeypatch, modifiers
+    shown_plot, qapp, monkeypatch, modifiers, buttons
 ):
     pw = shown_plot
     assert pw.plot_variable("a")
@@ -441,7 +466,7 @@ def test_modified_wheel_on_y_axis_delegates_and_keeps_x_unchanged(
     pos = pw.mapFromScene(QPointF(rect.left() - 20, rect.center().y()))
     assert not rect.contains(pw.mapToScene(pos))
 
-    pw.wheelEvent(_wheel_event(pw, pos, 120, modifiers))
+    pw.wheelEvent(_wheel_event(pw, pos, 120, modifiers, buttons=buttons))
 
     assert len(delegated) == 1
     assert zoom_calls == []
@@ -453,7 +478,7 @@ def test_modified_wheel_on_y_axis_delegates_and_keeps_x_unchanged(
     axis_event.setScreenPos(axis_pos.toPoint())
     axis_event.setDelta(120)
     axis_event.setOrientation(Qt.Orientation.Vertical)
-    axis_event.setButtons(Qt.MouseButton.NoButton)
+    axis_event.setButtons(buttons)
     axis_event.setModifiers(modifiers)
     assert pw.axis_y.linkedView() is vb
     pw.axis_y.wheelEvent(axis_event)
@@ -506,13 +531,13 @@ def test_trackpad_subnotches_merge_before_zoom(shown_plot, qapp, monkeypatch):
     )
     pos = QPoint(400, 300)
 
-    pw.wheelEvent(_wheel_event(pw, pos, 3))
+    pw.wheelEvent(_trackpad_event(pw, pos, 3))
     now[0] = 5
-    pw.wheelEvent(_wheel_event(pw, pos, 3))
+    pw.wheelEvent(_trackpad_event(pw, pos, 3))
     assert calls == []
 
     now[0] = 40
-    pw.wheelEvent(_wheel_event(pw, pos, 3))
+    pw.wheelEvent(_trackpad_event(pw, pos, 3))
     assert len(calls) == 1
     assert calls[0][0] == pytest.approx(
         math.exp(-math.log(2) * 9 / TRACKPAD_ZOOM_UNITS_PER_2X)
@@ -529,7 +554,7 @@ def test_trackpad_tail_flush_uses_single_shot_timer(shown_plot, qtbot, monkeypat
         lambda factor, center: calls.append(factor) or original(factor, center),
     )
 
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
     assert pw._scroll_apply_timer.isActive()
     qtbot.waitUntil(lambda: bool(calls), timeout=500)
 
@@ -552,16 +577,40 @@ def test_trackpad_timer_is_not_restarted_by_each_event(shown_plot, monkeypatch):
         return original(interval)
 
     monkeypatch.setattr(pw._scroll_apply_timer, "start", start)
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
     now[0] = 5
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
 
     assert starts == [16]
     assert pw._scroll_apply_timer.isActive()
 
 
-def test_trackpad_latch_keeps_dense_notch_on_continuous_path(shown_plot, monkeypatch):
+@pytest.mark.parametrize(
+    "platform,phase,delta,expected",
+    [
+        ("darwin", Qt.ScrollPhase.NoScrollPhase, 26, "mouse"),
+        ("darwin", Qt.ScrollPhase.NoScrollPhase, 120, "mouse"),
+        ("win32", Qt.ScrollPhase.NoScrollPhase, 26, "trackpad"),
+        ("win32", Qt.ScrollPhase.NoScrollPhase, 120, "mouse"),
+        ("linux", Qt.ScrollPhase.NoScrollPhase, 26, "trackpad"),
+        ("linux", Qt.ScrollPhase.NoScrollPhase, 120, "mouse"),
+        ("darwin", Qt.ScrollPhase.ScrollUpdate, 26, "trackpad"),
+        ("win32", Qt.ScrollPhase.ScrollUpdate, 26, "trackpad"),
+    ],
+)
+def test_wheel_input_kind_matrix(
+    shown_plot, monkeypatch, platform, phase, delta, expected
+):
+    monkeypatch.setattr(sys, "platform", platform)
+
+    assert shown_plot._wheel_input_kind(phase, delta) == expected
+
+
+def test_windows_no_phase_subnotch_uses_bounded_continuous(
+    shown_plot, monkeypatch
+):
     pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "win32")
     now = [0.0]
     monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
     calls = []
@@ -574,7 +623,7 @@ def test_trackpad_latch_keeps_dense_notch_on_continuous_path(shown_plot, monkeyp
 
     pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
     now[0] = 20
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 240))
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 20))
 
     assert len(calls) == 1
     assert calls[0] == pytest.approx(TRACKPAD_ZOOM_MAX_RATE**-0.02)
@@ -598,6 +647,433 @@ def test_mouse_notches_keep_original_factor_at_high_rate(shown_plot, monkeypatch
 
 
 @pytest.mark.parametrize(
+    "delta,factor",
+    [(26, 0.7), (120, 0.7), (-26, 1.3), (-120, 1.3)],
+)
+def test_middle_wheel_restores_original_factor(shown_plot, qapp, monkeypatch, delta, factor):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert pw.plot_variable("a")
+    vb = pw.view_box
+    vb.setXRange(10, 90, padding=0)
+    qapp.processEvents()
+    before = vb.viewRange()[0]
+    calls = []
+    original = pw._axis_manager.zoom_x
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda value, center: calls.append(value) or original(value, center),
+    )
+
+    pw.wheelEvent(
+        _wheel_event(
+            pw,
+            QPoint(400, 300),
+            delta,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+
+    after = vb.viewRange()[0]
+    assert calls == [pytest.approx(factor)]
+    assert after[1] - after[0] == pytest.approx(
+        (before[1] - before[0]) * factor, rel=1e-6
+    )
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+@pytest.mark.parametrize(
+    "buttons",
+    [Qt.MouseButton.NoButton, Qt.MouseButton.MiddleButton],
+)
+def test_mac_subnotches_keep_original_factor_regardless_of_buttons(
+    shown_plot, monkeypatch, buttons
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    for _ in range(10):
+        pw.wheelEvent(
+            _wheel_event(
+                pw,
+                QPoint(400, 300),
+                26,
+                buttons=buttons,
+            )
+        )
+
+    assert calls == [0.7] * 10
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_windows_no_phase_notch_uses_mouse_factor(shown_plot, monkeypatch):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "win32")
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 120))
+
+    assert calls == [pytest.approx(0.7)]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_windows_subnotch_to_notch_flushes_tail_then_uses_mouse_factor(
+    shown_plot, monkeypatch
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "win32")
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    original = pw._axis_manager.zoom_x
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor) or original(factor, center),
+    )
+
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    now[0] = 16
+    pw.wheelEvent(_wheel_event(pw, QPoint(600, 300), 120))
+
+    assert calls == [
+        pytest.approx(math.exp(-math.log(2) * 4 / TRACKPAD_ZOOM_UNITS_PER_2X)),
+        pytest.approx(0.7),
+    ]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_scroll_phase_wins_over_middle_button(shown_plot, monkeypatch):
+    pw = shown_plot
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(
+        _trackpad_event(
+            pw,
+            QPoint(400, 300),
+            26,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+    assert calls == []
+    now[0] = 16
+    pw._flush_trackpad_scroll()
+
+    assert calls == [pytest.approx(TRACKPAD_ZOOM_MAX_RATE**-0.016)]
+    assert calls[0] != pytest.approx(0.7)
+    assert pw._trackpad_scroll.mode == "trackpad"
+
+
+def test_mac_no_phase_subnotch_restores_mouse_factor(
+    shown_plot, monkeypatch
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 26))
+
+    assert calls == [pytest.approx(0.7)]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_middle_horizontal_wheel_pans_after_leaving_mouse_mode(shown_plot, monkeypatch):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    zoom_calls = []
+    pan_calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: zoom_calls.append(factor),
+    )
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "pan_x",
+        lambda fraction: pan_calls.append(fraction),
+    )
+    middle = Qt.MouseButton.MiddleButton
+
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 26, buttons=middle))
+    assert zoom_calls == [0.7]
+    zoom_calls.clear()
+    now[0] = 5
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 0, delta_x=32, buttons=middle))
+    now[0] = 21
+    pw._flush_trackpad_scroll()
+
+    assert zoom_calls == []
+    assert len(pan_calls) == 1
+    assert pan_calls[0] == pytest.approx(TRACKPAD_PAN_DIRECTION * 3.0 * 0.016)
+    assert pw._trackpad_scroll.mode == "trackpad"
+
+
+@pytest.mark.parametrize("delta,factor", [(26, 0.7), (-26, 1.3)])
+def test_middle_diagonal_wheel_zooms_once_without_pan(
+    shown_plot, monkeypatch, delta, factor
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    zoom_calls = []
+    pan_calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda value, center: zoom_calls.append(value),
+    )
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "pan_x",
+        lambda fraction: pan_calls.append(fraction),
+    )
+
+    pw.wheelEvent(
+        _wheel_event(
+            pw,
+            QPoint(400, 300),
+            delta,
+            delta_x=40,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+
+    assert zoom_calls == [pytest.approx(factor)]
+    assert pan_calls == []
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+@pytest.mark.parametrize("delta,expected", [(3, "continuous"), (120, "notch")])
+def test_ctrl_middle_wheel_keeps_fine_zoom(shown_plot, monkeypatch, delta, expected):
+    pw = shown_plot
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(
+        _wheel_event(
+            pw,
+            QPoint(400, 300),
+            delta,
+            Qt.KeyboardModifier.ControlModifier,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+    if expected == "continuous":
+        assert calls == []
+        now[0] = 20
+        pw._flush_trackpad_scroll()
+        expected_factor = math.exp(-math.log(2) * 3 / TRACKPAD_ZOOM_UNITS_PER_2X)
+    else:
+        expected_factor = 1 / 1.12
+
+    assert calls == [pytest.approx(expected_factor)]
+    assert calls[0] != pytest.approx(0.7)
+
+
+def test_switch_from_trackpad_to_mouse_flushes_old_center_then_remaps_new_center(
+    shown_plot, monkeypatch
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert pw.plot_variable("a")
+    vb = pw.view_box
+    vb.setXRange(1, 99, padding=0)
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    expected_new_center = []
+    original = pw._axis_manager.zoom_x
+    old_pos = QPoint(200, 300)
+    new_pos = QPoint(600, 300)
+    old_center = _zoom_center_mapping(pw, old_pos)
+    new_scene_pos = pw.mapToScene(new_pos)
+
+    def record_zoom(factor, center):
+        if len(calls) == 1:
+            expected_new_center.append(vb.mapSceneToView(new_scene_pos).x())
+        calls.append((factor, center))
+        return original(factor, center)
+
+    monkeypatch.setattr(pw._axis_manager, "zoom_x", record_zoom)
+
+    pw.wheelEvent(_trackpad_event(pw, old_pos, 4))
+    now[0] = 16
+    pw.wheelEvent(
+        _wheel_event(pw, new_pos, 26, buttons=Qt.MouseButton.MiddleButton)
+    )
+
+    assert len(calls) == 2
+    assert calls[0][0] == pytest.approx(
+        math.exp(-math.log(2) * 4 / TRACKPAD_ZOOM_UNITS_PER_2X)
+    )
+    assert calls[0][1] == pytest.approx(old_center, rel=1e-6)
+    assert calls[1][0] == pytest.approx(0.7)
+    assert calls[1][1] == pytest.approx(expected_new_center[0], rel=1e-6)
+    assert calls[0][1] != pytest.approx(calls[1][1], rel=1e-6)
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_mouse_subnotches_ignore_button_state(shown_plot, monkeypatch):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(
+        _wheel_event(pw, QPoint(400, 300), 26, buttons=Qt.MouseButton.MiddleButton)
+    )
+    now[0] = 5
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+
+    assert calls == [pytest.approx(0.7), pytest.approx(0.7)]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_zero_delta_event_keeps_pending_trackpad_tail(shown_plot, monkeypatch):
+    pw = shown_plot
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(
+        _wheel_event(pw, QPoint(600, 300), 0, buttons=Qt.MouseButton.MiddleButton)
+    )
+    assert calls == []
+    assert pw._explicit_wheel_kind == "trackpad"
+    assert pw._scroll_apply_timer.isActive()
+    now[0] = 20
+    pw._flush_trackpad_scroll()
+
+    assert calls == [
+        pytest.approx(math.exp(-math.log(2) * 4 / TRACKPAD_ZOOM_UNITS_PER_2X))
+    ]
+
+
+def test_reset_clears_pending_trackpad_before_next_mouse_event(
+    shown_plot, monkeypatch
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
+    assert pw._explicit_wheel_kind == "trackpad"
+    pw._reset_trackpad_scroll()
+    assert pw._explicit_wheel_kind is None
+    now[0] = 5
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 26))
+    now[0] = 21
+    pw._flush_trackpad_scroll()
+
+    assert calls == [pytest.approx(0.7)]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_idle_trackpad_tail_is_flushed_before_mouse_event(
+    shown_plot, monkeypatch
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    now = [0.0]
+    monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
+    assert pw._explicit_wheel_kind == "trackpad"
+    now[0] = 300
+    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 26))
+
+    assert calls == [
+        pytest.approx(math.exp(-math.log(2) * 4 / TRACKPAD_ZOOM_UNITS_PER_2X)),
+        pytest.approx(0.7),
+    ]
+    assert pw._trackpad_scroll.mode == "mouse"
+    assert not pw._scroll_apply_timer.isActive()
+
+
+def test_middle_wheel_is_noop_when_x_locked(shown_plot, monkeypatch):
+    pw = shown_plot
+    calls = []
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda factor, center: calls.append(factor),
+    )
+    pw._x_mouse_locked = True
+
+    pw.wheelEvent(
+        _wheel_event(pw, QPoint(400, 300), 26, buttons=Qt.MouseButton.MiddleButton)
+    )
+
+    assert calls == []
+    assert pw._trackpad_scroll.mode == "unknown"
+    assert pw._explicit_wheel_kind is None
+    assert not pw._scroll_apply_timer.isActive()
+
+
+@pytest.mark.parametrize(
     "flag",
     ["_is_updating_data", "_is_being_destroyed", "_x_mouse_locked"],
 )
@@ -613,14 +1089,14 @@ def test_trackpad_scroll_resets_when_input_is_blocked(shown_plot, monkeypatch, f
         lambda factor, center: calls.append(factor),
     )
 
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
     assert calls == []
     assert not pw._scroll_apply_timer.isActive()
     assert pw._trackpad_scroll.flush(16) is None
 
     setattr(pw, flag, False)
     now[0] = 20
-    pw.wheelEvent(_wheel_event(pw, QPoint(400, 300), 4))
+    pw.wheelEvent(_trackpad_event(pw, QPoint(400, 300), 4))
     now[0] = 36
     pw._flush_trackpad_scroll()
 
@@ -714,7 +1190,13 @@ def test_trackpad_horizontal_scroll_is_noop_when_x_locked(shown_plot, monkeypatc
 
 @pytest.mark.parametrize("dy", [0, 20])
 @pytest.mark.parametrize("dx", [200.0, -200.0])
-def test_shift_horizontal_scroll_brushes_from_cursor_and_commits(shown_plot, dx, dy):
+@pytest.mark.parametrize(
+    "buttons",
+    [Qt.MouseButton.NoButton, Qt.MouseButton.MiddleButton],
+)
+def test_shift_horizontal_scroll_brushes_from_cursor_and_commits(
+    shown_plot, dx, dy, buttons
+):
     pw = shown_plot
     vb = pw.view_box
     vb.setXRange(0, 100, padding=0)
@@ -733,6 +1215,7 @@ def test_shift_horizontal_scroll_brushes_from_cursor_and_commits(shown_plot, dx,
             dy,
             Qt.KeyboardModifier.ShiftModifier,
             delta_x=int(dx),
+            buttons=buttons,
         )
     )
 
@@ -837,6 +1320,42 @@ def test_shift_vertical_scroll_keeps_direct_zoom_path(shown_plot):
     assert vb.scroll_scan_active is False
     assert vb.viewRange()[0][1] - vb.viewRange()[0][0] < width_before
     assert vb.viewRange()[1] == before_y
+
+
+@pytest.mark.parametrize("delta,factor", [(26, 0.7), (-26, 1.3)])
+def test_shift_middle_vertical_scroll_keeps_original_factor(
+    shown_plot, monkeypatch, delta, factor
+):
+    pw = shown_plot
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert pw.plot_variable("a")
+    vb = pw.view_box
+    vb.setXRange(10, 90, padding=0)
+    before_width = vb.viewRange()[0][1] - vb.viewRange()[0][0]
+    calls = []
+    original = pw._axis_manager.zoom_x
+    monkeypatch.setattr(
+        pw._axis_manager,
+        "zoom_x",
+        lambda value, center: calls.append(value) or original(value, center),
+    )
+
+    pw.wheelEvent(
+        _wheel_event(
+            pw,
+            QPoint(400, 300),
+            delta,
+            Qt.KeyboardModifier.ShiftModifier,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+
+    assert calls == [pytest.approx(factor)]
+    assert vb.viewRange()[0][1] - vb.viewRange()[0][0] == pytest.approx(
+        before_width * factor, rel=1e-6
+    )
+    assert vb.scroll_scan_active is False
+    assert not pw._scroll_apply_timer.isActive()
 
 
 def test_shift_horizontal_short_brush_does_not_scan(shown_plot):
@@ -1154,7 +1673,7 @@ def test_trackpad_axes_accumulate_and_apply_in_same_flush(shown_plot, monkeypatc
     now = [0.0]
     monkeypatch.setattr(pw, "_scroll_now", lambda: now[0])
 
-    pw.wheelEvent(_wheel_event(pw, pos, 8, delta_x=16))
+    pw.wheelEvent(_trackpad_event(pw, pos, 8, delta_x=16))
     now[0] = 40
     pw._flush_trackpad_scroll()
 
@@ -1169,7 +1688,13 @@ def test_trackpad_axes_accumulate_and_apply_in_same_flush(shown_plot, monkeypatc
     "modifiers",
     [Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier],
 )
-def test_legend_horizontal_scroll_is_swallowed(shown_plot, monkeypatch, modifiers):
+@pytest.mark.parametrize(
+    "buttons",
+    [Qt.MouseButton.NoButton, Qt.MouseButton.MiddleButton],
+)
+def test_legend_horizontal_scroll_is_swallowed(
+    shown_plot, monkeypatch, modifiers, buttons
+):
     pw = shown_plot
     assert pw.plot_variable("a")
     proxy = pw._legend_proxy
@@ -1179,7 +1704,9 @@ def test_legend_horizontal_scroll_is_swallowed(shown_plot, monkeypatch, modifier
     monkeypatch.setattr(pw._axis_manager, "zoom_x", lambda *_: calls.append("zoom"))
     pos = pw.mapFromScene(proxy.sceneBoundingRect().center())
 
-    pw.wheelEvent(_wheel_event(pw, pos, 0, modifiers, delta_x=80))
+    pw.wheelEvent(
+        _wheel_event(pw, pos, 0, modifiers, delta_x=80, buttons=buttons)
+    )
 
     assert calls == []
     assert not pw._scroll_apply_timer.isActive()
@@ -1319,6 +1846,34 @@ def test_wheel_zoom_on_linked_child_keeps_y_autorange(plot_factory, qapp):
 
     assert bool(child.view_box.state["autoRange"][1]) is True
     assert child.view_box.viewRange()[0][1] - child.view_box.viewRange()[0][0] < 99
+
+
+def test_middle_wheel_on_linked_child_keeps_group_and_y_autorange(
+    plot_factory, qapp, monkeypatch
+):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    master, child = _two_linked_plots(plot_factory, qapp)
+    child.auto_y_in_x_range()
+    qapp.processEvents()
+    before = child.view_box.viewRange()[0]
+    assert bool(child.view_box.state["autoRange"][1]) is True
+
+    child.wheelEvent(
+        _wheel_event(
+            child,
+            QPoint(400, 150),
+            26,
+            buttons=Qt.MouseButton.MiddleButton,
+        )
+    )
+    qapp.processEvents()
+
+    after = child.view_box.viewRange()[0]
+    assert after[1] - after[0] == pytest.approx(
+        (before[1] - before[0]) * 0.7, rel=1e-6
+    )
+    assert after == pytest.approx(master.view_box.viewRange()[0], abs=1e-6)
+    assert bool(child.view_box.state["autoRange"][1]) is True
 
 
 class _NoopLayoutManager:

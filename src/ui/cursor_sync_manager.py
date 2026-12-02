@@ -1138,6 +1138,17 @@ class CursorSyncManager(MainWindowBaseManager):
                 except Exception:
                     logger.debug("刷新 cursor UI 失败", exc_info=True)
 
+            # reload 期间 _on_range_changed 被 _is_updating_data 挡死：
+            # 这里显式补一次左轴宽度重算（update_legend 之外的兜底通道）
+            pages = {
+                getattr(container.plot_widget, "page", None)
+                for container in containers
+            }
+            for page in pages:
+                schedule = getattr(page, "schedule_axis_width_sync", None)
+                if callable(schedule):
+                    schedule()
+
         # reload 完成状态栏汇总（§5.6 / §6.4）：取代旧模态「更新通知」。
         # 无失效则保持静默（正常 reload 不刷屏）；processEvents 防护随模态框删除。
         if total_invalid > 0:

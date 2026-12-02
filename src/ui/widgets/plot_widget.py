@@ -122,6 +122,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         # 滚轮 zoom_x、Shift 框选 release、右键菜单可见性都读它
         self._x_mouse_locked = False
         self._trackpad_scroll = TrackpadScroll()
+        self._explicit_wheel_kind: str | None = None
         self._scroll_modifiers = None
         self._scroll_center_x = 0.0
         self._scroll_apply_timer = QTimer(self)
@@ -730,6 +731,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         if callable(cancel_scan):
             cancel_scan()
         self._trackpad_scroll.reset()
+        self._explicit_wheel_kind = None
         self._scroll_apply_timer.stop()
 
     def _sync_scroll_modifiers(self, modifiers) -> None:
@@ -738,12 +740,40 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             self._reset_trackpad_scroll()
             self._scroll_modifiers = modifiers
 
-    def _feed_trackpad_scroll(self, dx: float, dy: float, center_x: float):
+    def _sync_explicit_wheel_kind(self, kind: str | None) -> None:
+        if kind == self._explicit_wheel_kind:
+            return
+        # 旧尾量仍属于上一次输入：必须用旧中心 flush，再让新事件重新映射。
+        self._flush_trackpad_scroll()
+        self._reset_trackpad_scroll()
+        self._explicit_wheel_kind = kind
+
+    @staticmethod
+    def _wheel_input_kind(phase, delta: int) -> str | None:
+        if phase != Qt.ScrollPhase.NoScrollPhase:
+            return "trackpad"
+        if delta == 0:
+            return None
+        # macOS 无相位是 Magic Mouse/普通鼠标；Windows/Linux 无相位亚齿
+        # 保留有界连续滚动，整齿仍按鼠标逐格处理。
+        if sys.platform == "darwin":
+            return "mouse"
+        if delta % WHEEL_NOTCH_UNIT != 0:
+            return "trackpad"
+        return "mouse"
+
+    def _feed_trackpad_scroll(
+        self,
+        dx: float,
+        dy: float,
+        center_x: float,
+        input_kind: str | None = None,
+    ):
         if self._scroll_input_blocked():
             self._reset_trackpad_scroll()
             return None
         self._scroll_center_x = center_x
-        step = self._trackpad_scroll.feed(dx, dy, self._scroll_now())
+        step = self._trackpad_scroll.feed(dx, dy, self._scroll_now(), input_kind)
         if (
             step is None
             and self._trackpad_scroll.mode == "trackpad"
@@ -888,12 +918,21 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                 super().wheelEvent(ev)
                 return
             if dx != 0 or delta != 0:
+                input_kind = self._wheel_input_kind(phase, delta)
+                self._sync_explicit_wheel_kind(input_kind)
+                # 来源切换可能 flush 旧尾量并改变 X 范围，映射必须发生在 flush 之后。
                 mouse_x = vb.mapSceneToView(scene_pos).x()
-                step = self._feed_trackpad_scroll(dx, delta, mouse_x)
+                step = self._feed_trackpad_scroll(
+                    dx, delta, mouse_x, input_kind=input_kind
+                )
                 if step is not None:
                     self._apply_scroll_step(step)
                 if self._trackpad_scroll.mode == "mouse" and delta != 0:
-                    factor = max(0.000001,1-FACTOR_SCROLL_ZOOM)if delta > 0 else (1+FACTOR_SCROLL_ZOOM)
+                    factor = (
+                        max(0.000001, 1 - FACTOR_SCROLL_ZOOM)
+                        if delta > 0
+                        else (1 + FACTOR_SCROLL_ZOOM)
+                    )
                     self._axis_manager.zoom_x(factor, mouse_x)
                 ev.accept()
             else:
