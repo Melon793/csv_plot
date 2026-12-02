@@ -392,3 +392,175 @@ def test_canvas_panel_text_scale_quantizes_and_preserves_on_refresh(
         assert panel.canvas_spec.text_scale == pytest.approx(1.1)
     finally:
         panel.deleteLater()
+
+
+def _html_legend_snapshot(
+    demo_snapshot,
+    *,
+    rect=(0.0, 0.0129, 1.0, 0.0302),
+    plot_rect=(0.0, 0.0432, 1.0, 0.9568),
+    align: bool = True,
+    padding: float = 4.0,
+):
+    plot = demo_snapshot.plots[0]
+    legend = replace(
+        plot.legend,
+        entries=(
+            LegendEntrySnapshot(
+                curve_id=plot.curves[0].curve_id,
+                label=plot.curves[0].display_name,
+                color=plot.curves[0].color,
+            ),
+        ),
+        visible=True,
+        html=(
+            "<p style='margin:0;'>"
+            "<span style='color:#1658db;'>■</span> Demo</p>"
+        ),
+        rect_normalized=rect,
+        align_to_viewbox=align,
+        line_height_px=15.0,
+        wrap_width_px=100.0,
+        bottom_padding_px=padding,
+    )
+    return replace(
+        demo_snapshot,
+        plots=(replace(plot, legend=legend, plot_rect_normalized=plot_rect),),
+    )
+
+
+def test_aligned_legend_bottom_hugs_plot_when_text_scaled(demo_snapshot) -> None:
+    snapshot = _html_legend_snapshot(demo_snapshot)
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.3)
+    )
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    text = clip.childItems()[0]
+    pad = plot.legend.bottom_padding_px * scene._px_to_mm
+
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+    assert clip.geometry().bottom() - text.sceneBoundingRect().bottom() == (
+        pytest.approx(pad, abs=0.02)
+    )
+    assert text.boundingRect().height() <= clip.geometry().height() + 1e-6
+
+
+def test_legend_anchor_works_without_align_flag(demo_snapshot) -> None:
+    snapshot = _html_legend_snapshot(demo_snapshot, align=False)
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.3)
+    )
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    text = clip.childItems()[0]
+    pad = plot.legend.bottom_padding_px * scene._px_to_mm
+
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+    assert clip.geometry().bottom() - text.sceneBoundingRect().bottom() == (
+        pytest.approx(pad, abs=0.02)
+    )
+
+
+def test_legend_anchor_skips_non_hugging_legend(demo_snapshot) -> None:
+    snapshot = _html_legend_snapshot(
+        demo_snapshot,
+        rect=(0.0, 0.06, 1.0, 0.06),
+        plot_rect=(0.0, 0.15, 1.0, 0.85),
+        align=False,
+    )
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.2)
+    )
+
+    assert scene.legend_items[plot.plot_id].geometry().height() == (
+        pytest.approx(9.0)
+    )
+
+
+def test_legend_anchor_skips_manual_branch(demo_snapshot) -> None:
+    snapshot = _legend_snapshot(demo_snapshot)
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.3)
+    )
+
+    assert scene.legend_items[plot.plot_id].geometry().height() == (
+        pytest.approx(29.25)
+    )
+
+
+def test_legend_fit_falls_back_when_band_too_short(demo_snapshot) -> None:
+    snapshot = _html_legend_snapshot(
+        demo_snapshot,
+        rect=(0.0, 0.0, 1.0, 0.00077),
+        plot_rect=(0.0, 0.00077, 1.0, 0.99923),
+    )
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.3)
+    )
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+
+    assert clip.geometry().height() == pytest.approx(0.15015, abs=0.01)
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+
+
+def test_legend_fit_clamps_padding_only(demo_snapshot) -> None:
+    snapshot = _html_legend_snapshot(
+        demo_snapshot,
+        rect=(0.0, 0.0129, 1.0, 0.0148),
+        plot_rect=(0.0, 0.0277, 1.0, 0.9723),
+    )
+    plot = snapshot.plots[0]
+    scene = SnapshotScene(
+        snapshot, _canvas(200.0, height_mm=150.0, text_scale=1.3)
+    )
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    text = clip.childItems()[0]
+    pad = plot.legend.bottom_padding_px * scene._px_to_mm
+    avail = item.geometry().top()
+
+    assert clip.geometry().height() == pytest.approx(
+        min(text.boundingRect().height() + pad, avail), abs=0.02
+    )
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+    assert text.boundingRect().height() <= clip.geometry().height() + 1e-6
+    assert clip.geometry().height() > 2.886 + 0.3
+
+
+def test_legend_anchor_with_title_and_multi_plot(demo_snapshot) -> None:
+    first = _html_legend_snapshot(demo_snapshot).plots[0]
+    second = replace(first, plot_id="plot-demo-2")
+    layout = replace(
+        demo_snapshot.layout,
+        rows=2,
+        cols=1,
+        row_weights=(1.0, 1.0),
+        plot_ids=(first.plot_id, second.plot_id),
+    )
+    snapshot = replace(demo_snapshot, plots=(first, second), layout=layout)
+    canvas = _canvas(
+        220.0,
+        height_mm=300.0,
+        text_scale=1.3,
+        mode=CanvasLayoutMode.STRETCH,
+    )
+    frames = plot_frames_for_layout(layout, canvas.plot_frame)
+    scene = SnapshotScene(snapshot, canvas, plot_frames=frames)
+
+    for plot_id in frames:
+        item = scene.plot_items[plot_id]
+        clip = scene.legend_items[plot_id]
+        text = clip.childItems()[0]
+        assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+        assert text.boundingRect().height() <= clip.geometry().height() + 1e-6
+        assert (
+            item.titleLabel.item.boundingRect().height()
+            <= item.geometry().height()
+        )

@@ -1580,20 +1580,37 @@ class SnapshotScene:
         item.setZValue(curve.z_value)
         return item
 
+    def _legend_hugs_plot(
+        self,
+        plot: PlotSnapshot,
+        legend_bottom_norm: float,
+        content_frame: PlotFrame,
+    ) -> bool:
+        """源图例底边是否就是 PlotItem 顶边（header 图例）。"""
+
+        plot_top = plot.plot_rect_normalized[1]
+        if plot_top <= 0.0:
+            return False
+        tolerance_mm = 3.0 * self._px_to_mm
+        return (
+            abs(legend_bottom_norm - plot_top) * content_frame.height_mm
+            <= tolerance_mm
+        )
+
     def _create_legend(
         self,
         plot: PlotSnapshot,
         item: pg.PlotItem,
-        frame: PlotFrame,
+        content_frame: PlotFrame,
         plot_frame: PlotFrame,
     ) -> None:
         legend = plot.legend
         if not legend.entries or not legend.visible:
             return
         x_norm, y_norm, width_norm, height_norm = legend.rect_normalized
-        width = max(0.1, width_norm * frame.width_mm)
-        height = max(0.1, height_norm * frame.height_mm)
-        clip_y = frame.y_mm + y_norm * frame.height_mm
+        width = max(0.1, width_norm * content_frame.width_mm)
+        height = max(0.1, height_norm * content_frame.height_mm)
+        clip_y = content_frame.y_mm + y_norm * content_frame.height_mm
         if self._text_scale != 1.0 and legend.align_to_viewbox:
             band = plot_frame.y_mm - clip_y
             if band > 1e-6:
@@ -1603,7 +1620,7 @@ class SnapshotScene:
         # 所以横向锚点改读重建后的 viewbox，纵向仍沿用源比例。
         view = item.getViewBox()
         view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
-        clip_x = frame.x_mm + x_norm * frame.width_mm
+        clip_x = content_frame.x_mm + x_norm * content_frame.width_mm
         clip_width = width
         if legend.align_to_viewbox and view_rect.width() > 0.0:
             clip_x = view_rect.left()
@@ -1640,7 +1657,7 @@ class SnapshotScene:
             # 换行宽度按内容框比例捕获，避免源窗口/画布缩放比改变断行；
             # document.textWidth() 已扣除滚动条槽位，不能用 proxy 总宽度。
             text_width = (
-                frame.width_mm * legend.wrap_width_ratio
+                content_frame.width_mm * legend.wrap_width_ratio
                 if legend.wrap_width_ratio > 0
                 else legend.wrap_width_px * self._px_to_mm
             )
@@ -1660,6 +1677,25 @@ class SnapshotScene:
                 else legend.scroll_value_px * self._px_to_mm
             )
             text.setPos(0.0, -scroll_offset)
+            if (
+                self._text_scale != 1.0
+                and legend.bottom_padding_px > 0.0
+                and self._legend_hugs_plot(
+                    plot, y_norm + height_norm, content_frame
+                )
+            ):
+                # 文字倍率放大的是整条 header band，文字却顶对齐在 clip 内，
+                # 余量会落在图例与图框之间；这里以 PlotItem 顶为锚，
+                # 高度贴合实际文本并保留源底部内边距。
+                bottom = plot_frame.y_mm
+                avail = bottom - content_frame.y_mm
+                text_height = float(text.boundingRect().height())
+                if avail + 1e-9 >= text_height:
+                    pad = legend.bottom_padding_px * self._px_to_mm
+                    fit = min(max(0.1, text_height + pad), avail)
+                    clip.setGeometry(
+                        QRectF(clip_x, bottom - fit, clip_width, fit)
+                    )
             return
 
         # 无 HTML 的手工快照保留逐项图元，便于独立测试和旧快照回放；

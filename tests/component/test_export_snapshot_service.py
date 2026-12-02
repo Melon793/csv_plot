@@ -17,6 +17,7 @@ from src.core.export_math import MM_PER_INCH
 from src.core.export_models import (
     BackgroundMode,
     CanvasPreset,
+    CanvasLayoutMode,
     CanvasSpec,
     CaptureReason,
     ExportAction,
@@ -813,3 +814,96 @@ def test_capture_legend_padding_zero_without_proxy(source_container) -> None:
     snapshot = SnapshotService.capture_single(container)
 
     assert snapshot.plots[0].legend.bottom_padding_px == 0.0
+
+
+def _legend_canvas(
+    width: float = 200.0,
+    height: float = 150.0,
+    *,
+    text_scale: float = 1.0,
+    mode: CanvasLayoutMode = CanvasLayoutMode.CONTAIN,
+    margin: float = 0.0,
+) -> CanvasSpec:
+    return CanvasSpec(
+        size=Size2D(width, height),
+        preset=CanvasPreset.CUSTOM,
+        unit=LengthUnit.MM,
+        ratio_locked=True,
+        plot_frame=PlotFrame(
+            margin, margin, width - margin * 2, height - margin * 2
+        ),
+        layout_mode=mode,
+        scale_styles=True,
+        text_scale=text_scale,
+    )
+
+
+def test_text_scale_one_keeps_legacy_legend_geometry(source_container) -> None:
+    container, _pw, _x, _y = source_container
+    snapshot = SnapshotService.capture_single(container)
+    plot = snapshot.plots[0]
+    canvas = _legend_canvas()
+    scene = SnapshotScene(snapshot, canvas)
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    x_norm, y_norm, width_norm, height_norm = plot.legend.rect_normalized
+    frame = canvas.plot_frame
+    view = item.getViewBox()
+    view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+
+    assert clip.geometry().y() == pytest.approx(
+        frame.y_mm + y_norm * frame.height_mm
+    )
+    assert clip.geometry().height() == pytest.approx(
+        height_norm * frame.height_mm
+    )
+    assert clip.geometry().x() == pytest.approx(view_rect.left())
+    assert clip.geometry().width() == pytest.approx(view_rect.width())
+    text = clip.childItems()[0]
+    assert text.pos().x() == pytest.approx(0.0)
+    assert text.pos().y() == pytest.approx(0.0)
+
+
+def test_near_one_text_scale_anchors_legend_bottom(source_container) -> None:
+    container, _pw, _x, _y = source_container
+    snapshot = SnapshotService.capture_single(container)
+    plot = snapshot.plots[0]
+    canvas = _legend_canvas(text_scale=1.0005)
+    scene = SnapshotScene(snapshot, canvas)
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    text = clip.childItems()[0]
+    pad = plot.legend.bottom_padding_px * scene._px_to_mm
+    legacy_height = plot.legend.rect_normalized[3] * canvas.plot_frame.height_mm
+
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+    assert abs(clip.geometry().height() - legacy_height) > 0.05
+    assert clip.geometry().bottom() - text.sceneBoundingRect().bottom() == (
+        pytest.approx(pad, abs=0.02)
+    )
+    assert text.boundingRect().height() <= clip.geometry().height() + 1e-6
+
+
+def test_text_scale_130_legend_gap_regression(source_container) -> None:
+    container, _pw, _x, _y = source_container
+    snapshot = SnapshotService.capture_single(container)
+    plot = snapshot.plots[0]
+    canvas = _legend_canvas(
+        338.6666667,
+        190.5,
+        text_scale=1.3,
+        mode=CanvasLayoutMode.STRETCH,
+        margin=1.0,
+    )
+    scene = SnapshotScene(snapshot, canvas)
+    item = scene.plot_items[plot.plot_id]
+    clip = scene.legend_items[plot.plot_id]
+    text = clip.childItems()[0]
+    view = item.getViewBox()
+    view_rect = view.mapRectToScene(view.mapRectFromParent(view.geometry()))
+    text_rect = text.sceneBoundingRect()
+    gap = view_rect.top() - text_rect.bottom()
+
+    assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
+    assert gap <= 2.0
+    assert gap <= 0.45 * text_rect.height()
