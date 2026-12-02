@@ -70,6 +70,7 @@ class ExportWorkbenchService(QObject):
         self._active_export_format = OutputFormat.PNG
         self._active_export_action = ExportAction.FILE
         self._controller: ExportController | None = None
+        self._last_export_path: Path | None = None
         self._source_ref: weakref.ReferenceType | None = None
         self._host_ref: weakref.ReferenceType | None = None
         app.aboutToQuit.connect(self.shutdown)
@@ -108,6 +109,12 @@ class ExportWorkbenchService(QObject):
     @property
     def is_open(self) -> bool:
         return self._controller is not None and self._workbench.isVisible()
+
+    @property
+    def last_export_path(self) -> Path | None:
+        """本次会话最近一次成功落盘的文件；仅用于主窗口菜单。"""
+
+        return self._last_export_path
 
     def open(
         self,
@@ -399,6 +406,7 @@ class ExportWorkbenchService(QObject):
             return
         self._workbench.set_last_export(str(result.path), succeeded=succeeded)
         if succeeded:
+            self._last_export_path = Path(result.path)
             self._workbench.show_office_notice()
             self._workbench.status_bar.showMessage(
                 f"{result.format.value.upper()} 已导出：{result.path.name}；"
@@ -432,6 +440,14 @@ class ExportWorkbenchService(QObject):
             QMessageBox.warning(
                 self._workbench, "打开失败", "系统未能打开导出文件所在位置"
             )
+
+    @Slot()
+    def open_last_export_location(self) -> None:
+        """打开本次会话最近一次成功导出所在位置（供主窗口菜单调用）。"""
+
+        path = self._last_export_path
+        if path is not None:
+            self.open_export_location(str(path))
 
     @Slot(object)
     def change_scope(self, scope) -> None:

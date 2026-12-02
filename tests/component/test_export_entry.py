@@ -208,3 +208,22 @@ def test_sync_action_buttons_follows_current_page(export_env):
     mw._current_page = page
     mw.sync_action_buttons()
     assert mw.export_btn.isEnabled() is True
+
+
+def test_service_last_export_path_tracks_success(qapp, monkeypatch, tmp_path):
+    from src.ui.export.export_workbench_service import ExportWorkbenchService
+
+    service = ExportWorkbenchService.get_instance()
+    try:
+        assert service.last_export_path is None
+        seen: list[str] = []
+        monkeypatch.setattr(
+            service, "open_export_location", lambda path: seen.append(path)
+        )
+        target = tmp_path / "Demo.png"
+        service._last_export_path = target
+        service.open_last_export_location()
+        assert seen == [str(target)]
+    finally:
+        service._last_export_path = None
+        ExportWorkbenchService._reset_for_tests()

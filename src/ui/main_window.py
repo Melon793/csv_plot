@@ -105,6 +105,20 @@ class _CompactTitleButton(QPushButton):
         return hint
 
 
+class _CompactToolButton(QToolButton):
+    """顶栏导出按钮：同样不参与窗口最小宽度。
+
+    新增的 QToolButton 会把主窗最小宽顶大，导致窄窗下页签栏胶囊锚点
+    出屏、暂存区浮窗 clamp 后与锚点错位。裁掉宽度维度的最小值，
+    配合 Preferred 策略即可保持收窄能力。
+    """
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+
 class _TitleCollapseChip(ChromeButton):
     """标题行«（F3）：与 rail » 同族矢量双 chevron＋平台自然高。
 
@@ -1746,7 +1760,10 @@ class MainWindow(QMainWindow):
         )
         self._export_open_action.triggered.connect(self._on_export_main_clicked)
 
-        self.export_btn = QToolButton(self.plot_widget)
+        self.export_btn = _CompactToolButton(self.plot_widget)
+        self.export_btn.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         self.export_btn.setDefaultAction(self._export_open_action)
         self.export_btn.setPopupMode(
             QToolButton.ToolButtonPopupMode.MenuButtonPopup
@@ -3101,7 +3118,7 @@ class MainWindow(QMainWindow):
         self._quick_cancel_btn = btn
 
     def _hide_quick_cancel_button(self) -> None:
-        btn = self._quick_cancel_btn
+        btn = getattr(self, "_quick_cancel_btn", None)
         self._quick_cancel_btn = None
         if btn is not None:
             self.statusBar().removeWidget(btn)

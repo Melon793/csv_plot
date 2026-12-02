@@ -509,6 +509,9 @@ def test_main_window_entry_guards_and_apply(qapp, monkeypatch):
         def _broadcast(self, message, level="info"):
             self.messages.append((message, level))
 
+        def sync_action_buttons(self):
+            pass
+
         @property
         def current_page(self):
             return self._current_page
