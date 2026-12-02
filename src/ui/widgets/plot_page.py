@@ -795,9 +795,11 @@ class PlotPage:
         """同步收敛挂起的宽度同步（导出捕获前调用，仍受交互/隐藏守卫）。
 
         ``fixed_width_px`` 在导出语义指纹内：若捕获后迟到的宽度落定再改值，
-        变更中心会误报「源已变更」，故捕获入口先 flush。
+        变更中心会误报「源已变更」，故捕获入口先 flush。执行前递增 token，
+        已排队的旧定时器随即作废（交互中会自行重排新的同步）。
         """
         if self._pending_axis_width_sync:
+            self._axis_width_sync_token += 1
             self._run_axis_width_sync(self.epoch)
 
     # ------------------------------------------------------------------
@@ -1147,8 +1149,12 @@ class PlotPage:
         self.discard_pending_axis_width()
 
     def discard_pending_axis_width(self) -> None:
-        """作废挂起的宽度同步并置脏：切页/销毁后由补算通道兜底。"""
+        """作废挂起的宽度同步并置脏：切页/销毁后由补算通道兜底。
+
+        递增 token 让已排队的旧定时器失效，否则它仍会按期执行。
+        """
         if self._pending_axis_width_sync:
+            self._axis_width_sync_token += 1
             self._pending_axis_width_sync = False
             self._axis_width_dirty = True
 

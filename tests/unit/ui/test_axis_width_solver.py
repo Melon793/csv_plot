@@ -209,6 +209,42 @@ def test_cancel_pending_marks_axis_width_dirty(qapp):
     assert page._axis_width_dirty is True
 
 
+def test_discard_invalidates_queued_timer(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(0)
+    page.discard_pending_axis_width()
+    qapp.processEvents()
+    assert container.plot_widget.axis_y.widths == []
+
+
+def test_flush_invalidates_queued_timer(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(0)
+    page.flush_axis_width_sync()
+    assert container.plot_widget.axis_y.widths == [112]
+    # 若旧定时器仍执行，会把新测量的 208 写进去
+    container.plot_widget.axis_y.textWidth = 200
+    qapp.processEvents()
+    assert container.plot_widget.axis_y.widths == [112]
+
+
+def test_switch_activation_chain_rearms_after_discard(qapp):
+    container = FakeContainer(FakePW(100))
+    page = _page(qapp, [container])
+    page.schedule_axis_width_sync(60000)
+    page.epoch += 1
+    page.discard_pending_axis_width()  # 切页时对新页的作废
+    assert page._pending_axis_width_sync is False
+    assert page._axis_width_dirty is True
+    # 模拟 _post_activation 消费脏标记后重新调度
+    page._axis_width_dirty = False
+    page.schedule_axis_width_sync(0)
+    qapp.processEvents()
+    assert container.plot_widget.axis_y.fixedWidth == 112
+
+
 def test_width_change_schedules_xlink_self_heal(qapp):
     container = FakeContainer(FakePW(100))
     page = _page(qapp, [container])
