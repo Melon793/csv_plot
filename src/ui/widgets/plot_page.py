@@ -422,6 +422,18 @@ class PlotPage:
             if pw is not None:
                 pw.notify_source_candidate("页面布局")
 
+    def _notify_axis_width_changed(self) -> None:
+        """轴宽落定后通知导出会话（捕获前 flush 会抑制本次通知）。"""
+        for container in self.plot_widgets:
+            pw = getattr(container, "plot_widget", None)
+            notify = getattr(pw, "notify_source_candidate", None)
+            if not callable(notify):
+                continue
+            try:
+                notify("轴宽")
+            except RuntimeError:
+                continue
+
     def sync_xlink_after_visibility_change(self, rows: int, cols: int) -> None:
         """可见性变更后建立/断开本页 link（不跨页建 link）。"""
         master_container = self.master_container()
@@ -758,7 +770,9 @@ class PlotPage:
             groups.setdefault(index % grid_cols, []).append(container)
         return groups
 
-    def _run_axis_width_sync(self, epoch: int, token: int | None = None) -> None:
+    def _run_axis_width_sync(
+        self, epoch: int, token: int | None = None, *, notify: bool = True
+    ) -> None:
         """同列取可见图候选宽度的 max，统一写入；隐藏页只置脏不写。"""
         if token is not None and token != self._axis_width_sync_token:
             return  # 已有更新的调度，本次作废
@@ -798,6 +812,8 @@ class PlotPage:
                 axis.setWidth(target)
                 changed = True
         if changed:
+            if notify:
+                self._notify_axis_width_changed()
             self.schedule_xlink_sync(50)
 
     def flush_axis_width_sync(self) -> None:
@@ -805,11 +821,12 @@ class PlotPage:
 
         ``fixed_width_px`` 在导出语义指纹内：若捕获后迟到的宽度落定再改值，
         变更中心会误报「源已变更」，故捕获入口先 flush。执行前递增 token，
-        已排队的旧定时器随即作废（交互中会自行重排新的同步）。
+        已排队的旧定时器随即作废（交互中会自行重排新的同步）。flush 期间
+        不通知导出会话，避免在捕获过程中重入候选复核。
         """
         if self._pending_axis_width_sync:
             self._axis_width_sync_token += 1
-            self._run_axis_width_sync(self.epoch)
+            self._run_axis_width_sync(self.epoch, notify=False)
 
     # ------------------------------------------------------------------
     # 切页范围跟随（§5.2）

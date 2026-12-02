@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from src.core.config import widget_alive
 from src.core.export_models import ExportScope
+from src.ui.export.export_controller import flush_axis_width_for_capture
 from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
 
 
@@ -159,9 +160,12 @@ class ExportChangeHub(QObject):
         self._reasons.clear()
         self._rebind_connections()
         try:
+            pw = getattr(source, "plot_widget", source)
+            page = getattr(pw, "page", None) if widget_alive(pw) else None
+            # 这条路径绕过 controller，同样要先把挂起的轴宽落定再复核，
+            # 否则会比较到「旧宽 + 迟到落定」并误报源变化。
+            flush_axis_width_for_capture(page)
             if snapshot.scope == ExportScope.VISIBLE_PAGE:
-                pw = getattr(source, "plot_widget", source)
-                page = getattr(pw, "page", None) if widget_alive(pw) else None
                 if page is None or not widget_alive(page):
                     return
                 candidate = SnapshotService.capture_page(

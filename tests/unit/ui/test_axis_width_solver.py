@@ -257,6 +257,29 @@ def test_width_change_schedules_xlink_self_heal(qapp):
     assert calls == [50]
 
 
+def test_width_change_notifies_source_candidates(qapp):
+    container = FakeContainer(FakePW(100))
+    reasons = []
+    container.plot_widget.notify_source_candidate = reasons.append
+    page = _page(qapp, [container])
+    page._run_axis_width_sync(page.epoch)
+    assert reasons == ["轴宽"]
+    # 第二轮同值：不写宽度也就不重复通知
+    page._run_axis_width_sync(page.epoch)
+    assert reasons == ["轴宽"]
+
+
+def test_flush_suppresses_source_candidate_notification(qapp):
+    container = FakeContainer(FakePW(100))
+    reasons = []
+    container.plot_widget.notify_source_candidate = reasons.append
+    page = _page(qapp, [container])
+    page._pending_axis_width_sync = True
+    page.flush_axis_width_sync()
+    assert container.plot_widget.axis_y.fixedWidth == 112
+    assert reasons == []
+
+
 def test_flush_executes_pending_sync(qapp):
     container = FakeContainer(FakePW(100))
     page = _page(qapp, [container])

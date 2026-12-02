@@ -67,6 +67,25 @@ def _require_gui_thread(action: str) -> None:
         raise RuntimeError(f"{action}必须在 GUI 线程执行")
 
 
+def flush_axis_width_for_capture(page) -> None:
+    """捕获前落定页级挂起的轴宽同步（测试假页/已销毁页安全跳过）。
+
+    轴宽在导出语义指纹内：捕获后迟到落定会被变更中心误判成「源已变更」，
+    所以真正读快照之前先让页把宽度收敛。这里只调用页自己的 flush，不直接
+    操作图形项；轻量假页没有该方法时直接跳过。
+    """
+    if page is None or not widget_alive(page):
+        return
+    flush = getattr(page, "flush_axis_width_sync", None)
+    if not callable(flush):
+        return
+    try:
+        flush()
+    except RuntimeError:
+        # 页/子图在调度与捕获之间销毁：跳过落定，让捕获路径给出明确错误。
+        logger.debug("导出捕获前轴宽落定失败", exc_info=True)
+
+
 class _TaskLifetime(QObject):
     """应用级线程所有者，控制器提前销毁时仍能取消并清理迟到结果。"""
 
@@ -235,6 +254,8 @@ class ExportController(QObject):
                 if source is None or not widget_alive(source):
                     raise SnapshotCaptureError("源子图已不可用")
                 self._page_ref = None
+                _pw = getattr(source, "plot_widget", source)
+                flush_axis_width_for_capture(getattr(_pw, "page", None))
                 snapshot = SnapshotService.capture_single(
                     source,
                     revision=revision,
@@ -251,6 +272,7 @@ class ExportController(QObject):
                 if not getattr(page, "visible_containers", lambda: [])():
                     raise SnapshotCaptureError("当前页没有可见子图")
                 self._page_ref = weakref.ref(page)
+                flush_axis_width_for_capture(page)
                 snapshot = SnapshotService.capture_page(
                     page,
                     revision=revision,

@@ -85,6 +85,16 @@ def _wait_for_check():
     pump(180)
 
 
+def _stop_interaction(page):
+    """加载曲线会触发范围变化防抖；先收尾，确保轴宽同步能当次落定。"""
+    for container in page.plot_widgets:
+        pw = container.plot_widget
+        pw._is_interacting = False
+        timer = getattr(pw, "_interaction_timer", None)
+        if timer is not None:
+            timer.stop()
+
+
 def _add_annotation(workbench):
     controller = workbench.canvas_view.annotation_controller
     annotation = ReportAnnotation.create(
@@ -600,3 +610,52 @@ def test_page_switch_without_semantic_change_does_not_mark_stale(source):
     pw.notify_source_candidate("页面布局")
     pump(180)
     assert not workbench._stale
+
+
+def test_open_flushes_pending_axis_width_before_capture(source, monkeypatch):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    flushed = []
+    original = page.flush_axis_width_sync
+    monkeypatch.setattr(
+        page,
+        "flush_axis_width_sync",
+        lambda: flushed.append(True) or original(),
+    )
+    page.schedule_axis_width_sync(60000)
+    assert page._pending_axis_width_sync is True
+    _stop_interaction(page)
+    service.open(container)
+    assert flushed == [True]
+    assert page._pending_axis_width_sync is False
+
+
+def _shrink_axis_width(page):
+    """制造一次确定的轴宽落定（当前实测宽远小于 160）。"""
+    axis = page.plot_widgets[0].plot_widget.axis_y
+    axis.fixedWidth = 160
+    _stop_interaction(page)
+    page._axis_width_allow_shrink = True
+    page._run_axis_width_sync(page.epoch)
+
+
+def test_axis_width_change_auto_refreshes_without_annotations(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    old_snapshot = service.controller.snapshot
+    _shrink_axis_width(page)
+    _wait_for_check()
+    assert service.controller.snapshot is not old_snapshot
+    assert not workbench._stale
+
+
+def test_axis_width_change_marks_workbench_stale_with_annotations(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    _add_annotation(workbench)
+    _shrink_axis_width(page)
+    _wait_for_check()
+    assert workbench._stale is True
+    assert "轴宽" in workbench.stale_label.text()

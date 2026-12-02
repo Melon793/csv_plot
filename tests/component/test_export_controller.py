@@ -7,6 +7,7 @@ import gc
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -132,6 +133,37 @@ def make_controller():
     for controller in controllers:
         if isValid(controller):
             controller.shutdown()
+
+
+def test_capture_flushes_page_axis_width_before_snapshot(make_controller, monkeypatch):
+    order = []
+    page = SimpleNamespace(flush_axis_width_sync=lambda: order.append("flush"))
+
+    class FakeSource:
+        plot_widget = SimpleNamespace(page=page)
+
+    def capture(_source, *, revision, capture_reason):
+        order.append("capture")
+        return _snapshot(revision)
+
+    monkeypatch.setattr(
+        "src.ui.export.export_controller.SnapshotService.capture_single",
+        staticmethod(capture),
+    )
+    controller = make_controller()
+    controller.capture(FakeSource())
+    assert order == ["flush", "capture"]
+
+
+def test_capture_tolerates_page_without_axis_width_flush(make_controller, monkeypatch):
+    _install_capture(monkeypatch)
+
+    class FakeSource:
+        plot_widget = SimpleNamespace(page=SimpleNamespace())
+
+    controller = make_controller()
+    snapshot = controller.capture(FakeSource())
+    assert snapshot.revision == 1
 
 
 def test_export_runs_worker_off_gui_thread_and_commits_valid_png(

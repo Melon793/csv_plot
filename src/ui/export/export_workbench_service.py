@@ -512,7 +512,12 @@ class ExportWorkbenchService(QObject):
             return
         if not structure_matches:
             reasons = (*reasons, "快照结构")
-        if not self._workbench.has_report_annotations and reasons == ("窗口尺寸",):
+        if (
+            not self._workbench.has_report_annotations
+            and reasons
+            and set(reasons) <= {"窗口尺寸", "轴宽"}
+        ):
+            # 纯几何变化（窗口/轴宽）不涉及子图身份，无标注时直接静默刷新。
             self.refresh()
             return
         self._workbench.set_stale(reasons)
