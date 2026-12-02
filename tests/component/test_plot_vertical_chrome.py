@@ -1,8 +1,8 @@
-"""Plot 纵向 chrome（方案 C）回归测试（offscreen component）。
+"""Plot 纵向 chrome 回归测试（offscreen component）。
 
 契约：
-- 单行/空图 header 与 legend 等高，不再强制 2 行高；
-- 2+ 行 header 仍与 legend 等高；
+- 单行/空图 header = legend 高 + LEGEND_TOP_PAD，不再强制 2 行高；
+- 2+ 行 header 仍为 legend 高 + LEGEND_TOP_PAD；
 - plot ``ci`` 下边距 3、右 10；PlotContainer 下边距 3、右 5；
 - 光标 X 徽标文档边距 3，盒底余量 >=1px（不写死字体绝对像素）。
 """
@@ -14,6 +14,7 @@ import pandas as pd
 from PySide6.QtWidgets import QWidget
 
 from src.ui.widgets.plot_container import PlotContainerWidget
+from src.ui.widgets.plot_ui_manager import LEGEND_TOP_PAD
 from tests.fixtures.waits import flush_deferred_deletes, settle, wait_until
 
 
@@ -49,31 +50,45 @@ def _header_h(pw) -> float:
     return pw._header_widget.geometry().height()
 
 
-def test_single_line_header_equals_legend_height(plot_factory):
-    """单行图例：header 必须压到 legend 高，不再保留 2 行下限。"""
+def _expected_header(pw) -> float:
+    return pw.legend_label.height() + LEGEND_TOP_PAD
+
+
+def _assert_top_pad(pw) -> None:
+    assert _header_h(pw) - pw.legend_label.height() == LEGEND_TOP_PAD
+    # 4px 必须在 label 上方：proxy 底贴 header 底，顶偏移 == LEGEND_TOP_PAD
+    header = pw._header_widget.sceneBoundingRect()
+    proxy = pw._legend_proxy.sceneBoundingRect()
+    assert abs((proxy.top() - header.top()) - LEGEND_TOP_PAD) <= 0.5
+    assert abs(proxy.bottom() - header.bottom()) <= 0.5
+
+
+def test_single_line_header_has_top_pad(plot_factory):
+    """单行图例：header = legend 高 + 顶部留白，不再保留 2 行下限。"""
     pw = _show_plot(plot_factory)
     _plot_all(pw, ["a"])
 
     assert wait_until(
-        lambda: _header_h(pw) == pw.legend_label.height()
+        lambda: _header_h(pw) == _expected_header(pw)
     ), f"header={_header_h(pw)} legend={pw.legend_label.height()}"
     assert _legend_line_count(pw) == 1
-    assert _header_h(pw) == pw.legend_label.height()
+    _assert_top_pad(pw)
 
 
-def test_empty_plot_header_equals_legend_height(plot_factory):
-    """空图 placeholder 状态：header 与 legend 等高，占位文字仍可显示。"""
+def test_empty_plot_header_has_top_pad(plot_factory):
+    """空图 placeholder 状态：header = legend 高 + 顶部留白，占位文字仍可显示。"""
     pw = _show_plot(plot_factory)
     pw._plot_ui_manager.update_legend_height()
 
     assert wait_until(
-        lambda: _header_h(pw) == pw.legend_label.height()
+        lambda: _header_h(pw) == _expected_header(pw)
     ), f"header={_header_h(pw)} legend={pw.legend_label.height()}"
+    _assert_top_pad(pw)
     assert pw.legend_label.placeholderText() == "channel name"
 
 
-def test_multi_line_header_equals_legend_height(plot_factory):
-    """2+ 行图例：header 与 legend 等高，多行行为不被单行优化带偏。"""
+def test_multi_line_header_has_top_pad(plot_factory):
+    """2+ 行图例：header = legend 高 + 顶部留白，多行行为不被带偏。"""
     names = [
         f"very_long_variable_name_number_{i}_with_more_suffix"
         for i in range(3)
@@ -86,9 +101,9 @@ def test_multi_line_header_equals_legend_height(plot_factory):
         f"legend lines={_legend_line_count(pw)}"
     )
     assert wait_until(
-        lambda: _header_h(pw) == pw.legend_label.height()
+        lambda: _header_h(pw) == _expected_header(pw)
     ), f"header={_header_h(pw)} legend={pw.legend_label.height()}"
-    assert _header_h(pw) == pw.legend_label.height()
+    _assert_top_pad(pw)
 
 
 def test_compact_bottom_insets(plot_factory):

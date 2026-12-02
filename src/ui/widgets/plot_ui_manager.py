@@ -94,6 +94,7 @@ from src.ui.widgets.base_manager import BasePlotManager
 
 LEGEND_MAX_LINES = 3  # legend 最大显示行数，超出部分通过滚动条查看
 LEGEND_BOTTOM_PAD = 0  # legend 底部留白，保证末行文字不与 plot 上边框接触
+LEGEND_TOP_PAD = 4  # legend 顶部呼吸留白（header 高出 legend 的部分）
 
 # legend 滚动条样式：细条圆角灰色、无箭头按钮
 LEGEND_SCROLLBAR_QSS = """
@@ -1306,11 +1307,11 @@ class PlotUIManager(BasePlotManager):
                 proxy.setMinimumHeight(legend_h)
                 proxy.setMaximumHeight(legend_h)
             # 同步增高 header 容器，避免 legend 溢出入侵绘图区；
-            # header 与 legend 等高：单行/空图不再保留 2 行下限，
+            # header = legend 高度 + 顶部呼吸留白：单行/空图不再保留 2 行下限，
             # 与多行图例的顶部留白一致，回收单行上方 1 行高
             header = getattr(pw, "_header_widget", None)
             if header is not None:
-                header.setFixedHeight(legend_h)
+                header.setFixedHeight(legend_h + LEGEND_TOP_PAD)
             label.setVerticalScrollBarPolicy(
                 Qt.ScrollBarPolicy.ScrollBarAsNeeded
                 if content_h > max_h
