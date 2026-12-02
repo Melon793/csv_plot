@@ -92,7 +92,7 @@ def test_export_main_action_opens_workbench(export_env, monkeypatch):
     monkeypatch.setattr(
         mw, "open_export_workbench", lambda *a, **k: calls.append((a, k))
     )
-    mw._export_open_action.trigger()
+    mw.export_btn.workbench_requested.emit()
     assert calls
 
 
@@ -106,6 +106,35 @@ def test_export_menu_contains_three_actions(export_env):
     assert "复制当前页为图片" in actions[1].text()
     assert "打开上次导出位置" in actions[2].text()
     assert actions[2].isEnabled() is False
+    sections = [
+        act.text()
+        for act in mw._export_menu.actions()
+        if act.isSeparator() and act.text()
+    ]
+    assert sections == ["输出"]
+
+
+def test_export_button_matches_neighbor_height(export_env):
+    mw = export_env
+    QApplication.processEvents()
+    assert mw.export_btn.height() == mw.auto_range_btn.height()
+
+
+def test_export_button_tooltip_has_shortcuts(export_env):
+    mw = export_env
+    tooltip = mw.export_btn.toolTip()
+    assert "打开导出工作台" in tooltip
+    assert mw._shortcut_text("Ctrl+Shift+E") in tooltip
+    assert mw._shortcut_text("Ctrl+Shift+C") in tooltip
+
+
+def test_export_cluster_does_not_raise_min_width(export_env):
+    mw = export_env
+    assert mw._export_cluster.minimumSizeHint().width() == 0
+    visible = mw.minimumWidth()
+    mw._export_cluster.setVisible(False)
+    QApplication.processEvents()
+    assert mw.minimumWidth() == visible
 
 
 def test_export_menu_copy_action_starts_quick_copy(export_env, monkeypatch):

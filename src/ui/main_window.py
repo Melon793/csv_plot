@@ -34,6 +34,7 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
     ChromeButton,
     native_push_height,
 )
+from src.ui.widgets.export_split_button import ExportSplitButton  # noqa: E402
 from src.ui import action_receipts, theme  # noqa: E402  # 段间竖线色值与抽屉共用同一份色板
 
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QPointF, Qt, QTimer, Signal  # noqa: E402
@@ -51,7 +52,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
     QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
-    QSizePolicy, QToolButton,
+    QSizePolicy,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -105,12 +106,12 @@ class _CompactTitleButton(QPushButton):
         return hint
 
 
-class _CompactToolButton(QToolButton):
-    """顶栏导出按钮：同样不参与窗口最小宽度。
+class _ExportCluster(QWidget):
+    """导出簇容器：天然宽含 10px 留白，最小宽贡献为 0。
 
-    新增的 QToolButton 会把主窗最小宽顶大，导致窄窗下页签栏胶囊锚点
-    出屏、暂存区浮窗 clamp 后与锚点错位。裁掉宽度维度的最小值，
-    配合 Preferred 策略即可保持收窄能力。
+    簇内两个 10px spacer 会进入 QHBoxLayout 的最小宽；不裁掉的话，窄窗下
+    主窗最小宽比替换前多 20px，暂存区胶囊锚点会被顶出屏。高度沿用布局
+    自然高（= max(竖线 18, 按钮自然高)）。
     """
 
     def minimumSizeHint(self):
@@ -1061,11 +1062,6 @@ class MainWindow(QMainWindow):
             btn = getattr(self, button_name, None)
             if btn is not None:
                 btn.setEnabled(self.can_execute(action))
-        # QToolButton.setDefaultAction 会用 action.enabled 覆盖按钮启用态，
-        # 必须同步 default action，避免绕过 _ACTION_BUTTONS 门控。
-        export_action = getattr(self, "_export_open_action", None)
-        if export_action is not None:
-            export_action.setEnabled(self.can_execute("export"))
         auto_range_btn = getattr(self, "auto_range_btn", None)
         if auto_range_btn is not None:
             auto_range_btn.setToolTip(
@@ -1674,7 +1670,7 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 5, 5)
+        top_bar.setContentsMargins(0, 0, 10, 5)
 
         # 「时间修正」按钮已撤（作者定）：它与状态栏中段的 x 轴抽屉共用
         # layout_manager.apply_time_correction，对绘图的作用完全同源，而抽屉还
@@ -1741,37 +1737,34 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.auto_range_btn)
 
         # 导出入口：主体打开工作台，右侧箭头展开动作菜单。
-        self._export_separator = self._vline_separator()
-        self._export_separator.setFixedHeight(18)
-        top_bar.addWidget(self._export_separator)
-
         self._quick_copy = None
         self._quick_cancel_btn = None
 
         self._export_menu = QMenu(self.plot_widget)
         self._export_menu.aboutToShow.connect(self._refresh_export_menu)
 
-        self._export_open_action = QAction("导出", self.plot_widget)
-        self._export_open_action.setToolTip(
+        self._export_separator = self._vline_separator()
+        self._export_separator.setFixedHeight(18)
+
+        # 精确留白：簇内 spacing=0 + 显式 10px，避免与顶栏默认 spacing 叠加
+        self._export_cluster = _ExportCluster(self.plot_widget)
+        cluster_layout = QHBoxLayout(self._export_cluster)
+        cluster_layout.setContentsMargins(0, 0, 0, 0)
+        cluster_layout.setSpacing(0)
+        cluster_layout.addSpacing(10)
+        cluster_layout.addWidget(self._export_separator)
+        cluster_layout.addSpacing(10)
+
+        self.export_btn = ExportSplitButton(self._export_menu, self.plot_widget)
+        self.export_btn.workbench_requested.connect(self.open_export_workbench)
+        self.export_btn.setToolTip(
             "打开导出工作台"
             f"（{self._shortcut_text('Ctrl+Shift+E')}）；"
             "下拉可复制当前页为图片"
             f"（{self._shortcut_text('Ctrl+Shift+C')}）"
         )
-        self._export_open_action.triggered.connect(self._on_export_main_clicked)
-
-        self.export_btn = _CompactToolButton(self.plot_widget)
-        self.export_btn.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
-        self.export_btn.setDefaultAction(self._export_open_action)
-        self.export_btn.setPopupMode(
-            QToolButton.ToolButtonPopupMode.MenuButtonPopup
-        )
-        self.export_btn.setMenu(self._export_menu)
-        self.export_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.export_btn.setFixedHeight(native_push_height())
-        top_bar.addWidget(self.export_btn)
+        cluster_layout.addWidget(self.export_btn)
+        top_bar.addWidget(self._export_cluster)
 
         root_layout.addLayout(top_bar)
 
@@ -3028,14 +3021,12 @@ class MainWindow(QMainWindow):
             QKeySequence.SequenceFormat.NativeText
         )
 
-    def _on_export_main_clicked(self, _checked: bool = False):
-        self.open_export_workbench()
-
     def _refresh_export_menu(self) -> None:
         """每次展开时重建，避免「上次导出位置」与启用态陈旧。"""
 
         menu = self._export_menu
         menu.clear()
+        menu.addSection("输出")
 
         act_workbench = menu.addAction(
             f"导出工作台…\t{self._shortcut_text('Ctrl+Shift+E')}"
