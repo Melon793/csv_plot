@@ -47,6 +47,7 @@ from src.core.config import (
     DEFAULT_PADDING_VAL_Y,
     DEFAULT_SHOW_X_AXIS_LABEL,
     UI_DEBOUNCE_DELAY_MS,
+    Y_AXIS_WIDTH_MIN_PX,
     widget_alive,
 )
 from src.core.logger import get_logger
@@ -1443,8 +1444,7 @@ class PlotUIManager(BasePlotManager):
             ax.setPen(QPen(QColor("black"), 1))
 
         font = QApplication.font()
-        fm = QFontMetrics(font)
-        pw.axis_y.setWidth(fm.horizontalAdvance("-10000.01"))
+        pw.axis_y.setWidth(Y_AXIS_WIDTH_MIN_PX)
 
         font_family = font.family()
         pixel_size = font.pixelSize() + 2

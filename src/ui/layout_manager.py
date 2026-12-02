@@ -448,6 +448,11 @@ class LayoutManager(MainWindowBaseManager):
             # D12：用户拖出的展开宽度防抖落盘（拖动期间 splitterMoved 连发，
             # 不能每发一次就 sync 一次磁盘）
             self._schedule_var_pane_width_save()
+        # 拖分隔条改变绘图区列宽（影响 Y 轴宽度 35% 上限）：静默后重算
+        page = getattr(mw, "current_page", None)
+        schedule = getattr(page, "schedule_axis_width_sync", None)
+        if callable(schedule):
+            schedule()
 
     def _schedule_var_pane_width_save(self):
         """400ms 防抖持久化展开宽度。定时器 parented 到 mw（禁三参
@@ -566,6 +571,11 @@ class LayoutManager(MainWindowBaseManager):
                 self.mw._pending_splitter_adjustment = True
                 QTimer.singleShot(0, self._apply_fixed_splitter_width)
         self._schedule_xlink_sync()
+        # 列宽变化影响 Y 轴宽度上限（MAX_RATIO）：静默后按新列宽重算
+        page = getattr(self.mw, "current_page", None)
+        schedule = getattr(page, "schedule_axis_width_sync", None)
+        if callable(schedule):
+            schedule()
 
     def _sync_linked_x_ranges(self):
         mw = self._mw_ref()
