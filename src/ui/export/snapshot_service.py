@@ -54,6 +54,10 @@ class SnapshotCaptureError(RuntimeError):
     """源状态不适合生成导出快照。"""
 
 
+class SnapshotEmptyPlotError(SnapshotCaptureError):
+    """单个子图没有可导出的曲线；整页捕获可跳过它而不是整页失败。"""
+
+
 def _font_size_pt(font: QFont | None) -> float:
     if font is None:
         return 9.0
@@ -386,13 +390,19 @@ class SnapshotService:
             )
         single_snapshots: list[tuple[tuple[int, int], object, ExportSnapshot]] = []
         for row, col, container in populated:
-            single = SnapshotService.capture_single(
-                container,
-                data_version=data_version,
-                capture_reason=capture_reason,
-                include_data=include_data,
-            )
+            try:
+                single = SnapshotService.capture_single(
+                    container,
+                    data_version=data_version,
+                    capture_reason=capture_reason,
+                    include_data=include_data,
+                )
+            except SnapshotEmptyPlotError:
+                # 曲线全隐藏/无有限点：该格按空位保留，不拖垮整页导出。
+                continue
             single_snapshots.append(((row, col), container, single))
+        if not single_snapshots:
+            raise SnapshotCaptureError("当前页没有可导出的曲线")
         source_window = first_source_window
         if getattr(source_window, "_reload_in_progress", False) or getattr(
             source_window, "_is_loading_new_data", False
@@ -608,13 +618,13 @@ class SnapshotService:
                 )
             )
         if not any(curve.visible for curve in curves):
-            raise SnapshotCaptureError("当前子图没有可见曲线")
+            raise SnapshotEmptyPlotError("当前子图没有可见曲线")
         if include_data and not any(
             curve.visible
             and bool((np.isfinite(curve.x_data) & np.isfinite(curve.y_data)).any())
             for curve in curves
         ):
-            raise SnapshotCaptureError("可见曲线没有有效的有限坐标点")
+            raise SnapshotEmptyPlotError("可见曲线没有有效的有限坐标点")
 
         legend_label = getattr(pw, "legend_label", None)
         legend_proxy = getattr(pw, "_legend_proxy", None)

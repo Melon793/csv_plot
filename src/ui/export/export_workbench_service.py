@@ -272,6 +272,15 @@ class ExportWorkbenchService(QObject):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        # 保存对话框嵌套事件循环期间可能发生过自动刷新，版框/画布规格
+        # 需要重新读取，否则会把旧尺寸套到新快照上。
+        canvas = self._workbench.canvas_spec
+        canvas_view = self._workbench.canvas_view
+        if canvas is None or canvas_view is None:
+            self._workbench.status_bar.showMessage(
+                "导出已取消：画布状态已变化，请重试"
+            )
+            return
         output = OutputSpec(
             output_format,
             ExportAction.FILE,

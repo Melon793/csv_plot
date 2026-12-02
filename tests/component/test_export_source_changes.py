@@ -698,6 +698,20 @@ def test_export_busy_disables_canvas_editing(source):
     assert workbench.canvas_view.isEnabled()
 
 
+def test_repeated_busy_keeps_refresh_available_after_export(source):
+    _page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    assert workbench.ribbon.refresh_button.isEnabled()
+
+    # start_export 期间会再次置忙；不能把已禁用的按钮状态记成可用性基线。
+    workbench.set_export_busy(True)
+    workbench.set_export_busy(True)
+    workbench.set_export_busy(False)
+
+    assert workbench.ribbon.refresh_button.isEnabled()
+
+
 def test_current_plot_scope_ignores_sibling_changes(source):
     page, container, _pw = source
     service = ExportWorkbenchService.get_instance()

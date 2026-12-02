@@ -620,13 +620,17 @@ class ExportWorkbench(QWidget):
         self.ribbon.export_menu_button.setEnabled(not self._export_busy)
 
     def set_export_busy(self, busy: bool) -> None:
+        was_busy = self._export_busy
         self._export_busy = busy
         if self.canvas_view is not None:
             if busy:
                 # 导出用开始瞬间冻结的标注；忙碌期间禁止继续编辑。
                 self.canvas_view.cancel_active_gesture()
             self.canvas_view.setEnabled(not busy)
-        if busy:
+        if busy and not was_busy:
+            # 只在进入忙碌态时快照刷新可用性：start_export 期间会重复置忙，
+            # 若每次都读按钮状态，第二次读到的是已禁用值，导出结束后刷新
+            # 按钮会永久保持禁用。
             self.popovers.close_all()
             self._refresh_enabled = self.ribbon.refresh_button.isEnabled()
         self.ribbon.refresh_button.setEnabled(
