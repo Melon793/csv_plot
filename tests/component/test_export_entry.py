@@ -224,14 +224,33 @@ def test_copy_shortcut_respects_disabled_gate(export_env):
     assert mw._quick_copy is None
 
 
-def test_quick_copy_started_shows_cancel_and_finished_removes_it(export_env):
+def test_quick_copy_started_shows_cancel_and_finished_hides_it(export_env):
     mw = export_env
     mw._on_quick_copy_started("正在生成…")
     assert mw._quick_cancel_btn is not None
     assert mw.statusBar().isAncestorOf(mw._quick_cancel_btn)
+    assert mw._quick_cancel_btn.isVisibleTo(mw.statusBar())
 
     mw._on_quick_copy_finished(True, "已复制当前页 PNG", False)
     assert mw._quick_cancel_btn is None
+    assert mw._quick_cancel_segment.isVisible() is False
+
+
+def test_quick_copy_cancel_keeps_status_bar_height(export_env):
+    """取消段是 QLabel（约 17px），不得把 21px 状态栏撑高。"""
+    mw = export_env
+    mw.show()
+    QApplication.processEvents()
+    before = mw.statusBar().height()
+
+    mw._on_quick_copy_started("正在生成…")
+    QApplication.processEvents()
+    assert mw.statusBar().height() == before
+    assert mw._quick_cancel_segment.height() <= before
+
+    mw._on_quick_copy_finished(True, "已复制", False)
+    QApplication.processEvents()
+    assert mw.statusBar().height() == before
 
 
 def test_quick_copy_finished_uses_error_level_for_failure(

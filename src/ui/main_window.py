@@ -2022,6 +2022,14 @@ class MainWindow(QMainWindow):
 
         self._message_text = ""
         self._message_level = "info"
+
+        # 快速复制的「取消」：常驻 QLabel 段，只切换显隐。
+        # 不能用原生 QPushButton——自然高 32 会把 21px 状态栏撑高再缩回。
+        self._quick_cancel_segment = _StatusSegment("取消", tip="取消本次复制")
+        self._quick_cancel_segment.clicked.connect(self._cancel_quick_copy)
+        self._quick_cancel_segment.hide()
+        status_bar.addPermanentWidget(self._quick_cancel_segment)
+
         self._message_label = QLabel("")
         status_bar.addPermanentWidget(self._message_label)
 
@@ -3135,18 +3143,17 @@ class MainWindow(QMainWindow):
     def _show_quick_cancel_button(self) -> None:
         if self._quick_cancel_btn is not None:
             return
-        btn = QPushButton("取消", self)
-        btn.setToolTip("取消本次复制")
-        btn.clicked.connect(self._cancel_quick_copy)
-        self.statusBar().insertPermanentWidget(0, btn)
-        self._quick_cancel_btn = btn
+        segment = getattr(self, "_quick_cancel_segment", None)
+        if segment is None:
+            return
+        segment.show()
+        self._quick_cancel_btn = segment
 
     def _hide_quick_cancel_button(self) -> None:
         btn = getattr(self, "_quick_cancel_btn", None)
         self._quick_cancel_btn = None
         if btn is not None:
-            self.statusBar().removeWidget(btn)
-            btn.deleteLater()
+            btn.hide()  # 常驻段，不 deleteLater
 
     def _cancel_quick_copy(self) -> None:
         quick = self._quick_copy
