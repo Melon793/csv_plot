@@ -659,3 +659,64 @@ def test_axis_width_change_marks_workbench_stale_with_annotations(source):
     _wait_for_check()
     assert workbench._stale is True
     assert "轴宽" in workbench.stale_label.text()
+
+
+def test_page_capture_skips_subplot_with_all_curves_hidden(source):
+    page, _container, _pw = source
+    hidden = page.plot_widgets[1].plot_widget
+    hidden._multi_curve_manager.apply_curve_visibility("speed", False)
+    hidden._multi_curve_manager.apply_curve_visibility("torque", False)
+
+    snapshot = SnapshotService.capture_page(page, data_version=7)
+
+    assert len(snapshot.plots) == 1
+    assert snapshot.layout.rows == 1
+    assert snapshot.layout.cols == 2
+
+
+def test_open_other_source_discards_previous_annotations(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+    _add_annotation(workbench)
+    assert workbench.canvas_view.annotation_controller.history.items
+
+    service.open(page.plot_widgets[1])
+
+    assert workbench.canvas_view.annotation_controller.history.items == ()
+
+
+def test_export_busy_disables_canvas_editing(source):
+    _page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container)
+
+    workbench.set_export_busy(True)
+    assert not workbench.canvas_view.isEnabled()
+
+    workbench.set_export_busy(False)
+    assert workbench.canvas_view.isEnabled()
+
+
+def test_current_plot_scope_ignores_sibling_changes(source):
+    page, container, _pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
+    page.plot_widgets[1].plot_widget.view_box.setYRange(-200.0, 200.0, padding=0.0)
+    _wait_for_check()
+    assert workbench._stale is False
+
+
+def test_hiding_cursor_marks_snapshot_stale(source):
+    _page, container, pw = source
+    service = ExportWorkbenchService.get_instance()
+    workbench = service.open(container, scope=ExportScope.CURRENT_PLOT)
+    pw._cursor_manager.toggle_cursor(True)
+    _wait_for_check()
+    service.refresh()
+
+    pw._cursor_manager.toggle_cursor(False)
+    _wait_for_check()
+
+    assert workbench._stale is True
+    assert "游标" in workbench.stale_label.text()

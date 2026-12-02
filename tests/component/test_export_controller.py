@@ -135,7 +135,9 @@ def make_controller():
             controller.shutdown()
 
 
-def test_capture_flushes_page_axis_width_before_snapshot(make_controller, monkeypatch):
+def test_capture_flushes_page_axis_width_before_snapshot(
+    qapp, make_controller, monkeypatch
+):
     order = []
     page = SimpleNamespace(flush_axis_width_sync=lambda: order.append("flush"))
 
@@ -155,7 +157,9 @@ def test_capture_flushes_page_axis_width_before_snapshot(make_controller, monkey
     assert order == ["flush", "capture"]
 
 
-def test_capture_tolerates_page_without_axis_width_flush(make_controller, monkeypatch):
+def test_capture_tolerates_page_without_axis_width_flush(
+    qapp, make_controller, monkeypatch
+):
     _install_capture(monkeypatch)
 
     class FakeSource:
@@ -164,6 +168,24 @@ def test_capture_tolerates_page_without_axis_width_flush(make_controller, monkey
     controller = make_controller()
     snapshot = controller.capture(FakeSource())
     assert snapshot.revision == 1
+
+
+def test_render_without_image_releases_task(
+    qapp, tmp_path, make_controller, monkeypatch
+) -> None:
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    monkeypatch.setattr(
+        CanvasPainter, "render_png_image", lambda _self, **_kwargs: None
+    )
+    finished = []
+    controller.task_finished.connect(finished.append)
+
+    controller.start_export(_canvas(), _output(tmp_path / "Demo.png"))
+
+    assert not controller.busy
+    assert finished and finished[0][0].status == CommitStatus.CANCELLED
 
 
 def test_export_runs_worker_off_gui_thread_and_commits_valid_png(

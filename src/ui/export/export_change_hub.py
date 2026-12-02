@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import weakref
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -10,6 +11,9 @@ from src.core.config import widget_alive
 from src.core.export_models import ExportScope
 from src.ui.export.export_controller import flush_axis_width_for_capture
 from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
+
+
+logger = logging.getLogger(__name__)
 
 
 class ExportChangeHub(QObject):
@@ -63,7 +67,7 @@ class ExportChangeHub(QObject):
                 self._bind_plot(other)
         candidates = (
             getattr(page, "plot_widgets", ())
-            if page is not None
+            if page is not None and self._snapshot.scope == ExportScope.VISIBLE_PAGE
             else (source,)
         )
         for container in candidates:
@@ -176,6 +180,11 @@ class ExportChangeHub(QObject):
                     source, capture_reason=snapshot.capture_reason, include_data=False
                 )
         except SnapshotCaptureError:
+            self.changed.emit(reasons or ("快照结构",), False)
+            return
+        except Exception:
+            # 销毁竞态等非预期异常不能逃逸 QTimer 槽，否则变更中心从此失声。
+            logger.warning("源变化复核失败", exc_info=True)
             self.changed.emit(reasons or ("快照结构",), False)
             return
         before = snapshot.source_signature

@@ -358,10 +358,24 @@ class SnapshotService:
             ),
             key=lambda item: (item[0], item[1]),
         )
+        def _has_visible_curve(container) -> bool:
+            """整页导出时跳过曲线全部隐藏的子图，而不是让整页失败。"""
+            pw = getattr(container, "plot_widget", None)
+            for info in (getattr(pw, "curves", None) or {}).values():
+                if not getattr(info, "visible", True):
+                    continue
+                curve_item = getattr(info, "curve", None)
+                try:
+                    if curve_item is not None and curve_item.isVisible():
+                        return True
+                except RuntimeError:
+                    continue
+            return False
+
         populated = [
             (row, col, container)
             for row, col, container in visible_positions
-            if getattr(getattr(container, "plot_widget", None), "curves", None)
+            if _has_visible_curve(container)
         ]
         if not populated:
             raise SnapshotCaptureError("当前页没有可导出的曲线")
@@ -882,7 +896,7 @@ class SnapshotService:
                     alpha=color.alphaF(),
                     pen=_pen_snapshot(region.lines[0].pen, dpr=dpr)
                     if region.lines
-                    else PenSnapshot(),
+                    else PenSnapshot(visible=False),
                 )
             )
 

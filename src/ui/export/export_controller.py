@@ -422,7 +422,13 @@ class ExportController(QObject):
             finally:
                 # 规避 Windows 上已复现的快照场景与 worker 并发析构 abort。
                 scene.scene.clear()
-            if request is None or not is_current():
+            if request is None:
+                # 渲染未产出图像（如 QImage 分配失败）：必须释放任务占位并
+                # 通知 UI，否则工作台会一直停在忙碌态。
+                if is_current():
+                    self._invalidate_active("渲染未产出图像")
+                return task
+            if not is_current():
                 return task
 
             lifetime = _TaskLifetime(self)
