@@ -302,18 +302,18 @@ class CanvasView(QGraphicsView):
         self._prepare_preview_device()
 
     def focusOutEvent(self, event) -> None:  # noqa: N802
-        # 丢失 release 的兜底：焦点走了就取消 sketch 手势，否则滚轮会被永久吞掉。
-        self._cancel_sketch_gesture()
+        # 丢失 release 的兜底：焦点走了就收口任意标注手势，否则滚轮会被永久吞掉。
+        self.cancel_active_gesture()
         super().focusOutEvent(event)
 
     def hideEvent(self, event) -> None:  # noqa: N802
-        self._cancel_sketch_gesture()
+        self.cancel_active_gesture()
         super().hideEvent(event)
 
-    def _cancel_sketch_gesture(self) -> None:
+    def cancel_active_gesture(self) -> None:
+        """收口进行中的标注手势（失焦/隐藏/导出开始）。"""
         controller = self.annotation_controller
-        gesture = controller._gesture if controller is not None else None
-        if gesture is not None and gesture.mode == "sketch":
+        if controller is not None and controller._gesture is not None:
             controller.cancel_gesture()
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名

@@ -316,6 +316,13 @@ class AnnotationController(QObject):
             return f"每个子图最多 {MAX_ANNOTATIONS_PER_PLOT} 条标注"
         return f"画布最多 {MAX_ANNOTATIONS_PER_PLOT} 条标注"
 
+    def _limit_reached(self, plot_id: str) -> bool:
+        """新增标注前统一预检，避免 history.add 抛异常打断 Qt 事件。"""
+        if self._annotation_count(plot_id) < MAX_ANNOTATIONS_PER_PLOT:
+            return False
+        self.message.emit(self._limit_message(plot_id))
+        return True
+
     def _announce_degraded(self) -> None:
         self.message.emit("已跨出子图，整条标注按画布锚创建")
 
@@ -386,7 +393,10 @@ class AnnotationController(QObject):
         else:
             if not item.plot_id:
                 return None, "画布标注不绑定子图，不能切换为数据锚"
-            view_box = self.scene_model.plot_items[item.plot_id].getViewBox()
+            plot = self.scene_model.plot_items.get(item.plot_id)
+            if plot is None:
+                return None, "目标子图不在当前快照中，不能切换为数据锚"
+            view_box = plot.getViewBox()
             target = view_box.sceneBoundingRect()
             points = [
                 _xy(view_box.mapSceneToView(self._scene_point(item, point)))
@@ -877,11 +887,35 @@ class AnnotationController(QObject):
                 # 而该异常会被 Qt 虚函数吞掉，表现为手势静默失效。
                 point = self._canvas_local(scene_point)
             else:
-                point = (
-                    self.scene_model.plot_items[item.plot_id]
-                    .getViewBox()
-                    .mapSceneToView(scene_point)
-                )
+                view = self.scene_model.plot_items.get(item.plot_id)
+                if view is None:
+                    return None
+                point = view.getViewBox().mapSceneToView(scene_point)
+            if (
+                gesture.corner in {"tl", "tr", "br", "bl"}
+                and item.kind in {"rect", "ellipse"}
+                and len(start) >= 2
+            ):
+                # 视觉角与两个存储端点解耦：tr/bl 必须同时改左右与上下两个
+                # 端点，否则拖右上角只移动一个点，矩形会塌成零高。方向随
+                # 坐标空间变化（数据锚 y 向上，画布锚 y 向下）。
+                xs = [start[0][0], start[1][0]]
+                ys = [start[0][1], start[1][1]]
+                left = 0 if xs[0] <= xs[1] else 1
+                right = 1 - left
+                if item.anchor.value == "canvas":
+                    top = 0 if ys[0] <= ys[1] else 1
+                else:
+                    top = 0 if ys[0] >= ys[1] else 1
+                bottom = 1 - top
+                x_slot = right if gesture.corner in {"tr", "br"} else left
+                y_slot = top if gesture.corner in {"tl", "tr"} else bottom
+                moved = [[xs[0], ys[0]], [xs[1], ys[1]]]
+                moved[x_slot][0] = point.x()
+                moved[y_slot][1] = point.y()
+                # 不重排存储顺序：渲染/命中都按 AABB 归一化，保留原始
+                # 拖拽方向可避免既有“越界收敛到页面边界”语义变化。
+                return ((moved[0][0], moved[0][1]), (moved[1][0], moved[1][1]))
             changed = list(start)
             changed[index] = (point.x(), point.y())
             return tuple(changed)
@@ -974,6 +1008,9 @@ class AnnotationController(QObject):
             if is_target or (
                 moved and (valid_area or gesture.kind in {"arrow", "line"})
             ):
+                if self._limit_reached(gesture.plot_id):
+                    self._sync_items()
+                    return True
                 annotation = ReportAnnotation.create(
                     gesture.kind,
                     (_xy(start_local),)
@@ -1016,11 +1053,7 @@ class AnnotationController(QObject):
                 self.message.emit(result.reason or "未生成标注")
                 self._sync_items()
                 return True
-            if (
-                self._annotation_count(gesture.plot_id)
-                >= MAX_ANNOTATIONS_PER_PLOT
-            ):
-                self.message.emit(self._limit_message(gesture.plot_id))
+            if self._limit_reached(gesture.plot_id):
                 self._sync_items()
                 return True
             if gesture.space == "data":
@@ -1076,6 +1109,9 @@ class AnnotationController(QObject):
             return False
         space = self._polyline_space
         plot_id = self._polyline_plot_id
+        if self._limit_reached(plot_id):
+            self.cancel_gesture()
+            return False
         points = tuple(
             _xy(self._local_point(space, plot_id, point))
             for point in self._polyline_points
@@ -1232,6 +1268,11 @@ class AnnotationController(QObject):
             self._editor_closing = False
         if text:
             if new:
+                if self._limit_reached(plot_id):
+                    self._editor_new = False
+                    self._editor_id = ""
+                    self._sync_items()
+                    return
                 annotation = ReportAnnotation.create(
                     "text",
                     (

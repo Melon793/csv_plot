@@ -135,6 +135,11 @@ class ExportWorkbenchService(QObject):
             return self._focus()
 
         self._end_session()
+        # 换源时画布锚标注不会被快照过滤，必须随旧会话一起丢弃；同源刷新
+        # 不经过这里（open 命中会直接 focus）。
+        self._workbench.set_snapshot_state(
+            "正在准备新的导出会话", revision=None, refresh_enabled=False
+        )
         page = self._page_of(source)
         preferred = ExportScope(scope) if scope is not None else (
             ExportScope.VISIBLE_PAGE if page is not None else ExportScope.CURRENT_PLOT

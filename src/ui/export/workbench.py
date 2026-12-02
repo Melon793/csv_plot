@@ -621,6 +621,11 @@ class ExportWorkbench(QWidget):
 
     def set_export_busy(self, busy: bool) -> None:
         self._export_busy = busy
+        if self.canvas_view is not None:
+            if busy:
+                # 导出用开始瞬间冻结的标注；忙碌期间禁止继续编辑。
+                self.canvas_view.cancel_active_gesture()
+            self.canvas_view.setEnabled(not busy)
         if busy:
             self.popovers.close_all()
             self._refresh_enabled = self.ribbon.refresh_button.isEnabled()
@@ -1112,6 +1117,8 @@ class ExportWorkbench(QWidget):
         self._set_checker(not self.canvas_panel.preview_checker.isChecked())
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self.canvas_view is not None:
+            self.canvas_view.cancel_active_gesture()
         self.output_panel.elements_dialog.close()
         self.popovers.close_all()
         self.close_requested.emit()

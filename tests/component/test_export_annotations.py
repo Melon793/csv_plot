@@ -2302,6 +2302,26 @@ def test_canvas_anchor_rect_corner_resize_is_a_real_gesture(
     assert controller.history.undo_steps == 2, "一次缩放只能增加一步"
 
 
+def test_rect_tr_corner_resize_uses_visual_corner_not_storage_order(
+    view: CanvasView,
+) -> None:
+    """反向绘制后 tr 手柄仍应抓视觉右上角，而不是按存储顺序抓端点。"""
+    controller = view.annotation_controller
+    controller.set_tool("rect")
+    _drag(view, _data_position(view, 45, 55), _data_position(view, 20, 40))
+    drawn = controller.history.items[0]
+
+    handle = controller.handle_rects()["tr"].center()
+    start = QPoint(round(handle.x()), round(handle.y()))
+    _drag(view, start, start + QPoint(-20, 12))
+
+    resized = controller.history.items[0]
+    assert resized.points[0] != resized.points[1], "矩形不能塌成零面积"
+    assert resized.points[1] == pytest.approx(drawn.points[1], abs=0.1)
+    assert resized.points[0][0] < drawn.points[0][0]
+    assert resized.points[0][1] < drawn.points[0][1]
+
+
 def test_canvas_anchor_resize_clamps_to_page_instead_of_raising(
     view: CanvasView,
 ) -> None:
