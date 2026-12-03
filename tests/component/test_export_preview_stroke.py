@@ -104,6 +104,15 @@ def _image_bytes(image: QImage) -> bytes:
     return image.convertToFormat(QImage.Format.Format_ARGB32).bits().tobytes()
 
 
+def _ink_mask(image: QImage) -> np.ndarray:
+    """白底图像上的非背景像素掩码（用于快速档/精确档形状对比）。"""
+
+    rgb = image.convertToFormat(QImage.Format.Format_ARGB32)
+    data = np.frombuffer(rgb.constBits(), dtype=np.uint8)
+    data = data.reshape(rgb.height(), rgb.bytesPerLine() // 4, 4)
+    return np.any(data[:, : rgb.width(), :3] != 255, axis=2)
+
+
 # ---------------------------------------------------------------------------
 # workload 档位
 # ---------------------------------------------------------------------------
@@ -173,10 +182,14 @@ def test_fast_segments_decimate_dense_noise() -> None:
 
 def test_fast_segments_accepts_descending_x() -> None:
     x = np.arange(4000, dtype=np.float64)[::-1]
-    y = np.sin(x * 0.01) * 50.0
+    y = 50.0 + np.sin(x * 0.01) * 50.0
     item = _make_item(x, y)
     segments = item._fast_device_segments(QTransform.fromScale(0.2, 1.0))
     assert segments
+    assert len(segments) <= 2 * 801
+    for segment in segments:
+        assert -1.0 <= segment.x1() <= 802.0
+        assert -1.0 <= segment.y1() <= 101.0
 
 
 @pytest.mark.parametrize(
@@ -258,6 +271,26 @@ def test_dense_curve_renders_through_fast_segments() -> None:
     _render(item, transform)
     assert item._preview_fast is True
     assert item._fast_device_segments(transform)
+
+
+def test_fast_rendering_matches_legacy_precise_shape() -> None:
+    x, y = _dense_zigzag()
+    item = _make_item(x, y)
+    transform = QTransform.fromScale(0.1, 1.0)
+    fast_mask = _ink_mask(_render(item, transform))
+    assert item._preview_fast is True
+    precise_mask = _ink_mask(_render_legacy(item, transform))
+    union = np.logical_or(fast_mask, precise_mask).sum()
+    assert union > 0
+    iou = np.logical_and(fast_mask, precise_mask).sum() / union
+    assert iou >= 0.8
+
+
+def test_ineligible_dense_curve_falls_back_to_precise() -> None:
+    x, y = _dense_zigzag()
+    item = _make_item(x, y, pen=QPen(QColor(31, 119, 180, 128)))
+    _render(item, QTransform.fromScale(0.1, 1.0))
+    assert item._preview_fast is False
 
 
 def test_sparse_curve_matches_legacy_precise_pixels() -> None:

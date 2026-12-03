@@ -227,6 +227,7 @@ class _SnapshotCurveItem(PlotCurveItem):
 
     def setData(self, *args, **kwargs) -> None:  # noqa: N802
         self._mean_abs_dy_cache = None
+        self._preview_fast = False
         super().setData(*args, **kwargs)
 
     def _preview_workload(self, transform: QTransform) -> float:
@@ -273,6 +274,12 @@ class _SnapshotCurveItem(PlotCurveItem):
         if self.preview_dash_pattern:
             return False
         if self.opts.get("stepMode"):
+            return False
+        # 快速档只画描边；带填充的曲线必须回退精确档，避免丢失填充。
+        if (
+            self.opts.get("fillLevel") is not None
+            or self.opts.get("brush") is not None
+        ):
             return False
         return self.opts.get("connect") in ("all", "finite")
 
@@ -327,7 +334,7 @@ class _SnapshotCurveItem(PlotCurveItem):
                 starts = np.flatnonzero(np.r_[True, cols[1:] != cols[:-1]])
                 y_min = np.minimum.reduceat(yd, starts)
                 y_max = np.maximum.reduceat(yd, starts)
-                x_col = xd[starts] + 0.5
+                x_col = np.floor(xd[starts]) + 0.5
                 count = len(x_col)
                 px = np.repeat(x_col, 2)
                 py = np.empty(count * 2, dtype=np.float64)
@@ -1119,6 +1126,7 @@ class SnapshotScene:
             if isinstance(item, _SnapshotCurveItem):
                 item.preview_width_px = None
                 item.preview_dash_pattern = ()
+                item._preview_fast = False
             # prepare_device 已把源 px 换算成当前设备宽度；QGraphicsScene.render
             # 不应对 cosmetic 笔再乘一次输出 scale。直接改成非 cosmetic 则会被
             # ViewBox 的数据变换再次缩放，导致 PNG 线宽随数据范围变化。
