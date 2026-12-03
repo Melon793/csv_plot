@@ -12,6 +12,7 @@ import math
 import re
 from collections.abc import Callable, Mapping
 
+import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.PlotCurveItem import PlotCurveItem
 from PySide6.QtCore import QLineF, QPointF, QRectF, QThread, Qt
@@ -88,6 +89,11 @@ _PX_TO_MM = MM_PER_INCH / 96.0
 # 否则极端数据范围下会静默沿用上一帧宽度。夹到上限后，线宽与源 plot 的
 # 数据空间笔宽一样随极端缩放自然变细，而不是画成异常宽窄。
 _PEN_WIDTH_LIMIT = 1e4
+# 预览描边代价代理（量纲近似 px²）的进入/退出阈值：高密度曲线先用设备列
+# 再抽样 + drawLines 快速描边，稀疏时回到宽笔 + AA 的精确档。两者留出滞回，
+# 避免缩放临界点反复切换导致闪烁。
+_PREVIEW_FAST_STROKE_WORKLOAD = 20_000.0
+_PREVIEW_PRECISE_STROKE_WORKLOAD = 15_000.0
 
 
 def physical_font(size_pt: float, family: str = "") -> QFont:
@@ -188,11 +194,157 @@ def _data_pen(spec: PenSnapshot, *, coordinate_scale: float) -> QPen:
     return pen
 
 
+def _preview_pen(
+    base: QPen,
+    *,
+    fast: bool,
+    width_px: float,
+    pixel_dpr: float,
+    dash_pattern: tuple[float, ...],
+) -> QPen:
+    """按预览档位构造画笔：快速档 cosmetic 且宽度乘 DPR，精确档保持逻辑像素。"""
+
+    pen = QPen(base)
+    if fast:
+        pen.setCosmetic(True)
+        pen.setWidthF(max(1.0, width_px * pixel_dpr))
+        return pen
+    pen.setCosmetic(False)
+    pen.setWidthF(width_px)
+    if dash_pattern:
+        pen.setDashPattern(list(dash_pattern))
+    return pen
+
+
 class _SnapshotCurveItem(PlotCurveItem):
     """预览时把路径映射到逻辑设备坐标，保证非均匀缩放下笔画等粗。"""
 
     preview_width_px: float | None = None
     preview_dash_pattern: tuple[float, ...] = ()
+    preview_pixel_dpr: float = 1.0
+    _preview_fast: bool = False
+    _mean_abs_dy_cache: float | None = None
+
+    def setData(self, *args, **kwargs) -> None:  # noqa: N802
+        self._mean_abs_dy_cache = None
+        super().setData(*args, **kwargs)
+
+    def _preview_workload(self, transform: QTransform) -> float:
+        """估算当前几何 + 线宽下的描边代价，用于选择预览档位。"""
+
+        try:
+            data = self.getData()
+            if data is None or len(data) < 2:
+                return 0.0
+            x, y = data
+            if x is None or y is None:
+                return 0.0
+            n = int(min(len(x), len(y)))
+            if n < 2:
+                return 0.0
+            if self._mean_abs_dy_cache is None:
+                ys = np.asarray(y[:n], dtype=np.float64)
+                dy = np.abs(np.diff(ys))
+                dy = dy[np.isfinite(dy)]
+                self._mean_abs_dy_cache = float(dy.mean()) if dy.size else 0.0
+            mean_abs_dy = self._mean_abs_dy_cache
+            if not math.isfinite(mean_abs_dy):
+                return 0.0
+            width = max(
+                float(self.preview_width_px) * float(self.preview_pixel_dpr), 1.0
+            )
+            return (
+                (n - 1)
+                * mean_abs_dy
+                * math.hypot(transform.m21(), transform.m22())
+                * width
+            )
+        except Exception:
+            return 0.0
+
+    def _fast_eligible(self) -> bool:
+        """快速档只处理实线、不透明、无自定义虚线、非 step/非 pairs 的曲线。"""
+
+        pen = self.opts.get("pen")
+        if pen is None or pen.style() != Qt.PenStyle.SolidLine or not pen.isSolid():
+            return False
+        if pen.color().alphaF() != 1.0:
+            return False
+        if self.preview_dash_pattern:
+            return False
+        if self.opts.get("stepMode"):
+            return False
+        return self.opts.get("connect") in ("all", "finite")
+
+    def _fast_device_segments(self, transform: QTransform) -> list[QLineF] | None:
+        """把数据映射到设备像素并按列取 min/max，生成 drawLines 线段。
+
+        任一条件不满足（数据类型、单调性、退化结果、numpy/Qt 异常）都返回
+        None，由调用方回退精确档。
+        """
+
+        try:
+            if not self._fast_eligible():
+                return None
+            data = self.getData()
+            if data is None or len(data) < 2:
+                return None
+            x, y = data
+            if x is None or y is None:
+                return None
+            n = int(min(len(x), len(y)))
+            if n < 2:
+                return None
+            xs = np.asarray(x[:n], dtype=np.float64)
+            ys = np.asarray(y[:n], dtype=np.float64)
+            finite = np.isfinite(xs) & np.isfinite(ys)
+            if not finite.any():
+                return None
+            m11, m12 = transform.m11(), transform.m12()
+            m21, m22 = transform.m21(), transform.m22()
+            dx, dy = transform.dx(), transform.dy()
+            segments: list[QLineF] = []
+            # 连续有限段之间是数据缺口：分别抽样，不生成跨 gap 的连接线。
+            bounds = np.r_[
+                0,
+                np.flatnonzero(finite[1:] != finite[:-1]) + 1,
+                n,
+            ]
+            for start, end in zip(bounds[:-1], bounds[1:]):
+                if not finite[start] or end - start < 2:
+                    continue
+                xd = xs[start:end] * m11 + ys[start:end] * m21 + dx
+                yd = xs[start:end] * m12 + ys[start:end] * m22 + dy
+                step = np.diff(xd)
+                if step.size and (step >= 0.0).all():
+                    pass
+                elif step.size and (step <= 0.0).all():
+                    xd = xd[::-1]
+                    yd = yd[::-1]
+                else:
+                    return None
+                cols = np.floor(xd).astype(np.int64)
+                starts = np.flatnonzero(np.r_[True, cols[1:] != cols[:-1]])
+                y_min = np.minimum.reduceat(yd, starts)
+                y_max = np.maximum.reduceat(yd, starts)
+                x_col = xd[starts] + 0.5
+                count = len(x_col)
+                px = np.repeat(x_col, 2)
+                py = np.empty(count * 2, dtype=np.float64)
+                py[0::2] = y_min
+                py[1::2] = y_max
+                for i in range(len(px) - 1):
+                    segments.append(
+                        QLineF(
+                            float(px[i]),
+                            float(py[i]),
+                            float(px[i + 1]),
+                            float(py[i + 1]),
+                        )
+                    )
+            return segments or None
+        except Exception:
+            return None
 
     def paint(self, painter: QPainter, _option, _widget=None) -> None:
         if self.preview_width_px is None:
@@ -205,16 +357,38 @@ class _SnapshotCurveItem(PlotCurveItem):
         # 映射到逻辑设备坐标，再重置 painter 变换；X/Y 缩放差异不会侵入
         # 笔画。不能用 deviceTransform：它已含 DPR，重置后 Qt 会再乘一次。
         logical_transform = painter.worldTransform()
+        workload = self._preview_workload(logical_transform)
+        threshold = (
+            _PREVIEW_PRECISE_STROKE_WORKLOAD
+            if self._preview_fast
+            else _PREVIEW_FAST_STROKE_WORKLOAD
+        )
+        self._preview_fast = workload >= threshold
+        segments = (
+            self._fast_device_segments(logical_transform)
+            if self._preview_fast
+            else None
+        )
+        if not segments:
+            self._preview_fast = False
+            segments = None
         painter.save()
         try:
             painter.setTransform(QTransform())
+            fast_pen = _preview_pen(
+                pen,
+                fast=segments is not None,
+                width_px=self.preview_width_px,
+                pixel_dpr=self.preview_pixel_dpr,
+                dash_pattern=self.preview_dash_pattern,
+            )
+            if segments is not None:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                painter.setPen(fast_pen)
+                painter.drawLines(segments)
+                return
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            pen = QPen(pen)
-            pen.setCosmetic(False)
-            pen.setWidthF(self.preview_width_px)
-            if self.preview_dash_pattern:
-                pen.setDashPattern(list(self.preview_dash_pattern))
-            painter.setPen(pen)
+            painter.setPen(fast_pen)
             painter.drawPath(logical_transform.map(self.getPath()))
         finally:
             painter.restore()
@@ -1008,9 +1182,13 @@ class SnapshotScene:
                         item.preview_width_px, width, rel_tol=1e-7, abs_tol=1e-7
                     )
                     or item.preview_dash_pattern != tuple(spec.dash_pattern)
+                    or not math.isclose(
+                        item.preview_pixel_dpr, pixel_dpr, rel_tol=1e-7, abs_tol=1e-7
+                    )
                 )
                 item.preview_width_px = width
                 item.preview_dash_pattern = tuple(spec.dash_pattern)
+                item.preview_pixel_dpr = pixel_dpr
                 if changed:
                     item.update()
                 continue
