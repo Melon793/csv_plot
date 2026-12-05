@@ -6,7 +6,7 @@ CustomViewBox —— 信号化自定义 ViewBox
 """
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtGui import QAction, QActionGroup, QColor
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 import pyqtgraph as pg
 
@@ -254,13 +254,21 @@ class CustomViewBox(pg.ViewBox):
         band.deleteLater()
 
     def _style_scan_band(self, band, committed: bool) -> None:
-        """两态预览：未过判定线只画 accent 虚线、不填充；过线才有 tint 填充。"""
+        """两态预览：未过判定线只画 accent 虚线、不填充；过线才有中性墨灰膜。
+
+        提交态刻意不用 accent（见 theme.SCAN_BAND_*）：蓝 tint/蓝边与曲线蓝族
+        混在一起，边界在密集曲线上消失；灰膜 + 深灰 2px 边让蓝只表示数据。
+        """
         if committed == self._scan_band_committed:
             return
         self._scan_band_committed = committed
         if committed:
-            pen = pg.mkPen(theme.accent_qcolor(), width=1)
-            band.setBrush(theme.tint_qcolor())
+            fill = QColor(theme.SCAN_BAND_FILL)
+            fill.setAlpha(theme.SCAN_BAND_FILL_ALPHA)
+            band.setBrush(fill)
+            pen = pg.mkPen(
+                theme.SCAN_BAND_BORDER, width=theme.SCAN_BAND_BORDER_WIDTH
+            )
         else:
             pen = pg.mkPen(
                 theme.accent_qcolor(SCAN_CANDIDATE_ALPHA),

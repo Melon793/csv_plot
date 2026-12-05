@@ -156,6 +156,15 @@ SEP = "#EAECEF"
 # "可见线列数 = 0"，等于没有线。这一档深到 #C9CDD4（对比度 13）。
 SEP_ON_BAR = "#C9CDD4"
 
+# 右键扫选预览带（提交态）。刻意不用 accent：选区蓝与曲线蓝同族（首色
+# #1658DB，另有天蓝/深青），25% 蓝 tint + 1px 蓝边压上去边界会融进曲线。
+# 中性灰膜 + 深灰 2px 边让蓝只表示数据；候选态仍是 accent 虚线。
+# 实测对比度：边 vs 灰膜 6.3:1、vs 白底 8.0:1（accent 仅 4.0/5.1）。
+SCAN_BAND_FILL = TEXT_PRIMARY     # 墨灰；12.5% 叠白底成 #E3E3E4
+SCAN_BAND_FILL_ALPHA = 32         # 比通用 tint(25%) 轻、比十字引导(10%) 重
+SCAN_BAND_BORDER = "#4A5058"
+SCAN_BAND_BORDER_WIDTH = 2        # 逻辑像素；1px 在密集曲线上会被吞掉
+
 # 网格方片三态（只有「修改布局」那 15 格用）：未选浅灰、当前淡蓝、新值实心蓝
 CHIP_OFF_BG = "#F2F4F7"
 CHIP_OFF_BD = "#DFE3E8"

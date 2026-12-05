@@ -6,7 +6,7 @@
 - 判定线固定为平台拖动距离（不随视宽放大）：窄扫掠照样缩放；
 - 净位移不足判定线 → 范围不变，补弹右键菜单（判定只看净位移，不看路径）；
 - 预览带只在拖拽期间存在、ignoreBounds、任何退出路径都摘干净，
-  且未过判定线时是「虚线无填充」候选态、过线才变成 tint 实线；
+  且未过判定线时是「虚线无填充」候选态、过线才变成中性墨灰膜实线；
 - XLink 子图上扫选 → 整组一致；
 - 反向拖动（右→左）结果相同；
 - Esc 取消；X 轴锁定时不接管（沿用父类默认行为）。
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QGraphicsSceneMouseEvent
 import pyqtgraph as pg
 from pyqtgraph.GraphicsScene.mouseEvents import MouseClickEvent, MouseDragEvent
 
+from src.ui import theme
 from src.ui.widgets.custom_viewbox import SCAN_MIN_PX
 
 
@@ -442,7 +443,7 @@ def test_band_removed_after_scan(scan_plot):
 
 
 def test_band_two_states_before_and_after_commit_line(scan_plot):
-    """未过判定线：只有 accent 虚线、不填充；过线：tint 填充 + 实线。"""
+    """未过判定线：只有 accent 虚线、不填充；过线：中性墨灰填充 + 深灰实线。"""
     pw = scan_plot
     vb = pw.view_box
     down = pw.mapToScene(QPoint(300, 300))
@@ -458,6 +459,13 @@ def test_band_two_states_before_and_after_commit_line(scan_plot):
     _continue_drag(vb, down, small, big)
     assert band.brush.style() != Qt.BrushStyle.NoBrush
     assert all(line.pen.style() == Qt.PenStyle.SolidLine for line in band.lines)
+
+    pen = band.lines[0].pen
+    assert pen.color().name().lower() == theme.SCAN_BAND_BORDER.lower()
+    assert pen.widthF() == theme.SCAN_BAND_BORDER_WIDTH
+    fill = band.brush.color()
+    assert fill.name().lower() == theme.SCAN_BAND_FILL.lower()
+    assert fill.alpha() == theme.SCAN_BAND_FILL_ALPHA
 
     _finish_drag(vb, down, big, big)
     assert vb._scan_band is None
