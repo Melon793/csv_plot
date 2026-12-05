@@ -39,13 +39,40 @@ class CursorSyncManager(MainWindowBaseManager):
         name_keywords = name_text.split() if name_text else []
         unit_keywords = unit_text.split() if unit_text else []
 
+        # R5 / S1：来源筛选与关键词是 AND；无关键词但启用来源筛选时
+        # 不能走 show_all_rows 短路。
+        source_filter = None
+        state = getattr(self.mw, "_source_filter_state", None)
+        if state is not None and state.has_active():
+            source_filter = state.allows
+
         # 无过滤条件：显示全部行
-        if not name_keywords and not unit_keywords:
+        if not name_keywords and not unit_keywords and source_filter is None:
             self.mw.list_widget.show_all_rows()
+            self._notify_filter_badge()
+            self._notify_variable_info()
             return
 
         # 有关键词：通过隐藏行来过滤
-        self.mw.list_widget.hide_non_matching(name_keywords, unit_keywords, self.mw.units)
+        self.mw.list_widget.hide_non_matching(
+            name_keywords,
+            unit_keywords,
+            self.mw.units,
+            source_filter=source_filter,
+        )
+        self._notify_filter_badge()
+        self._notify_variable_info()
+
+    def _notify_variable_info(self) -> None:
+        """过滤后刷新信息条（无匹配提示 / 已筛选计数）。"""
+        updater = getattr(self.mw, "_update_variable_info", None)
+        if callable(updater):
+            updater()
+
+    def _notify_filter_badge(self) -> None:
+        updater = getattr(self.mw, "_update_source_filter_badge", None)
+        if callable(updater):
+            updater()
 
     def reset_plots_after_loading(
         self, index_xMin, index_xMax, *, reason: str | None = None
@@ -784,16 +811,45 @@ class CursorSyncManager(MainWindowBaseManager):
             widget.auto_y_in_x_range()
         self.mw._show_status_message("已按当前 x 范围调节各子图 Y 轴")
 
-    def replots_after_loading(self, skip_pin_reset: bool = False) -> str:
+    def replots_after_loading(
+        self,
+        skip_pin_reset: bool = False,
+        *,
+        asset_override: dict | None = None,
+        no_revive: dict | None = None,
+    ) -> str:
+        """按当前 loader 重建各页曲线。
+
+        Args:
+            skip_pin_reset: reload 场景保留已恢复的 cursor 状态。
+            asset_override: R8 二次重建用 ``{id(widget): (saved_state,
+                invalid_snapshot)}``。键为旧资产快照，直接替代从当前
+                ``widget.curves`` 采集的状态，避免首次重建结果污染用户映射。
+            no_revive: ``{id(widget): {名字}}``；这些占位即使在新数据里有效
+                也不复活（D9 矛盾 / 撞名失败的独立集合，§7 / §11.2）。
+        """
         # 防止 QGraphicsView 在 items 清空/重建期间处理 paint 事件导致
         # use-after-free 崩溃 (EXC_BAD_ACCESS / SIGSEGV)
         self.mw.setUpdatesEnabled(False)
         # 数据换了：每页曲线都要重建（§5.5 / §7.2 #2）。非活动页只重建数据层，
         # cursor/region 场景 item 由 _scene_dirty 延迟到切页。
         containers = self._iter_all_containers()
+
+        def _asset_names(widget) -> list[str]:
+            """R8 二次重建时 widget 已清空，资产名以 override 快照为准。"""
+            override = (
+                asset_override.get(id(widget)) if asset_override else None
+            )
+            if override is not None:
+                saved_state, invalid_snapshot = override
+                return list(saved_state) + list(invalid_snapshot)
+            return list(widget.curves) + list(
+                getattr(widget, "invalid_curves", None) or {}
+            )
+
         had_assets = any(
-            widget.curves or getattr(widget, "invalid_curves", None)
-            for widget in (container.plot_widget for container in containers)
+            _asset_names(container.plot_widget)
+            for container in containers
         )
         total_rebuilt = 0
         total_invalid = 0
@@ -817,8 +873,7 @@ class CursorSyncManager(MainWindowBaseManager):
                 # 空态口径（§5.2）：curves ∪ invalid_curves 都算"有资产"。
                 # 仅剩占位时 unique_y_names 也必须非空，否则会误入全清 reset，
                 # 占位被绕过复活逻辑永久滞留。
-                all_y_names.extend(widget.curves.keys())
-                all_y_names.extend(getattr(widget, "invalid_curves", {}).keys())
+                all_y_names.extend(_asset_names(widget))
 
             from src.ui.table_dialog import DataTableDialog
 
@@ -892,35 +947,51 @@ class CursorSyncManager(MainWindowBaseManager):
                     # draw_mode 仅在用户显式钉住（source=='user'）时跨 reload
                     # 保留；'auto' 来源让重建按新数据元数据重新判定（枚举通道
                     # 自动 step-post 的自动语义不因 reload 丢失）
-                    saved_state = {
-                        var_name: {
-                            "color": ci.color,
-                            "visible": ci.visible,
-                            "symbol_policy": getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
-                            "draw_mode": (
-                                ci.draw_mode
-                                if getattr(ci, "draw_mode_source", "auto")
-                                == DRAW_MODE_SOURCE_USER
-                                else None
-                            ),
-                            "line_preset": (
-                                ci.line_preset
-                                if getattr(ci, "line_preset", LINE_PRESET_AUTO)
-                                != LINE_PRESET_AUTO
-                                else None
-                            ),
-                            # 编辑器强化轮 D3/D6：显示名/换算跨 reload 接力
-                            # （demote 发生在 curves.clear() 之后，拿不到旧 ci）
-                            "display_name": ci.display_name,
-                            "factor": ci.factor,
-                            "offset": ci.offset,
+                    override = (
+                        asset_override.get(id(widget))
+                        if asset_override else None
+                    )
+                    if override is not None:
+                        # R8 二次重建：状态来自身份快照，而不是首轮重建结果
+                        saved_state, invalid_snapshot = override
+                        saved_state = {
+                            name: dict(state)
+                            for name, state in saved_state.items()
                         }
-                        for var_name, ci in widget.curves.items()
-                    }
-                    # 复活数据来源（§5.4）：进入 reload 时各页 invalid_curves 的快照。
-                    # 本轮重建循环内刚 demote 的条目不在此快照中，故不参与复活
-                    # （其失效性刚被新数据确认，数据源未变）。
-                    invalid_snapshot = dict(getattr(widget, "invalid_curves", {}))
+                        invalid_snapshot = dict(invalid_snapshot)
+                    else:
+                        saved_state = {
+                            var_name: {
+                                "color": ci.color,
+                                "visible": ci.visible,
+                                "symbol_policy": getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
+                                "draw_mode": (
+                                    ci.draw_mode
+                                    if getattr(ci, "draw_mode_source", "auto")
+                                    == DRAW_MODE_SOURCE_USER
+                                    else None
+                                ),
+                                "line_preset": (
+                                    ci.line_preset
+                                    if getattr(ci, "line_preset", LINE_PRESET_AUTO)
+                                    != LINE_PRESET_AUTO
+                                    else None
+                                ),
+                                # 编辑器强化轮 D3/D6：显示名/换算跨 reload 接力
+                                # （demote 发生在 curves.clear() 之后，拿不到旧 ci）
+                                "display_name": ci.display_name,
+                                "factor": ci.factor,
+                                "offset": ci.offset,
+                            }
+                            for var_name, ci in widget.curves.items()
+                        }
+                        # 复活数据来源（§5.4）：进入 reload 时各页 invalid_curves 的快照。
+                        # 本轮重建循环内刚 demote 的条目不在此快照中，故不参与复活
+                        # （其失效性刚被新数据确认，数据源未变）。
+                        invalid_snapshot = dict(getattr(widget, "invalid_curves", {}))
+                    revive_blocked = (
+                        (no_revive or {}).get(id(widget)) or set()
+                    )
                     logger.debug(
                         "[RELOAD] Plot[%d] saved_state=%s invalid_snapshot=%s",
                         idx, list(saved_state.keys()), list(invalid_snapshot.keys()),
@@ -1056,6 +1127,9 @@ class CursorSyncManager(MainWindowBaseManager):
                         # 复活 invalid_snapshot（仍在 batch 窗口内）：快照中现在
                         # 有效的变量 → add_variable_to_plot 触发占位查色复活
                         for var_name, ref in invalid_snapshot.items():
+                            if var_name in revive_blocked:
+                                # D9 矛盾 / 撞名失败：保持占位，禁止复活（§7）
+                                continue
                             if not _var_is_plottable(var_name):
                                 continue  # 仍失效：占位保持不变
                             success = widget.add_variable_to_plot(

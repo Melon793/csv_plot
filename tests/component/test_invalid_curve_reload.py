@@ -279,6 +279,24 @@ def test_pure_placeholder_page_revives_on_reload(env, modal_records):
     _assert_disjoint(pw)
 
 
+def test_no_revive_blocks_placeholder_revival(env, modal_records):
+    """R4：D9 矛盾 / 撞名失败的名字即使有效也不得被复活循环重画（§7）。"""
+    host, manager, pw, loader, reload_with = env
+    assert pw.plot_variable("a")
+    reload_with({"zzz": list(np.arange(N, dtype=float))})
+    assert "a" in pw.invalid_curves
+
+    new_df = _df({"a": list(np.arange(N, dtype=float))})
+    loader.set_data(new_df)
+    for container in host.plot_widgets:
+        container.plot_widget.data = new_df
+    manager.replots_after_loading(no_revive={id(pw): {"a"}})
+
+    assert "a" in pw.invalid_curves
+    assert "a" not in pw.curves
+    _assert_disjoint(pw)
+
+
 def test_this_round_demoted_not_revived_same_round(env, modal_records):
     """本轮刚 demote 的条目不参与本轮复活（invalid_snapshot 快照口径，§5.4）"""
     host, manager, pw, loader, reload_with = env

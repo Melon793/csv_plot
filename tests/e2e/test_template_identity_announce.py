@@ -18,6 +18,34 @@ from tests.fixtures.data_factory import write_mdf
 TIMEOUT = 15_000
 
 
+@pytest.fixture(autouse=True)
+def auto_accept_identity_dialog(monkeypatch):
+    """R4/R8：本模块关注播报与套用结果，弹窗一律按推荐映射确认。"""
+
+    class _AutoAcceptDialog:
+        def __init__(self, proposals, **kwargs):
+            self._assignments = {
+                index: (proposal.target or "")
+                for index, proposal in enumerate(proposals)
+            }
+
+        def exec(self):
+            from PySide6.QtWidgets import QDialog
+
+            return QDialog.DialogCode.Accepted
+
+        def assignments(self):
+            return dict(self._assignments)
+
+        def deleteLater(self):
+            return None
+
+    monkeypatch.setattr(
+        "src.ui.dialogs.identity_confirm_dialog.IdentityConfirmDialog",
+        _AutoAcceptDialog,
+    )
+
+
 @pytest.fixture()
 def mdf_files(tmp_path):
     a = write_mdf(
@@ -128,7 +156,8 @@ def test_forced_apply_announces_remap(mdf_window, qapp, qtbot, mdf_files, monkey
     qapp.processEvents()
 
     assert mw._message_text == (
-        "已强制套用模板[身份模板] · 匹配 25%（3 个变量缺失）（自动重映射 1 条）"
+        "已套用模板[身份模板] · 匹配 25%（3 个变量缺失）"
+        "（自动重映射 1 条）（3 条身份矛盾降占位）"
     )
     assert mw._message_level == "warn"
     assert "Press_G1" in _pw(mw).curves
@@ -272,7 +301,7 @@ def _export_nosi_template(mw, curves):
 
 
 def test_fail_closed_normal_path_announces(mdf_window_nosi, qapp, nosi_files):
-    """无 SI 单位矛盾降占位：ratio 不虚高（50%）+ 显式披露条数，warn。"""
+    """R2 组指纹可唯一消歧：无 SI 也自动重映射，不再降占位。"""
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
@@ -284,12 +313,13 @@ def test_fail_closed_normal_path_announces(mdf_window_nosi, qapp, nosi_files):
     qapp.processEvents()
 
     assert mw._message_text == (
-        "已套用模板[身份模板] · 匹配 50%（1 个变量缺失）（1 条身份矛盾降占位）"
+        "已套用模板[身份模板] · 匹配 100%（自动重映射 1 条）"
     )
-    assert mw._message_level == "warn"
+    assert mw._message_level == "info"
     assert "Speed" in _pw(mw).curves
-    assert "Press_G0" not in _pw(mw).curves          # 不绘制
-    assert "Press_G0" in _pw(mw).invalid_curves      # 灰色占位
+    assert "Press_G1" in _pw(mw).curves
+    assert "Press_G0" not in _pw(mw).curves
+    assert "Press_G0" not in _pw(mw).invalid_curves
 
 
 def test_fail_closed_forced_path_announces(mdf_window_nosi, qapp, nosi_files, monkeypatch):
@@ -309,11 +339,11 @@ def test_fail_closed_forced_path_announces(mdf_window_nosi, qapp, nosi_files, mo
     qapp.processEvents()
 
     assert mw._message_text == (
-        "已强制套用模板[身份模板] · 匹配 0%（1 个变量缺失）（1 条身份矛盾降占位）"
+        "已套用模板[身份模板] · 匹配 100%（自动重映射 1 条）"
     )
-    assert mw._message_level == "warn"
-    assert "Press_G0" not in _pw(mw).curves
-    assert "Press_G0" in _pw(mw).invalid_curves
+    assert mw._message_level == "info"
+    assert "Press_G1" in _pw(mw).curves
+    assert "Press_G0" not in _pw(mw).invalid_curves
 
 
 def test_fail_closed_auto_restore_announces(mdf_window_nosi, qapp, nosi_files):
@@ -328,13 +358,13 @@ def test_fail_closed_auto_restore_announces(mdf_window_nosi, qapp, nosi_files):
     cfg = PlotSessionConfig.from_dict(cfg_dict)
     mw.file_loader_manager._announce_auto_restore(cfg, list(mw.loader.var_names))
     assert mw._message_text == (
-        "已自动恢复上次布局 · 匹配 0%（1 个变量缺失）（1 条身份矛盾降占位）"
+        "已自动恢复上次布局 · 匹配 100%（自动重映射 1 条）"
     )
-    assert mw._message_level == "warn"
+    assert mw._message_level == "info"
 
 
-def test_fail_closed_auto_save_rejects(mdf_window_nosi, nosi_files):
-    """should_apply_auto_save 同口径：全降占位 → ratio 0 → 拒放。"""
+def test_fail_closed_auto_save_requires_r8(mdf_window_nosi, nosi_files):
+    """should_apply_auto_save 不再用 ratio 静默拒放，交 R8 人工确认。"""
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
@@ -346,5 +376,5 @@ def test_fail_closed_auto_save_rejects(mdf_window_nosi, nosi_files):
     load(b)
 
     should, reason = asm.should_apply_auto_save(list(mw.loader.var_names), mw.loader)
-    assert should is False
-    assert reason == "No matching variables"
+    assert should is True
+    assert "0%" in reason and "confirmation" in reason

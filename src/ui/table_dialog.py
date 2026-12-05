@@ -2277,6 +2277,46 @@ class DataTableDialog(QMainWindow):
             )
         return var_name in self._df.columns
 
+    def remap_variables(self, mapping: dict[str, str]) -> None:
+        """R4 换数据：在 ``update_data`` 前改写待重建变量清单（旁路同步）。
+
+        只改快照不动当前 ``_df``：调用时旧数据已被 ``clear_all_columns``
+        清空，真正的表体会由 ``update_data`` 按新名重建。
+        """
+        if not mapping:
+            return
+        self._table_vars_snapshot = [
+            mapping.get(name, name) for name in self._table_vars_snapshot
+        ]
+        self._tab_vars_snapshot = {
+            gi: [mapping.get(name, name) for name in names]
+            for gi, names in self._tab_vars_snapshot.items()
+        }
+
+    def remap_columns(self, mapping: dict[str, str]) -> None:
+        """R8 二次应用：就地改写已重建表格的列名与聚合快照。"""
+        if not mapping:
+            return
+        if self._tab_mode or self._group_tabs:
+            for state in self._group_tabs.values():
+                if state.df is not None and len(state.df.columns):
+                    state.df = state.df.rename(columns=mapping)
+                state.model = PandasTableModel(state.df, self.units)
+                state.view.setModel(state.model)
+            self._refresh_var_locator_items()
+            return
+        if self._df is not None and len(self._df.columns):
+            self._df = self._df.rename(columns=mapping)
+        self.frozen_columns = [
+            mapping.get(name, name) for name in self.frozen_columns
+        ]
+        if self.model is not None:
+            self.model = PandasTableModel(self._df, self.units)
+            self.main_view.setModel(self.model)
+            self.frozen_view.setModel(self.model)
+            self._connect_signals()
+            self._update_views()
+
     def get_column_names(self) -> list[str]:
         """返回表内全部变量名（公开接口）；tab 模式聚合各 tab 并排除 time 列。"""
         if self._tab_mode or self._group_tabs:
