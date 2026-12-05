@@ -77,11 +77,19 @@ def test_preload_exception_does_not_hang(splash, restore_quit_policy):
 
 
 def test_apply_appearance_uses_qapplication_font_and_icon(qapp, monkeypatch):
-    monkeypatch.setattr(
-        "src.core.font_cache.get_windows_chinese_font_cached", lambda: ""
-    )
-    csv_plot._apply_appearance(qapp, None)
-    assert qapp.styleSheet()
+    # 该用例会全局改 QApplication 字体/样式表；必须恢复，否则后续 e2e 的
+    # 窗口最小宽随字体变大，暂存区贴边用例会受测试顺序影响（实测 800px 屏）。
+    original_font = qapp.font()
+    original_style_sheet = qapp.styleSheet()
+    try:
+        monkeypatch.setattr(
+            "src.core.font_cache.get_windows_chinese_font_cached", lambda: ""
+        )
+        csv_plot._apply_appearance(qapp, None)
+        assert qapp.styleSheet()
+    finally:
+        qapp.setFont(original_font)
+        qapp.setStyleSheet(original_style_sheet)
 
 
 def test_splash_reuses_static_layer_without_font_enumeration(

@@ -17,8 +17,15 @@ from src.core.config import (  # noqa: E402
     widget_alive,
 )
 from src.core.settings import AppSettings  # noqa: E402
+from src.ui import theme  # noqa: E402
 from src.ui.drop_overlay import DropOverlay  # noqa: E402
 from src.ui.variable_list import MyTableWidget  # noqa: E402
+from src.ui.variable_list import selection_summary  # noqa: E402
+from src.ui.widgets.source_filter_popup import (  # noqa: E402
+    SourceFilterPopup,
+    SourceFilterState,
+    source_counts,
+)
 from src.core.logger import LogManager, get_logger  # noqa: E402
 from src.ui.widgets.plot_container import PlotContainerWidget  # noqa: E402
 from src.ui.widgets.plot_page import PlotPage  # noqa: E402
@@ -105,6 +112,30 @@ class _CompactTitleButton(QPushButton):
         return hint
 
 
+class _CompactRowButton(QPushButton):
+    """行内窄按钮：最小宽贡献封顶，避免第三枚按钮把整窗最小宽顶出屏幕。
+
+    左栏「导入数据文件 / 重载」行并入「筛选来源」后，三枚按钮的最小宽之和
+    会让整窗最小宽超过 800px 虚拟屏（e2e：曲线暂存胶囊锚点被推出屏外，
+    暂存区贴边 clamp 后与锚点错位）。这里把最小宽贡献封顶到 ``MIN_WIDTH_CAP``
+    ——默认栏宽下仍靠伸缩比拿到完整文字，只有用户把变量栏拖到极窄时才裁字。
+    """
+
+    MIN_WIDTH_CAP = 30
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        # Preferred 带 ShrinkFlag，qSmartMinSize 才会采用下面的 minimumSizeHint
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(min(hint.width(), self.MIN_WIDTH_CAP))
+        return hint
+
+
 class _TitleCollapseChip(ChromeButton):
     """标题行«（F3）：与 rail » 同族矢量双 chevron＋平台自然高。
 
@@ -139,6 +170,39 @@ class _TitleCollapseChip(ChromeButton):
             painter.drawLine(
                 center + QPointF(dx - 1.5, 0.0), center + QPointF(dx + 1.5, 4.0)
             )
+
+
+class _ElidedLabel(QLabel):
+    """单行省略标签：完整文本只进 tooltip，不把宽度反馈给左栏布局。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full_text = ""
+        self.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+
+    @property
+    def full_text(self) -> str:
+        return self._full_text
+
+    def set_full_text(self, text: str) -> None:
+        self._full_text = text or ""
+        self._apply_elide()
+        self.setToolTip(self._full_text if len(self._full_text) > 36 else "")
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        available = max(0, self.width() - 4)
+        super().setText(
+            self.fontMetrics().elidedText(
+                self._full_text, Qt.TextElideMode.ElideRight, available
+            )
+        )
 
 
 class _StatusSegment(QLabel):
@@ -1471,6 +1535,8 @@ class MainWindow(QMainWindow):
         self._pending_mark_region_restore = False
 
         self._data_version = 0
+        self._source_filter_state = SourceFilterState()
+        self._source_filter_popup = None
         self._pending_crosshair_x = None
         self._crosshair_update_timer = QTimer(self)
         self._crosshair_update_timer.setSingleShot(True)
@@ -1607,12 +1673,37 @@ class MainWindow(QMainWindow):
         # 原先这里还有「CAN 数据库…」按钮：只撤入口、不撤实现，能力换成
         # 状态栏 CAN 段 + 抽屉页脚「重选数据库…」（§6），选库框原样保留。
 
-        button_layout.addWidget(self.load_btn, 4)
+        button_layout.addWidget(self.load_btn, 3)
         button_layout.addWidget(self.reload_btn, 1)
+
+        # R5 / S1：来源筛选入口挂在导入/重载同一行，右侧徽章显示过滤结果。
+        # 窄按钮：最小宽贡献封顶，否则三枚按钮会把整窗最小宽顶出 800px 屏。
+        self.source_filter_btn = _CompactRowButton("筛选来源 ▾", left_widget)
+        self.source_filter_btn.setToolTip("按设备 / ECU / 采集组筛选变量")
+        self.source_filter_btn.clicked.connect(self.open_source_filter_popup)
+        button_layout.addWidget(self.source_filter_btn, 3)
+        self.source_filter_badge = QLabel(left_widget)
+        self.source_filter_badge.setStyleSheet(
+            f"background: {theme.CHIP_CUR_BG}; color: {theme.ACCENT};"
+            "border-radius: 7px; padding: 1px 6px; font-size: 11px;"
+        )
+        self.source_filter_badge.setVisible(False)
+        button_layout.addWidget(self.source_filter_badge, 0)
 
         left_layout.addLayout(button_layout)
         self.list_widget = MyTableWidget(left_widget)
         left_layout.addWidget(self.list_widget)
+
+        # R5 信息条：单选显示来源，多选显示条数与单位一致性
+        self.var_info_label = _ElidedLabel(left_widget)
+        self.var_info_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px; padding: 0 2px;"
+        )
+        self.var_info_label.setMinimumHeight(15)
+        left_layout.addWidget(self.var_info_label)
+        self.list_widget.itemSelectionChanged.connect(
+            self._update_variable_info
+        )
 
         # 原先这一行还有「日志」按钮，已撤（作者定）：底部状态栏右端有同名的
         # 日志段，两个入口指向同一个 show_log_window。
@@ -2403,6 +2494,22 @@ class MainWindow(QMainWindow):
         self._last_template_id = self._template_settings.get_last_template_id()
         self._last_template_name = self._template_settings.get_last_template_name()
 
+        # R7：图例来源标签开关。运行时只读成员缓存，设置读写只在切换/启动时发生。
+        self._legend_append_source = (
+            self._template_settings.is_legend_append_source_enabled()
+        )
+        self._template_menu.addSeparator()
+        self._template_menu_act_legend_source = self._template_menu.addAction(
+            "图例附加来源标签"
+        )
+        self._template_menu_act_legend_source.setCheckable(True)
+        self._template_menu_act_legend_source.setChecked(
+            self._legend_append_source
+        )
+        self._template_menu_act_legend_source.triggered.connect(
+            self._on_legend_source_toggled
+        )
+
         self._log_manager = LogManager.get_instance()
         self._logger = self._log_manager.get_logger("app.main")
 
@@ -2472,6 +2579,13 @@ class MainWindow(QMainWindow):
         # 必须先置位再收尾：下面的清理会开嵌套事件循环（等线程退出、存盘），
         # 期间排着的 singleShot/防抖回调还会打到正在退出的窗口
         self._is_being_destroyed = True
+        # R4（§7）：窗口销毁必须清理换数据身份快照，不得跨加载残留
+        try:
+            loader_manager = getattr(self, "file_loader_manager", None)
+            if loader_manager is not None:
+                loader_manager._clear_identity_snapshot()
+        except Exception:
+            self._logger.debug("清理重载身份快照失败", exc_info=True)
         # 再收抽屉：状态栏抽屉是独立的 Popup 顶层窗口，主窗口销毁时若还开着，
         # 它就会留在屏幕上，鼠标/键盘 grab 也悬在半路
         self._close_status_drawers()
@@ -2621,6 +2735,21 @@ class MainWindow(QMainWindow):
             self._broadcast("自动恢复已开启：下次加载数据会沿用当前布局")
         else:
             self._broadcast("自动恢复已关闭：加载数据后不再沿用上次布局")
+
+    def _on_legend_source_toggled(self, checked):
+        """R7：切换图例来源标签并立即重绘全部图例。"""
+        self._legend_append_source = bool(checked)
+        self._template_settings.set_legend_append_source_enabled(bool(checked))
+        self._template_settings.sync()
+        for container in self.iter_all_plot_widgets():
+            pw = getattr(container, "plot_widget", None)
+            if pw is not None and widget_alive(pw):
+                pw.update_legend()
+        self._broadcast(
+            "图例来源标签已开启：仅同名曲线追加"
+            if checked
+            else "图例来源标签已关闭"
+        )
 
     def _refresh_auto_restore_indicator(self):
         enabled = self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
@@ -2790,7 +2919,12 @@ class MainWindow(QMainWindow):
         current_vars = list(self.loader.var_names)
         # 身份匹配 D12：resolve 前置到调用方，匹配、套用与播报共享同一快照。
         # CSV 无 get_channel_info → 原样返回（D8）。
+        from src.core.curve_proposal import (
+            build_resolved_snapshot,
+            propose_identities,
+        )
         from src.core.template_identity import merge_demoted, resolve_identity_snapshot
+        raw_config = config
         snapshot = resolve_identity_snapshot(config, self.loader)
         config = snapshot.config
         remap = snapshot.remap
@@ -2799,6 +2933,17 @@ class MainWindow(QMainWindow):
             config, current_vars
         )
         ratio, matched, unmatched = merge_demoted(matched, unmatched, demoted)
+        # R8（需求 §11）：存在非恒等项即弹确认弹窗，取消零副作用。CSV /
+        # Excel 无 get_channel_info → proposals 为空，保持原有低匹配对话框。
+        proposals = propose_identities(raw_config, self.loader)
+        if proposals and any(
+            proposal.status != "exact" for proposal in proposals
+        ):
+            self._confirm_identity_proposals(
+                name, raw_config, proposals, ratio, unmatched,
+                base_snapshot=snapshot,
+            )
+            return
         if ratio >= RATIO_RESET_PLOTS:
             success = self.plot_config_manager.apply_config(
                 self, config, identity_snapshot=snapshot
@@ -2822,6 +2967,60 @@ class MainWindow(QMainWindow):
                 name, config, ratio, matched, unmatched,
                 remapped=len(remap), demoted=len(demoted),
                 identity_snapshot=snapshot,
+            )
+
+    def _confirm_identity_proposals(
+        self, name, raw_config, proposals, ratio: float, unmatched,
+        *, base_snapshot=None,
+    ):
+        """R8：确认用户映射后套用；取消直接返回（零副作用）。"""
+        from PySide6.QtWidgets import QDialog
+
+        from src.core.curve_proposal import build_resolved_snapshot
+        from src.ui.dialogs.identity_confirm_dialog import (
+            IdentityConfirmDialog,
+        )
+
+        subtitle = (
+            f"当前数据：{len(self.loader.var_names)} 个变量 · "
+            f"待确认 {len(proposals)} 条曲线"
+        )
+        dialog = IdentityConfirmDialog(
+            proposals,
+            template_name=name,
+            loader=self.loader,
+            subtitle=subtitle,
+            low_match_ratio=(
+                ratio if ratio < RATIO_RESET_PLOTS else None
+            ),
+            parent=self,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        assignments = dialog.assignments() if accepted else None
+        dialog.deleteLater()
+        if not accepted:
+            self._logger.info(f"模板[{name}]匹配确认取消，未做任何改动")
+            return
+        # 按用户映射重建，禁止二次解析覆盖用户选择
+        snapshot = build_resolved_snapshot(
+            raw_config, proposals, assignments, self.loader,
+            base_snapshot=base_snapshot,
+        )
+        if self.plot_config_manager.apply_config(
+            self, snapshot.config, identity_snapshot=snapshot
+        ):
+            self.set_x_axis_locked(False, reason="已应用模板")
+            self._logger.info(
+                f"应用模板[{name}]成功（R8 确认），匹配度 {ratio:.0%}"
+            )
+            self._announce_applied(
+                f"已套用模板[{name}]", ratio, unmatched,
+                remapped=len(snapshot.remap), demoted=len(snapshot.demoted),
+            )
+        else:
+            QMessageBox.warning(
+                self, "应用失败",
+                f"模板[{name}]应用失败，请检查数据是否已加载。"
             )
 
     def _quick_apply_template(self):
@@ -2897,6 +3096,111 @@ class MainWindow(QMainWindow):
         """防抖过滤：用户停止输入 180ms 后才真正执行"""
         self._filter_debounce_timer.stop()
         self._filter_debounce_timer.start(180)
+
+    # ------------------------------------------------------------------
+    # R5：变量列表裸名 / 来源筛选 / 信息条
+    # ------------------------------------------------------------------
+
+    def _current_source_index(self) -> dict:
+        loader = getattr(self, "loader", None)
+        get_index = getattr(loader, "get_source_index", None)
+        if not callable(get_index):
+            return {}
+        try:
+            return get_index() or {}
+        except Exception:
+            self._logger.debug("获取来源索引失败", exc_info=True)
+            return {}
+
+    def open_source_filter_popup(self):
+        source_index = self._current_source_index()
+        if self._source_filter_popup is None:
+            self._source_filter_popup = SourceFilterPopup(
+                self._source_filter_state, self
+            )
+            self._source_filter_popup.filter_changed.connect(
+                self.filter_variables
+            )
+        self._source_filter_popup.refresh(source_index)
+        self._source_filter_popup.show_below(self.source_filter_btn)
+
+    def reconcile_source_filter(self, source_index: dict | None = None):
+        """换数据后对账筛选项：不存在值恢复为全部，并提示条数。"""
+        if not hasattr(self, "_source_filter_state"):
+            return
+        if source_index is None:
+            source_index = self._current_source_index()
+        removed = self._source_filter_state.reconcile(
+            source_counts(source_index)
+        )
+        if self._source_filter_popup is not None:
+            self._source_filter_popup.refresh(source_index)
+        self._update_source_filter_badge()
+        if removed:
+            self._broadcast(
+                f"{len(removed)} 个来源筛选项在新数据中不存在，已恢复为全部",
+                "warn",
+            )
+
+    def _source_filter_active(self) -> bool:
+        state = getattr(self, "_source_filter_state", None)
+        return bool(state is not None and state.has_active())
+
+    def _update_source_filter_badge(self):
+        badge = getattr(self, "source_filter_badge", None)
+        if badge is None:
+            return
+        if not self._source_filter_active():
+            badge.setVisible(False)
+            return
+        total = self.list_widget.rowCount()
+        visible = self.list_widget.visible_row_count()
+        removed = max(0, total - visible)
+        if removed <= 0:
+            badge.setVisible(False)
+            return
+        text = f"排除 {removed}" if removed <= visible else f"仅 {visible} 项"
+        badge.setText(text)
+        badge.setToolTip(f"来源筛选已启用：{text}（共 {total} 项）")
+        badge.setVisible(True)
+
+    def _update_variable_info(self):
+        info_label = getattr(self, "var_info_label", None)
+        if info_label is None:
+            return
+        rows = sorted(
+            {index.row() for index in self.list_widget.selectedIndexes()}
+        )
+        names = [
+            self.list_widget.var_name_at(row)
+            for row in rows
+            if self.list_widget.var_name_at(row) is not None
+        ]
+        if not names:
+            visible = self.list_widget.visible_row_count()
+            filtering = bool(
+                self.filter_input.text().strip()
+                or self.unit_filter_input.text().strip()
+                or self._source_filter_active()
+            )
+            if filtering and visible == 0:
+                info_label.set_full_text("无匹配变量（筛选条件过严）")
+            elif self._source_filter_active():
+                info_label.set_full_text(
+                    f"共 {self.list_widget.rowCount()} 个变量 · "
+                    f"已筛选 {visible}"
+                )
+            else:
+                info_label.set_full_text("")
+            return
+        line, tooltip = selection_summary(
+            getattr(self, "loader", None),
+            names,
+            getattr(self, "units", {}) or {},
+            self.list_widget.source_index,
+        )
+        info_label.set_full_text(line)
+        info_label.setToolTip(tooltip)
 
     def eventFilter(self, obj, event):
         # 全局过滤器会收到正在销毁的对象：obj 可能已被复用成非 QObject（实测 QWidgetItem），
