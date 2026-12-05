@@ -643,7 +643,7 @@ class AppSettings:
             width, height = int(data[0]), int(data[1])
         except (TypeError, ValueError):
             return None
-        if not (280 <= width <= 4096 and 200 <= height <= 4096):
+        if not (300 <= width <= 4096 and 240 <= height <= 4096):
             return None
         return width, height
 

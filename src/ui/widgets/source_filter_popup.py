@@ -232,10 +232,8 @@ class _Section(QWidget):
         return any(value for value in self._counts)
 
     def has_matching_values(self) -> bool:
-        """当前搜索词下是否有非空值命中；空来源不参与分组可见性。"""
-        return any(
-            value for value in self._counts if value and self._matches(value)
-        )
+        """当前搜索词下是否有值命中（含「无来源」标签）。"""
+        return any(self._matches(value) for value in self._counts)
 
     def value_rows(self) -> list[QCheckBox]:
         return list(self._value_checks)
@@ -640,7 +638,10 @@ class SourceFilterPopup(QFrame):
             if not isinstance(info, dict):
                 info = {}
             if any(
-                needle in _norm(info.get(key)).lower()
+                needle
+                in (
+                    "无来源" if not _norm(info.get(key)) else _norm(info.get(key))
+                ).lower()
                 for key in DIMENSION_KEYS
             ):
                 matched += 1

@@ -137,15 +137,26 @@ def test_popup_chrome_square_and_native_footer(popup):
     assert all(button.styleSheet() == "" for button in buttons)
 
 
-def test_popup_size_persisted_only_after_real_drag(popup):
+def test_grip_click_does_not_persist_size(popup):
+    """原地按下再松开不应写入尺寸存档。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
     from src.core.settings import AppSettings
 
     widget, _state = popup
-    width = widget.minimumWidth() + 20
-    height = widget.minimumHeight() + 20
-    widget.resize(width, height)
-    widget._on_grip_released()
-    assert AppSettings().get_source_filter_popup_size() == (width, height)
+    widget.show_below(QPushButton("anchor"))
+    grip = widget._grip
+    center = grip.rect().center()
+
+    QTest.mousePress(
+        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center
+    )
+    QTest.mouseRelease(
+        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center
+    )
+
+    assert AppSettings().get_source_filter_popup_size() is None
 
 
 def test_grip_drag_resizes_and_persists(popup):
@@ -221,6 +232,26 @@ def test_footer_select_none_clears_everything(popup):
     widget._reset()
     assert not state.has_active()
     assert state.allows({})
+
+
+def test_search_no_source_matches_empty_source_rows(popup):
+    widget, _state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "", "ecu": ""},
+        }
+    )
+    device, ecu = widget.sections()
+
+    widget.search_input.setText("无来源")
+
+    assert device.isHidden() is False
+    assert ecu.isHidden() is False
+    assert [row.text() for row in device.value_rows()] == ["（无来源）  (1)"]
+    assert [row.text() for row in ecu.value_rows()] == ["（无来源）  (1)"]
+    assert widget.search_hint.text() == "仅保留匹配的 1 项"
+    assert widget.search_hint.isHidden() is False
 
 
 def test_section_hidden_when_dimension_has_no_values(popup):

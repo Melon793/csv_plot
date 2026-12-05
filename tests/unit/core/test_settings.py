@@ -58,7 +58,10 @@ class TestGetSetRoundtrip:
         app_settings.set_source_filter_popup_size(460, 380)
         assert app_settings.get_source_filter_popup_size() == (460, 380)
 
-        for raw in ("oops", "[1]", "[100,100]", "[5000,300]", "{}"):
+        for raw in (
+            "oops", "[1]", "[100,100]", "[299,300]", "[300,239]",
+            "[5000,300]", "{}",
+        ):
             app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, raw)
             assert app_settings.get_source_filter_popup_size() is None
 
