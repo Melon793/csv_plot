@@ -346,12 +346,43 @@ class TemplateEditorDialog(QDialog):
                         for fld in (
                             "original_name", "kind", "unit", "device", "ecu",
                             "frame", "can_id", "extended", "bus_channel",
+                            "group_ref",
                         ):
                             if fld in entry:
                                 lines.append(
                                     f"            {fld}: "
                                     + cls._yaml_scalar(entry[fld])
                                 )
+                # R2：组指纹必须随全文再生成携带——漏写等于「编辑 → 保存」
+                # 清空组指纹，组序漂移后 R2 自动匹配失效（与 curve_identities
+                # 同类事故防线）。同一组只写一份，由 group_ref 引用。
+                fingerprints = plot.get("group_fingerprints") or {}
+                if isinstance(fingerprints, dict) and fingerprints:
+                    lines.append("        # 组指纹：组序漂移时按裸名集合重映射")
+                    lines.append("        group_fingerprints:")
+                    for ref, fp in fingerprints.items():
+                        if not isinstance(fp, dict) or not fp:
+                            continue
+                        lines.append(f"          {cls._yaml_scalar(ref)}:")
+                        for fld in ("acq_name", "comment"):
+                            if fp.get(fld):
+                                lines.append(
+                                    f"            {fld}: "
+                                    + cls._yaml_scalar(fp[fld])
+                                )
+                        names = fp.get("names_hash")
+                        if isinstance(names, list) and names:
+                            lines.append("            names_hash:")
+                            for value in names:
+                                lines.append(
+                                    f"              - {cls._yaml_scalar(value)}"
+                                )
+                        truncated = fp.get("truncated")
+                        if isinstance(truncated, bool):
+                            lines.append(
+                                "            truncated: "
+                                + ("true" if truncated else "false")
+                            )
                 # P1-L：格子索引必须随全文再生成携带——漏写等于「编辑 → 保存」
                 # 抹掉空格子对位信息，套用时曲线整体前移错位（上轮 P1-10）
                 cell_index = plot.get("cell_index")

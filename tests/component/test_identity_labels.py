@@ -1,0 +1,135 @@
+"""身份展示工具（C2）：裸名 / 来源标签 / tooltip 不含内部名。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from src.ui.identity_labels import (
+    attribution_tooltip,
+    bare_name,
+    display_label,
+    source_info,
+    source_short_label,
+    tooltip_text,
+)
+
+
+class LabelLoader:
+    def __init__(self, metas, index=None, channel_info=None):
+        self._metas = metas
+        self._index = index or {}
+        self._channel_info = channel_info or {}
+        self.index_calls = 0
+
+    def get_metadata(self, name):
+        return self._metas.get(name)
+
+    def get_source_index(self):
+        self.index_calls += 1
+        return {key: dict(value) for key, value in self._index.items()}
+
+    def get_channel_info(self, name):
+        if name not in self._channel_info:
+            raise KeyError(name)
+        return self._channel_info[name]
+
+
+def _meta(original, unit="bar", rate=100.0, points=428_000):
+    return SimpleNamespace(
+        original_name=original,
+        unit=unit,
+        effective_rate_hz=rate,
+        sample_count=points,
+    )
+
+
+class TestBareName:
+    def test_prefers_loader_original_name(self):
+        loader = LabelLoader({"Press_G5": _meta("Press")})
+        assert bare_name("Press_G5", loader) == "Press"
+
+    def test_fallback_strips_suffix_without_meta(self):
+        loader = LabelLoader({})
+        assert bare_name("Press_G5", loader) == "Press"
+
+    def test_no_loader(self):
+        assert bare_name("Press_G5") == "Press"
+        assert bare_name("Speed") == "Speed"
+
+
+class TestSourceLabels:
+    def test_none_loader_degrades(self):
+        assert source_info(None, "Press") == {}
+        assert source_short_label(None, "Press") == ""
+
+    def test_ecu_and_device(self):
+        loader = LabelLoader(
+            {}, {"Press_G0": {"device": "Dev1", "ecu": "ECU_A", "group": "Grp"}}
+        )
+        assert source_short_label(loader, "Press_G0") == "ECU_A · Dev1"
+
+    def test_group_fallback(self):
+        loader = LabelLoader({}, {"Press_G0": {"group": "100ms"}})
+        assert source_short_label(loader, "Press_G0") == "100ms"
+
+    def test_index_param_avoids_refetch(self):
+        loader = LabelLoader({}, {"Press_G0": {"ecu": "ECU_A"}})
+        index = loader.get_source_index()
+        loader.index_calls = 0
+        assert source_short_label(loader, "Press_G0", index) == "ECU_A"
+        assert loader.index_calls == 0
+
+
+class TestDisplayLabel:
+    def test_with_unit_and_badge(self):
+        loader = LabelLoader(
+            {"Press_G5": _meta("Press", unit="bar")},
+            {"Press_G5": {"ecu": "ECU_A"}},
+        )
+        assert display_label(loader, "Press_G5") == "Press"
+        assert display_label(loader, "Press_G5", with_unit=True) == "Press (bar)"
+        assert (
+            display_label(loader, "Press_G5", with_unit=True, with_badge=True)
+            == "Press (bar) ·ECU_A"
+        )
+
+    def test_dash_unit_omitted(self):
+        loader = LabelLoader({"X": _meta("X", unit="-")})
+        assert display_label(loader, "X", with_unit=True) == "X"
+
+    def test_no_badge_when_no_source(self):
+        loader = LabelLoader({"X": _meta("X")}, {})
+        assert display_label(loader, "X", with_badge=True) == "X"
+
+
+class TestTooltips:
+    def test_tooltip_contains_source_and_never_internal_name(self):
+        loader = LabelLoader(
+            {"Signal_X_G268": _meta("Signal_X", unit="bar")},
+            {"Signal_X_G268": {
+                "device": "DevA", "ecu": "EcuA", "group": "100ms",
+            }},
+        )
+        text = tooltip_text(loader, "Signal_X_G268")
+        assert text.startswith("Signal_X · EcuA · DevA · 100ms")
+        assert "100 Hz" in text
+        assert "428k 点" in text
+        assert "_G" not in text
+
+    def test_attribution_tooltip_reuses_rows(self):
+        info = {
+            "channel": {"name": "WaterTemp\\XCP:1"},
+            "channel_group": {"acq_name": "100ms"},
+            "source": {},
+            "header": {"comment": ""},
+        }
+        loader = LabelLoader({}, channel_info={"WaterTemp\\XCP:1": info})
+        text = attribution_tooltip(loader, "WaterTemp\\XCP:1")
+        assert "设备 / 总线：XCP:1" in text
+        assert "测量组 / 报文：100ms" in text
+        assert "_G" not in text
+
+    def test_attribution_tooltip_missing_channel(self):
+        loader = LabelLoader({})
+        assert attribution_tooltip(loader, "Ghost_G0") == ""
+        assert attribution_tooltip(None, "Ghost_G0") == ""

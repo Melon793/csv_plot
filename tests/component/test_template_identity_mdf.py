@@ -108,12 +108,11 @@ def test_si_absent_swapped_multi_candidate_l3(tmp_path):
         lb.close()
 
 
-def test_si_absent_swapped_original_still_present_fail_closed(tmp_path):
-    """M-1 方案乙护栏（用户拍板 fail-closed，原方案甲残余风险已收口）：
+def test_si_absent_swapped_original_r2_resolves(tmp_path):
+    """R2 接管原 fail-closed 场景：无 SI + 组序对调 + 原名仍在 + 单位矛盾。
 
-    无 SI + 组序对调 + 原名仍在 + 单位矛盾：D9 检出矛盾降级，L1 无
-    指纹不命中、L2 多候选不猜（D4/D10）→ **降占位不绘制**（curves 移入
-    invalid_curves），demoted 名单携带供调用方计入失配并播报披露。
+    新模板携带组指纹（C1/C2 采集），R2 按组名集合选中正确的 bar 那条
+    （旧 Press_G0 → 新 Press_G1），不再降占位。
     """
     a = write_mdf(
         tmp_path / "syn_a.dat", version="4.10", n=10,
@@ -130,13 +129,43 @@ def test_si_absent_swapped_original_still_present_fail_closed(tmp_path):
         entry = cfg.pages[0].plots[0].curve_identities["Press_G0"]
         assert entry["unit"] == "bar"
         assert "device" not in entry  # 无 SI 指纹
+        assert entry["group_ref"] in cfg.pages[0].plots[0].group_fingerprints
+        resolved, remap, demoted = resolve_identities(cfg, lb)
+        assert remap == {"Press_G0": "Press_G1"}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Press_G1"]
+        assert lb.get_channel_info("Press_G1")["meta"].unit == "bar"
+        assert lb.get_channel_info("Press_G0")["meta"].unit == "degC"
+    finally:
+        la.close()
+        lb.close()
+
+
+def test_legacy_without_group_fp_still_fail_closed(tmp_path):
+    """旧模板（无组指纹）无法消歧时仍 fail-closed：降占位不绘制。"""
+    a = write_mdf(
+        tmp_path / "syn_a.dat", version="4.10", n=10,
+        with_enum=False, with_string=False, with_dup_group=True,
+    )
+    b = write_mdf(
+        tmp_path / "syn_b.dat", version="4.10", n=10,
+        with_enum=False, with_string=False, with_dup_group=True,
+        dup_group_first=True,
+    )
+    la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+    try:
+        cfg = _template_from(la, ["Press_G0"])
+        plot = cfg.pages[0].plots[0]
+        # 模拟旧模板：清空组指纹与引用
+        plot.group_fingerprints = {}
+        for entry in plot.curve_identities.values():
+            entry.pop("group_ref", None)
         resolved, remap, demoted = resolve_identities(cfg, lb)
         assert remap == {}
         assert demoted == ["Press_G0"]
         p = resolved.pages[0].plots[0]
-        assert p.curves == []                      # 不绘制
-        assert p.invalid_curves == ["Press_G0"]    # 灰色占位
-        assert lb.get_channel_info("Press_G0")["meta"].unit == "degC"
+        assert p.curves == []
+        assert p.invalid_curves == ["Press_G0"]
     finally:
         la.close()
         lb.close()
