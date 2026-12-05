@@ -1679,7 +1679,7 @@ class MainWindow(QMainWindow):
         # R5 / S1：来源筛选入口挂在导入/重载同一行，右侧徽章显示过滤结果。
         # 窄按钮：最小宽贡献封顶，否则三枚按钮会把整窗最小宽顶出 800px 屏。
         self.source_filter_btn = _CompactRowButton("筛选来源 ▾", left_widget)
-        self.source_filter_btn.setToolTip("按设备 / ECU / 采集组筛选变量")
+        self.source_filter_btn.setToolTip("按设备 / ECU 筛选变量")
         self.source_filter_btn.clicked.connect(self.open_source_filter_popup)
         button_layout.addWidget(self.source_filter_btn, 3)
         self.source_filter_badge = QLabel(left_widget)

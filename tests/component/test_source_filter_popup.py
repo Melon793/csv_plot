@@ -20,7 +20,6 @@ def _index(count: int) -> dict:
         f"Var_{i}_G{i % 7}": {
             "device": f"Dev{i % 10}",
             "ecu": f"ECU_{i % 8}",
-            "group": f"Group_{i % 50}",
         }
         for i in range(count)
     }
@@ -46,6 +45,7 @@ def test_refresh_is_fast_and_creates_only_top_values(popup):
     elapsed = time.perf_counter() - started
 
     assert elapsed < 0.2, f"5950 通道打开耗时 {elapsed:.3f}s"
+    assert [section.key for section in widget.sections()] == ["device", "ecu"]
     counts = source_counts(index)
     for section in widget.sections():
         assert len(section.value_rows()) == min(
@@ -59,8 +59,8 @@ def test_value_toggle_updates_state_and_emits(popup):
     widget, state = popup
     widget.refresh(
         {
-            "a": {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"},
-            "b": {"device": "Dev2", "ecu": "ECU_B", "group": "100ms"},
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
     emitted: list[int] = []
@@ -96,8 +96,8 @@ def test_search_filters_values_and_shows_matched_count(popup):
     widget, _state = popup
     widget.refresh(
         {
-            "a": {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"},
-            "b": {"device": "Dev2", "ecu": "ECU_B", "group": "100ms"},
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
 
@@ -113,8 +113,8 @@ def test_footer_select_none_clears_everything(popup):
     widget, state = popup
     widget.refresh(
         {
-            "a": {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"},
-            "b": {"device": "Dev2", "ecu": "ECU_B", "group": "100ms"},
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
 
@@ -124,9 +124,7 @@ def test_footer_select_none_clears_everything(popup):
     assert state.excluded["device"] == {"Dev1", "Dev2", ""}
     # 缺失来源也要排除
     assert not state.allows({})
-    assert not state.allows(
-        {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"}
-    )
+    assert not state.allows({"device": "Dev1", "ecu": "ECU_A"})
 
     widget._reset()
     assert not state.has_active()

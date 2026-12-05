@@ -1,8 +1,12 @@
 """来源筛选浮层（R5 / S1）。
 
-三个维度（设备 / ECU / 采集组）独立启用、默认全选；停用只暂停并保留选择。
+两个维度（设备 / ECU）独立启用、默认全选；停用只暂停并保留选择。
 值列表按变量数倒序，默认只建高频前 12 项，其余点「显示全部」再懒加载，
 保证 5950 通道数据源下打开浮层不做全量控件创建。
+
+采集组 / 报文维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
+采样任务），不适合作为复选框列表；组数据仍保留在 source_index 中，
+供 tooltip、底部信息条与身份匹配使用。
 """
 
 from __future__ import annotations
@@ -30,7 +34,6 @@ from src.ui import theme
 DIMENSIONS = (
     ("device", "测量设备 / 通道"),
     ("ecu", "源节点 / ECU"),
-    ("group", "采集组 / 报文"),
 )
 DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
@@ -158,8 +161,6 @@ class _Section(QWidget):
         label: str,
         state: SourceFilterState,
         on_change,
-        *,
-        collapsed: bool = False,
     ):
         super().__init__()
         self.key = key
@@ -181,8 +182,7 @@ class _Section(QWidget):
         self.collapse_btn = QToolButton(self)
         self.collapse_btn.setText("▾")
         self.collapse_btn.setCheckable(True)
-        # 需求：设备 / ECU 默认展开，采集组默认折叠（不渲染值）
-        self.collapse_btn.setChecked(not collapsed)
+        self.collapse_btn.setChecked(True)
         self.collapse_btn.setAutoRaise(True)
         self.collapse_btn.setToolTip("展开 / 折叠")
         header.addWidget(self.collapse_btn)
@@ -199,7 +199,6 @@ class _Section(QWidget):
         self.body_layout.setSpacing(2)
         layout.addWidget(self.body)
 
-        self.body.setVisible(not collapsed)
         self.collapse_btn.toggled.connect(self.body.setVisible)
         self.enable_check.toggled.connect(self._on_enable_toggled)
 
@@ -382,7 +381,7 @@ class SourceFilterPopup(QFrame):
         layout.addWidget(title)
 
         self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText("搜索设备 / ECU / 组…")
+        self.search_input.setPlaceholderText("搜索设备 / ECU…")
         self.search_input.textChanged.connect(self._on_search)
         layout.addWidget(self.search_input)
 
@@ -412,13 +411,7 @@ class SourceFilterPopup(QFrame):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(2)
         for key, label in DIMENSIONS:
-            section = _Section(
-                key,
-                label,
-                state,
-                self._emit_changed,
-                collapsed=(key == "group"),
-            )
+            section = _Section(key, label, state, self._emit_changed)
             self._sections.append(section)
             body_layout.addWidget(section)
         body_layout.addStretch(1)

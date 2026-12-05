@@ -17,12 +17,19 @@ def _counts(**overrides):
     base = {
         "device": Counter({"Dev1": 2, "Dev2": 1}),
         "ecu": Counter({"ECU_A": 2, "ECU_B": 1}),
-        "group": Counter({"10ms": 3}),
     }
     counts.update(base)
     for key, value in overrides.items():
         counts[key] = Counter(value)
     return counts
+
+
+def test_group_dimension_removed():
+    """采集组 / 报文不再作为来源筛选维度；数据仍保留在 source_index。"""
+    assert DIMENSION_KEYS == ("device", "ecu")
+    counts = source_counts({"a": {"device": "Dev1", "group": "10ms"}})
+    assert "group" not in counts
+    assert counts["device"]["Dev1"] == 1
 
 
 def test_default_allows_everything_and_has_no_badge():
@@ -59,9 +66,9 @@ def test_disable_pauses_but_preserves_selection():
 
 def test_toggle_value_auto_enables_dimension():
     state = SourceFilterState()
-    state.toggle_value("group", "10ms", included=False)
-    assert state.enabled["group"] is True
-    assert not state.allows({"group": "10ms"})
+    state.toggle_value("ecu", "ECU_B", included=False)
+    assert state.enabled["ecu"] is True
+    assert not state.allows({"ecu": "ECU_B"})
 
 
 def test_select_all_invert_and_select_none():
@@ -77,7 +84,7 @@ def test_select_all_invert_and_select_none():
     assert all(state.enabled[key] for key in DIMENSION_KEYS)
     for key in DIMENSION_KEYS:
         assert state.excluded[key] == set(counts[key]) | {""}
-    assert not state.allows({"device": "Dev1", "ecu": "ECU_A", "group": "10ms"})
+    assert not state.allows({"device": "Dev1", "ecu": "ECU_A"})
     # 缺失来源也要被排除（全不选 = 结果为空）
     assert not state.allows({})
 
@@ -109,13 +116,13 @@ def test_reconcile_resets_dimension_when_value_disappears():
 
 def test_reconcile_disables_dimension_without_values():
     state = SourceFilterState()
-    state.set_enabled("group", True)
-    state.excluded["group"] = {"old"}
+    state.set_enabled("ecu", True)
+    state.excluded["ecu"] = {"old"}
 
-    removed = state.reconcile(_counts(group=Counter()))
+    removed = state.reconcile(_counts(ecu=Counter()))
 
-    assert state.enabled["group"] is False
-    assert state.excluded["group"] == set()
+    assert state.enabled["ecu"] is False
+    assert state.excluded["ecu"] == set()
     assert "old" in removed
 
 
@@ -154,8 +161,8 @@ def test_filter_variables_refreshes_info_in_both_branches(qapp):
 
 def test_source_counts_and_available_values_skip_empty_source():
     index = {
-        "a": {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"},
-        "b": {"device": "Dev1", "ecu": "", "group": "10ms"},
+        "a": {"device": "Dev1", "ecu": "ECU_A"},
+        "b": {"device": "Dev1", "ecu": ""},
         "c": {},
     }
     counts = source_counts(index)
