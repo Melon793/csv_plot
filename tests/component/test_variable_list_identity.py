@@ -62,7 +62,7 @@ def test_populate_stores_bare_name_for_display_only(qapp):
         # 逻辑键保持不变
         assert table.var_name_at(row) == internal
     tip = table.item(0, 0).toolTip()
-    assert "ECU ECU_A" in tip and "设备 Dev1" in tip
+    assert "ECU_A" in tip and "Dev1" in tip
     assert "_G" not in tip
     table.deleteLater()
 
@@ -127,7 +127,7 @@ def test_selection_summary_single_and_multi(qapp):
     units = {name: meta.unit for name, meta in loader._meta.items()}
 
     line, tooltip = selection_summary(loader, ["Press_G0"], units, index)
-    assert line == "ECU ECU_A · 设备 Dev1 · 组 10ms"
+    assert line == "ECU_A · Dev1 · 10ms"
     assert tooltip == line
 
     # 无来源时单选信息条为空：不重复列表里已有的变量名 / 单位

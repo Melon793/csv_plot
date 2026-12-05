@@ -112,13 +112,11 @@ class TestIdentityLine:
                 "device": "Dev1", "ecu": "ECU_A", "group": "10ms",
             }},
         )
-        assert identity_line(loader, "Signal_X_G0") == (
-            "ECU ECU_A · 设备 Dev1 · 组 10ms"
-        )
+        assert identity_line(loader, "Signal_X_G0") == "ECU_A · Dev1 · 10ms"
 
     def test_skips_missing_fields(self):
         loader = LabelLoader({}, {"Signal_X_G0": {"group": "10ms"}})
-        assert identity_line(loader, "Signal_X_G0") == "组 10ms"
+        assert identity_line(loader, "Signal_X_G0") == "10ms"
 
     def test_no_source_degrades_to_empty(self):
         assert identity_line(None, "Signal_X") == ""
@@ -128,7 +126,7 @@ class TestIdentityLine:
         loader = LabelLoader({}, {"Signal_X_G0": {"ecu": "ECU_A"}})
         index = loader.get_source_index()
         loader.index_calls = 0
-        assert identity_line(loader, "Signal_X_G0", index) == "ECU ECU_A"
+        assert identity_line(loader, "Signal_X_G0", index) == "ECU_A"
         assert loader.index_calls == 0
 
 
@@ -143,7 +141,8 @@ class TestIdentityTooltip:
         text = identity_tooltip(loader, "Signal_X_G5", "bar")
         assert "<b>Signal_X</b>" in text
         assert "(bar)" in text
-        assert "ECU ECU_A · 设备 Dev1 · 组 10ms" in text
+        assert "ECU_A · Dev1 · 10ms" in text
+        assert "设备" not in text and "组 " not in text
         assert "_G" not in text
         # 采样率 / 点数不再进提示，避免提示过宽
         assert "100 Hz" not in text and "428k" not in text

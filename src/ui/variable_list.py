@@ -40,8 +40,8 @@ logger = get_logger(__name__)
 def selection_summary(loader, names, units, source_index=None) -> tuple[str, str]:
     """R5 信息条：返回 ``(单行摘要, 完整 tooltip)``。
 
-    单选：只给列表里看不到的来源信息 ``ECU … · 设备 … · 组 …``，
-    不再重复变量名与单位（无来源时为空）；
+    单选：只给列表里看不到的来源信息 ``ecu · device · group``（值，
+    不带标签），不再重复变量名与单位（无来源时为空）；
     多选：``已选 N 条 · ECU×2…``，tooltip 逐条给
     ``裸名 · ECU · 设备 · 组 · 单位``。
     """
