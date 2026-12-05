@@ -364,8 +364,9 @@ class SourceFilterPopup(QFrame):
         )
         self.setStyleSheet(
             f"#sourceFilterPopup {{ background: #FFFFFF; border: 1px solid "
-            f"{theme.SEP}; border-radius: 8px; }}"
-            f"QLineEdit {{ border: 1px solid {theme.SEP}; border-radius: 6px;"
+            f"{theme.SEP}; }}"
+            f"QLineEdit {{ border: 1px solid {theme.SEP};"
+            f" border-radius: {theme.R_FIELD}px;"
             f" padding: 3px 6px; font-size: 12px; }}"
         )
         self.setFixedWidth(300)
@@ -374,7 +375,7 @@ class SourceFilterPopup(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(6)
 
-        title = QLabel("来源筛选", self)
+        title = QLabel("筛选", self)
         title.setStyleSheet(
             f"color: {theme.TEXT_PRIMARY}; font-size: 13px; font-weight: 600;"
         )
@@ -421,7 +422,7 @@ class SourceFilterPopup(QFrame):
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(2)
+        footer.setSpacing(6)
         for text, slot in (
             ("全选", self._select_all),
             ("反选", self._invert),
@@ -429,10 +430,6 @@ class SourceFilterPopup(QFrame):
             ("重置", self._reset),
         ):
             button = QPushButton(text, self)
-            button.setFlat(True)
-            button.setStyleSheet(
-                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
-            )
             button.clicked.connect(slot)
             footer.addWidget(button)
         footer.addStretch(1)

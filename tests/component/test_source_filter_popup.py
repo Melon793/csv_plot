@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton
 
 from src.ui.widgets.source_filter_popup import (
     TOP_VALUES,
@@ -107,6 +107,28 @@ def test_search_filters_values_and_shows_matched_count(popup):
     assert [row.text() for row in ecu_section.value_rows()] == ["ECU_A  (1)"]
     assert widget.search_hint.text() == "仅保留匹配的 1 项"
     assert widget.search_hint.isHidden() is False
+
+
+def test_popup_chrome_square_and_native_footer(popup):
+    """浮层壳改直角，底部动作全部回归原生按钮。"""
+    widget, _state = popup
+
+    assert "border-radius: 8px" not in widget.styleSheet()
+    assert "border-radius: 4px" in widget.styleSheet()
+
+    titles = [label.text() for label in widget.findChildren(QLabel)]
+    assert "筛选" in titles
+    assert "来源筛选" not in titles
+
+    expected = {"全选", "反选", "全不选", "重置", "完成"}
+    buttons = [
+        button
+        for button in widget.findChildren(QPushButton)
+        if button.text() in expected
+    ]
+    assert {button.text() for button in buttons} == expected
+    assert all(not button.isFlat() for button in buttons)
+    assert all(button.styleSheet() == "" for button in buttons)
 
 
 def test_footer_select_none_clears_everything(popup):
