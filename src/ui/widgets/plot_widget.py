@@ -30,6 +30,11 @@ from src.ui.drag_drop import (
     parse_shelf_mime_payload,
     set_active_legend_drag,
 )
+from src.ui.identity_labels import (
+    bare_name,
+    load_source_index,
+    source_short_label,
+)
 from src.ui.drag_visuals import (
     PIXMAP_PAD,
     DragItem,
@@ -2537,13 +2542,23 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         改成贴 pixmap 后，条数、色点、提示、圆角与阴影与拖影逐像素一致。
         """
         return build_drag_pixmap(
-            [
-                DragItem(name, getattr(self.curves.get(name), "color", None))
-                for name in names
-            ],
+            self._drag_items(names),
             self.font(),
             hint=transfer_hint(),
         )
+
+    def _drag_items(self, names: list[str]) -> list[DragItem]:
+        """拖影条目：裸名 + 来源小字，内部名只留在 MIME 数据里。"""
+        loader = getattr(getattr(self, "plot_context", None), "loader", None)
+        index = load_source_index(loader) if loader is not None else {}
+        return [
+            DragItem(
+                bare_name(name, loader),
+                getattr(self.curves.get(name), "color", None),
+                detail=source_short_label(loader, name, index) or None,
+            )
+            for name in names
+        ]
 
     def _move_lift_card(self, pos: QPoint) -> None:
         """让浮卡的**可见表面**左上角落在光标点上，并钳制在主窗口内。
@@ -2647,10 +2662,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         drag = QDrag(self)
         drag.setMimeData(build_legend_var_mimedata(valid, self))
         pixmap = build_drag_pixmap(
-            [
-                DragItem(name, getattr(self.curves.get(name), "color", None))
-                for name in valid
-            ],
+            self._drag_items(valid),
             self.font(),
             hint=transfer_hint(),
         )

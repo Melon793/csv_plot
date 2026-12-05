@@ -46,6 +46,8 @@ RADIUS = 8
 PAD_X = 12
 PAD_Y = 8
 ROW_H = 20
+#: 名称下方的弱色来源小字行高（仅带 detail 的条目占用）。
+DETAIL_H = 14
 HEADER_H = 20
 DOT_SIZE = 8
 DOT_GAP = 8
@@ -73,10 +75,15 @@ INDICATOR_FONT_PX = 16
 
 @dataclass(frozen=True)
 class DragItem:
-    """缩略图中的一行：变量名 + 曲线颜色（None → 空心灰点）。"""
+    """缩略图中的一行：变量名 + 曲线颜色（None → 空心灰点）。
+
+    ``detail`` 为名称下方的弱色来源小字（R5：设备 / ECU / 组），为空时
+    行高与旧版完全一致，四个拖拽入口可逐步接入。
+    """
 
     name: str
     color: str | None = None
+    detail: str | None = None
 
 
 def copy_modifier_hint() -> str:
@@ -157,6 +164,15 @@ def build_drag_pixmap(
         metrics.elidedText(item.name, Qt.TextElideMode.ElideRight, name_avail)
         for item in visible
     ]
+    detail_rows = [
+        meta_metrics.elidedText(
+            item.detail or "", Qt.TextElideMode.ElideRight, name_avail
+        )
+        for item in visible
+    ]
+    row_heights = [
+        ROW_H + (DETAIL_H if item.detail else 0) for item in visible
+    ]
 
     count_text = _count_text(len(items))
     count_w = meta_metrics.horizontalAdvance(count_text)
@@ -167,6 +183,18 @@ def build_drag_pixmap(
         (metrics.horizontalAdvance(text) for text in rows),
         default=0,
     ) + DOT_SIZE + DOT_GAP
+    body_w = max(
+        body_w,
+        max(
+            (
+                meta_metrics.horizontalAdvance(text)
+                for text in detail_rows
+            ),
+            default=0,
+        )
+        + DOT_SIZE
+        + DOT_GAP,
+    )
     if overflow:
         body_w = max(body_w, meta_metrics.horizontalAdvance(f"+{overflow} 条…"))
 
@@ -176,7 +204,7 @@ def build_drag_pixmap(
         MIN_WIDTH,
         min(MAX_WIDTH, max(header_w, body_w) + PAD_X * 2 + 1),
     )
-    body_h = len(rows) * ROW_H + (ROW_H if overflow else 0)
+    body_h = sum(row_heights) + (ROW_H if overflow else 0)
     height = PAD_Y * 2 + HEADER_H + HEADER_SEP_H + body_h
 
     dpr = 1.0
@@ -247,10 +275,12 @@ def build_drag_pixmap(
         QPoint(int(left), sep_y), QPoint(int(surface.right() - PAD_X), sep_y)
     )
 
-    # 主体：色点 + 名称
+    # 主体：色点 + 名称（可带来源小字）
     row_y = header_y + HEADER_H + HEADER_SEP_H
     painter.setFont(font)
-    for item, text in zip(visible, rows):
+    for item, text, detail_text, height_i in zip(
+        visible, rows, detail_rows, row_heights
+    ):
         painter.setPen(Qt.PenStyle.NoPen)
         if item.color:
             painter.setBrush(QColor(item.color))
@@ -269,7 +299,21 @@ def build_drag_pixmap(
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
             text,
         )
-        row_y += ROW_H
+        if item.detail:
+            painter.setFont(meta_font)
+            painter.setPen(QColor(DRAG_MUTED))
+            painter.drawText(
+                QRectF(
+                    left + DOT_SIZE + DOT_GAP,
+                    row_y + ROW_H,
+                    name_avail,
+                    DETAIL_H,
+                ),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                detail_text,
+            )
+            painter.setFont(font)
+        row_y += height_i
 
     if overflow:
         painter.setFont(meta_font)
