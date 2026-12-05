@@ -223,11 +223,53 @@ def test_footer_select_none_clears_everything(popup):
     assert state.allows({})
 
 
+def test_section_hidden_when_dimension_has_no_values(popup):
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}})
+
+    device, ecu = widget.sections()
+    assert device.isHidden() is False
+    assert ecu.isHidden() is True
+
+    widget.refresh({"a": {"device": "Dev1", "ecu": "ECU_A"}})
+    assert device.isHidden() is False
+    assert ecu.isHidden() is False
+
+
+def test_search_hides_unmatched_sections_and_reports_no_match(popup):
+    widget, _state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
+        }
+    )
+    device, ecu = widget.sections()
+
+    widget.search_input.setText("Dev1")
+    assert device.isHidden() is False
+    assert ecu.isHidden() is True
+    assert widget.search_hint.text() == "仅保留匹配的 1 项"
+
+    widget.search_input.setText("zzz")
+    assert device.isHidden() is True
+    assert ecu.isHidden() is True
+    assert widget.search_hint.text() == "没有匹配的来源"
+
+    widget.search_input.setText("")
+    assert device.isHidden() is False
+    assert ecu.isHidden() is False
+    assert widget.search_hint.isHidden() is True
+
+
 def test_empty_source_index_shows_degrade_hint(popup):
     widget, state = popup
+    widget.search_input.setText("Dev")
     widget.refresh({})
 
     assert widget._empty_hint.isHidden() is False
+    assert widget.search_hint.isHidden() is True
+    assert all(section.isHidden() for section in widget.sections())
     assert not state.has_active()
     assert all(not section.value_rows() for section in widget.sections())
     # 不抛异常即满足「降级为空，不报错」

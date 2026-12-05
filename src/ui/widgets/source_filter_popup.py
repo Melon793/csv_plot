@@ -227,6 +227,16 @@ class _Section(QWidget):
             f"QCheckBox, QLabel {{ color: {color}; font-size: 12px; }}"
         )
 
+    def has_real_values(self) -> bool:
+        """该维度是否存在非空来源值（空来源不算可筛选项）。"""
+        return any(value for value in self._counts)
+
+    def has_matching_values(self) -> bool:
+        """当前搜索词下是否有非空值命中；空来源不参与分组可见性。"""
+        return any(
+            value for value in self._counts if value and self._matches(value)
+        )
+
     def value_rows(self) -> list[QCheckBox]:
         return list(self._value_checks)
 
@@ -528,13 +538,21 @@ class SourceFilterPopup(QFrame):
         self._source_index = source_index or {}
         self._counts = source_counts(self._source_index)
         self._state.reconcile(self._counts)
-        has_any = any(real for real in available_values(self._counts).values())
-        self._empty_hint.setVisible(not has_any)
-        self._scroll.setVisible(has_any)
+        self._has_any_source = any(
+            real for real in available_values(self._counts).values()
+        )
+        self._empty_hint.setVisible(not self._has_any_source)
+        self._scroll.setVisible(self._has_any_source)
         search = self.search_input.text()
         for section in self._sections:
             section.set_values(self._counts[section.key], search)
-        self._update_search_hint(search)
+        self._apply_visibility(search)
+        if self._has_any_source:
+            self._update_search_hint(search)
+        else:
+            # 空数据由 _empty_hint 单独承载，避免与搜索提示双显
+            self.search_hint.setText("")
+            self.search_hint.setVisible(False)
 
     def show_below(self, anchor: QWidget) -> None:
         screen = (
@@ -592,22 +610,38 @@ class SourceFilterPopup(QFrame):
     def _emit_changed(self) -> None:
         self.filter_changed.emit()
 
+    def _apply_visibility(self, text: str) -> None:
+        """无值 / 无匹配的维度整段隐藏。"""
+        search = (text or "").strip()
+        for section in self._sections:
+            section.setVisible(
+                section.has_real_values()
+                and (not search or section.has_matching_values())
+            )
+
     def _on_search(self, text: str) -> None:
         for section in self._sections:
             section.set_values(self._counts[section.key], text)
+        self._apply_visibility(text)
         self._update_search_hint(text)
 
     def _update_search_hint(self, text: str) -> None:
-        text = (text or "").strip().lower()
-        if not text:
+        text = (text or "").strip()
+        if not text or not self._has_any_source:
             self.search_hint.setVisible(False)
             return
+        if not any(section.has_matching_values() for section in self._sections):
+            self.search_hint.setText("没有匹配的来源")
+            self.search_hint.setVisible(True)
+            return
+        needle = text.lower()
         matched = 0
         for info in self._source_index.values():
             if not isinstance(info, dict):
                 info = {}
             if any(
-                text in _norm(info.get(key)).lower() for key in DIMENSION_KEYS
+                needle in _norm(info.get(key)).lower()
+                for key in DIMENSION_KEYS
             ):
                 matched += 1
         self.search_hint.setText(f"仅保留匹配的 {matched} 项")
