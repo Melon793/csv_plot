@@ -173,6 +173,7 @@ def write_mdf(
     with_time_named_data: bool = False,
     press_si: bool = False,
     dup_group_first: bool = False,
+    big_group_channels: int = 0,
 ) -> Path:
     """写入合成 MDF 文件，返回 **asammdf 实际写出的路径**。
 
@@ -210,6 +211,8 @@ def write_mdf(
         dup_group_first: 是否把 ``Press`` 重组写到主组**之前**（组序对调
             的第二份文件）。与 press_si 组合可构造「同名 Press_G0 仍在
             但单位/归属互换」的漂移场景
+        big_group_channels: >0 时额外写一个含该数量数据通道的 ``BigGroup``，
+            用于验证组指纹超过 128 个名字时的 ``truncated`` 语义
 
     Returns:
         asammdf 实际写出的 Path
@@ -336,6 +339,22 @@ def write_mdf(
             ],
             acq_name="TimeNamedGroup",
             comment="group with a data channel literally named time",
+        )
+
+    if big_group_channels > 0:
+        t6 = np.arange(n, dtype=np.float64) * 0.1
+        mdf.append(
+            [
+                Signal(
+                    np.zeros(n, dtype=np.float32),
+                    t6,
+                    unit="",
+                    name=f"Big_{i:03d}",
+                )
+                for i in range(big_group_channels)
+            ],
+            acq_name="BigGroup",
+            comment="large synthetic group",
         )
 
     if with_attribution:

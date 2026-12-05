@@ -283,6 +283,31 @@ MDF_ATTRIBUTION_ENABLED = True
 # 的四条保守条件，正常中文与纯 ASCII 不受影响；如出现误回转可置 False 回退。
 MDF_GBK_TEXT_REPAIR = True
 # ---------------------------------------------------------------------------
+# MDF 通道身份一致性（需求 v2.1）
+#
+# 组指纹 = 同一 channel group 内全部数据通道 original_name（裸名）的 64 位
+# blake2b 哈希集合，跨文件按集合相似度匹配；用裸名而不是显示名，保证
+# gi 漂移（_G{gi} 后缀变化）不影响指纹。阈值先按 0.60 / 0.10 实施，后续
+# 可用真实配对样本校准——只调参、不改实现，不得放宽为“取第一个”。
+# ---------------------------------------------------------------------------
+GROUP_FP_MIN_SCORE = 0.60       # R2 自动命中最低分（封顶分口径）
+GROUP_FP_MIN_MARGIN = 0.10      # 最高分与次高分最小差（未截断原始分口径）
+GROUP_FP_MAX_NAMES = 128        # 单组指纹最多保存的通道名哈希数
+GROUP_FP_BONUS_SI_NAME = 0.15   # SI.name 双方非空且相同
+GROUP_FP_BONUS_SI_PATH = 0.10   # SI.path 双方非空且相同
+GROUP_FP_BONUS_ACQ = 0.10       # acq_name / 组注释双方非空且相同
+GROUP_FP_BONUS_UNIT = 0.05      # 单位双方非空且相同
+GROUP_FP_PENALTY_UNIT_MISMATCH = 0.10  # 单位双方非空且不同（并禁止自动命中）
+GROUP_FP_COMMENT_MAX_LEN = 200  # acq_name / comment 比较前的截断长度
+# 三个独立回滚开关：只有同时关闭才等价改动前行为
+# （IDENTITY_GROUP_FP_ENABLED 关 = 跳过 R2 与组指纹采集；
+#   IDENTITY_R3_ENABLED 关 = R3 不参与；
+#   IDENTITY_RELOAD_REMAP_ENABLED 关 = 换数据/重载完全按现状）。
+IDENTITY_GROUP_FP_ENABLED = True
+IDENTITY_R3_ENABLED = True
+IDENTITY_RELOAD_REMAP_ENABLED = True
+IDENTITY_R3_MIN_CONTAINMENT = 0.5  # R3 组名包含率下限（唯一最高才命中）
+# ---------------------------------------------------------------------------
 # BLF（Vector 总线报文日志）
 #
 # python-can 的 BLFReader 是逐条构造 Message 对象的 Python 生成器，实测吞吐

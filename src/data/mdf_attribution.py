@@ -338,6 +338,43 @@ def _clean_source_name(value) -> str:
     return name
 
 
+def source_fields(
+    channel: dict,
+    channel_group: dict,
+    devices: frozenset[str] = frozenset(),
+) -> dict:
+    """从原始 channel / channel_group 块提取来源三要素。
+
+    供 ``MDFLazyLoader.get_source_index()`` 复用，避免在 loader 内另写一套
+    解析。与 :func:`build_attribution_rows` 的口径平行但**设备优先级相反**：
+    来源索引用 SI.path 优先、缺失时回退通道名后缀（身份指纹口径）；
+    归属展示沿用设备后缀优先（历史行为，不在此处改动）。
+
+    Returns:
+        仅含非空键的 ``{device, ecu, group}``；全空返回空 dict。
+    """
+    if not isinstance(channel, dict):
+        return {}
+    source = channel.get("source") or {}
+    device = str(source.get("path") or "").strip()
+    if not device:
+        _, device = split_name_device(channel.get("name"), devices)
+    ecu = _clean_source_name(source.get("name"))
+    group = ""
+    if isinstance(channel_group, dict):
+        group = str(
+            channel_group.get("acq_name") or channel_group.get("comment") or ""
+        ).strip()
+    out: dict = {}
+    if device:
+        out["device"] = device
+    if ecu:
+        out["ecu"] = ecu
+    if group:
+        out["group"] = group
+    return out
+
+
 def _clean_value(value) -> str:
     """行值的统一清洗：只去首尾空白，**不做长度截断**。
 
