@@ -113,30 +113,6 @@ class _CompactTitleButton(QPushButton):
         return hint
 
 
-class _CompactRowButton(QPushButton):
-    """行内窄按钮：最小宽贡献封顶，避免第三枚按钮把整窗最小宽顶出屏幕。
-
-    左栏「导入数据文件 / 重载」行并入「筛选来源」后，三枚按钮的最小宽之和
-    会让整窗最小宽超过 800px 虚拟屏（e2e：曲线暂存胶囊锚点被推出屏外，
-    暂存区贴边 clamp 后与锚点错位）。这里把最小宽贡献封顶到 ``MIN_WIDTH_CAP``
-    ——默认栏宽下仍靠伸缩比拿到完整文字，只有用户把变量栏拖到极窄时才裁字。
-    """
-
-    MIN_WIDTH_CAP = 30
-
-    def __init__(self, text: str = "", parent=None):
-        super().__init__(text, parent)
-        # Preferred 带 ShrinkFlag，qSmartMinSize 才会采用下面的 minimumSizeHint
-        self.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(min(hint.width(), self.MIN_WIDTH_CAP))
-        return hint
-
-
 class _TitleCollapseChip(ChromeButton):
     """标题行«（F3）：与 rail » 同族矢量双 chevron＋平台自然高。
 
@@ -191,6 +167,7 @@ class _FunnelChip(ChromeButton):
         self.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
+        # 纯图标入口需要键盘可达；焦点环在 mac 可能被 rect 裁切，验收时确认。
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
     def set_active(self, active: bool) -> None:

@@ -49,6 +49,21 @@ class TestGetSetRoundtrip:
         assert app_settings.get_last_template_id() == "abcd1234"
         assert app_settings.get_last_template_name() == "tpl"
 
+    def test_source_filter_popup_size_roundtrip_and_dirty_values(
+        self, app_settings
+    ):
+        app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
+        assert app_settings.get_source_filter_popup_size() is None
+
+        app_settings.set_source_filter_popup_size(460, 380)
+        assert app_settings.get_source_filter_popup_size() == (460, 380)
+
+        for raw in ("oops", "[1]", "[100,100]", "[5000,300]", "{}"):
+            app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, raw)
+            assert app_settings.get_source_filter_popup_size() is None
+
+        app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
+
     def test_get_value_default(self, app_settings):
         assert app_settings.get_value("nonexistent/key", "fallback") == "fallback"
 

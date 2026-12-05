@@ -26,12 +26,18 @@ def _index(count: int) -> dict:
 
 
 @pytest.fixture()
-def popup(qapp):
+def popup(qapp, app_settings):
+    from src.core.settings import ConfigKey
+
+    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
+    app_settings.sync()
     state = SourceFilterState()
     widget = SourceFilterPopup(state)
     yield widget, state
     widget.hide()
     widget.deleteLater()
+    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
+    app_settings.sync()
 
 
 def test_refresh_is_fast_and_creates_only_top_values(popup):
@@ -129,6 +135,70 @@ def test_popup_chrome_square_and_native_footer(popup):
     assert {button.text() for button in buttons} == expected
     assert all(not button.isFlat() for button in buttons)
     assert all(button.styleSheet() == "" for button in buttons)
+
+
+def test_popup_size_persisted_only_after_real_drag(popup):
+    from src.core.settings import AppSettings
+
+    widget, _state = popup
+    width = widget.minimumWidth() + 20
+    height = widget.minimumHeight() + 20
+    widget.resize(width, height)
+    widget._on_grip_released()
+    assert AppSettings().get_source_filter_popup_size() == (width, height)
+
+
+def test_grip_drag_resizes_and_persists(popup):
+    """拖动自绘 grip 应改变浮层尺寸并在松手后写入存档。"""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    from src.core.settings import AppSettings
+
+    widget, _state = popup
+    widget.show_below(QPushButton("anchor"))
+    grip = widget._grip
+    before = widget.size()
+    start = grip.rect().center()
+    end = start + QPoint(36, 24)
+
+    QTest.mousePress(
+        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start
+    )
+    QTest.mouseMove(grip, end)
+    QTest.mouseRelease(
+        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end
+    )
+
+    assert widget.width() == before.width() + 36
+    assert widget.height() == before.height() + 24
+    assert AppSettings().get_source_filter_popup_size() == (
+        widget.width(),
+        widget.height(),
+    )
+
+
+def test_popup_restores_saved_size(qapp, app_settings):
+    from src.core.settings import ConfigKey
+
+    app_settings.set_source_filter_popup_size(520, 380)
+    widget = SourceFilterPopup(SourceFilterState())
+    assert widget.width() == max(520, widget.minimumWidth())
+    assert widget.height() == 380
+    widget.deleteLater()
+    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
+    app_settings.sync()
+
+
+def test_popup_first_open_fits_footer_minimum(popup):
+    widget, _state = popup
+    widget.refresh(_index(20))
+    widget.show_below(QPushButton("anchor"))
+
+    assert widget.width() >= 380
+    for button in widget.findChildren(QPushButton):
+        if button.text() in {"全选", "反选", "全不选", "重置", "完成"}:
+            assert button.width() >= button.minimumSizeHint().width()
 
 
 def test_footer_select_none_clears_everything(popup):

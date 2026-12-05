@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.core.settings import AppSettings
 from src.ui import theme
 
 DIMENSIONS = (
@@ -344,6 +345,76 @@ class _Section(QWidget):
         self.sync()
 
 
+class _Grip(QWidget):
+    """右下角自绘拖拽柄，只在真实拖动后发信号。
+
+    macOS + Qt 6.12 下 QSizeGrip 位于 Qt::Popup 窗口时，按下鼠标即
+    SIGSEGV（普通窗口正常）；这里手动计算尺寸，不依赖平台实现。
+    """
+
+    drag_finished = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(14, 14)
+        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        self.setToolTip("拖动调整大小")
+        self._press_global: QPoint | None = None
+        self._press_size = None
+        self._moved = False
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        pen = QPen(QColor(theme.TEXT_MUTED))
+        painter.setPen(pen)
+        width, height = self.width(), self.height()
+        for offset in (4, 8, 12):
+            painter.drawLine(
+                width - offset, height - 2, width - 2, height - offset
+            )
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._press_global = event.globalPosition().toPoint()
+        self._press_size = self.window().size()
+        self._moved = False
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._press_global is None:
+            super().mouseMoveEvent(event)
+            return
+        delta = event.globalPosition().toPoint() - self._press_global
+        if delta.manhattanLength() >= 2:
+            self._moved = True
+        window = self.window()
+        width = self._press_size.width() + delta.x()
+        height = self._press_size.height() + delta.y()
+        window.resize(
+            min(max(window.minimumWidth(), width), window.maximumWidth()),
+            min(max(window.minimumHeight(), height), window.maximumHeight()),
+        )
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (
+            event.button() != Qt.MouseButton.LeftButton
+            or self._press_global is None
+        ):
+            super().mouseReleaseEvent(event)
+            return
+        moved = self._moved
+        self._press_global = None
+        self._press_size = None
+        self._moved = False
+        event.accept()
+        if moved:
+            self.drag_finished.emit()
+
+
 class SourceFilterPopup(QFrame):
     """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。"""
 
@@ -356,6 +427,8 @@ class SourceFilterPopup(QFrame):
         self._counts: dict[str, Counter] = {
             key: Counter() for key in DIMENSION_KEYS
         }
+        self._has_any_source = False
+        self._has_saved_size = False
         self.setObjectName("sourceFilterPopup")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowFlags(
@@ -369,7 +442,6 @@ class SourceFilterPopup(QFrame):
             f" border-radius: {theme.R_FIELD}px;"
             f" padding: 3px 6px; font-size: 12px; }}"
         )
-        self.setFixedWidth(300)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
@@ -436,7 +508,20 @@ class SourceFilterPopup(QFrame):
         done = QPushButton("完成", self)
         done.clicked.connect(self.close)
         footer.addWidget(done)
+        self._grip = _Grip(self)
+        self._grip.drag_finished.connect(self._on_grip_released)
+        footer.addWidget(self._grip)
         layout.addLayout(footer)
+
+        self.setMinimumHeight(240)
+        self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
+        saved = AppSettings().get_source_filter_popup_size()
+        if saved is not None:
+            self.resize(
+                max(saved[0], self.minimumWidth()),
+                max(saved[1], self.minimumHeight()),
+            )
+            self._has_saved_size = True
 
     # -- 外部接口 -----------------------------------------------------
     def refresh(self, source_index: dict | None) -> None:
@@ -468,7 +553,19 @@ class SourceFilterPopup(QFrame):
             else 480
         )
         self.setMaximumHeight(max_h)
-        self.adjustSize()
+        if self._has_saved_size:
+            width = self.width()
+            height = min(self.height(), max_h)
+        else:
+            hint = self.sizeHint()
+            width = max(
+                380, hint.width(), self.layout().minimumSize().width()
+            )
+            height = max(240, min(hint.height(), max_h))
+        if available is not None:
+            width = min(width, available.width() - 20)
+            height = min(height, max_h)
+        self.resize(width, height)
         pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 2))
         if available is not None:
             if pos.x() + self.width() > available.right():
@@ -479,6 +576,14 @@ class SourceFilterPopup(QFrame):
         self.move(pos)
         self.show()
         self.raise_()
+
+    def _on_grip_released(self) -> None:
+        width = max(self.minimumWidth(), self.width())
+        height = min(
+            max(self.minimumHeight(), self.height()), self.maximumHeight()
+        )
+        AppSettings().set_source_filter_popup_size(width, height)
+        self._has_saved_size = True
 
     def sections(self) -> list[_Section]:
         return list(self._sections)
