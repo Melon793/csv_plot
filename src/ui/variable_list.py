@@ -24,10 +24,10 @@ from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
 from src.ui.identity_labels import (
     bare_name,
     display_label,
+    identity_line,
     source_short_label,
-    tooltip_text,
 )
-from src.ui.tooltip_text import var_tooltip
+from src.ui.tooltip_text import identity_tooltip
 from src.ui.variable_actions import (
     add_variables_to_blank_plot,
     add_variables_to_data_table,
@@ -40,8 +40,10 @@ logger = get_logger(__name__)
 def selection_summary(loader, names, units, source_index=None) -> tuple[str, str]:
     """R5 信息条：返回 ``(单行摘要, 完整 tooltip)``。
 
-    单选：``裸名 ｜ 设备 ｜ ECU ｜ 组 ｜ 单位``（缺失项自动跳过）；
-    多选：``已选 N 条 · 单位一致（bar）`` / ``已选 N 条 · 单位不一致``。
+    单选：只给列表里看不到的来源信息 ``ECU … · 设备 … · 组 …``，
+    不再重复变量名与单位（无来源时为空）；
+    多选：``已选 N 条 · ECU×2…``，tooltip 逐条给
+    ``裸名 · ECU · 设备 · 组 · 单位``。
     """
     names = list(names or [])
     if not names:
@@ -52,18 +54,18 @@ def selection_summary(loader, names, units, source_index=None) -> tuple[str, str
     def _line(name: str) -> str:
         info = index.get(name) or {}
         parts = [bare_name(name, loader)]
-        for key in ("device", "ecu", "group"):
+        for key in ("ecu", "device", "group"):
             value = str(info.get(key) or "").strip()
             if value:
                 parts.append(value)
         unit = str(unit_map.get(name, "") or "").strip()
         if unit and unit not in ("", "-"):
             parts.append(unit)
-        return " ｜ ".join(parts)
+        return " · ".join(parts)
 
     if len(names) == 1:
-        line = _line(names[0])
-        return line, _line(names[0])
+        line = identity_line(loader, names[0], source_index)
+        return line, line
 
     tooltip = "\n".join(_line(name) for name in names)
     # 需求 §9.2：多选给来源分布（ECU 优先，缺失时回退设备 / 组）
@@ -428,11 +430,9 @@ class MyTableWidget(QTableWidget):
                 bare_name(original_name, self._loader),
             )
             name_item.setToolTip(
-                tooltip_text(
-                    self._loader, original_name, self._source_index, unit
+                identity_tooltip(
+                    self._loader, original_name, unit, self._source_index
                 )
-                if self._loader is not None
-                else var_tooltip(original_name, unit)
             )
 
             # 设置有效性数据（用于排序和delegate绘制彩色方块）
@@ -764,9 +764,7 @@ class MyTableWidget(QTableWidget):
                 Qt.ItemDataRole.UserRole + 3, bare_name(name, loader)
             )
             name_item.setToolTip(
-                tooltip_text(loader, name, self._source_index, unit)
-                if loader is not None
-                else var_tooltip(name, unit)
+                identity_tooltip(loader, name, unit, self._source_index)
             )
 
             # 为所有item设置有效性数据（用于排序和delegate绘制彩色方块）

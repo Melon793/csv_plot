@@ -94,6 +94,21 @@ def source_short_label(
     return " · ".join(parts)
 
 
+def identity_line(loader, name: str, index: dict | None = None) -> str:
+    """单行来源描述：``ECU <ecu> · 设备 <device> · 组 <group>``。
+
+    只列非空字段，顺序固定 ECU→设备→组；无来源索引（CSV / Excel / BLF）
+    或变量无归属时返回空串。tooltip 与底部信息条共用，保证口径一致。
+    """
+    info = source_info(loader, name, index)
+    parts = []
+    for label, key in (("ECU", "ecu"), ("设备", "device"), ("组", "group")):
+        value = str(info.get(key) or "").strip()
+        if value:
+            parts.append(f"{label} {value}")
+    return " · ".join(parts)
+
+
 def display_label(
     loader,
     name: str,

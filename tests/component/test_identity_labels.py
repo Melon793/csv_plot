@@ -8,10 +8,12 @@ from src.ui.identity_labels import (
     attribution_tooltip,
     bare_name,
     display_label,
+    identity_line,
     source_info,
     source_short_label,
     tooltip_text,
 )
+from src.ui.tooltip_text import identity_tooltip
 
 
 class LabelLoader:
@@ -100,6 +102,69 @@ class TestDisplayLabel:
     def test_no_badge_when_no_source(self):
         loader = LabelLoader({"X": _meta("X")}, {})
         assert display_label(loader, "X", with_badge=True) == "X"
+
+
+class TestIdentityLine:
+    def test_order_and_labels(self):
+        loader = LabelLoader(
+            {},
+            {"Signal_X_G0": {
+                "device": "Dev1", "ecu": "ECU_A", "group": "10ms",
+            }},
+        )
+        assert identity_line(loader, "Signal_X_G0") == (
+            "ECU ECU_A · 设备 Dev1 · 组 10ms"
+        )
+
+    def test_skips_missing_fields(self):
+        loader = LabelLoader({}, {"Signal_X_G0": {"group": "10ms"}})
+        assert identity_line(loader, "Signal_X_G0") == "组 10ms"
+
+    def test_no_source_degrades_to_empty(self):
+        assert identity_line(None, "Signal_X") == ""
+        assert identity_line(LabelLoader({}, {}), "Signal_X") == ""
+
+    def test_index_param_avoids_refetch(self):
+        loader = LabelLoader({}, {"Signal_X_G0": {"ecu": "ECU_A"}})
+        index = loader.get_source_index()
+        loader.index_calls = 0
+        assert identity_line(loader, "Signal_X_G0", index) == "ECU ECU_A"
+        assert loader.index_calls == 0
+
+
+class TestIdentityTooltip:
+    def test_name_unit_and_source(self):
+        loader = LabelLoader(
+            {"Signal_X_G5": _meta("Signal_X", unit="bar")},
+            {"Signal_X_G5": {
+                "device": "Dev1", "ecu": "ECU_A", "group": "10ms",
+            }},
+        )
+        text = identity_tooltip(loader, "Signal_X_G5", "bar")
+        assert "<b>Signal_X</b>" in text
+        assert "(bar)" in text
+        assert "ECU ECU_A · 设备 Dev1 · 组 10ms" in text
+        assert "_G" not in text
+        # 采样率 / 点数不再进提示，避免提示过宽
+        assert "100 Hz" not in text and "428k" not in text
+
+    def test_no_unit_no_source_is_single_line(self):
+        text = identity_tooltip(None, "Signal_X", "")
+        assert "<b>Signal_X</b>" in text
+        assert "<br>" not in text
+
+    def test_dash_unit_omitted(self):
+        text = identity_tooltip(None, "Signal_X", "-")
+        assert "(" not in text
+
+    def test_escapes_name_unit_and_source(self):
+        loader = LabelLoader(
+            {"A<B>&C_G0": _meta("A<B>&C", unit="d<g")},
+            {"A<B>&C_G0": {"ecu": "E<U>", "group": "10<ms>"}},
+        )
+        text = identity_tooltip(loader, "A<B>&C_G0", "d<g")
+        assert "&lt;" in text and "&amp;" in text
+        assert "<B>" not in text and "<U>" not in text
 
 
 class TestTooltips:

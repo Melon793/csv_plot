@@ -61,8 +61,9 @@ def test_populate_stores_bare_name_for_display_only(qapp):
             assert display == internal
         # 逻辑键保持不变
         assert table.var_name_at(row) == internal
-    assert "ECU_A · Dev1" in table.item(0, 0).toolTip()
-    assert "_G" not in table.item(0, 0).toolTip()
+    tip = table.item(0, 0).toolTip()
+    assert "ECU ECU_A" in tip and "设备 Dev1" in tip
+    assert "_G" not in tip
     table.deleteLater()
 
 
@@ -126,15 +127,18 @@ def test_selection_summary_single_and_multi(qapp):
     units = {name: meta.unit for name, meta in loader._meta.items()}
 
     line, tooltip = selection_summary(loader, ["Press_G0"], units, index)
-    assert line == "Press ｜ Dev1 ｜ ECU_A ｜ 10ms ｜ bar"
+    assert line == "ECU ECU_A · 设备 Dev1 · 组 10ms"
     assert tooltip == line
+
+    # 无来源时单选信息条为空：不重复列表里已有的变量名 / 单位
+    assert selection_summary(loader, ["Press_G0"], units, {}) == ("", "")
 
     line, tooltip = selection_summary(
         loader, ["Press_G0", "Speed"], units, index
     )
     assert line == "已选 2 条 · ECU_A×2"
-    assert "Press ｜ Dev1 ｜ ECU_A ｜ 10ms ｜ bar" in tooltip
-    assert "Speed ｜ Dev1 ｜ ECU_A ｜ 10ms ｜ km/h" in tooltip
+    assert "Press · ECU_A · Dev1 · 10ms · bar" in tooltip
+    assert "Speed · ECU_A · Dev1 · 10ms · km/h" in tooltip
 
     same_unit = {"Press_G0": "bar", "Speed": "bar"}
     line, _ = selection_summary(

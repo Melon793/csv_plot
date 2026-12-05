@@ -1,7 +1,6 @@
 """绘图变量编辑器"""
 
 from __future__ import annotations
-import html
 import math
 import re
 import sys
@@ -60,9 +59,14 @@ from src.core.data_types import (
 from src.core.logger import get_logger
 from src.ui import theme
 from src.ui.drag_drop import parse_var_names_from_mimedata
-from src.ui.identity_labels import bare_name, source_short_label, tooltip_text
+from src.ui.identity_labels import (
+    bare_name,
+    identity_line,
+    source_short_label,
+    tooltip_text,
+)
 from src.ui.table_selection import select_table_row
-from src.ui.tooltip_text import var_tooltip
+from src.ui.tooltip_text import identity_tooltip
 from src.ui.widgets.curve_style_panel import exec_curve_panel
 from src.ui.widgets.variable_search_bar import VariableSearchBar
 
@@ -886,27 +890,14 @@ class PlotVariableEditorDialog(QDialog):
         return f" ·{label}" if label else ""
 
     def _row_tooltip(self, var_name: str) -> str:
-        """悬停提示：裸名 + 单位 + 完整来源与 group，不含内部名。"""
+        """悬停提示：裸名（单位）+ 来源短行，不含采样率/点数与内部名。"""
         try:
             unit = self.plot_widget.units.get(var_name, "")
         except RuntimeError:
             unit = ""
-        loader = self._identity_loader
-        base = bare_name(var_name, loader)
-        tip = var_tooltip(base, unit)
-        detail = tooltip_text(loader, var_name, index=self._identity_index)
-        # tooltip_text 首段是裸名，与上面的标题重复，去掉后再作为次级行
-        prefix = f"{base} · "
-        if detail.startswith(prefix):
-            detail = detail[len(prefix):]
-        elif detail == base:
-            detail = ""
-        if detail:
-            tip = tip[: -len("</qt>")] + (
-                f"<br><span style='{theme.muted_text(11)}'>"
-                f"{html.escape(detail)}</span></qt>"
-            )
-        return tip
+        return identity_tooltip(
+            self._identity_loader, var_name, unit, self._identity_index
+        )
 
     def _row_source_line(self, var_name: str) -> str:
         """纯文本来源行：裸名 · ECU · 设备 · 组 · 采样率 · 点数。"""
@@ -915,10 +906,12 @@ class PlotVariableEditorDialog(QDialog):
         )
 
     def _legend_tooltip(self, var_name: str, default_name: str) -> str:
-        """Legend 输入框提示：默认名 + 来源行（无来源时不重复裸名）。"""
+        """Legend 输入框提示：默认名 + 来源行（无来源时只提示默认名）。"""
         text = f"自定义 Legend 显示名；留空恢复默认：{default_name}"
-        detail = self._row_source_line(var_name)
-        if detail and detail != bare_name(var_name, self._identity_loader):
+        detail = identity_line(
+            self._identity_loader, var_name, self._identity_index
+        )
+        if detail:
             text += f"\n{detail}"
         return text
 
