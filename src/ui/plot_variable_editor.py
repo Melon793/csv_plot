@@ -1,9 +1,11 @@
 """绘图变量编辑器"""
 
 from __future__ import annotations
+import html
 import math
 import re
 import sys
+from collections import Counter
 from PySide6.QtCore import (
     QEvent,
     QEventLoop,
@@ -58,6 +60,7 @@ from src.core.data_types import (
 from src.core.logger import get_logger
 from src.ui import theme
 from src.ui.drag_drop import parse_var_names_from_mimedata
+from src.ui.identity_labels import bare_name, source_short_label, tooltip_text
 from src.ui.table_selection import select_table_row
 from src.ui.tooltip_text import var_tooltip
 from src.ui.widgets.curve_style_panel import exec_curve_panel
@@ -359,6 +362,21 @@ def _visible_grid_dim(page, attr: str, fallback: int) -> int:
     return value if value > 0 else fallback
 
 
+class _InfoLabel(QLabel):
+    """底部提示行：不把整行文本宽度计入布局最小宽。
+
+    R6 单选提示会带上 ``裸名 · ECU · 组 · 采样率 · 点数``，文本长度不可控；
+    若按 QLabel 默认行为，长来源会把对话框最小宽顶大（最小窗宽 560 的布局
+    约束随之失效）。只裁 minimumSizeHint 宽度，sizeHint 照旧参与分配，
+    空间不足时由 QLabel 直接裁切，完整内容进 tooltip。
+    """
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+
 class PlotVariableEditorDialog(QDialog):
     """
     绘图变量编辑器对话框类
@@ -383,6 +401,12 @@ class PlotVariableEditorDialog(QDialog):
         # 固定列（显示/样式/Factor/Offset）是否已完成首次内容自适应：
         # 仅首帧数据填充后执行一次，后续 reload 不重算（尊重用户手动拖拽）
         self._columns_sized = False
+
+        # R6：身份展示缓存（loader / 来源索引 / 裸名计数）。整表重建或
+        # 增量刷新时一次算好，行构造复用，避免逐行复制整份来源索引。
+        self._identity_loader = None
+        self._identity_index: dict = {}
+        self._bare_counts: Counter = Counter()
 
         # C4 列宽引擎（D1+D10）：双弹性列 + 定宽列 + 最小宽 + 横滚兜底 +
         # 全局记忆。_width_guard 防程序化 setColumnWidth 与 sectionResized
@@ -598,9 +622,12 @@ class PlotVariableEditorDialog(QDialog):
         # 476px，比最小窗宽 560 还宽松。提示不再要 margin-top：它在按钮行里
         # 会被布局垂直居中，留着会把文字压偏 10px。
         bottom_layout = QHBoxLayout()
-        info_label = QLabel("提示：拖拽变量到此窗口，或用上方搜索框添加")
-        info_label.setStyleSheet("color: gray; font-size: 12px;")
-        bottom_layout.addWidget(info_label)
+        # R6：提示行提为成员，on_selection_changed 内更新来源提示。
+        # 横向 Ignored：来源文本可能很长，不能反过来顶大对话框最小宽。
+        self._info_hint = "提示：拖拽变量到此窗口，或用上方搜索框添加"
+        self.info_label = _InfoLabel(self._info_hint)
+        self.info_label.setStyleSheet("color: gray; font-size: 12px;")
+        bottom_layout.addWidget(self.info_label)
         bottom_layout.addStretch()
 
         self.ok_btn = QPushButton("确定")
@@ -729,6 +756,9 @@ class PlotVariableEditorDialog(QDialog):
         # 身份行顺带校正（打开时已算过一次；这里兜住重载期间页名/页序变化，
         # 且不依赖搜索栏是否建成）
         self._refresh_identity()
+        # R6：loader 已替换，来源索引 / 裸名计数随之失效；选中提示下次刷新即新值
+        self._refresh_identity_cache()
+        self._update_info_label()
         if self.search_bar is None:
             return
         pw = self.plot_widget
@@ -805,8 +835,96 @@ class PlotVariableEditorDialog(QDialog):
             # 不用 focus_search_edit()（会 selectAll 打断输入），直接 setFocus
             self.search_bar.search_edit.setFocus()
 
+    # ------------------------------------------------------------------
+    # R6：裸名 + 同名来源徽标（身份展示缓存）
+    # ------------------------------------------------------------------
+    def _identity_plot_names(self) -> list[str]:
+        """参与同名计数的全部行：真实曲线 + 失效占位。"""
+        try:
+            names = list(getattr(self.plot_widget, "curves", {}) or {})
+            names += list(getattr(self.plot_widget, "invalid_curves", {}) or {})
+        except RuntimeError:
+            return []
+        return names
+
+    def _refresh_identity_cache(self) -> None:
+        """一次取 loader / 来源索引 / 裸名计数，行构造复用。"""
+        loader = None
+        try:
+            pw = self.plot_widget
+            loader = getattr(pw.window(), "loader", None) if pw is not None else None
+        except RuntimeError:
+            # plot_widget 的 C++ 对象已销毁（子图关闭/重建）
+            loader = None
+        index: dict = {}
+        get_index = getattr(loader, "get_source_index", None)
+        if callable(get_index):
+            try:
+                index = get_index() or {}
+            except (KeyError, AttributeError, RuntimeError):
+                index = {}
+        counts = Counter(
+            bare_name(name, loader) for name in self._identity_plot_names()
+        )
+        self._identity_loader = loader
+        self._identity_index = index
+        self._bare_counts = counts
+
+    def _row_base_text(self, var_name: str, unit: str) -> str:
+        """变量名列基础文本：裸名 (单位)，永不含 ``_G``。"""
+        base = bare_name(var_name, self._identity_loader)
+        return f"{base} ({unit})" if unit else base
+
+    def _source_badge_suffix(self, var_name: str) -> str:
+        """仅同名兄弟（裸名计数 > 1）追加来源短标签；非同名不追加。"""
+        loader = self._identity_loader
+        if loader is None:
+            return ""
+        if self._bare_counts.get(bare_name(var_name, loader), 0) <= 1:
+            return ""
+        label = source_short_label(loader, var_name, self._identity_index)
+        return f" ·{label}" if label else ""
+
+    def _row_tooltip(self, var_name: str) -> str:
+        """悬停提示：裸名 + 单位 + 完整来源与 group，不含内部名。"""
+        try:
+            unit = self.plot_widget.units.get(var_name, "")
+        except RuntimeError:
+            unit = ""
+        loader = self._identity_loader
+        base = bare_name(var_name, loader)
+        tip = var_tooltip(base, unit)
+        detail = tooltip_text(loader, var_name, index=self._identity_index)
+        # tooltip_text 首段是裸名，与上面的标题重复，去掉后再作为次级行
+        prefix = f"{base} · "
+        if detail.startswith(prefix):
+            detail = detail[len(prefix):]
+        elif detail == base:
+            detail = ""
+        if detail:
+            tip = tip[: -len("</qt>")] + (
+                f"<br><span style='{theme.muted_text(11)}'>"
+                f"{html.escape(detail)}</span></qt>"
+            )
+        return tip
+
+    def _row_source_line(self, var_name: str) -> str:
+        """纯文本来源行：裸名 · ECU · 设备 · 组 · 采样率 · 点数。"""
+        return tooltip_text(
+            self._identity_loader, var_name, index=self._identity_index
+        )
+
+    def _legend_tooltip(self, var_name: str, default_name: str) -> str:
+        """Legend 输入框提示：默认名 + 来源行（无来源时不重复裸名）。"""
+        text = f"自定义 Legend 显示名；留空恢复默认：{default_name}"
+        detail = self._row_source_line(var_name)
+        if detail and detail != bare_name(var_name, self._identity_loader):
+            text += f"\n{detail}"
+        return text
+
     def load_current_curves(self):
         """加载当前绘图中的曲线（统一版：curves + 失效占位）"""
+        self._refresh_identity_cache()
         # 先清空表格
         self.var_table.setRowCount(0)
 
@@ -1245,6 +1363,9 @@ class PlotVariableEditorDialog(QDialog):
             self.load_current_curves()
             return
 
+        if path in ("append", "remove"):
+            # R6：同名兄弟数量变化会影响所有行的来源徽标，整表就地重算
+            self._refresh_rows_in_place()
         self.update_button_states()
 
     def _refresh_rows_in_place(self):
@@ -1254,6 +1375,7 @@ class PlotVariableEditorDialog(QDialog):
         或图例面板切换样式后的回填）。程序化回填一律 QSignalBlocker，
         防 valueChanged/editingFinished 回环（评审 P1-6）。
         """
+        self._refresh_identity_cache()
         table = self.var_table
         for row in range(table.rowCount()):
             var_name = table.item(row, 1).data(Qt.ItemDataRole.UserRole)
@@ -1265,14 +1387,21 @@ class PlotVariableEditorDialog(QDialog):
                 with QSignalBlocker(checkbox):
                     checkbox.setChecked(curve_info.visible)
             unit = self.plot_widget.units.get(var_name, "")
-            base = f"{var_name} ({unit})" if unit else var_name
+            base = self._row_base_text(var_name, unit)
             name_item = table.item(row, 1)
             if name_item is not None:
-                name_item.setText(base + _name_badges(curve_info))
+                name_item.setText(
+                    base
+                    + _name_badges(curve_info)
+                    + self._source_badge_suffix(var_name)
+                )
+                name_item.setToolTip(self._row_tooltip(var_name))
             name_edit = table.cellWidget(row, 2)
             if name_edit is not None:
                 with QSignalBlocker(name_edit):
                     name_edit.setText(getattr(curve_info, "display_name", ""))
+                    name_edit.setPlaceholderText(base)
+                name_edit.setToolTip(self._legend_tooltip(var_name, base))
             style_cell = table.cellWidget(row, 3)
             if style_cell is not None:
                 style_cell.set_state(curve_info.color, _style_summary(curve_info))
@@ -1470,12 +1599,16 @@ class PlotVariableEditorDialog(QDialog):
         )
         self.var_table.setCellWidget(row, 0, checkbox)
 
-        # 变量名和单位（C4：徽标后缀 名/ƒ，D7）
+        # 变量名和单位（C4：徽标后缀 名/ƒ，D7；R6：裸名 + 同名来源徽标）
         unit = self.plot_widget.units.get(var_name, "")
-        display_text = f"{var_name} ({unit})" if unit else var_name
-        name_item = QTableWidgetItem(display_text + _name_badges(curve_info))
+        display_text = self._row_base_text(var_name, unit)
+        name_item = QTableWidgetItem(
+            display_text
+            + _name_badges(curve_info)
+            + self._source_badge_suffix(var_name)
+        )
         name_item.setData(Qt.ItemDataRole.UserRole, var_name)
-        name_item.setToolTip(var_tooltip(var_name, unit))
+        name_item.setToolTip(self._row_tooltip(var_name))
         name_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
         self.var_table.setItem(row, 1, name_item)
 
@@ -1484,7 +1617,7 @@ class PlotVariableEditorDialog(QDialog):
         name_edit = QLineEdit()
         name_edit.setPlaceholderText(default_name)
         name_edit.setText(getattr(curve_info, "display_name", ""))
-        name_edit.setToolTip(f"自定义 Legend 显示名；留空恢复默认：{default_name}")
+        name_edit.setToolTip(self._legend_tooltip(var_name, default_name))
         name_edit.editingFinished.connect(
             lambda name=var_name, ed=name_edit: self._on_legend_name_changed(name, ed)
         )
@@ -1574,11 +1707,13 @@ class PlotVariableEditorDialog(QDialog):
             item = self.var_table.item(row, 1)
             if item is not None:
                 var_name = item.data(Qt.ItemDataRole.UserRole)
-        act_name = act_xf = act_all = None
+        act_name = act_xf = act_all = act_copy = None
         if var_name:
             act_name = menu.addAction("重置显示名")
             act_xf = menu.addAction("重置变换（factor=1, offset=0）")
             act_all = menu.addAction("重置该行全部")
+            # R6：内部名只进剪贴板，不在界面展示（需求 9.1）
+            act_copy = menu.addAction("复制内部变量名")
             menu.addSeparator()
         self._add_sort_actions(menu)
         self._update_sort_menu_actions(menu)
@@ -1594,6 +1729,8 @@ class PlotVariableEditorDialog(QDialog):
         elif chosen is act_all:
             mcm.apply_curve_display_name(var_name, "")
             mcm.apply_curve_transform(var_name, 1.0, 0.0)
+        elif chosen is act_copy:
+            QApplication.clipboard().setText(var_name)
 
     @staticmethod
     def _draw_mode_tooltip(curve_info) -> str:
@@ -1663,10 +1800,12 @@ class PlotVariableEditorDialog(QDialog):
         self.var_table.setCellWidget(row, 0, checkbox)
 
         unit = self.plot_widget.units.get(var_name, "")
-        base = f"{var_name} ({unit})" if unit else var_name
-        name_item = QTableWidgetItem(f"{base}（缺失）")
+        base = self._row_base_text(var_name, unit)
+        name_item = QTableWidgetItem(
+            f"{base}（缺失）" + self._source_badge_suffix(var_name)
+        )
         name_item.setData(Qt.ItemDataRole.UserRole, var_name)
-        name_item.setToolTip(var_tooltip(var_name, unit))
+        name_item.setToolTip(self._row_tooltip(var_name))
         # 占位行标记（UserRole+1）：增量刷新据此识别占位行并回退全量重建，
         # 避免复活后残留灰名"（缺失）"文本（§6.3）
         name_item.setData(Qt.ItemDataRole.UserRole + 1, True)
@@ -1679,6 +1818,7 @@ class PlotVariableEditorDialog(QDialog):
         name_edit = QLineEdit()
         name_edit.setPlaceholderText(base)
         name_edit.setText(getattr(ref, "display_name", ""))
+        name_edit.setToolTip(self._legend_tooltip(var_name, base))
         name_edit.editingFinished.connect(
             lambda name=var_name, ed=name_edit: self._on_legend_name_changed(name, ed)
         )
@@ -1718,8 +1858,37 @@ class PlotVariableEditorDialog(QDialog):
             invalid[var_name].visible_preference = is_visible
 
     def on_selection_changed(self):
-        """选择改变时的处理"""
+        """选择改变时的处理：按钮态 + 底部来源提示（R6）。"""
         self.update_button_states()
+        self._update_info_label()
+
+    def _update_info_label(self):
+        """底部提示：单选给完整来源，多选给条数与单位一致性。"""
+        label = getattr(self, "info_label", None)
+        if label is None:
+            return
+        names = self._selected_var_names()
+        if not names:
+            label.setText(self._info_hint)
+            label.setToolTip("")
+            return
+        if len(names) == 1:
+            text = self._row_source_line(next(iter(names)))
+        else:
+            units = {
+                str(self.plot_widget.units.get(name, "") or "").strip()
+                for name in names
+            }
+            units = {unit for unit in units if unit not in ("", "-")}
+            if not units:
+                unit_text = "无单位"
+            elif len(units) == 1:
+                unit_text = f"单位一致（{next(iter(units))}）"
+            else:
+                unit_text = "单位不一致"
+            text = f"已选 {len(names)} 条 · {unit_text}"
+        label.setText(text)
+        label.setToolTip(text if text != self._info_hint else "")
 
     def on_cell_clicked(self, row, column):
         """单元格点击事件（C4）：样式格 item 区域补开面板。
