@@ -48,6 +48,7 @@ from PySide6.QtGui import (  # noqa: E402
     QColor,
     QIcon,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
     QAction,
@@ -170,6 +171,60 @@ class _TitleCollapseChip(ChromeButton):
             painter.drawLine(
                 center + QPointF(dx - 1.5, 0.0), center + QPointF(dx + 1.5, 4.0)
             )
+
+
+class _FunnelChip(ChromeButton):
+    """单位行筛选入口：矢量漏斗＋原生壳，激活态品牌蓝。
+
+    ChromeButton 默认把 mac 尺寸钉在 Large 档；这里要与约 23px 高的单位
+    输入框同高，故改 Mini 档（Win/Fusion 忽略该属性）。纯图标入口，语义
+    依赖 tooltip 与 accessibleName。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._active = False
+        self.setAttribute(Qt.WidgetAttribute.WA_MacNormalSize, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacMiniSize, True)
+        self.setToolTip("筛选变量（设备 / ECU）")
+        self.setAccessibleName("筛选")
+        self.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def set_active(self, active: bool) -> None:
+        active = bool(active)
+        if active != self._active:
+            self._active = active
+            self.update()
+
+    def is_active(self) -> bool:
+        return self._active
+
+    def _glyph_color(self):
+        if not self.isEnabled():
+            return QColor(self._COLOR_DISABLED)
+        if self._active:
+            return QColor(theme.ACCENT)
+        return QColor(
+            self._COLOR_HOVER if self.underMouse() else theme.TEXT_PRIMARY
+        )
+
+    def _draw_glyph(self, painter, color):
+        center = QPointF(self.rect().center())
+        pen = QPen(color, 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        path = QPainterPath(center + QPointF(-5.2, -4.6))
+        path.lineTo(center + QPointF(5.2, -4.6))
+        path.lineTo(center + QPointF(1.6, 0.2))
+        path.lineTo(center + QPointF(1.6, 4.4))
+        path.lineTo(center + QPointF(-1.6, 3.2))
+        path.lineTo(center + QPointF(-1.6, 0.2))
+        path.closeSubpath()
+        painter.drawPath(path)
 
 
 class _ElidedLabel(QLabel):
@@ -1659,9 +1714,21 @@ class MainWindow(QMainWindow):
 
         self.unit_filter_input = QLineEdit(left_widget)
         self.unit_filter_input.setPlaceholderText("输入单位关键词（空格分隔）")
-        self.unit_filter_input.setContentsMargins(60, 0, 0, 0)
         self.unit_filter_input.textChanged.connect(self.filter_variables)
-        left_layout.addWidget(self.unit_filter_input)
+
+        # 筛选入口与单位关键词同属“缩小列表”，放在输入行左侧；
+        # 取代旧的 setContentsMargins(60,...) 视觉缩进，顺带利用该空白。
+        unit_row = QHBoxLayout()
+        unit_row.setContentsMargins(0, 0, 0, 0)
+        unit_row.setSpacing(5)
+        self.source_filter_btn = _FunnelChip(left_widget)
+        self.source_filter_btn.setFixedSize(
+            28, max(22, self.unit_filter_input.sizeHint().height())
+        )
+        self.source_filter_btn.clicked.connect(self.open_source_filter_popup)
+        unit_row.addWidget(self.source_filter_btn, 0)
+        unit_row.addWidget(self.unit_filter_input, 1)
+        left_layout.addLayout(unit_row)
 
         button_layout = QHBoxLayout()
         button_layout.setContentsMargins(0, 0, 0, 0)
@@ -1673,22 +1740,9 @@ class MainWindow(QMainWindow):
         # 原先这里还有「CAN 数据库…」按钮：只撤入口、不撤实现，能力换成
         # 状态栏 CAN 段 + 抽屉页脚「重选数据库…」（§6），选库框原样保留。
 
+        # 数据文件动作归一行；筛选入口在单位行（纯图标），不再占按钮位。
         button_layout.addWidget(self.load_btn, 3)
         button_layout.addWidget(self.reload_btn, 1)
-
-        # R5 / S1：来源筛选入口挂在导入/重载同一行，右侧徽章显示过滤结果。
-        # 窄按钮：最小宽贡献封顶，否则三枚按钮会把整窗最小宽顶出 800px 屏。
-        self.source_filter_btn = _CompactRowButton("筛选来源 ▾", left_widget)
-        self.source_filter_btn.setToolTip("按设备 / ECU 筛选变量")
-        self.source_filter_btn.clicked.connect(self.open_source_filter_popup)
-        button_layout.addWidget(self.source_filter_btn, 3)
-        self.source_filter_badge = QLabel(left_widget)
-        self.source_filter_badge.setStyleSheet(
-            f"background: {theme.CHIP_CUR_BG}; color: {theme.ACCENT};"
-            "border-radius: 7px; padding: 1px 6px; font-size: 11px;"
-        )
-        self.source_filter_badge.setVisible(False)
-        button_layout.addWidget(self.source_filter_badge, 0)
 
         left_layout.addLayout(button_layout)
         self.list_widget = MyTableWidget(left_widget)
@@ -3135,7 +3189,7 @@ class MainWindow(QMainWindow):
         )
         if self._source_filter_popup is not None:
             self._source_filter_popup.refresh(source_index)
-        self._update_source_filter_badge()
+        self._sync_filter_entry_state()
         if removed:
             self._broadcast(
                 f"{len(removed)} 个来源筛选项在新数据中不存在，已恢复为全部",
@@ -3146,23 +3200,11 @@ class MainWindow(QMainWindow):
         state = getattr(self, "_source_filter_state", None)
         return bool(state is not None and state.has_active())
 
-    def _update_source_filter_badge(self):
-        badge = getattr(self, "source_filter_badge", None)
-        if badge is None:
-            return
-        if not self._source_filter_active():
-            badge.setVisible(False)
-            return
-        total = self.list_widget.rowCount()
-        visible = self.list_widget.visible_row_count()
-        removed = max(0, total - visible)
-        if removed <= 0:
-            badge.setVisible(False)
-            return
-        text = f"排除 {removed}" if removed <= visible else f"仅 {visible} 项"
-        badge.setText(text)
-        badge.setToolTip(f"来源筛选已启用：{text}（共 {total} 项）")
-        badge.setVisible(True)
+    def _sync_filter_entry_state(self):
+        """筛选入口激活态：启用来源筛选时漏斗染品牌蓝。"""
+        chip = getattr(self, "source_filter_btn", None)
+        if chip is not None and hasattr(chip, "set_active"):
+            chip.set_active(self._source_filter_active())
 
     def _update_variable_info(self):
         info_label = getattr(self, "var_info_label", None)

@@ -49,7 +49,7 @@ class CursorSyncManager(MainWindowBaseManager):
         # 无过滤条件：显示全部行
         if not name_keywords and not unit_keywords and source_filter is None:
             self.mw.list_widget.show_all_rows()
-            self._notify_filter_badge()
+            self._notify_filter_entry_state()
             self._notify_variable_info()
             return
 
@@ -60,7 +60,7 @@ class CursorSyncManager(MainWindowBaseManager):
             self.mw.units,
             source_filter=source_filter,
         )
-        self._notify_filter_badge()
+        self._notify_filter_entry_state()
         self._notify_variable_info()
 
     def _notify_variable_info(self) -> None:
@@ -69,8 +69,8 @@ class CursorSyncManager(MainWindowBaseManager):
         if callable(updater):
             updater()
 
-    def _notify_filter_badge(self) -> None:
-        updater = getattr(self.mw, "_update_source_filter_badge", None)
+    def _notify_filter_entry_state(self) -> None:
+        updater = getattr(self.mw, "_sync_filter_entry_state", None)
         if callable(updater):
             updater()
 

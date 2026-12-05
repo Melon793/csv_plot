@@ -135,6 +135,7 @@ def test_filter_variables_refreshes_info_in_both_branches(qapp):
     from src.ui.cursor_sync_manager import CursorSyncManager
 
     calls = []
+    state_calls = []
 
     class _FakeMW:
         pass
@@ -149,7 +150,7 @@ def test_filter_variables_refreshes_info_in_both_branches(qapp):
         hide_non_matching=lambda *args, **kwargs: None,
     )
     fake._source_filter_state = SourceFilterState()
-    fake._update_source_filter_badge = lambda: None
+    fake._sync_filter_entry_state = lambda: state_calls.append(True)
     fake._update_variable_info = lambda: calls.append(True)
     manager = CursorSyncManager(fake)
 
@@ -157,6 +158,7 @@ def test_filter_variables_refreshes_info_in_both_branches(qapp):
     fake.filter_input.setText("zzz_no_match")
     manager.filter_variables()  # 关键词过滤分支
     assert len(calls) == 2
+    assert len(state_calls) == 2
 
 
 def test_source_counts_and_available_values_skip_empty_source():
