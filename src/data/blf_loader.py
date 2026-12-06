@@ -353,6 +353,9 @@ class BLFLazyLoader:
         self._metadata: list[VarMetadata] = []
         self._var_to_meta: dict[str, VarMetadata] = {}
         self._var_to_sig: dict[str, CanSignalSpec] = {}
+        #: 显示名 → {device, ecu, group, message}（R5/P1）。随 _build_metadata
+        #: 重建失效；惰性构建，避免每次打开筛选浮层重扫 5k 元数据。
+        self._source_index: Optional[dict[str, dict]] = None
         self._buckets: list[_MessageBucket] = []
         self._raw_groups: dict[int, list[VarMetadata]] = {}
         self._group_labels: dict[int, str] = {}
@@ -688,6 +691,9 @@ class BLFLazyLoader:
         self._var_to_sig = {}
         self._raw_groups = {}
         self._group_labels = {}
+        # 来源索引派生自元数据 / bucket.frame；bind 成功与两条回滚路径都会
+        # 走到这里，故把唯一失效点放在本方法开头，避免三处漏清。
+        self._source_index = None
         unmatched: list[tuple[int, int, bool, int]] = []
 
         candidates: list[tuple[int, _MessageBucket, CanSignalSpec, str]] = []
@@ -886,6 +892,7 @@ class BLFLazyLoader:
                     container.clear()
             self._signal_cache_bytes = 0
             self._time_cache_bytes = 0
+            self._source_index = None
             self._buckets = []
             # canmatrix 的整棵 Frame/Signal 对象图跟着数据库走：loader 关闭后
             # 仍可能被「最近文件」/pending 列表引用，留着等于继续常驻一份 DBC。
@@ -1145,6 +1152,48 @@ class BLFLazyLoader:
                 "enum_map": meta.enum_map,
                 "can": can_dict,
             }
+
+    def _message_label(self, bucket: _MessageBucket) -> str:
+        """报文显示标签：``0x16A DemoMsg``（扩展帧 ID 后加 E）。"""
+        label = f"0x{bucket.can_id:X}" + ("E" if bucket.extended else "")
+        name = bucket.frame.name if bucket.frame is not None else ""
+        return f"{label} {name}" if name else label
+
+    def get_source_index(self) -> dict[str, dict]:
+        """返回 显示名 → ``{device, ecu, group, message}`` 的来源索引（R5/P1）。
+
+        口径与 MDF 侧一致：``device`` / ``ecu`` / ``group`` 供身份提示与筛选；
+        BLF 额外提供 ``message``，作为筛选浮层的「报文」维度。空字段不写入
+        （例如 DBC 没写发送节点时不出现 ``ecu``）。
+
+        Returns:
+            dict[str, dict]: 每个变量一份来源副本；关闭后抛 ``KeyError``。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            if self._source_index is not None:
+                return {k: dict(v) for k, v in self._source_index.items()}
+            index: dict[str, dict] = {}
+            for meta in self._metadata:
+                gi = meta.group_index
+                if gi < 0 or gi >= len(self._buckets):
+                    continue
+                bucket = self._buckets[gi]
+                label = self._message_label(bucket)
+                info = {
+                    "device": format_bus_channel(
+                        bucket.channel,
+                        self.channel_aliases.get(bucket.channel),
+                    ),
+                    "group": label,
+                    "message": label,
+                }
+                frame = bucket.frame
+                if frame is not None and frame.senders:
+                    info["ecu"] = "、".join(frame.senders)
+                index[meta.name] = info
+            self._source_index = index
+            return {k: dict(v) for k, v in index.items()}
 
     @staticmethod
     def _mux_text(frame: Optional[CanFrameSpec], sig: CanSignalSpec) -> str:

@@ -22,6 +22,7 @@ from src.data.can_database import (  # noqa: E402
     CanDatabaseSet,
     CanFrameSpec,
     CanSignalSpec,
+    _frame_senders,
     _path_key,
     import_type_for,
 )
@@ -95,7 +96,40 @@ def test_frame_identity(db):
         assert frame.dlc == spec["size"]
         assert frame.cycle_time_s == pytest.approx(spec["cycle_ms"] / 1000.0)
         assert frame.comment == spec.get("comment", "")
+        assert frame.senders == (spec["sender"],)
         assert frame.db_path.endswith("syn.dbc")
+
+
+def test_frame_senders_split_placeholders_and_dedupe():
+    """canmatrix 对 ``A,B`` 返回单字符串；helper 负责拆分/去重/去占位符。"""
+    class _Frame:
+        transmitters = ["A,B", "C", " C ", "", "Vector__XXX"]
+
+    class _NoSender:
+        transmitters = []
+
+    assert _frame_senders(_Frame()) == ("A", "B", "C")
+    assert _frame_senders(_NoSender()) == ()
+
+
+def test_dbc_frame_without_sender_has_empty_senders(tmp_path):
+    """DBC 的 Vector__XXX 表示无发送节点，不能变成伪造的 ECU 值。"""
+    frame = dict(CAN_FRAMES[0])
+    frame.pop("sender", None)
+    path = write_dbc(tmp_path / "nosender.dbc", [frame])
+
+    loaded = CanDatabaseSet([str(path)]).find_frame(0, 0x1A0)
+    assert loaded is not None
+    assert loaded.senders == ()
+
+
+def test_arxml_without_transmitters_degrades_to_empty_senders(tmp_path):
+    """ARXML 夹具不携带 transmitters：senders 为空，且不得抛异常。"""
+    path = write_arxml(tmp_path / "syn.arxml", [CAN_FRAMES[0]])
+
+    loaded = CanDatabaseSet([str(path)]).find_frame(0, 0x1A0)
+    assert loaded is not None
+    assert loaded.senders == ()
 
 
 def test_intel_signal_attributes(db):

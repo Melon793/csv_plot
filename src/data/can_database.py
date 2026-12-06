@@ -263,6 +263,9 @@ class CanFrameSpec:
     is_fd: bool = False
     comment: str = ""
     db_path: str = ""
+    # DBC 的发送节点（transmitters）。canmatrix 1.2 对 ``A,B`` 返回单字符串
+    # ``"A,B"``，这里统一拆成节点元组；无发送节点（Vector__XXX）为空元组。
+    senders: tuple[str, ...] = ()
     # canmatrix 的原始 Frame 对象，**只**在向量化解码不适用（PDU container、
     # 复杂多路复用）时由 ``decode_rows_via_canmatrix`` 调用 ``decode()``；位宽
     # > 64 bit 的普通帧走大整数位提取，不需要它。持有它的代价是几千个信号级
@@ -419,6 +422,26 @@ def _dbc_start_bit(sig: Any) -> int:
         return int(getattr(sig, "start_bit", 0) or 0)
 
 
+def _frame_senders(frame: Any) -> tuple[str, ...]:
+    """DBC 发送节点元组。
+
+    canmatrix 对规范写法 ``BO_ ... A,B`` 返回单元素 ``["A,B"]``（不自动拆分），
+    对 ``Vector__XXX``（无发送节点）返回空列表；这里统一拆分、去空、去重并保序。
+    带空格的畸形写法（``A, B``）会被 canmatrix 自身截断，本函数不负责修复。
+    """
+    out: list[str] = []
+    for raw in getattr(frame, "transmitters", None) or ():
+        for part in str(raw).split(","):
+            name = part.strip()
+            if (
+                name
+                and name.lower() != "vector__xxx"
+                and name not in out
+            ):
+                out.append(name)
+    return tuple(out)
+
+
 def _convert_frame(frame: Any, db_path: str) -> CanFrameSpec:
     can_id, extended = _arbitration(frame)
     dlc = int(getattr(frame, "size", 0) or 0)
@@ -486,6 +509,7 @@ def _convert_frame(frame: Any, db_path: str) -> CanFrameSpec:
         is_fd=_as_bool(getattr(frame, "is_fd", False)),
         comment=str(getattr(frame, "comment", None) or ""),
         db_path=db_path,
+        senders=_frame_senders(frame),
         cm_frame=frame,
     )
     spec.signals = signals

@@ -139,6 +139,7 @@ CONTRACT_METHODS = [
     "get_series", "get_value_from_name", "get_var_group_index",
     "get_group_time_array", "get_group_label", "get_group_variables",
     "search_variables", "get_metadata", "get_channel_info",
+    "get_source_index",
     "get_samples_chunked", "clear_cache", "release_memory", "close",
 ]
 BLF_ONLY_ATTRS = [
@@ -418,6 +419,76 @@ def test_single_bus_names_only_get_the_frame_prefix(loader_and_paths):
     assert not any(n.endswith("_G0") for n in names), names
     # 只出现一次的信号保留裸名
     assert "CoolantTemp" in names
+
+
+def test_source_index_maps_channel_ecu_and_message(loader_and_paths):
+    """显示名 → 通道 / 发送节点 / 报文；返回值必须是副本。"""
+    loader = loader_and_paths[0]
+    name = "EngineData.EngineSpeed"
+    index = loader.get_source_index()
+    info = index[name]
+
+    assert info["device"] == "CAN1"
+    assert info["ecu"] == "EngineECU"
+    assert info["message"] == "0x1A0 EngineData"
+    assert info["group"] == info["message"]
+
+    info["device"] = "MUTATED"
+    assert loader.get_source_index()[name]["device"] == "CAN1"
+
+
+def test_source_index_honours_alias_and_rebinds(tmp_path):
+    """别名变化后必须重建索引；缓存不能把旧别名带过去。"""
+    blf, dbc = write_blf_pair(
+        tmp_path, n=8, buses=(0,), basename="alias", with_unmatched=False
+    )
+    loader = BLFLazyLoader(
+        str(blf), db_paths=[str(dbc)], aliases={0: "Powertrain"}
+    )
+    try:
+        name = next(n for n in loader.var_names if "EngineSpeed" in n)
+        assert loader.get_source_index()[name]["device"] == "CAN1 Powertrain"
+
+        loader.bind_databases([str(dbc)], aliases={0: "Chassis"})
+        assert loader.get_source_index()[name]["device"] == "CAN1 Chassis"
+    finally:
+        loader.close()
+
+
+def test_source_index_covers_both_buses_for_same_id(dual_bus_loader):
+    """同一 ID 在两条总线各一个桶：两个显示名都要有来源，且通道不同。"""
+    index = dual_bus_loader.get_source_index()
+    # 同一信号名也出现在另一条报文（BrakeData）；这里锁定 0x1A0 的两个总线桶
+    engine = {
+        name: info
+        for name, info in index.items()
+        if "EngineSpeed" in name and info["message"] == "0x1A0 EngineData"
+    }
+    assert len(engine) == 2, engine
+
+    by_device = {info["device"]: info for info in engine.values()}
+    assert set(by_device) == {"CAN1", "CAN2"}
+    assert all(info["ecu"] == "EngineECU" for info in by_device.values())
+    assert all(info["group"] == "0x1A0 EngineData" for info in by_device.values())
+
+
+def test_source_index_omits_ecu_when_dbc_has_no_sender(tmp_path):
+    """Vector__XXX：没有发送节点就不写 ecu 键，不能让浮层出现伪造 ECU。"""
+    frame = dict(CAN_FRAMES[0])
+    frame.pop("sender", None)
+    blf, dbc = write_blf_pair(
+        tmp_path, n=8, buses=(0,), basename="notx",
+        with_unmatched=False, frames=(frame,),
+    )
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        name = next(n for n in loader.var_names if "EngineSpeed" in n)
+        info = loader.get_source_index()[name]
+        assert "ecu" not in info
+        assert info["message"] == "0x1A0 EngineData"
+        assert info["device"] == "CAN1"
+    finally:
+        loader.close()
 
 
 def test_unmatched_ids_are_reported_without_blocking_signals(loader_and_paths):
@@ -1002,6 +1073,7 @@ CLOSED_READERS = [
     lambda ldr: ldr.search_variables("Engine"),
     lambda ldr: ldr.get_metadata("EngineSpeed"),
     lambda ldr: ldr.get_channel_info("EngineSpeed"),
+    lambda ldr: ldr.get_source_index(),
     lambda ldr: ldr.get_samples_chunked("EngineSpeed", 0, 10),
 ]
 
