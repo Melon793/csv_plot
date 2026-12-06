@@ -200,11 +200,34 @@ def test_the_progress_dialog_is_quantitative_and_cancellable(blf_flow, tmp_path,
     assert dialog.value() == 100
 
 
-def test_progress_updates_arrive_even_without_a_dialog(blf_flow, tmp_path):
-    """进度回调不能假设框还在 —— close/cancel 与后台线程本来就有竞态。"""
-    _host, manager, _threads = blf_flow
+def test_progress_update_without_dialog_does_not_raise(blf_flow, tmp_path,
+                                                        remembered, dialogs):
+    """进度回调不能假设框还在 —— close/cancel 与后台线程本来就有竞态。
+
+    ``_close_blf_progress`` 会把 ``_blf_progress`` 置空，但后台线程的进度
+    回调仍可能随后抵达：此时必须静默跳过，既不能崩，也不能回头去写那个
+    已经收掉的框（框已析构时再写就是历史上的 SIGSEGV）。
+
+    正向对照不可省：若回调对任何状态都不写，本例会退化成「永不抛异常」的
+    假绿（与 v9.0 评审 P1-08 同一形状）。故先让框活着并断言进度真的落到
+    框上，再验证框没了之后框值不再被改。
+    """
+    _host, manager, threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=16, buses=(0,))
+    remembered([str(dbc)])
+
+    manager.load_csv_file(str(blf))
+    dialog = manager._blf_progress
+    assert dialog is not None, "BLF 扫描期必须挂进度框"
+
+    # 正向对照：框活着时进度真的落到框上
+    threads[0].emit_progress(50)
+    assert dialog.value() == 50, "正向对照失效：本例会退化成假绿"
+
+    # 框没了（close/cancel 与后台线程竞态）→ 静默跳过，且不得回头写旧框
     manager._blf_progress = None
-    manager._on_blf_progress(42)  # 不抛异常即为通过
+    threads[0].emit_progress(60)
+    assert dialog.value() == 50, "框已收掉后不得再写它"
 
 
 def test_closing_the_progress_dialog_is_not_a_cancel(blf_flow, tmp_path,

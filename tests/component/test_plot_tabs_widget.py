@@ -539,9 +539,19 @@ def test_tab_tooltip_empty_text_suppressed(tabs, qapp):
     assert QToolTip.text() == ""
 
 
-def test_tab_tooltip_without_provider_falls_through(tabs, qapp):
+def test_tab_tooltip_without_provider_falls_through(tabs, qapp, monkeypatch):
+    """无 provider：不拦截、不崩，也不得自造 tooltip。"""
+    from PySide6.QtWidgets import QToolTip
+
+    shown: list = []
+    monkeypatch.setattr(
+        QToolTip, "showText", staticmethod(lambda *a, **k: shown.append(a))
+    )
+
     _add_pages(tabs, 2)
     _send_tab_tooltip(tabs, 0, qapp)  # 无 provider：不拦截、不崩
+
+    assert shown == [], "无 provider 时不得自造 tooltip"
 
 
 # ----------------------------------------------------------------------

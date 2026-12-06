@@ -157,6 +157,14 @@ tests/
    防止 QSettings 单例状态跨用例泄漏。
 4. **会话级 QApplication**：`qapp` fixture 复用全局唯一实例（`QApplication.instance()`），
    pytest-qt 的 `qtbot` 依赖它；不要在用例内另行创建 QApplication。
+5. **原生偏好隔离**：`AppSettings._migrate_from_v0()` 读旧版偏好用的是
+   `QSettings("CSVPlot", "AutoSave"/"LogWindow"/"TemplateMenu")`。该形态在 macOS 上
+   固定走 CFPreferences（`setDefaultFormat` / `setPath` 对它都无效，实测 `fileName()`
+   仍落在 `~/Library/Preferences/com.csvplot.*.plist`），于是每个测试会话新建的临时
+   `app.ini` 会被灌进开发者真机偏好（`auto_save/enabled`、`template/last_id`、
+   `log_window/geometry`、`font/mono_name`）。`_isolate_v0_migration_source` 会话夹具
+   把这一形态重定向到会话临时目录下的空 ini；显式 `(path, format)` 形态
+   （AppSettings 自己的 ini）原样放行，迁移逻辑照旧执行。
 
 ## 5. 编写新测试指南
 
@@ -237,6 +245,20 @@ fixture 用 monkeypatch 替换 QMessageBox 静态方法）。
 > ① 先 `git add -N <新文件>` 再 `--tree HEAD`，扫完 `git reset -q -- <新文件>`；
 > ② 先真实 `git add` 再 `--staged`。只要本轮有新建文件，就必须走这两条之一。
 
+### 5.5 断言要求：零断言用例视为缺陷
+
+用例名承诺的验证必须真的落在断言里，否则它是恒真的假绿：
+
+- **名字说"会到达 / 会保持 / 会一致"，就必须有对应断言**。只调用一次构造函数就
+  结束的用例（名称像 `..._parity` / `..._arrives` / `..._falls_through`）在下游行为
+  被破坏时仍恒绿。判据：把被测行为改坏，这条用例必须变红。
+- **"不抛异常即为通过"要在名字里说清楚**（`..._does_not_raise` / `..._is_ignored` /
+  `..._is_swallowed`）：这类用例的隐含断言是"没有未捕获异常"，本身合法；但一旦
+  名字承诺的是一个**正向结果**，就必须补正向断言。
+- **正向对照不可省**：只测"坏路径不崩"的用例要配一条"好路径确实生效"的断言，
+  否则回调整体退化成 no-op 时它照样绿。
+- 校验手段：`tmp/` 下按 AST 扫一遍本地辅助函数展开后的有效断言（含
+  `qtbot.waitUntil`——它失败时抛 `TimeoutError`，等价于断言）。
 
 ## 6. 已知陷阱清单
 
@@ -254,6 +276,8 @@ fixture 用 monkeypatch 替换 QMessageBox 静态方法）。
 | 10 | 全量 e2e/component **偶发永久挂起或段错误**（`-q` 下撞到，`-v` 下像"跑完了"） | pytest-qt 的 `WaitSignal` 在 Python 侧开嵌套 `QEventLoop.exec()`（`pytestqt/wait_signal.py:26`），其间 Shiboken 的 `mainThreadDeletionHandler` 等一把别的线程持有的锁 → 死锁。**崩与挂是同一条根因的两个落点**：自动分代回收在 worker 线程执行时，会把主线程创建的 `QObject` 包装器拿到 worker 上析构（分代堆是进程级的，**不需要**worker 持有 Qt 引用）；锁序成环就是整窗冻结，抢锁没成环就在主线程定时器链表留下悬垂节点、由下一个事件循环踩中 → 段错误固定停在 `QTimerInfoList::activateTimers` | **根治已落地**：`src/core/gc_guard.no_autogc()` 包住 worker 窗口（`DataLoadThread.run()` 整段、`VarInfoWorker` 按单条任务），窗口内禁自动回收、退出时若 gen-0 越阈值用 `freeze()+unfreeze()` 清零且不做任何析构；护栏 `test_worker_no_autogc.py`（`gc.callbacks` 是自动收集唯一可观测点，打桩 `gc.collect` 拦不到）+ `test_load_worker_no_full_gc.py`（钉显式 collect）。定位手法：挂起时 `sample <pid>`，看 worker 线程栈是否出现 `SbkDeallocWrapperCommon → ~QObject` 且在等 GIL、主线程是否 `mainThreadDeletionHandler → QBasicMutex::lockInternal` 在等 Qt 锁。**判断某条线程要不要包窗口的依据是"它是否让被跟踪容器净增长"**：`logging.QueueListener` 线程实测 5 万条日志、145 次自动收集，0 次落在它身上（短命 dict 自己抵消），故不包 |
 | 11 | 抽屉里 `QLineEdit.selectAll()` 后**一 pump 事件选区就没了**（`selectionStart/End` 变 `-1`，`selectedText()` 返回空串） | offscreen 弹窗拿不到键盘（stderr 直说 `This plugin does not support grabbing the keyboard`），`processEvents()` 期间补发一次 FocusOut，`QLineEdit` 随之清空选区；cocoa 上实测不会清 | 选区断言在 `selectAll()`/拖选**当拍**做，中间不要 `processEvents()`；要验像素表现就去 cocoa 截图（`tmp/_p02_hover_shot.py`） |
 | 12 | 新用例让**全量耗时悄悄涨回去** | 固定 `pump(600)` 这类"等钟表不等条件"的写法最好抄（历史基线 73.5s 里约 3/4 是这类虚耗） | 按 §5.3 的选型顺序写等待；收尾的 `>1s` 点名与 `--durations=20` 会当场暴露新增慢例 |
+| 13 | 测试结果**依赖开发者的本机偏好**（同一份代码在别人机器上挂，或 CI 与本机行为不一致） | v0 偏好迁移读 `QSettings("CSVPlot", *)`，该形态在 macOS 上固定走 CFPreferences，`setDefaultFormat` / `setPath` 都改不动（实测 `fileName()` 仍落在 `~/Library/Preferences/com.csvplot.*.plist`），会把真机的 `auto_save/enabled`、`template/last_id`、`log_window/geometry`、`font/mono_name` 灌进测试会话新建的临时 `app.ini` | `tests/conftest.py` 的 `_isolate_v0_migration_source` 会话夹具把 `(org, app)` 形态重定向到会话临时目录的空 ini；今后新增 `QSettings(org, app)` 读法时同样要纳入隔离 |
+| 14 | 用例**恒绿**：被测行为改坏了它也不报 | 零断言用例（函数体只有一次构造调用，无 `assert` / `pytest.raises` / 辅助断言），名字却承诺了一个正向结果 | 按 §5.5 补正向断言与反向验证：把被测行为改坏，用例必须变红 |
 
 ## 7. tmp/ 脚本转正流程（五步法）
 

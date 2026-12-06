@@ -20,6 +20,12 @@ _TEST_ROOT = tempfile.mkdtemp(prefix="csv_plot_test_")
 os.environ["CSV_PLOT_CONFIG_DIR"] = os.path.join(_TEST_ROOT, "config")
 os.environ["CSV_PLOT_LOG_DIR"] = os.path.join(_TEST_ROOT, "logs")
 
+# v0 偏好迁移的**源**也必须隔离（见 _isolate_v0_migration_source 夹具）。
+# macOS 上 QSettings("CSVPlot", "AutoSave") 固定走 CFPreferences，
+# setDefaultFormat / setPath 都改不动它 —— 会直接读到开发者真机偏好。
+_NATIVE_PREFS_DIR = os.path.join(_TEST_ROOT, "native_prefs")
+os.makedirs(_NATIVE_PREFS_DIR, exist_ok=True)
+
 # 保证项目根目录在 sys.path 中（src.* 可导入）
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PROJECT_ROOT not in sys.path:
@@ -63,6 +69,57 @@ def app_settings(qapp):
     settings.set_auto_save_enabled(False)
     settings.sync()
     AppSettings._reset_for_tests()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_v0_migration_source():
+    """把 v0 偏好迁移读的「原生 QSettings(CSVPlot/*)」源重定向到会话临时目录。
+
+    ``AppSettings._migrate_from_v0`` 用 ``QSettings(org, app)`` 读旧版偏好。
+    该形态在 macOS 上固定走 CFPreferences（``setDefaultFormat`` /
+    ``setPath`` 对它无效，实测 fileName 仍落在
+    ``~/Library/Preferences/com.csvplot.*.plist``），于是每个测试会话新建的
+    临时 ``app.ini`` 都会被灌进开发者真机偏好：``auto_save/enabled``、
+    ``template/last_id``、``log_window/geometry``、``font/mono_name``。
+
+    后果：测试结果依赖本机状态 —— 真机开着自动保存的机器上，测试会走
+    自动保存分支；干净 CI 机器上不会。这就是一类「跨用例全局状态污染」，
+    且对 xdist 而言每个 worker 各自继承一份本机偏好。
+
+    这里只改测试侧的读取源：显式 ``(path, format)`` 形态（AppSettings 自己的
+    ini）原样放行，只有 ``(org, app)`` 形态被重定向到空的隔离 ini，
+    迁移逻辑照旧执行、只是不再读得到真机数据。
+    """
+    from PySide6.QtCore import QSettings
+
+    import src.core.settings as settings_mod
+
+    real_qsettings = settings_mod.QSettings
+
+    class _IsolatedQSettings(real_qsettings):
+        """只拦 ``(org, app)`` 形态；其余构造原样转发。"""
+
+        def __init__(self, *args, **kwargs):
+            if (
+                len(args) == 2
+                and not kwargs
+                and isinstance(args[0], str)
+                and isinstance(args[1], str)
+            ):
+                super().__init__(
+                    os.path.join(
+                        _NATIVE_PREFS_DIR, f"{args[0]}.{args[1]}.ini"
+                    ),
+                    QSettings.Format.IniFormat,
+                )
+                return
+            super().__init__(*args, **kwargs)
+
+    settings_mod.QSettings = _IsolatedQSettings
+    try:
+        yield
+    finally:
+        settings_mod.QSettings = real_qsettings
 
 
 @pytest.hookimpl(tryfirst=True)
