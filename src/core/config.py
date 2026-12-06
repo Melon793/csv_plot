@@ -346,13 +346,18 @@ BLF_BANNER_STYLE_UNMATCHED = ("#fff3e0", "#b26a00")
 BLF_DB_DIALOG_MIN_SIZE = (720, 480)
 BLF_DB_DIALOG_SIZE = (760, 520)
 # 表格列宽：优先级 / 文件名(Stretch) / 类型 / 报文·信号 / 命中 / 备注 / 状态
+#
+# 状态列按**最宽平台**定：macOS 下「⚠ 无 CAN 报文」约 86px，Windows 下
+# 同一串约 120px（实测 win10_env + 应用 13pt 字体）。列宽取 136 才能在两边
+# 都完整显示。命中列只放「100.0%」这类短值（Windows 约 60px），回到 76；
+# 之前留到 108 是为 P7 的进度条预留的，P7 未实现，不占宽度。
 BLF_DB_COL_WIDTHS = {
     "priority": 32,
     "type": 60,
     "counts": 92,
-    "hit": 108,
+    "hit": 76,
     "note": 110,
-    "status": 100,
+    "status": 136,
 }
 # ---------------------------------------------------------------------------
 # BLF 统一文案（§5.8）

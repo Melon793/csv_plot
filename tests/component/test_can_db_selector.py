@@ -1258,12 +1258,16 @@ def test_layout_never_overlaps(can_dialog_factory, qapp, tmp_path, expand, notic
 
 
 def test_status_column_fits_longest_fixed_status(can_dialog_factory, qapp):
+    """状态列必须容得下**最宽平台**的固定文案（Windows 约 120px）。
+
+    列宽是写死的常量，字体却随平台变，所以断言要量真实字体而不是写死数字。
+    """
     dlg = can_dialog_factory()
     try:
         metrics = QFontMetrics(dlg.table.font())
         available = dlg.table.columnWidth(6) - 12
-        for text in ("✔ 已加载", "⚠ 无 CAN 报文"):
-            assert metrics.horizontalAdvance(text) <= available
+        for text in ("✔ 已加载", "⚠ 无 CAN 报文", "✖ 文件不存在"):
+            assert metrics.horizontalAdvance(text) <= available, text
     finally:
         dlg.deleteLater()
 

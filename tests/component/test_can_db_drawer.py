@@ -199,7 +199,9 @@ def test_expanding_database_list_repositions_without_overlap(blf_flow, tmp_path)
         QApplication.processEvents()
 
         assert drawer.height() > collapsed_height
-        assert drawer.height() >= drawer.sizeHint().height()
+        assert drawer.height() == drawer.sizeHint().height(), (
+            "窗口够高时抽屉高度应正好等于内容高度（不能留空档也不能裁切）"
+        )
         channel_rect = QRect(
             drawer.channel_table.mapTo(drawer, QPoint(0, 0)),
             drawer.channel_table.size(),
@@ -219,15 +221,33 @@ def test_expanding_database_list_repositions_without_overlap(blf_flow, tmp_path)
 
 
 def test_database_list_stays_collapsed_when_window_is_too_short(blf_flow, tmp_path):
+    """窗口高度不够时不允许展开库清单（而不是展开后被裁切）。
+
+    高度阈值随平台字体/行高不同（macOS 与 Windows 的可用空间差几十 px），
+    所以这里不写死窗口高度，而是**逐步压缩到折叠态刚好放得下**，再断言
+    展开被拦下。
+    """
     host, _manager, _threads = blf_flow
     blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0, 1))
     loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
     try:
         host.loader = loader
-        host.resize(900, 280)
+        host.resize(900, 640)
         host.show()
         QApplication.processEvents()
         drawer = host._can_db_drawer
+
+        for height in range(640, 120, -10):
+            host.resize(900, height)
+            QApplication.processEvents()
+            if not drawer.open_for(host):
+                break
+            smallest = height
+        else:
+            smallest = None
+        assert smallest is not None, "任何高度都放不下折叠态抽屉"
+        host.resize(900, smallest)
+        QApplication.processEvents()
         assert drawer.open_for(host) is True
 
         drawer.db_toggle.click()

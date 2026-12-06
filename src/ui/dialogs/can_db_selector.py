@@ -129,7 +129,16 @@ _DB_MIME = "application/x-canview-db"
 
 
 class _StayOpenMenu(QMenu):
-    """勾选类 action 触发后保持打开，供连续多选。"""
+    """勾选类 action 触发后保持打开，供连续多选。
+
+    与原生 QMenu 的两处**刻意**偏离：
+
+    1. 勾选后不关闭菜单（原生点一下就关，连续多选要开合 N 次）；
+    2. 按下与松开落在不同项时**不触发**任何项（原生会激活松开位置那项），
+       避免拖动时误勾。
+
+    因此 checkable action 只发 ``toggled``，不再发 ``triggered``。
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -160,10 +169,14 @@ class _StayOpenMenu(QMenu):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
-        if (event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return)
-                and self._toggle_active(self.activeAction())):
-            event.accept()
-            return
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            # 自动重复会连续切换同一项；原生是触发一次即关菜单，这里只认第一下。
+            if event.isAutoRepeat():
+                event.accept()
+                return
+            if self._toggle_active(self.activeAction()):
+                event.accept()
+                return
         super().keyPressEvent(event)
 
 
@@ -408,7 +421,10 @@ class CanDatabaseSelectorDialog(QDialog):
         self._bind_user_toggled = False
         self._fit_timer: QTimer | None = None
         self._channel_rebuild_timer: QTimer | None = None
-        self._compact_minimums = False
+        #: 表格最小高度的紧凑档位（0 = 未压缩），只增不减
+        self._compact_level = 0
+        #: 最近一次按绑定算出的命中口径（标题摘要与正文摘要共用一次扫描）
+        self._binding_rollup: tuple | None = None
 
         self._build_ui()
         if initial_paths:
@@ -722,7 +738,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _toggle_content(self, checked: bool) -> None:
         self._bind_user_toggled = True
         self.bind_content.setVisible(bool(checked))
-        self.bind_box.setSummary(self._summary_plain())
+        self.bind_box.setSummary(self._summary_plain(self._binding_rollup))
         self._post_fit_height()
 
     def showEvent(self, event) -> None:
@@ -746,14 +762,17 @@ class CanDatabaseSelectorDialog(QDialog):
         screen = self.screen()
         cap = screen.availableGeometry().height() - 80 if screen else need
         if need > cap:
-            for table_min, bind_min in ((120, 64), (100, 52), (80, 44)):
+            # 只往更紧的档位走，不回弹：回弹会让窗口在窄屏与宽屏之间跳动。
+            levels = ((120, 64), (100, 52), (80, 44))
+            while self._compact_level < len(levels):
+                table_min, bind_min = levels[self._compact_level]
+                self._compact_level += 1
                 self.table.setMinimumHeight(table_min)
                 self.bind_table.setMinimumHeight(bind_min)
                 lay.invalidate()
                 lay.activate()
                 if self.minimumSizeHint().height() <= cap:
                     break
-            self._compact_minimums = True
             logger.info("对话框内容高于可用屏幕 %dpt，已下调表格最小高度", cap)
             need = min(self.minimumSizeHint().height(), cap)
         if self.height() < need:
@@ -1105,7 +1124,32 @@ class CanDatabaseSelectorDialog(QDialog):
             if len(chans) > 1
         ]
 
-    def _summary_text(self) -> str:
+    def _compute_binding_rollup(self) -> tuple[int, int, set[str], set[str]]:
+        """一次扫描算出全局命中口径：命中帧 / 总帧 / 未定义 ID / 被绑定排除的 ID。
+
+        预扫条目可达十万级，而标题摘要与正文摘要各扫一遍就是双倍开销；
+        两处共用这一份结果。
+        """
+        pool = {
+            r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
+        }
+        ok = total = 0
+        missing: set[str] = set()
+        pool_only: set[str] = set()
+        for (ch, aid, ext), n in (self._prescan_counts or {}).items():
+            total += n
+            hex_id = f"0x{aid:X}" + ("E" if ext else "")
+            allowed = self._binding_allowed(ch, pool)
+            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
+            if any(p in allowed for p in defined):
+                ok += n
+            else:
+                missing.add(hex_id)
+                if any(p not in allowed for p in defined):
+                    pool_only.add(hex_id)
+        return ok, total, missing, pool_only
+
+    def _summary_text(self, rollup=None) -> str:
         if not self._channel_numbers():
             return (
                 "尚无通道信息（大文件未预扫）。可手动添加通道行，"
@@ -1117,23 +1161,7 @@ class CanDatabaseSelectorDialog(QDialog):
             return (
                 "预扫不可用：导入后按当前绑定解码，未匹配 ID 会列在状态栏。"
             )
-        pool = {
-            r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
-        }
-        ok = total = 0
-        missing: set[str] = set()
-        pool_only: set[str] = set()
-        for (ch, aid, ext), n in self._prescan_counts.items():
-            total += n
-            hex_id = f"0x{aid:X}" + ("E" if ext else "")
-            allowed = self._binding_allowed(ch, pool)
-            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
-            if any(p in allowed for p in defined):
-                ok += n
-            else:
-                missing.add(hex_id)
-                if any(p not in allowed for p in defined):
-                    pool_only.add(hex_id)
+        ok, total, missing, pool_only = rollup or self._compute_binding_rollup()
         pct = ok / total * 100 if total else 0.0
         text = f"按当前绑定可解出 <b>{ok:,} / {total:,}</b> 帧（{pct:.1f}%）"
         if missing:
@@ -1154,24 +1182,15 @@ class CanDatabaseSelectorDialog(QDialog):
                 )
         return text
 
-    def _summary_plain(self) -> str:
+    def _summary_plain(self, rollup=None) -> str:
         channels = self._channel_numbers()
         bound = sum(ch in self._bindings for ch in channels)
         parts = [f"{len(channels)} 个通道"]
         if bound:
             parts.append(f"{bound} 个已单独绑定")
         if self._prescan_state == "done" and self._prescan_total:
-            pool = {
-                r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
-            }
-            ok = 0
-            for (channel, aid, ext), count in self._prescan_counts.items():
-                defined = [
-                    path for path, ids in pool.items() if (aid, ext) in ids
-                ]
-                if any(path in self._binding_allowed(channel, pool) for path in defined):
-                    ok += count
-            parts.append(f"{ok / self._prescan_total * 100:.1f}% 可解出")
+            ok, total = (rollup or self._compute_binding_rollup())[:2]
+            parts.append(f"{ok / total * 100:.1f}% 可解出" if total else "0.0% 可解出")
         return " · ".join(parts)
 
     def _binding_button(self, channel: int) -> QPushButton:
@@ -1344,7 +1363,9 @@ class CanDatabaseSelectorDialog(QDialog):
                     widget.hide()
                     # 摘出视口：removeCellWidget 只解除单元格归属，控件仍
                     # 留在 viewport 里按旧坐标绘制（视口原点 = 首行首列）。
-                    widget.setParent(None)
+                    # 挂回表格而不是置空父对象 —— 置空会把它变成顶层窗口，
+                    # 在模态 exec 期间堆到对话框关闭才释放。
+                    widget.setParent(table)
                     widget.deleteLater()
                 except RuntimeError:
                     pass
@@ -1393,7 +1414,9 @@ class CanDatabaseSelectorDialog(QDialog):
         self.bind_table.blockSignals(False)
 
         self.bind_table.setVisible(bool(channels))
-        self.bind_summary.setText(self._summary_text())
+        rollup = self._compute_binding_rollup()
+        self._binding_rollup = rollup
+        self.bind_summary.setText(self._summary_text(rollup))
         self.bind_hint.setText(
             "拖库行到通道行 = 绑定。通道号填 CANoe / 记录仪里看到的编号（1 基）。"
             "已绑定通道只在其绑定库中找定义；找不到进未匹配列表，不会借用其他通道的库。"
@@ -1406,7 +1429,7 @@ class CanDatabaseSelectorDialog(QDialog):
             )
             self.bind_box.setCheckedSilently(expand)
             self.bind_content.setVisible(expand)
-        self.bind_box.setSummary(self._summary_plain())
+        self.bind_box.setSummary(self._summary_plain(rollup))
         self._post_fit_height()
 
     # ------------------------------------------------------------------

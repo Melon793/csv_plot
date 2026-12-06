@@ -69,6 +69,7 @@ from src.core.config import (
 )
 from src.core.logger import get_logger
 from src.data.can_bindings import format_bus_channel
+from src.data.can_database import path_key as _binding_path_key
 from src.data.file_info import KEY_FILE_NAME, KEY_FOLDER, build_file_rows
 from src.data.var_info import ROW_KEY_FILE_PATH
 from src.ui import theme
@@ -965,10 +966,6 @@ _CAN_TABLE_MAX_ROWS = 6
 _CAN_CHANNEL_MAX_ROWS = 4
 
 
-def _binding_path_key(path: str) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
-
-
 def _can_db_status(report) -> tuple[str, str]:
     """``DbFileReport`` → (状态文字, 颜色)。
 
@@ -1013,13 +1010,21 @@ class CanDbDrawer(StatusDrawer):
     # -- 打开 ---------------------------------------------------------------
 
     def _activate_content_layout(self) -> None:
+        # 顺序要紧：先内容后外壳。外壳布局算 sizeHint 时会问内层要高度，
+        # 内层还没重算就会把旧高度缓存下来（实测展开后仍报折叠高度）。
+        holder = self._root.itemAt(0).widget()
+        content = holder.widget() if isinstance(holder, QScrollArea) else holder
+        content_layout = content.layout() if content is not None else None
+        if content_layout is not None:
+            content_layout.invalidate()
+            content_layout.activate()
+        if holder is not None:
+            # 布局项缓存了控件的 sizeHint，控件尺寸变了必须显式通知，
+            # 否则外壳仍按旧高度排（实测展开后仍报折叠高度）。
+            holder.updateGeometry()
         self._root.invalidate()
         self._root.activate()
-        body = self._root.itemAt(0).widget()
-        body_layout = body.layout() if body is not None else None
-        if body_layout is not None:
-            body_layout.invalidate()
-            body_layout.activate()
+        self.updateGeometry()
 
     def _reposition_after_toggle(self) -> None:
         if self._anchor_bar is None or not self.isVisible():
@@ -1041,7 +1046,7 @@ class CanDbDrawer(StatusDrawer):
     # -- 构建 ---------------------------------------------------------------
 
     def _build(self) -> None:
-        self.match_summary = ElidedLabel("暂无 BLF 通道信息", self)
+        self.match_summary = ElidedLabel("暂无 BLF 通道信息", self, min_width=0)
         self.match_summary.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
         )
@@ -1088,7 +1093,8 @@ class CanDbDrawer(StatusDrawer):
         self.table.setColumnWidth(0, BLF_DB_COL_WIDTHS["priority"])
         self.table.setColumnWidth(2, BLF_DB_COL_WIDTHS["type"])
         self.table.setColumnWidth(3, BLF_DB_COL_WIDTHS["counts"])
-        self.table.setColumnWidth(4, BLF_DB_COL_WIDTHS["note"])
+        # 抽屉里的备注多数为空，给 74 就够；省下的宽度留给文件名（Stretch 列）。
+        self.table.setColumnWidth(4, 74)
         self.table.setColumnWidth(5, BLF_DB_COL_WIDTHS["status"])
         self._fit_table_height(self.table, 0, _CAN_TABLE_MAX_ROWS)
 
@@ -1117,7 +1123,14 @@ class CanDbDrawer(StatusDrawer):
         outer.addWidget(
             self._footer("换库只重绑数据库，不重新扫描报文", actions=[self.reselect_btn])
         )
-        self.set_body(body)
+        # 套滚动区：窗口很矮时内容会被裁掉，页脚「重选数据库…」就点不到了。
+        # 与另两扇抽屉同一处理（_BodyScroll）。
+        scroll = _BodyScroll()
+        scroll.setWidget(body)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.set_body(scroll)
 
     def _toggle_database_list(self) -> None:
         self._set_database_list_expanded(not self._database_list_expanded)
@@ -1224,6 +1237,7 @@ class CanDbDrawer(StatusDrawer):
                     item.setToolTip(
                         f"当前绑定中有定义：{stat.matched_id_count} / {stat.id_count} 个 ID，"
                         f"{stat.matched_frame_count:,} / {stat.frame_count:,} 帧"
+                        f"（错误帧 {stat.error_frames:,} 不计入分母）"
                     )
                 self.channel_table.setItem(row, column, item)
 

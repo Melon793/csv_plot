@@ -28,13 +28,17 @@ from src.core.logger import get_logger
 logger = get_logger(__name__)
 
 
-def _path_key(path: str) -> str:
+def path_key(path: str) -> str:
     """通道绑定匹配的唯一路径口径：绝对化 + 大小写归一。
 
     ``normalize_input_path`` 只做展示层归一（~ 展开 / 分隔符），**不统一大小写**，
     不能用于绑定匹配：Windows / UNC 上同一文件的大小写写法不同会静默失配。
     """
     return os.path.normcase(os.path.abspath(str(path)))
+
+
+#: 旧名保留：内部调用点与外部引用都按它取。
+_path_key = path_key
 
 # canmatrix 按文件后缀决定 import_type；本项目只支持这两类数据库文件
 SUPPORTED_DB_EXTS = (".dbc", ".arxml")
@@ -492,7 +496,7 @@ class CanDatabaseSet:
     """多个 DBC / ARXML 文件合并后的只读查询视图（顺序即优先级）。
 
     ``bindings`` 可选：``{0 基通道: {库路径, ...}}``，值会在构造时归一成
-    :func:`_path_key` 形式。语义见 :meth:`find_frame`：**已绑定通道只在
+    :func:`path_key` 形式。语义见 :meth:`find_frame`：**已绑定通道只在
     子集内找定义，未命中不回落全局池**（宁可未匹配，不给错曲线）；未绑定
     通道与无 bindings 时完全保持历史行为（池顺序 first-match）。
     """
