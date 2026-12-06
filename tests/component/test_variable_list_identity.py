@@ -153,7 +153,7 @@ def test_selection_summary_single_and_multi(qapp):
     )
     assert line == "已选 2 条 · ECU_A×1，ECU_B×1"
 
-    # 无来源信息（CSV / Excel / BLF）退回单位口径
+    # 无来源信息（CSV / Excel）退回单位口径
     line, _ = selection_summary(loader, ["Press_G0", "Speed"], units, {})
     assert line == "已选 2 条 · 单位不一致"
 

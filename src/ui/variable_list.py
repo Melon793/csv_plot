@@ -81,7 +81,7 @@ def selection_summary(loader, names, units, source_index=None) -> tuple[str, str
         summary = "，".join(f"{label}×{count}" for label, count in pairs)
         return f"已选 {len(names)} 条 · {summary}", tooltip
 
-    # CSV / Excel / BLF 无来源信息：退回单位一致性，保持信息条可用
+    # CSV / Excel 无来源信息：退回单位一致性，保持信息条可用
     selected_units = {
         str(unit_map.get(name, "") or "").strip()
         for name in names

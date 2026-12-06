@@ -5,7 +5,7 @@
 1. 界面永远不显示内部名（含 ``_G{gi}``）；内部名只作逻辑键与剪贴板内容；
 2. 裸名优先取 loader 的 ``VarMetadata.original_name``，无 meta 才回退
    ``_G\\d+$`` 正则剥离；
-3. 来源索引缺失（CSV / Excel / BLF）时降级为空，绝不抛异常。
+3. 来源索引缺失（CSV / Excel）时降级为空，绝不抛异常。
 
 批量场景（变量列表 / 编辑器）应先把 ``get_source_index()`` 的结果取一次，
 通过 ``index=`` 传入，避免每行重复复制整份索引；``index=None`` 时才自行
@@ -98,7 +98,7 @@ def identity_line(loader, name: str, index: dict | None = None) -> str:
     """单行来源描述：``<ecu> · <device> · <group>``（只给值，不带标签）。
 
     顺序固定 ECU→设备→组，仅列非空字段；来源不一定都是 ECU，故不加
-    字段前缀。无来源索引（CSV / Excel / BLF）或变量无归属时返回空串。
+    字段前缀。无来源索引（CSV / Excel）或变量无归属时返回空串。
     tooltip 与底部信息条共用，保证口径一致。
     """
     info = source_info(loader, name, index)
