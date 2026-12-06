@@ -21,7 +21,7 @@ import os
 import threading
 from html import escape
 
-from PySide6.QtCore import QMimeData, Qt, QTimer
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QDrag, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -124,6 +125,31 @@ class _Row:
 
 
 _DB_MIME = "application/x-canview-db"
+
+
+class _StayOpenMenu(QMenu):
+    """勾选类 action 触发后保持打开，供连续多选。"""
+
+    def _toggle_active(self, action) -> bool:
+        if action is None or not action.isCheckable() or not action.isEnabled():
+            return False
+        action.setChecked(not action.isChecked())
+        return True
+
+    def mouseReleaseEvent(self, event) -> None:
+        action = self.actionAt(event.position().toPoint())
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self._toggle_active(action)):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if (event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return)
+                and self._toggle_active(self.activeAction())):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class _ElidedLabel(QLabel):
@@ -325,6 +351,7 @@ class CanDatabaseSelectorDialog(QDialog):
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
         self._bind_user_toggled = False
         self._fit_timer: QTimer | None = None
+        self._channel_rebuild_timer: QTimer | None = None
         self._compact_minimums = False
 
         self._build_ui()
@@ -1113,33 +1140,52 @@ class CanDatabaseSelectorDialog(QDialog):
         btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         btn.setToolTip("勾选只在该通道使用的库；全选 = 未绑定（用全局池）")
         btn.clicked.connect(btn.showMenu)
-        menu = QMenu(btn)
+        menu = _StayOpenMenu(btn)
         for path in pool:
             action = menu.addAction(os.path.basename(path))
             action.setCheckable(True)
             action.setChecked(current is None or path in current)
             action.toggled.connect(
-                lambda checked, p=path, c=channel:
-                self._toggle_binding(c, p, checked)
+                lambda checked, p=path, c=channel, a=action, m=menu:
+                self._toggle_binding(c, p, checked, a, m)
             )
         menu.addSeparator()
         menu.addAction("全选（用全局池）").triggered.connect(
             lambda _checked=False, c=channel: self._reset_channel_binding(c)
         )
+        menu.aboutToHide.connect(self._schedule_channel_rebuild)
         btn.setMenu(menu)
         return btn
 
-    def _toggle_binding(self, channel: int, path: str, checked: bool) -> None:
+    def _schedule_channel_rebuild(self) -> None:
+        if self._channel_rebuild_timer is None:
+            self._channel_rebuild_timer = QTimer(self)
+            self._channel_rebuild_timer.setSingleShot(True)
+            self._channel_rebuild_timer.timeout.connect(self._rebuild_channel_table)
+        self._channel_rebuild_timer.start(0)
+
+    def _toggle_binding(self, channel: int, path: str, checked: bool,
+                        action=None, menu=None) -> None:
         current = self._bindings.get(channel)
         paths = list(current) if current is not None else list(self._pool_paths())
         if checked and path not in paths:
             paths.append(path)
         elif not checked:
             paths = [p for p in paths if p != path]
-        # 菜单属于即将被重建的按钮：先只改状态，等本轮事件收尾再重建，
-        # 避免在 QAction.toggled 信号里销毁打开中的 QMenu。
+        if not paths:
+            if action is not None:
+                action.blockSignals(True)
+                action.setChecked(True)
+                action.blockSignals(False)
+            if menu is not None:
+                QToolTip.showText(
+                    menu.mapToGlobal(QPoint(menu.width() // 2, menu.height() // 2)),
+                    "至少保留 1 个库；要使用全部库请点「全选（用全局池）」",
+                )
+            return
         self._set_channel_binding(channel, paths, rebuild=False)
-        QTimer.singleShot(0, self._rebuild_channel_table)
+        if menu is None or not menu.isVisible():
+            self._schedule_channel_rebuild()
 
     def _set_channel_binding(self, channel: int,
                              paths: list[str] | tuple[str, ...],
@@ -1161,7 +1207,8 @@ class CanDatabaseSelectorDialog(QDialog):
             self._rebuild_channel_table()
 
     def _reset_channel_binding(self, channel: int) -> None:
-        self._set_channel_binding(channel, [])
+        self._set_channel_binding(channel, [], rebuild=False)
+        self._schedule_channel_rebuild()
 
     def _reset_all_bindings(self) -> None:
         self._bindings.clear()

@@ -23,8 +23,14 @@ import os
 import pytest
 from shiboken6 import isValid
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt, QUrl
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDropEvent,
+    QFontMetrics,
+    QKeyEvent,
+    QMouseEvent,
+)
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -840,6 +846,99 @@ def test_dragging_a_pool_row_onto_a_channel_binds_it(can_dialog_factory, qapp, t
         assert dlg._bindings.get(0) == (str(partial),)
     finally:
         dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def _click_menu_action(menu, action) -> None:
+    position = menu.actionGeometry(action).center()
+    menu.mouseReleaseEvent(
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(position),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+
+
+def test_binding_menu_stays_open_for_consecutive_selection(can_dialog_factory, qapp, tmp_path, monkeypatch):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    other = write_dbc(tmp_path / "other.dbc", CAN_FRAMES[1:2])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial), str(other)],
+        known_channels=[(0, 20)],
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        rebuilds = []
+        monkeypatch.setattr(
+            dlg, "_rebuild_channel_table", lambda: rebuilds.append(True)
+        )
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, menu.actions()[0])
+        _click_menu_action(menu, menu.actions()[1])
+        qapp.processEvents()
+
+        assert menu.isVisible()
+        assert dlg._bindings[0] == (str(other),)
+        assert rebuilds == [], "菜单打开期间不得重建并销毁菜单"
+
+        menu.hide()
+        qapp.processEvents()
+        assert rebuilds == [True], "关闭后只重建一次"
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_keeps_the_last_library_checked(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        dlg._set_channel_binding(0, [str(partial)])
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        action = next(a for a in menu.actions() if a.text() == "partial.dbc")
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, action)
+
+        assert action.isChecked()
+        assert dlg._bindings[0] == (str(partial),)
+        assert menu.isVisible()
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_keyboard_toggle_also_stays_open(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        action = menu.actions()[0]
+        menu.show()
+        menu.setActiveAction(action)
+        qapp.processEvents()
+
+        menu.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier
+            )
+        )
+
+        assert menu.isVisible()
+        assert not action.isChecked()
+        assert dlg._bindings[0] == (str(partial),)
+    finally:
         dlg.deleteLater()
 
 
