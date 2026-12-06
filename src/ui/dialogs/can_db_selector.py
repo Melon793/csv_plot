@@ -21,14 +21,14 @@ import os
 import threading
 from html import escape
 
-from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -166,6 +165,70 @@ class _StayOpenMenu(QMenu):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _BindSection(QWidget):
+    """通道绑定区块：自绘标题行 + 内容面板。
+
+    刻意不用 ``QGroupBox``：原生标题由样式按控件字体排版，改字号会让标题与
+    勾选框错位并压住下方框线。标题改成独立一行后，字号与对齐都由自己定。
+    """
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        self._check = QCheckBox("通道绑定")
+        title_font = QFont(self._check.font())
+        title_font.setPixelSize(15)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        self._check.setFont(title_font)
+        header.addWidget(self._check)
+        header.addStretch(1)
+        self._summary = QLabel("")
+        self._summary.setStyleSheet(theme.muted_text())
+        header.addWidget(self._summary)
+        outer.addLayout(header)
+
+        self.panel = QFrame()
+        self.panel.setObjectName("canBindPanel")
+        self.panel.setStyleSheet(
+            f"QFrame#canBindPanel {{ background-color: {theme.CHIP_OFF_BG};"
+            f" border: 1px solid {theme.CHIP_OFF_BD}; border-radius: 4px; }}"
+        )
+        self.panel_layout = QVBoxLayout(self.panel)
+        self.panel_layout.setContentsMargins(10, 8, 10, 8)
+        self.panel_layout.setSpacing(8)
+        outer.addWidget(self.panel)
+
+        self._check.toggled.connect(self.toggled)
+
+    def isChecked(self) -> bool:
+        return self._check.isChecked()
+
+    def setChecked(self, checked: bool) -> None:
+        self._check.setChecked(bool(checked))
+
+    def setCheckedSilently(self, checked: bool) -> None:
+        """不触发 toggled：自动展开判定用它，否则会把「用户手动过」污染掉。"""
+        self._check.blockSignals(True)
+        self._check.setChecked(bool(checked))
+        self._check.blockSignals(False)
+
+    def header_font(self) -> QFont:
+        return self._check.font()
+
+    def summary(self) -> str:
+        return self._summary.text()
+
+    def setSummary(self, text: str) -> None:
+        self._summary.setText(text)
 
 
 class _PoolTable(QTableWidget):
@@ -577,22 +640,11 @@ class CanDatabaseSelectorDialog(QDialog):
         self.table.itemChanged.connect(self._on_note_changed)
         layout.addWidget(self.table, 1)
 
-        # ---- 通道绑定分组（默认折叠，重复 ID / 已有绑定时展开）----------
-        self.bind_box = QGroupBox("通道绑定")
-        self.bind_box.setStyleSheet(
-            "QGroupBox::title { font-size: 15px; font-weight: 600; }"
-        )
-        self.bind_box.setCheckable(True)
-        self.bind_box.setChecked(True)
-        group_layout = QVBoxLayout(self.bind_box)
-        group_layout.setContentsMargins(8, 4, 8, 6)
-        self.bind_content = QWidget()
-        bind_layout = QVBoxLayout(self.bind_content)
-        bind_layout.setContentsMargins(0, 0, 0, 0)
-        bind_layout.setSpacing(4)
-        group_layout.addWidget(self.bind_content)
-
+        # ---- 通道绑定区块（自绘标题，默认折叠）---------------------------
+        self.bind_box = _BindSection(self)
         self.bind_box.toggled.connect(self._toggle_content)
+        self.bind_content = self.bind_box.panel
+        bind_layout = self.bind_box.panel_layout
 
         self.bind_summary = QLabel("")
         self.bind_summary.setTextFormat(Qt.TextFormat.RichText)
@@ -614,9 +666,9 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_header = self.bind_table.horizontalHeader()
         bind_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         bind_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.bind_table.setColumnWidth(0, 86)
-        self.bind_table.setColumnWidth(1, 130)
-        self.bind_table.setColumnWidth(3, 170)
+        self.bind_table.setColumnWidth(0, 92)
+        self.bind_table.setColumnWidth(1, 150)
+        self.bind_table.setColumnWidth(3, 140)
         self.bind_table.setColumnWidth(4, 44)
         self.bind_table.on_bind = self._on_drag_bind
         self.bind_table.on_external_accept = self._accept_external_drag
@@ -624,7 +676,9 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addWidget(self.bind_table)
 
         bind_btn_row = QHBoxLayout()
-        bind_btn_row.setSpacing(6)
+        bind_btn_row.setSpacing(8)
+        # 表格自带 1px 边框，按钮行补同样的内缩，两者的左边缘才齐
+        bind_btn_row.setContentsMargins(1, 0, 0, 0)
         self.add_ch_btn = QPushButton("＋ 手动添加通道…")
         self.add_ch_btn.clicked.connect(self._on_add_channel)
         bind_btn_row.addWidget(self.add_ch_btn)
@@ -668,7 +722,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _toggle_content(self, checked: bool) -> None:
         self._bind_user_toggled = True
         self.bind_content.setVisible(bool(checked))
-        self.bind_box.setTitle("通道绑定" if checked else self._summary_plain())
+        self.bind_box.setSummary(self._summary_plain())
         self._post_fit_height()
 
     def showEvent(self, event) -> None:
@@ -1103,7 +1157,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _summary_plain(self) -> str:
         channels = self._channel_numbers()
         bound = sum(ch in self._bindings for ch in channels)
-        parts = ["通道绑定", f"{len(channels)} 个通道"]
+        parts = [f"{len(channels)} 个通道"]
         if bound:
             parts.append(f"{bound} 个已单独绑定")
         if self._prescan_state == "done" and self._prescan_total:
@@ -1120,22 +1174,25 @@ class CanDatabaseSelectorDialog(QDialog):
             parts.append(f"{ok / self._prescan_total * 100:.1f}% 可解出")
         return " · ".join(parts)
 
-    def _binding_button(self, channel: int) -> QToolButton:
+    def _binding_button(self, channel: int) -> QPushButton:
         pool = self._pool_paths()
         current = self._bindings.get(channel)
+        names = [os.path.basename(path) for path in pool]
         if current is None:
-            text = "全部库（默认）"
+            text = f"全部库（{len(pool)}）"
+            tip = "\n".join(names)
         else:
-            text = "、".join(os.path.basename(p) for p in current)
-        # 壳归平台（C10c D-j）：QToolButton popup 模式，原生壳＋文字自然
-        # 左置＋原生菜单箭头；取代 QPushButton text-align/padding QSS。
-        # 文字区点击也开菜单（MenuButtonPopup 默认只有箭头区开）。
-        btn = QToolButton()
-        btn.setText(text)
-        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        btn.setToolTip("勾选只在该通道使用的库；全选 = 未绑定（用全局池）")
-        btn.clicked.connect(btn.showMenu)
+            bound = set(current)
+            picked = [name for name, path in zip(names, pool) if path in bound]
+            text = f"{len(picked)} 个库"
+            tip = "\n".join(picked)
+        # 壳与页面其它按钮同族（QPushButton 胶囊）：QToolButton 在 macOS 下是
+        # 灰色斜面方块，与整页不统一；完整库名放 tooltip，列宽不再被撑开。
+        btn = QPushButton(text)
+        btn.setToolTip(
+            (tip + "\n\n" if tip else "")
+            + "勾选只在该通道使用的库；全选 = 未绑定（用全局池）"
+        )
         menu = _StayOpenMenu(btn)
         for path in pool:
             action = menu.addAction(os.path.basename(path))
@@ -1269,10 +1326,34 @@ class CanDatabaseSelectorDialog(QDialog):
         self._aliases.pop(channel, None)
         self._rebuild_channel_table()
 
+    def _clear_binding_cell_widgets(self) -> None:
+        """清掉上一轮的单元格控件。
+
+        ``setCellWidget`` 替换时不会销毁旧控件，旧控件会留在视口里继续绘制
+        （坐标停在第一次布局时的原点，正好盖住第一行第一列）。这里显式摘掉
+        并销毁，避免残留控件画到别的单元格里。
+        """
+        table = self.bind_table
+        for row in range(table.rowCount()):
+            for column in range(table.columnCount()):
+                widget = table.cellWidget(row, column)
+                if widget is None:
+                    continue
+                table.removeCellWidget(row, column)
+                try:
+                    widget.hide()
+                    # 摘出视口：removeCellWidget 只解除单元格归属，控件仍
+                    # 留在 viewport 里按旧坐标绘制（视口原点 = 首行首列）。
+                    widget.setParent(None)
+                    widget.deleteLater()
+                except RuntimeError:
+                    pass
+
     def _rebuild_channel_table(self) -> None:
         if self._binding_menu_is_open():
             return
         channels = self._channel_numbers()
+        self._clear_binding_cell_widgets()
         self.bind_table.blockSignals(True)
         self.bind_table.setRowCount(len(channels))
         for row, channel in enumerate(channels):
@@ -1309,8 +1390,6 @@ class CanDatabaseSelectorDialog(QDialog):
                     lambda _checked=False, c=channel: self._on_remove_channel(c)
                 )
                 self.bind_table.setCellWidget(row, 4, remove)
-            else:
-                self.bind_table.removeCellWidget(row, 4)
         self.bind_table.blockSignals(False)
 
         self.bind_table.setVisible(bool(channels))
@@ -1325,13 +1404,9 @@ class CanDatabaseSelectorDialog(QDialog):
                 or bool(self._duplicate_cross_channel_ids())
                 or not channels
             )
-            self.bind_box.blockSignals(True)
-            self.bind_box.setChecked(expand)
-            self.bind_box.blockSignals(False)
+            self.bind_box.setCheckedSilently(expand)
             self.bind_content.setVisible(expand)
-        self.bind_box.setTitle(
-            "通道绑定" if self.bind_box.isChecked() else self._summary_plain()
-        )
+        self.bind_box.setSummary(self._summary_plain())
         self._post_fit_height()
 
     # ------------------------------------------------------------------

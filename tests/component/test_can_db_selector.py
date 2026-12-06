@@ -21,12 +21,14 @@ from __future__ import annotations
 import os
 
 import pytest
+import shiboken6
 from shiboken6 import isValid
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt, QUrl
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
+    QFont,
     QFontMetrics,
     QKeyEvent,
     QMouseEvent,
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QWidget,
 )
 
 from src.core.config import (
@@ -237,9 +240,8 @@ def test_typography_uses_section_body_and_secondary_roles(can_dialog_factory, qa
         assert all("font-size: 11px" not in label.styleSheet() for label in labels)
         for label in (dlg.subtitle, dlg.prescan_label, dlg.title, dlg.bind_hint):
             assert label.styleSheet() == theme.muted_text()
-        assert dlg.bind_box.styleSheet() == (
-            "QGroupBox::title { font-size: 15px; font-weight: 600; }"
-        )
+        assert dlg.bind_box.header_font().pixelSize() == 15
+        assert dlg.bind_box.header_font().weight() == QFont.Weight.DemiBold
     finally:
         dlg.deleteLater()
 
@@ -1130,6 +1132,54 @@ def test_single_channel_group_starts_collapsed_and_multi_expands(can_dialog_fact
         dlg2.deleteLater()
 
 
+def test_channel_table_leaves_no_orphan_cell_widgets(can_dialog_factory, qapp, tmp_path):
+    """重建通道表后视口里不能残留上一轮的单元格控件。
+
+    setCellWidget 替换时不会销毁旧控件，它会留在 viewport 里继续绘制，
+    坐标停在第一次布局时的原点（视口原点 = 第一行第一列），于是旧控件的
+    文字会盖在「通道」列并跨到「别名」列。
+    """
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20), (1, 20)]
+    )
+    try:
+        dlg._set_channel_binding(0, [str(partial)])
+        dlg._rebuild_channel_table()
+        qapp.processEvents()
+
+        table = dlg.bind_table
+        owned = {
+            shiboken6.getCppPointer(table.cellWidget(r, c))
+            for r in range(table.rowCount())
+            for c in range(table.columnCount())
+            if table.cellWidget(r, c) is not None
+        }
+        leftovers = [
+            child for child in table.viewport().children()
+            if isinstance(child, QWidget)
+            and shiboken6.getCppPointer(child) not in owned
+        ]
+        assert leftovers == [], [type(w).__name__ for w in leftovers]
+
+        for row in range(table.rowCount()):
+            for column in range(table.columnCount()):
+                widget = table.cellWidget(row, column)
+                if widget is None:
+                    continue
+                visual = table.visualRect(table.model().index(row, column))
+                actual = QRect(
+                    widget.mapTo(table.viewport(), QPoint(0, 0)), widget.size()
+                )
+                assert actual == visual, (
+                    f"第 {row} 行第 {column} 列的控件越界: "
+                    f"实际 {actual.getRect()} vs 单元格 {visual.getRect()}"
+                )
+    finally:
+        dlg.deleteLater()
+
+
 def test_group_stays_collapsed_with_known_channels_and_no_binding(can_dialog_factory, qapp, tmp_path):
     blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
     dlg = can_dialog_factory(
@@ -1137,8 +1187,7 @@ def test_group_stays_collapsed_with_known_channels_and_no_binding(can_dialog_fac
     )
     try:
         assert not dlg.bind_box.isChecked()
-        assert "2 个通道" in dlg.bind_box.title()
-        assert "优先级" not in dlg.bind_box.title()
+        assert "2 个通道" in dlg.bind_box.summary()
     finally:
         dlg.deleteLater()
 
@@ -1149,7 +1198,7 @@ def test_group_starts_expanded_with_existing_binding_or_missing_channels(can_dia
     dlg = can_dialog_factory(initial_paths=[str(dbc)], initial_cfg=cfg)
     try:
         assert dlg.bind_box.isChecked()
-        assert dlg.bind_box.title() == "通道绑定"
+        assert "1 个通道" in dlg.bind_box.summary()
     finally:
         dlg.deleteLater()
 
