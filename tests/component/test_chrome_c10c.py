@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleFactory,
     QStyleOptionButton,
-    QToolButton,
 )
 
 from src.core.data_types import LINE_PRESET_AUTO
@@ -258,7 +257,7 @@ def test_manual_check_palette_and_font(qapp):
 
 
 # ---------------------------------------------------------------------------
-# D-j：can_db 菜单钮迁 QToolButton popup
+# D-j：can_db 菜单钮（后按 UI 反馈改为 QPushButton 胶囊）
 # ---------------------------------------------------------------------------
 
 
@@ -268,7 +267,13 @@ def _dispose_can_dialog(dlg) -> None:
     flush_deferred_deletes()
 
 
-def test_can_db_binding_button_is_native_toolbutton(request, tmp_path):
+def test_can_db_binding_button_is_a_native_push_button(request, tmp_path):
+    """绑定库按钮改为 QPushButton 胶囊。
+
+    原 D-j 结论（QToolButton popup）在本轮被 UI 反馈推翻：macOS 下
+    QToolButton 是灰色斜面方块，与同一行的胶囊按钮不同族；且按钮文字是
+    完整库名时会把列撑开。改为 QPushButton + 菜单，文案收敛成「N 个库」。
+    """
     from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
     from tests.fixtures.data_factory import write_dbc
 
@@ -276,22 +281,20 @@ def test_can_db_binding_button_is_native_toolbutton(request, tmp_path):
     dlg = CanDatabaseSelectorDialog(initial_paths=[str(dbc)])
     request.addfinalizer(lambda: _dispose_can_dialog(dlg))
     btn = dlg._binding_button(0)
-    assert isinstance(btn, QToolButton)
+    assert isinstance(btn, QPushButton)
     assert not btn.styleSheet()
-    assert btn.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
-    assert btn.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextOnly
     assert btn.menu() is not None
     assert "▾" not in btn.text()  # 箭头交给原生 popup 指示器
-    assert btn.text() == "全部库（默认）"
+    assert btn.text() == "全部库（1）"
 
 
 def test_can_db_text_area_click_opens_menu(qtbot, request, tmp_path):
-    """D-j 行为锁（评审 r1 P2-1）：文字区点击（clicked 语义）开菜单。
+    """行为锁：点击按钮即开菜单（QPushButton + menu 由平台负责弹出）。
 
-    Qt 6.12 公有 showMenu 是阻塞嵌套事件循环（qtoolbutton.cpp:670）；
-    offscreen 无人关菜单，用 parented 安全阀在嵌套循环内 0ms hide 使其返回。
+    QPushButton 的菜单在**按下**时弹出（QPushButtonPrivate::popupMenu），
+    所以这里用 mousePress 而不是 click()：后者只是发信号，不会弹菜单。
     """
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QPoint, Qt
 
     from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
     from tests.fixtures.data_factory import write_dbc
@@ -305,11 +308,8 @@ def test_can_db_text_area_click_opens_menu(qtbot, request, tmp_path):
     menu = btn.menu()
     opened = []
     menu.aboutToShow.connect(lambda: opened.append(True))
-    valve = QTimer(menu)
-    valve.setSingleShot(True)
-    valve.timeout.connect(menu.hide)
-    valve.start(0)
-    btn.click()
+    qtbot.mousePress(btn, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
     assert opened == [True]
-    assert not menu.isVisible()
+    assert menu.isVisible()
+    menu.hide()
     btn.close()

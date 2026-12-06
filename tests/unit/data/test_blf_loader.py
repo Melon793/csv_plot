@@ -379,6 +379,36 @@ def test_channel_stats_aggregates_frame_counts_per_channel(tmp_path):
         loader.close()
 
 
+def test_channel_match_stats_follow_current_bindings_without_rescan(tmp_path):
+    blf, dbc_a = write_blf_pair(
+        tmp_path, n=20, buses=(0, 1), basename="match", with_unmatched=False
+    )
+    chassis = write_dbc(tmp_path / "chassis.dbc", [CAN_FRAMES[2]])
+    loader = BLFLazyLoader(
+        str(blf),
+        db_paths=[str(dbc_a), str(chassis)],
+        bindings={0: frozenset({str(dbc_a)}), 1: frozenset({str(chassis)})},
+    )
+    try:
+        stats = {row.channel: row for row in loader.channel_match_stats}
+        assert stats[0].frame_count == stats[0].matched_frame_count == 20
+        unmatched_ch1 = [row for row in loader.unmatched_ids if row[0] == 1]
+        assert stats[1].id_count - stats[1].matched_id_count == len(unmatched_ch1)
+        assert stats[1].frame_count - stats[1].matched_frame_count == sum(
+            row[3] for row in unmatched_ch1
+        )
+
+        loader.error_frames[9] = 3
+        error_only = {row.channel: row for row in loader.channel_match_stats}[9]
+        assert error_only.frame_count == 0
+        assert error_only.error_frames == 3
+
+        loader.close()
+        assert loader.channel_match_stats == []
+    finally:
+        loader.close()
+
+
 def test_single_bus_names_only_get_the_frame_prefix(loader_and_paths):
     loader = loader_and_paths[0]
     names = set(loader.var_names)

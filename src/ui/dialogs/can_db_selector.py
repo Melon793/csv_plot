@@ -21,14 +21,14 @@ import os
 import threading
 from html import escape
 
-from PySide6.QtCore import QMimeData, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -67,12 +67,14 @@ from src.data.can_database import SUPPORTED_DB_EXTS, CanDatabaseSet, import_type
 from src.data.blf_loader import prescan_blf_frames
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
+from src.ui import theme
 from src.ui.table_selection import select_table_row
+from src.ui.widgets.elided_label import ElidedLabel
 from src.utils.paths import normalize_input_path
 
 logger = get_logger("ui.can_db_selector")
 
-_COLUMNS = ("优先级", "文件", "类型", "报文数 / 信号数", "命中", "备注", "状态")
+_COLUMNS = ("#", "文件", "类型", "报文 / 信号", "命中", "备注", "状态")
 
 #: 备注列下标（抽屉清单表与选库框同序）：放在状态列前，紧邻「这个库现在
 #: 好不好用」的结论，备注解释的正是「为什么选 / 为什么弃用它」。
@@ -124,6 +126,122 @@ class _Row:
 
 
 _DB_MIME = "application/x-canview-db"
+
+
+class _StayOpenMenu(QMenu):
+    """勾选类 action 触发后保持打开，供连续多选。
+
+    与原生 QMenu 的两处**刻意**偏离：
+
+    1. 勾选后不关闭菜单（原生点一下就关，连续多选要开合 N 次）；
+    2. 按下与松开落在不同项时**不触发**任何项（原生会激活松开位置那项），
+       避免拖动时误勾。
+
+    因此 checkable action 只发 ``toggled``，不再发 ``triggered``。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pressed_action = None
+
+    def _toggle_active(self, action) -> bool:
+        if action is None or not action.isCheckable() or not action.isEnabled():
+            return False
+        action.setChecked(not action.isChecked())
+        return True
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_action = self.actionAt(event.position().toPoint())
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        action = self.actionAt(event.position().toPoint())
+        pressed = self._pressed_action
+        self._pressed_action = None
+        if event.button() == Qt.MouseButton.LeftButton and action is not None:
+            if action is not pressed:
+                event.ignore()
+                return
+            if self._toggle_active(action):
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            # 自动重复会连续切换同一项；原生是触发一次即关菜单，这里只认第一下。
+            if event.isAutoRepeat():
+                event.accept()
+                return
+            if self._toggle_active(self.activeAction()):
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+
+class _BindSection(QWidget):
+    """通道绑定区块：自绘标题行 + 内容面板。
+
+    刻意不用 ``QGroupBox``：原生标题由样式按控件字体排版，改字号会让标题与
+    勾选框错位并压住下方框线。标题改成独立一行后，字号与对齐都由自己定。
+    """
+
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        self._check = QCheckBox("通道绑定")
+        title_font = QFont(self._check.font())
+        title_font.setPixelSize(15)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        self._check.setFont(title_font)
+        header.addWidget(self._check)
+        header.addStretch(1)
+        self._summary = QLabel("")
+        self._summary.setStyleSheet(theme.muted_text())
+        header.addWidget(self._summary)
+        outer.addLayout(header)
+
+        self.panel = QFrame()
+        self.panel.setObjectName("canBindPanel")
+        self.panel.setStyleSheet(
+            f"QFrame#canBindPanel {{ background-color: {theme.CHIP_OFF_BG};"
+            f" border: 1px solid {theme.CHIP_OFF_BD}; border-radius: 4px; }}"
+        )
+        self.panel_layout = QVBoxLayout(self.panel)
+        self.panel_layout.setContentsMargins(10, 8, 10, 8)
+        self.panel_layout.setSpacing(8)
+        outer.addWidget(self.panel)
+
+        self._check.toggled.connect(self.toggled)
+
+    def isChecked(self) -> bool:
+        return self._check.isChecked()
+
+    def setChecked(self, checked: bool) -> None:
+        self._check.setChecked(bool(checked))
+
+    def setCheckedSilently(self, checked: bool) -> None:
+        """不触发 toggled：自动展开判定用它，否则会把「用户手动过」污染掉。"""
+        self._check.blockSignals(True)
+        self._check.setChecked(bool(checked))
+        self._check.blockSignals(False)
+
+    def header_font(self) -> QFont:
+        return self._check.font()
+
+    def summary(self) -> str:
+        return self._summary.text()
+
+    def setSummary(self, text: str) -> None:
+        self._summary.setText(text)
 
 
 class _PoolTable(QTableWidget):
@@ -301,6 +419,12 @@ class CanDatabaseSelectorDialog(QDialog):
         self._user_edited = False
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
         self._bind_user_toggled = False
+        self._fit_timer: QTimer | None = None
+        self._channel_rebuild_timer: QTimer | None = None
+        #: 表格最小高度的紧凑档位（0 = 未压缩），只增不减
+        self._compact_level = 0
+        #: 最近一次按绑定算出的命中口径（标题摘要与正文摘要共用一次扫描）
+        self._binding_rollup: tuple | None = None
 
         self._build_ui()
         if initial_paths:
@@ -332,6 +456,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._append_notice(BLF_TEXT_PRESCAN_SKIPPED)
             return
         self._prescan_state = "running"
+        self._update_prescan_label()
         self._prescan_box = []
         self._prescan_cancel = False
         self._prescan_thread = threading.Thread(
@@ -385,6 +510,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._prescan_counts = counts
             self._prescan_total = sum(counts.values())
         self._apply_prescan_results()
+        self._update_prescan_label()
         self._rebuild_channel_table()
 
     def _hit_frames_of(self, row: _Row) -> int:
@@ -415,6 +541,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self.notice.setText(self.notice.text() + "<br>" + text)
         else:
             self.set_notice(text)
+        self._post_fit_height()
 
     def _show_sort_notice(self) -> None:
         self._append_notice(
@@ -437,17 +564,21 @@ class CanDatabaseSelectorDialog(QDialog):
         layout.setSpacing(6)
         layout.setContentsMargins(12, 12, 12, 12)
 
-        title = QLabel(
-            "BLF 只记录原始报文，需数据库才能还原出信号。"
-        )
-        title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        title.setWordWrap(True)
-        layout.addWidget(title)
-
-        self.subtitle = QLabel(self._subtitle_text())
-        self.subtitle.setStyleSheet("color: #666; font-size: 12px;")
-        self.subtitle.setWordWrap(True)
-        layout.addWidget(self.subtitle)
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+        self.subtitle = ElidedLabel(self._subtitle_text(), self)
+        self.subtitle.setStyleSheet(theme.muted_text())
+        self.subtitle.setMinimumWidth(0)
+        header_row.addWidget(self.subtitle)
+        self.prescan_label = QLabel("", self)
+        self.prescan_label.setStyleSheet(theme.muted_text())
+        header_row.addWidget(self.prescan_label)
+        header_row.addStretch(1)
+        self.title = QLabel("ⓘ BLF 只记录原始报文，需数据库才能还原出信号。", self)
+        self.title.setStyleSheet(theme.muted_text())
+        self.title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header_row.addWidget(self.title)
+        layout.addLayout(header_row)
 
         # 路径记忆命中但有文件缺失（§5.1 的 C 路径）时的黄条说明
         self.notice = QLabel("")
@@ -459,6 +590,36 @@ class CanDatabaseSelectorDialog(QDialog):
         )
         self.notice.setVisible(False)
         layout.addWidget(self.notice)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+        self.add_btn = QPushButton("＋ 添加文件…")
+        self.add_btn.clicked.connect(self._on_add_files)
+        toolbar.addWidget(self.add_btn)
+        toolbar.addSpacing(6)
+        priority_label = QLabel("优先级")
+        priority_label.setStyleSheet(theme.muted_text())
+        toolbar.addWidget(priority_label)
+        self.up_btn = QPushButton("↑")
+        self.up_btn.setFixedWidth(44)
+        self.up_btn.setToolTip("提高优先级")
+        self.up_btn.clicked.connect(lambda: self._move_current(-1))
+        toolbar.addWidget(self.up_btn)
+        self.down_btn = QPushButton("↓")
+        self.down_btn.setFixedWidth(44)
+        self.down_btn.setToolTip("降低优先级")
+        self.down_btn.clicked.connect(lambda: self._move_current(1))
+        toolbar.addWidget(self.down_btn)
+        self.remove_btn = QPushButton("✕")
+        self.remove_btn.setFixedWidth(44)
+        self.remove_btn.setToolTip("移除选中的数据库")
+        self.remove_btn.clicked.connect(self._on_remove)
+        toolbar.addWidget(self.remove_btn)
+        toolbar.addStretch(1)
+        pool_hint = QLabel("拖行调优先级 · 同 ID 多库时排在上面的库生效")
+        pool_hint.setStyleSheet(theme.muted_text())
+        toolbar.addWidget(pool_hint)
+        layout.addLayout(toolbar)
 
         self.table = _PoolTable(self)
         self.table.setColumnCount(len(_COLUMNS))
@@ -495,48 +656,11 @@ class CanDatabaseSelectorDialog(QDialog):
         self.table.itemChanged.connect(self._on_note_changed)
         layout.addWidget(self.table, 1)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        self.add_btn = QPushButton("添加文件…")
-        self.add_btn.clicked.connect(self._on_add_files)
-        btn_row.addWidget(self.add_btn)
-        self.remove_btn = QPushButton("移除")
-        self.remove_btn.clicked.connect(self._on_remove)
-        btn_row.addWidget(self.remove_btn)
-        self.up_btn = QPushButton("↑ 提高优先级")
-        self.up_btn.clicked.connect(lambda: self._move_current(-1))
-        btn_row.addWidget(self.up_btn)
-        self.down_btn = QPushButton("↓ 降低优先级")
-        self.down_btn.clicked.connect(lambda: self._move_current(1))
-        btn_row.addWidget(self.down_btn)
-        btn_row.addStretch(1)
-        layout.addLayout(btn_row)
-
-        hint = QLabel(
-            "ℹ 同一报文 ID 在多库中重复时，排在上面的库生效。"
-            "拖拽：库行上下拖 = 调优先级；拖到下方通道行 = 绑定。"
-        )
-        hint.setStyleSheet("color: #666;")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        # ---- 通道绑定分组（D1：多通道默认展开，单通道默认折叠）----------
-        self.bind_box = QGroupBox("通道绑定")
-        self.bind_box.setCheckable(True)
-        self.bind_box.setChecked(True)
-        group_layout = QVBoxLayout(self.bind_box)
-        group_layout.setContentsMargins(8, 4, 8, 6)
-        self.bind_content = QWidget()
-        bind_layout = QVBoxLayout(self.bind_content)
-        bind_layout.setContentsMargins(0, 0, 0, 0)
-        bind_layout.setSpacing(4)
-        group_layout.addWidget(self.bind_content)
-
-        def _toggle_content(checked: bool) -> None:
-            self._bind_user_toggled = True
-            self.bind_content.setVisible(bool(checked))
-
-        self.bind_box.toggled.connect(_toggle_content)
+        # ---- 通道绑定区块（自绘标题，默认折叠）---------------------------
+        self.bind_box = _BindSection(self)
+        self.bind_box.toggled.connect(self._toggle_content)
+        self.bind_content = self.bind_box.panel
+        bind_layout = self.bind_box.panel_layout
 
         self.bind_summary = QLabel("")
         self.bind_summary.setTextFormat(Qt.TextFormat.RichText)
@@ -558,9 +682,9 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_header = self.bind_table.horizontalHeader()
         bind_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         bind_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.bind_table.setColumnWidth(0, 86)
-        self.bind_table.setColumnWidth(1, 130)
-        self.bind_table.setColumnWidth(3, 170)
+        self.bind_table.setColumnWidth(0, 92)
+        self.bind_table.setColumnWidth(1, 150)
+        self.bind_table.setColumnWidth(3, 140)
         self.bind_table.setColumnWidth(4, 44)
         self.bind_table.on_bind = self._on_drag_bind
         self.bind_table.on_external_accept = self._accept_external_drag
@@ -568,7 +692,9 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addWidget(self.bind_table)
 
         bind_btn_row = QHBoxLayout()
-        bind_btn_row.setSpacing(6)
+        bind_btn_row.setSpacing(8)
+        # 表格自带 1px 边框，按钮行补同样的内缩，两者的左边缘才齐
+        bind_btn_row.setContentsMargins(1, 0, 0, 0)
         self.add_ch_btn = QPushButton("＋ 手动添加通道…")
         self.add_ch_btn.clicked.connect(self._on_add_channel)
         bind_btn_row.addWidget(self.add_ch_btn)
@@ -579,35 +705,78 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addLayout(bind_btn_row)
 
         self.bind_hint = QLabel("")
-        self.bind_hint.setStyleSheet("color: #666; font-size: 11px;")
+        self.bind_hint.setStyleSheet(theme.muted_text())
         self.bind_hint.setWordWrap(True)
         bind_layout.addWidget(self.bind_hint)
         layout.addWidget(self.bind_box)
 
-        self.remember_check = QCheckBox("记住此配置，下次打开同一文件自动预选")
-        self.remember_check.setChecked(True)
-        layout.addWidget(self.remember_check)
-
-        cfg_row = QHBoxLayout()
-        cfg_row.setSpacing(6)
-        self.save_cfg_btn = QPushButton("保存配置…")
-        self.save_cfg_btn.clicked.connect(self._on_save_config)
-        cfg_row.addWidget(self.save_cfg_btn)
-        self.load_cfg_btn = QPushButton("载入配置…")
-        self.load_cfg_btn.clicked.connect(self._on_load_config)
-        cfg_row.addWidget(self.load_cfg_btn)
-        cfg_row.addStretch(1)
-        layout.addLayout(cfg_row)
-
         self.button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel
         )
-        # 语义是「导入」而不是「打开」；按钮文案直接决定用户是否明白下一步
         self.button_box.button(QDialogButtonBox.StandardButton.Open).setText("导 入")
         self.button_box.button(QDialogButtonBox.StandardButton.Cancel).setText("取 消")
         self.button_box.accepted.connect(self._on_accept)
         self.button_box.rejected.connect(self.reject)
-        layout.addWidget(self.button_box)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        self.remember_check = QCheckBox("记住此配置，下次打开同一文件自动预选")
+        self.remember_check.setChecked(True)
+        footer.addWidget(self.remember_check)
+        self.cfg_btn = QPushButton("配置")
+        cfg_menu = QMenu(self.cfg_btn)
+        save_action = cfg_menu.addAction("保存配置…")
+        save_action.triggered.connect(self._on_save_config)
+        load_action = cfg_menu.addAction("载入配置…")
+        load_action.triggered.connect(self._on_load_config)
+        self.cfg_btn.setMenu(cfg_menu)
+        footer.addWidget(self.cfg_btn)
+        footer.addStretch(1)
+        footer.addWidget(self.button_box)
+        layout.addLayout(footer)
+
+    def _toggle_content(self, checked: bool) -> None:
+        self._bind_user_toggled = True
+        self.bind_content.setVisible(bool(checked))
+        self.bind_box.setSummary(self._summary_plain(self._binding_rollup))
+        self._post_fit_height()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._post_fit_height()
+
+    def _post_fit_height(self) -> None:
+        if self._fit_timer is None:
+            self._fit_timer = QTimer(self)
+            self._fit_timer.setSingleShot(True)
+            self._fit_timer.timeout.connect(self._request_fit_height)
+        self._fit_timer.start(0)
+
+    def _request_fit_height(self) -> None:
+        if not self.isVisible():
+            return
+        lay = self.layout()
+        lay.invalidate()
+        lay.activate()
+        need = max(self.minimumSizeHint().height(), BLF_DB_DIALOG_SIZE[1])
+        screen = self.screen()
+        cap = screen.availableGeometry().height() - 80 if screen else need
+        if need > cap:
+            # 只往更紧的档位走，不回弹：回弹会让窗口在窄屏与宽屏之间跳动。
+            levels = ((120, 64), (100, 52), (80, 44))
+            while self._compact_level < len(levels):
+                table_min, bind_min = levels[self._compact_level]
+                self._compact_level += 1
+                self.table.setMinimumHeight(table_min)
+                self.bind_table.setMinimumHeight(bind_min)
+                lay.invalidate()
+                lay.activate()
+                if self.minimumSizeHint().height() <= cap:
+                    break
+            logger.info("对话框内容高于可用屏幕 %dpt，已下调表格最小高度", cap)
+            need = min(self.minimumSizeHint().height(), cap)
+        if self.height() < need:
+            self.resize(self.width(), need)
 
     def _subtitle_text(self) -> str:
         from src.data.var_info import format_size
@@ -623,6 +792,17 @@ class CanDatabaseSelectorDialog(QDialog):
             parts.append(f"预计 {self._estimated_messages / 1_000_000:.1f} M 帧")
         return "   ".join(parts)
 
+    def _update_prescan_label(self) -> None:
+        if self._prescan_state == "running":
+            self.prescan_label.setText("预扫中…")
+            self.prescan_label.setToolTip("正在后台读取 BLF 报文 ID，完成后更新命中率")
+        elif self._prescan_state == "done":
+            self.prescan_label.setText(f"预扫完成 · {self._prescan_total:,} 帧")
+            self.prescan_label.setToolTip("")
+        else:
+            self.prescan_label.clear()
+            self.prescan_label.setToolTip("")
+
     def set_notice(self, text: str) -> None:
         """C 路径：告诉用户「为什么上次的库不能直接用」。"""
         if text:
@@ -631,6 +811,7 @@ class CanDatabaseSelectorDialog(QDialog):
         else:
             self.notice.setText("")
             self.notice.setVisible(False)
+        self._post_fit_height()
 
     # ------------------------------------------------------------------
     # 行管理
@@ -943,7 +1124,32 @@ class CanDatabaseSelectorDialog(QDialog):
             if len(chans) > 1
         ]
 
-    def _summary_text(self) -> str:
+    def _compute_binding_rollup(self) -> tuple[int, int, set[str], set[str]]:
+        """一次扫描算出全局命中口径：命中帧 / 总帧 / 未定义 ID / 被绑定排除的 ID。
+
+        预扫条目可达十万级，而标题摘要与正文摘要各扫一遍就是双倍开销；
+        两处共用这一份结果。
+        """
+        pool = {
+            r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
+        }
+        ok = total = 0
+        missing: set[str] = set()
+        pool_only: set[str] = set()
+        for (ch, aid, ext), n in (self._prescan_counts or {}).items():
+            total += n
+            hex_id = f"0x{aid:X}" + ("E" if ext else "")
+            allowed = self._binding_allowed(ch, pool)
+            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
+            if any(p in allowed for p in defined):
+                ok += n
+            else:
+                missing.add(hex_id)
+                if any(p not in allowed for p in defined):
+                    pool_only.add(hex_id)
+        return ok, total, missing, pool_only
+
+    def _summary_text(self, rollup=None) -> str:
         if not self._channel_numbers():
             return (
                 "尚无通道信息（大文件未预扫）。可手动添加通道行，"
@@ -955,23 +1161,7 @@ class CanDatabaseSelectorDialog(QDialog):
             return (
                 "预扫不可用：导入后按当前绑定解码，未匹配 ID 会列在状态栏。"
             )
-        pool = {
-            r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
-        }
-        ok = total = 0
-        missing: set[str] = set()
-        pool_only: set[str] = set()
-        for (ch, aid, ext), n in self._prescan_counts.items():
-            total += n
-            hex_id = f"0x{aid:X}" + ("E" if ext else "")
-            allowed = self._binding_allowed(ch, pool)
-            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
-            if any(p in allowed for p in defined):
-                ok += n
-            else:
-                missing.add(hex_id)
-                if any(p not in allowed for p in defined):
-                    pool_only.add(hex_id)
+        ok, total, missing, pool_only = rollup or self._compute_binding_rollup()
         pct = ok / total * 100 if total else 0.0
         text = f"按当前绑定可解出 <b>{ok:,} / {total:,}</b> 帧（{pct:.1f}%）"
         if missing:
@@ -992,49 +1182,97 @@ class CanDatabaseSelectorDialog(QDialog):
                 )
         return text
 
-    def _binding_button(self, channel: int) -> QToolButton:
+    def _summary_plain(self, rollup=None) -> str:
+        channels = self._channel_numbers()
+        bound = sum(ch in self._bindings for ch in channels)
+        parts = [f"{len(channels)} 个通道"]
+        if bound:
+            parts.append(f"{bound} 个已单独绑定")
+        if self._prescan_state == "done" and self._prescan_total:
+            ok, total = (rollup or self._compute_binding_rollup())[:2]
+            parts.append(f"{ok / total * 100:.1f}% 可解出" if total else "0.0% 可解出")
+        return " · ".join(parts)
+
+    def _binding_button(self, channel: int) -> QPushButton:
         pool = self._pool_paths()
         current = self._bindings.get(channel)
+        names = [os.path.basename(path) for path in pool]
         if current is None:
-            text = "全部库（默认）"
+            text = f"全部库（{len(pool)}）"
+            tip = "\n".join(names)
         else:
-            text = "、".join(os.path.basename(p) for p in current)
-        # 壳归平台（C10c D-j）：QToolButton popup 模式，原生壳＋文字自然
-        # 左置＋原生菜单箭头；取代 QPushButton text-align/padding QSS。
-        # 文字区点击也开菜单（MenuButtonPopup 默认只有箭头区开）。
-        btn = QToolButton()
-        btn.setText(text)
-        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        btn.setToolTip("勾选只在该通道使用的库；全选 = 未绑定（用全局池）")
-        btn.clicked.connect(btn.showMenu)
-        menu = QMenu(btn)
+            bound = set(current)
+            picked = [name for name, path in zip(names, pool) if path in bound]
+            text = f"{len(picked)} 个库"
+            tip = "\n".join(picked)
+        # 壳与页面其它按钮同族（QPushButton 胶囊）：QToolButton 在 macOS 下是
+        # 灰色斜面方块，与整页不统一；完整库名放 tooltip，列宽不再被撑开。
+        btn = QPushButton(text)
+        btn.setToolTip(
+            (tip + "\n\n" if tip else "")
+            + "勾选只在该通道使用的库；全选 = 未绑定（用全局池）"
+        )
+        menu = _StayOpenMenu(btn)
         for path in pool:
             action = menu.addAction(os.path.basename(path))
             action.setCheckable(True)
             action.setChecked(current is None or path in current)
             action.toggled.connect(
-                lambda checked, p=path, c=channel:
-                self._toggle_binding(c, p, checked)
+                lambda checked, p=path, c=channel, a=action, m=menu:
+                self._toggle_binding(c, p, checked, a, m)
             )
         menu.addSeparator()
         menu.addAction("全选（用全局池）").triggered.connect(
             lambda _checked=False, c=channel: self._reset_channel_binding(c)
         )
+        menu.aboutToHide.connect(self._on_binding_menu_hidden)
         btn.setMenu(menu)
         return btn
 
-    def _toggle_binding(self, channel: int, path: str, checked: bool) -> None:
+    def _on_binding_menu_hidden(self) -> None:
+        QToolTip.hideText()
+        self._schedule_channel_rebuild()
+
+    def _binding_menu_is_open(self) -> bool:
+        for row in range(self.bind_table.rowCount()):
+            button = self.bind_table.cellWidget(row, 2)
+            menu = button.menu() if button is not None else None
+            if menu is not None and menu.isVisible():
+                return True
+        return False
+
+    def _schedule_channel_rebuild(self) -> None:
+        if self._channel_rebuild_timer is None:
+            self._channel_rebuild_timer = QTimer(self)
+            self._channel_rebuild_timer.setSingleShot(True)
+            self._channel_rebuild_timer.timeout.connect(self._rebuild_channel_table)
+        self._channel_rebuild_timer.start(0)
+
+    def _toggle_binding(self, channel: int, path: str, checked: bool,
+                        action=None, menu=None) -> None:
+        QToolTip.hideText()
         current = self._bindings.get(channel)
         paths = list(current) if current is not None else list(self._pool_paths())
         if checked and path not in paths:
             paths.append(path)
         elif not checked:
             paths = [p for p in paths if p != path]
-        # 菜单属于即将被重建的按钮：先只改状态，等本轮事件收尾再重建，
-        # 避免在 QAction.toggled 信号里销毁打开中的 QMenu。
+        if not paths:
+            if action is not None:
+                action.blockSignals(True)
+                action.setChecked(True)
+                action.blockSignals(False)
+            if menu is not None:
+                QToolTip.showText(
+                    menu.mapToGlobal(
+                        QPoint(menu.width() // 2, menu.height() + 4)
+                    ),
+                    "至少保留 1 个库；要使用全部库请点「全选（用全局池）」",
+                )
+            return
         self._set_channel_binding(channel, paths, rebuild=False)
-        QTimer.singleShot(0, self._rebuild_channel_table)
+        if menu is None or not menu.isVisible():
+            self._schedule_channel_rebuild()
 
     def _set_channel_binding(self, channel: int,
                              paths: list[str] | tuple[str, ...],
@@ -1056,7 +1294,8 @@ class CanDatabaseSelectorDialog(QDialog):
             self._rebuild_channel_table()
 
     def _reset_channel_binding(self, channel: int) -> None:
-        self._set_channel_binding(channel, [])
+        self._set_channel_binding(channel, [], rebuild=False)
+        self._schedule_channel_rebuild()
 
     def _reset_all_bindings(self) -> None:
         self._bindings.clear()
@@ -1106,8 +1345,36 @@ class CanDatabaseSelectorDialog(QDialog):
         self._aliases.pop(channel, None)
         self._rebuild_channel_table()
 
+    def _clear_binding_cell_widgets(self) -> None:
+        """清掉上一轮的单元格控件。
+
+        ``setCellWidget`` 替换时不会销毁旧控件，旧控件会留在视口里继续绘制
+        （坐标停在第一次布局时的原点，正好盖住第一行第一列）。这里显式摘掉
+        并销毁，避免残留控件画到别的单元格里。
+        """
+        table = self.bind_table
+        for row in range(table.rowCount()):
+            for column in range(table.columnCount()):
+                widget = table.cellWidget(row, column)
+                if widget is None:
+                    continue
+                table.removeCellWidget(row, column)
+                try:
+                    widget.hide()
+                    # 摘出视口：removeCellWidget 只解除单元格归属，控件仍
+                    # 留在 viewport 里按旧坐标绘制（视口原点 = 首行首列）。
+                    # 挂回表格而不是置空父对象 —— 置空会把它变成顶层窗口，
+                    # 在模态 exec 期间堆到对话框关闭才释放。
+                    widget.setParent(table)
+                    widget.deleteLater()
+                except RuntimeError:
+                    pass
+
     def _rebuild_channel_table(self) -> None:
+        if self._binding_menu_is_open():
+            return
         channels = self._channel_numbers()
+        self._clear_binding_cell_widgets()
         self.bind_table.blockSignals(True)
         self.bind_table.setRowCount(len(channels))
         for row, channel in enumerate(channels):
@@ -1144,24 +1411,26 @@ class CanDatabaseSelectorDialog(QDialog):
                     lambda _checked=False, c=channel: self._on_remove_channel(c)
                 )
                 self.bind_table.setCellWidget(row, 4, remove)
-            else:
-                self.bind_table.removeCellWidget(row, 4)
         self.bind_table.blockSignals(False)
 
         self.bind_table.setVisible(bool(channels))
-        self.bind_summary.setText(self._summary_text())
+        rollup = self._compute_binding_rollup()
+        self._binding_rollup = rollup
+        self.bind_summary.setText(self._summary_text(rollup))
         self.bind_hint.setText(
-            "通道号填 CANoe / 记录仪里看到的编号（1 基）。"
+            "拖库行到通道行 = 绑定。通道号填 CANoe / 记录仪里看到的编号（1 基）。"
             "已绑定通道只在其绑定库中找定义；找不到进未匹配列表，不会借用其他通道的库。"
         )
         if not self._bind_user_toggled:
-            # D1：多通道默认展开；单通道 / 尚无通道信息时默认折叠（后者展开
-            # 只为让「手动添加 / 先导入后重选」的出口可见）
-            expand = len(channels) > 1 or not channels
-            self.bind_box.blockSignals(True)
-            self.bind_box.setChecked(expand)
-            self.bind_box.blockSignals(False)
+            expand = (
+                bool(self._bindings)
+                or bool(self._duplicate_cross_channel_ids())
+                or not channels
+            )
+            self.bind_box.setCheckedSilently(expand)
             self.bind_content.setVisible(expand)
+        self.bind_box.setSummary(self._summary_plain(rollup))
+        self._post_fit_height()
 
     # ------------------------------------------------------------------
     # 显式配置：保存 / 载入（旁车 YAML 或用户配置目录）

@@ -21,7 +21,7 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -67,10 +68,13 @@ from src.core.config import (
     X_AXIS_FREQUENCY_PRESETS,
 )
 from src.core.logger import get_logger
+from src.data.can_bindings import format_bus_channel
+from src.data.can_database import path_key as _binding_path_key
 from src.data.file_info import KEY_FILE_NAME, KEY_FOLDER, build_file_rows
 from src.data.var_info import ROW_KEY_FILE_PATH
 from src.ui import theme
 from src.ui.widgets.can_db_banner import CanDbBanner
+from src.ui.widgets.elided_label import ElidedLabel
 from src.utils.paths import format_for_copy
 
 logger = get_logger(__name__)
@@ -259,8 +263,10 @@ class StatusDrawer(QFrame):
 
         # 先定宽再量高：值列的省略与行数都按最终宽度算
         width = min(self.width_cap, max(200, status_bar.width() - 2 * gap))
-        self.resize(width, min(self.sizeHint().height(), room))
-        self.move(bar_top_left.x() + gap, bar_top_left.y() - self.height() - gap)
+        height = min(self.sizeHint().height(), room)
+        self.setGeometry(
+            bar_top_left.x() + gap, bar_top_left.y() - height - gap, width, height
+        )
         self.show()
         self.raise_()
         return True
@@ -956,6 +962,8 @@ class XAxisDrawer(StatusDrawer):
 
 #: 库清单最多整行露出的条数，更多交给表格内部滚动条（抽屉有 140px 高度下限）
 _CAN_TABLE_MAX_ROWS = 6
+#: 通道匹配表优先于库清单，最多露出 4 路 CAN，其余走表内滚动条。
+_CAN_CHANNEL_MAX_ROWS = 4
 
 
 def _can_db_status(report) -> tuple[str, str]:
@@ -990,6 +998,9 @@ class CanDbDrawer(StatusDrawer):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.banner = CanDbBanner(self)
+        self._reposition_timer = QTimer(self)
+        self._reposition_timer.setSingleShot(True)
+        self._reposition_timer.timeout.connect(self._reposition_after_toggle)
         self._build()
         # banner 的两个入口（「重选…」/ 未匹配链接与「查看」）都先收抽屉再开
         # 模态框：Popup 盖在模态窗上的焦点问题见 §6.4。
@@ -998,17 +1009,78 @@ class CanDbDrawer(StatusDrawer):
 
     # -- 打开 ---------------------------------------------------------------
 
+    def _activate_content_layout(self) -> None:
+        # 顺序要紧：先内容后外壳。外壳布局算 sizeHint 时会问内层要高度，
+        # 内层还没重算就会把旧高度缓存下来（实测展开后仍报折叠高度）。
+        holder = self._root.itemAt(0).widget()
+        content = holder.widget() if isinstance(holder, QScrollArea) else holder
+        content_layout = content.layout() if content is not None else None
+        if content_layout is not None:
+            content_layout.invalidate()
+            content_layout.activate()
+        if holder is not None:
+            # 布局项缓存了控件的 sizeHint，控件尺寸变了必须显式通知，
+            # 否则外壳仍按旧高度排（实测展开后仍报折叠高度）。
+            holder.updateGeometry()
+        self._root.invalidate()
+        self._root.activate()
+        self.updateGeometry()
+
+    def _reposition_after_toggle(self) -> None:
+        if self._anchor_bar is None or not self.isVisible():
+            return
+        self._activate_content_layout()
+        self.open_above(self._anchor_bar)
+
     def open_for(self, mw) -> bool:
         """刷新库清单表后贴状态栏打开；banner 三态不在这里碰（见类注释）。"""
         self._refresh(mw)
-        return self.open_above(mw.statusBar())
+        self._activate_content_layout()
+        opened = self.open_above(mw.statusBar())
+        if opened:
+            self.ensurePolished()
+            self._activate_content_layout()
+            self.open_above(self._anchor_bar)
+        return opened
 
     # -- 构建 ---------------------------------------------------------------
 
     def _build(self) -> None:
+        self.match_summary = ElidedLabel("暂无 BLF 通道信息", self, min_width=0)
+        self.match_summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.match_summary.setStyleSheet(
+            f"color: {theme.TEXT_PRIMARY}; font-weight: 600;"
+        )
+
+        self.channel_table = QTableWidget(0, 5)
+        self.channel_table.setHorizontalHeaderLabels(
+            ["通道", "绑定库", "ID 覆盖", "帧覆盖", "覆盖率"]
+        )
+        self.channel_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.channel_table.setSelectionMode(
+            QTableWidget.SelectionMode.NoSelection
+        )
+        self.channel_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.channel_table.verticalHeader().setVisible(False)
+        self.channel_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        channel_header = self.channel_table.horizontalHeader()
+        channel_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        channel_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.channel_table.setColumnWidth(0, 112)
+        self.channel_table.setColumnWidth(2, 84)
+        self.channel_table.setColumnWidth(3, 132)
+        self.channel_table.setColumnWidth(4, 70)
+        self._fit_table_height(
+            self.channel_table, 0, _CAN_CHANNEL_MAX_ROWS
+        )
+
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["优先级", "文件", "类型", "报文数 / 信号数", "备注", "状态"]
+            ["#", "文件", "类型", "报文 / 信号", "备注", "状态"]
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
@@ -1021,9 +1093,18 @@ class CanDbDrawer(StatusDrawer):
         self.table.setColumnWidth(0, BLF_DB_COL_WIDTHS["priority"])
         self.table.setColumnWidth(2, BLF_DB_COL_WIDTHS["type"])
         self.table.setColumnWidth(3, BLF_DB_COL_WIDTHS["counts"])
-        self.table.setColumnWidth(4, BLF_DB_COL_WIDTHS["note"])
+        # 抽屉里的备注多数为空，给 74 就够；省下的宽度留给文件名（Stretch 列）。
+        self.table.setColumnWidth(4, 74)
         self.table.setColumnWidth(5, BLF_DB_COL_WIDTHS["status"])
-        self._fit_table_height(0)
+        self._fit_table_height(self.table, 0, _CAN_TABLE_MAX_ROWS)
+
+        self._database_list_expanded = False
+        self.db_toggle = QPushButton("展开已加载数据库（0）")
+        self.db_toggle.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.db_toggle.clicked.connect(lambda: self._toggle_database_list())
+        self.table.setVisible(False)
 
         self.reselect_btn = self._chip(
             "重选数据库…", "重新指定 DBC / ARXML（无需重新扫描报文）"
@@ -1035,25 +1116,160 @@ class CanDbDrawer(StatusDrawer):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(6)
         outer.addWidget(self.banner)
+        outer.addWidget(self.match_summary)
+        outer.addWidget(self.channel_table)
+        outer.addWidget(self.db_toggle)
         outer.addWidget(self.table)
         outer.addWidget(
             self._footer("换库只重绑数据库，不重新扫描报文", actions=[self.reselect_btn])
         )
-        self.set_body(body)
+        # 套滚动区：窗口很矮时内容会被裁掉，页脚「重选数据库…」就点不到了。
+        # 与另两扇抽屉同一处理（_BodyScroll）。
+        scroll = _BodyScroll()
+        scroll.setWidget(body)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.set_body(scroll)
 
-    def _fit_table_height(self, rows: int) -> None:
-        """表高按内容：最多露出 `_CAN_TABLE_MAX_ROWS` 行，其余走内部滚动条。"""
-        header_h = self.table.horizontalHeader().sizeHint().height()
-        row_h = self.table.verticalHeader().defaultSectionSize()
-        shown = max(1, min(rows, _CAN_TABLE_MAX_ROWS))
-        self.table.setFixedHeight(header_h + shown * row_h + 2)
+    def _toggle_database_list(self) -> None:
+        self._set_database_list_expanded(not self._database_list_expanded)
+
+    def _set_database_list_expanded(self, expanded: bool) -> None:
+        QToolTip.hideText()
+        self._database_list_expanded = bool(expanded)
+        self.table.setVisible(self._database_list_expanded)
+        self._update_database_toggle_text()
+        if self._anchor_bar is None or not self.isVisible():
+            return
+        self._activate_content_layout()
+        bar = self._anchor_bar
+        window = bar.window()
+        room = (
+            bar.mapToGlobal(QPoint(0, 0)).y()
+            - window.mapToGlobal(QPoint(0, 0)).y()
+            - 2 * STATUS_DRAWER_EDGE_MARGIN
+        )
+        if self._database_list_expanded and self.sizeHint().height() > room:
+            self._database_list_expanded = False
+            self.table.setVisible(False)
+            self._update_database_toggle_text()
+            self._activate_content_layout()
+            QToolTip.showText(
+                self.db_toggle.mapToGlobal(
+                    QPoint(self.db_toggle.width() // 2, self.db_toggle.height())
+                ),
+                "窗口高度不足，无法展开数据库清单",
+            )
+            return
+        self._reposition_timer.start(0)
+
+    def _update_database_toggle_text(self) -> None:
+        action = "收起" if self._database_list_expanded else "展开"
+        self.db_toggle.setText(
+            f"{action}已加载数据库（{self.table.rowCount()}）"
+        )
+
+    def _fit_table_height(self, table: QTableWidget, rows: int, max_rows: int) -> None:
+        """表高按内容：最多露出 ``max_rows`` 行，其余走内部滚动条。"""
+        header_h = table.horizontalHeader().sizeHint().height()
+        row_h = table.verticalHeader().defaultSectionSize()
+        shown = max(1, min(rows, max_rows))
+        table.setFixedHeight(header_h + shown * row_h + 2)
 
     # -- 刷新 ---------------------------------------------------------------
+
+    def _refresh_channels(self, loader, database) -> None:
+        stats = list(getattr(loader, "channel_match_stats", None) or [])
+        source_files = list(getattr(database, "source_files", None) or [])
+        bindings = dict(getattr(loader, "bindings", None) or {})
+        aliases = dict(getattr(loader, "channel_aliases", None) or {})
+
+        self.channel_table.setRowCount(len(stats))
+        for row, stat in enumerate(stats):
+            channel_text = format_bus_channel(stat.channel, aliases.get(stat.channel))
+            if stat.error_frames:
+                channel_text += f"  ⚠{stat.error_frames}"
+            bound = bindings.get(stat.channel)
+            if bound is None:
+                bound_text = f"全部库（{len(source_files)}）"
+                bound_tip = "\n".join(os.path.basename(p) for p in source_files)
+            else:
+                bound_keys = {_binding_path_key(p) for p in bound}
+                source_keys = {_binding_path_key(p) for p in source_files}
+                names = [
+                    os.path.basename(p) for p in source_files
+                    if _binding_path_key(p) in bound_keys
+                ]
+                names += sorted(
+                    os.path.basename(p) for p in bound
+                    if _binding_path_key(p) not in source_keys
+                )
+                bound_text = f"{len(names)} 个库"
+                bound_tip = "\n".join(names)
+            if stat.id_count:
+                id_text = f"{stat.matched_id_count} / {stat.id_count}"
+                frame_text = (
+                    f"{stat.matched_frame_count:,} / {stat.frame_count:,}"
+                )
+                rate_text = (
+                    f"{stat.matched_frame_count / stat.frame_count * 100:.1f}%"
+                )
+            else:
+                id_text = "—"
+                frame_text = (
+                    f"仅错误帧 {stat.error_frames:,}" if stat.error_frames else "—"
+                )
+                rate_text = "—"
+            cells = (channel_text, bound_text, id_text, frame_text, rate_text)
+            for column, value in enumerate(cells):
+                item = QTableWidgetItem(value)
+                if column != 1:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if column == 0:
+                    item.setToolTip(
+                        f"内部通道号 {stat.channel}（0 基）"
+                        + (f" · 错误帧 {stat.error_frames:,}" if stat.error_frames else "")
+                    )
+                elif column == 1:
+                    item.setToolTip(bound_tip or "未绑定数据库")
+                elif column in (2, 3, 4):
+                    item.setToolTip(
+                        f"当前绑定中有定义：{stat.matched_id_count} / {stat.id_count} 个 ID，"
+                        f"{stat.matched_frame_count:,} / {stat.frame_count:,} 帧"
+                        f"（错误帧 {stat.error_frames:,} 不计入分母）"
+                    )
+                self.channel_table.setItem(row, column, item)
+
+        total_frames = sum(stat.frame_count for stat in stats)
+        matched_frames = sum(stat.matched_frame_count for stat in stats)
+        errors = sum(stat.error_frames for stat in stats)
+        if not stats:
+            summary = "暂无 BLF 通道信息"
+        elif total_frames:
+            rate = matched_frames / total_frames * 100
+            summary = (
+                f"BLF 共 {len(stats)} 路 CAN · {matched_frames:,} / "
+                f"{total_frames:,} 帧有数据库定义（{rate:.1f}%）"
+            )
+        else:
+            summary = f"BLF 共 {len(stats)} 路 CAN · 暂无可统计的数据帧"
+        if getattr(loader, "truncated", False):
+            scanned = int(getattr(loader, "total_messages", 0) or 0)
+            summary += f" · 仅统计已扫描的 {scanned:,} 个数据帧"
+        if errors:
+            summary += f" · 错误帧 {errors:,}"
+        self.match_summary.setText(summary)
+        self.match_summary.setToolTip(summary)
+        self._fit_table_height(
+            self.channel_table, len(stats), _CAN_CHANNEL_MAX_ROWS
+        )
 
     def _refresh(self, mw) -> None:
         loader = getattr(mw, "loader", None)
         database = getattr(loader, "database", None)
         reports = list(getattr(database, "reports", None) or [])
+        self._refresh_channels(loader, database)
         # 局部 import：canmatrix 别借道启动期（抽屉是开机即建的）
         from src.data.can_database import import_type_for
 
@@ -1086,7 +1302,8 @@ class CanDbDrawer(StatusDrawer):
                     item.setForeground(QColor(color))
                     item.setToolTip(report.error or report.warning or text)
                 self.table.setItem(r, c, item)
-        self._fit_table_height(len(reports))
+        self._update_database_toggle_text()
+        self._fit_table_height(self.table, len(reports), _CAN_TABLE_MAX_ROWS)
 
     # -- 动作 ---------------------------------------------------------------
 

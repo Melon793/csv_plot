@@ -21,16 +21,26 @@ from __future__ import annotations
 import os
 
 import pytest
+import shiboken6
 from shiboken6 import isValid
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt, QUrl
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDropEvent,
+    QFont,
+    QFontMetrics,
+    QKeyEvent,
+    QMouseEvent,
+)
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHeaderView,
     QLabel,
     QMainWindow,
+    QPushButton,
+    QWidget,
 )
 
 from src.core.config import (
@@ -44,6 +54,7 @@ from src.core.config import (
 from src.core.settings import AppSettings
 from src.data.can_bindings import CanBindings
 from src.data.can_database import CanDatabaseSet
+from src.ui import theme
 from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 from src.ui.file_loader_manager import FileLoaderManager
 from tests.fixtures.data_factory import (
@@ -213,6 +224,28 @@ def test_the_dialog_keeps_the_specified_sizes(can_dialog_factory, qapp, dbc_a):
     assert dlg.acceptDrops() is True, "§5.2：把 dbc/arxml 直拖进对话框"
 
 
+def test_toolbar_and_configuration_use_native_push_buttons(can_dialog_factory, qapp):
+    dlg = can_dialog_factory()
+    try:
+        for button in (dlg.add_btn, dlg.up_btn, dlg.down_btn, dlg.remove_btn, dlg.cfg_btn):
+            assert isinstance(button, QPushButton)
+    finally:
+        dlg.deleteLater()
+
+
+def test_typography_uses_section_body_and_secondary_roles(can_dialog_factory, qapp):
+    dlg = can_dialog_factory()
+    try:
+        labels = [widget for widget in dlg.findChildren(QLabel)]
+        assert all("font-size: 11px" not in label.styleSheet() for label in labels)
+        for label in (dlg.subtitle, dlg.prescan_label, dlg.title, dlg.bind_hint):
+            assert label.styleSheet() == theme.muted_text()
+        assert dlg.bind_box.header_font().pixelSize() == 15
+        assert dlg.bind_box.header_font().weight() == QFont.Weight.DemiBold
+    finally:
+        dlg.deleteLater()
+
+
 def test_the_header_explains_why_a_database_is_needed(can_dialog_factory, qapp, tmp_path):
     blf = tmp_path / "log.blf"
     blf.write_bytes(b"\x00" * 2048)
@@ -220,6 +253,44 @@ def test_the_header_explains_why_a_database_is_needed(can_dialog_factory, qapp, 
     titles = [w for w in dlg.children() if isinstance(w, QLabel)]
     assert any("BLF 只记录原始报文" in w.text() for w in titles)
     assert "log.blf" in dlg.subtitle.text()
+
+
+def test_long_data_filename_is_elided_with_full_tooltip(can_dialog_factory, qapp, tmp_path):
+    data_file = tmp_path / ("Demo_" + "x" * 180 + ".blf")
+    dlg = can_dialog_factory(data_file=str(data_file))
+    try:
+        dlg.show()
+        dlg.resize(720, 520)
+        qapp.processEvents()
+        assert dlg.subtitle._elided_text() != dlg.subtitle.text()
+        assert "…" in dlg.subtitle._elided_text()
+        assert data_file.name in dlg.subtitle.toolTip()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_configuration_menu_actions_open_the_matching_dialogs(can_dialog_factory, qapp, dbc_a, monkeypatch):
+    import src.ui.dialogs.can_db_selector as cds
+
+    dlg = can_dialog_factory(initial_paths=[str(dbc_a)])
+    calls = []
+    try:
+        monkeypatch.setattr(
+            cds.QFileDialog, "getSaveFileName",
+            staticmethod(lambda *a, **k: (calls.append("save") or "", "")),
+        )
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a, **k: (calls.append("load") or "", "")),
+        )
+        actions = dlg.cfg_btn.menu().actions()
+        assert [action.text() for action in actions] == ["保存配置…", "载入配置…"]
+        for action in actions:
+            action.trigger()
+        assert calls == ["save", "load"]
+    finally:
+        dlg.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -795,6 +866,154 @@ def test_dragging_a_pool_row_onto_a_channel_binds_it(can_dialog_factory, qapp, t
         dlg.deleteLater()
 
 
+def _click_menu_action(menu, action, release_action=None) -> None:
+    position = menu.actionGeometry(action).center()
+    menu.mousePressEvent(
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(position),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    release_position = menu.actionGeometry(release_action or action).center()
+    menu.mouseReleaseEvent(
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(release_position),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+
+
+def test_binding_menu_stays_open_for_consecutive_selection(can_dialog_factory, qapp, tmp_path, monkeypatch):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    other = write_dbc(tmp_path / "other.dbc", CAN_FRAMES[1:2])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial), str(other)],
+        known_channels=[(0, 20)],
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        rebuilds = []
+        monkeypatch.setattr(
+            dlg, "_rebuild_channel_table", lambda: rebuilds.append(True)
+        )
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, menu.actions()[0])
+        _click_menu_action(menu, menu.actions()[1])
+        qapp.processEvents()
+
+        assert menu.isVisible()
+        assert dlg._bindings[0] == (str(other),)
+        assert rebuilds == [], "菜单打开期间不得重建并销毁菜单"
+
+        menu.hide()
+        qapp.processEvents()
+        assert rebuilds == [True], "关闭后只重建一次"
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_keeps_the_last_library_checked(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        dlg._set_channel_binding(0, [str(partial)])
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        action = next(a for a in menu.actions() if a.text() == "partial.dbc")
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, action)
+
+        assert action.isChecked()
+        assert dlg._bindings[0] == (str(partial),)
+        assert menu.isVisible()
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_keyboard_toggle_also_stays_open(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        action = menu.actions()[0]
+        menu.show()
+        menu.setActiveAction(action)
+        qapp.processEvents()
+
+        menu.keyPressEvent(
+            QKeyEvent(
+                QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier
+            )
+        )
+
+        assert menu.isVisible()
+        assert not action.isChecked()
+        assert dlg._bindings[0] == (str(partial),)
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_ignores_press_and_release_on_different_items(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        first, second = menu.actions()[:2]
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, first, release_action=second)
+
+        assert menu.isVisible()
+        assert first.isChecked() and second.isChecked()
+        assert 0 not in dlg._bindings
+    finally:
+        dlg.deleteLater()
+
+
+def test_channel_rebuild_is_deferred_while_binding_menu_is_open(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        button = dlg.bind_table.cellWidget(0, 2)
+        menu = button.menu()
+        menu.show()
+        qapp.processEvents()
+        assert dlg._binding_menu_is_open() is True
+
+        dlg._rebuild_channel_table()
+        assert menu.isVisible()
+        assert dlg.bind_table.cellWidget(0, 2) is button
+
+        menu.hide()
+        qapp.processEvents()
+        assert dlg.bind_table.cellWidget(0, 2) is not button
+    finally:
+        dlg.deleteLater()
+
+
 def test_selecting_the_whole_pool_means_unbound(can_dialog_factory, qapp, tmp_path):
     blf, dbc_full = write_blf_pair(tmp_path, n=16, buses=(0,))
     partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
@@ -888,7 +1107,7 @@ def test_save_and_load_config_roundtrip(can_dialog_factory, qapp, tmp_path, monk
 # ---------------------------------------------------------------------------
 
 def test_single_channel_group_starts_collapsed_and_multi_expands(can_dialog_factory, qapp, tmp_path):
-    """D1：多通道默认展开；单通道默认折叠（评审 P1）。"""
+    """跨通道同 ID 展开；仅有多个通道但无重复时仍折叠。"""
     blf1, dbc1 = write_blf_pair(tmp_path / "one", n=8, buses=(0,))
     dlg1 = can_dialog_factory(
         data_file=str(blf1), initial_paths=[str(dbc1)]
@@ -911,6 +1130,146 @@ def test_single_channel_group_starts_collapsed_and_multi_expands(can_dialog_fact
     finally:
         dlg2._shutdown_prescan()
         dlg2.deleteLater()
+
+
+def test_channel_table_leaves_no_orphan_cell_widgets(can_dialog_factory, qapp, tmp_path):
+    """重建通道表后视口里不能残留上一轮的单元格控件。
+
+    setCellWidget 替换时不会销毁旧控件，它会留在 viewport 里继续绘制，
+    坐标停在第一次布局时的原点（视口原点 = 第一行第一列），于是旧控件的
+    文字会盖在「通道」列并跨到「别名」列。
+    """
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20), (1, 20)]
+    )
+    try:
+        dlg._set_channel_binding(0, [str(partial)])
+        dlg._rebuild_channel_table()
+        qapp.processEvents()
+
+        table = dlg.bind_table
+        owned = {
+            shiboken6.getCppPointer(table.cellWidget(r, c))
+            for r in range(table.rowCount())
+            for c in range(table.columnCount())
+            if table.cellWidget(r, c) is not None
+        }
+        leftovers = [
+            child for child in table.viewport().children()
+            if isinstance(child, QWidget)
+            and shiboken6.getCppPointer(child) not in owned
+        ]
+        assert leftovers == [], [type(w).__name__ for w in leftovers]
+
+        for row in range(table.rowCount()):
+            for column in range(table.columnCount()):
+                widget = table.cellWidget(row, column)
+                if widget is None:
+                    continue
+                visual = table.visualRect(table.model().index(row, column))
+                actual = QRect(
+                    widget.mapTo(table.viewport(), QPoint(0, 0)), widget.size()
+                )
+                assert actual == visual, (
+                    f"第 {row} 行第 {column} 列的控件越界: "
+                    f"实际 {actual.getRect()} vs 单元格 {visual.getRect()}"
+                )
+    finally:
+        dlg.deleteLater()
+
+
+def test_group_stays_collapsed_with_known_channels_and_no_binding(can_dialog_factory, qapp, tmp_path):
+    blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(
+        data_file="", initial_paths=[str(dbc)], known_channels=[(0, 20), (1, 5)]
+    )
+    try:
+        assert not dlg.bind_box.isChecked()
+        assert "2 个通道" in dlg.bind_box.summary()
+    finally:
+        dlg.deleteLater()
+
+
+def test_group_starts_expanded_with_existing_binding_or_missing_channels(can_dialog_factory, qapp, tmp_path):
+    blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    cfg = CanBindings.from_paths([str(dbc)], {1: (str(dbc),)}, {})
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], initial_cfg=cfg)
+    try:
+        assert dlg.bind_box.isChecked()
+        assert "1 个通道" in dlg.bind_box.summary()
+    finally:
+        dlg.deleteLater()
+
+    empty = can_dialog_factory()
+    try:
+        assert empty.bind_box.isChecked()
+        assert not empty.bind_content.isHidden()
+    finally:
+        empty.deleteLater()
+
+
+def _dialog_rect(dlg, widget) -> QRect:
+    return QRect(widget.mapTo(dlg, QPoint(0, 0)), widget.size())
+
+
+def _assert_layout_not_overlapping(dlg) -> None:
+    table_rect = _dialog_rect(dlg, dlg.table)
+    widgets = [
+        dlg.add_btn, dlg.up_btn, dlg.down_btn, dlg.remove_btn,
+        dlg.bind_box, dlg.remember_check, dlg.button_box,
+    ]
+    if dlg.notice.isVisibleTo(dlg):
+        widgets.append(dlg.notice)
+    for widget in widgets:
+        assert widget.isVisibleTo(dlg)
+        assert not table_rect.intersects(_dialog_rect(dlg, widget)), (
+            f"表格与 {widget.objectName() or widget.text()} 重叠"
+        )
+
+
+@pytest.mark.parametrize("expand,notice", [(False, False), (True, False), (True, True)])
+def test_layout_never_overlaps(can_dialog_factory, qapp, tmp_path, expand, notice):
+    paths = [str(write_dbc(tmp_path / f"db{i}.dbc")) for i in range(6)]
+    dlg = can_dialog_factory(
+        initial_paths=paths, known_channels=[(0, 20), (1, 20), (2, 20)]
+    )
+    try:
+        dlg.show()
+        qapp.processEvents()
+        if expand:
+            dlg.bind_box.setChecked(True)
+        if notice:
+            dlg.set_notice("上次使用的数据库中有 2 个文件不存在或无法读取。")
+        qapp.processEvents()
+        _assert_layout_not_overlapping(dlg)
+        cap = dlg.screen().availableGeometry().height() - 80
+        assert dlg.height() >= min(dlg.minimumSizeHint().height(), cap)
+        height = dlg.height()
+        dlg.bind_box.setChecked(not dlg.bind_box.isChecked())
+        dlg.bind_box.setChecked(expand)
+        qapp.processEvents()
+        assert dlg.height() >= height
+        _assert_layout_not_overlapping(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_status_column_fits_longest_fixed_status(can_dialog_factory, qapp):
+    """状态列必须容得下**最宽平台**的固定文案（Windows 约 120px）。
+
+    列宽是写死的常量，字体却随平台变，所以断言要量真实字体而不是写死数字。
+    """
+    dlg = can_dialog_factory()
+    try:
+        metrics = QFontMetrics(dlg.table.font())
+        available = dlg.table.columnWidth(6) - 12
+        for text in ("✔ 已加载", "⚠ 无 CAN 报文", "✖ 文件不存在"):
+            assert metrics.horizontalAdvance(text) <= available, text
+    finally:
+        dlg.deleteLater()
 
 
 def test_dropping_a_dbc_file_onto_the_pool_table_still_adds_it(can_dialog_factory, qapp, tmp_path):

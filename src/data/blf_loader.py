@@ -26,7 +26,7 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import numpy as np
 import pandas as pd
@@ -144,6 +144,17 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
     if not counts:
         raise ValueError("BLF 文件未包含任何 CAN 报文")
     return counts
+
+
+class ChannelMatchStats(NamedTuple):
+    """单个 CAN 通道按当前绑定实际可解出的报文规模。"""
+
+    channel: int
+    id_count: int
+    frame_count: int
+    matched_id_count: int
+    matched_frame_count: int
+    error_frames: int
 
 
 class _MessageBucket:
@@ -636,6 +647,39 @@ class BLFLazyLoader:
             for bucket in self._buckets:
                 counts[bucket.channel] = counts.get(bucket.channel, 0) + bucket.count
             return sorted(counts.items())
+
+    @property
+    def channel_match_stats(self) -> list[ChannelMatchStats]:
+        """按通道汇总当前绑定下的实际匹配结果，不读取 BLF。
+
+        ``bucket.frame`` 由最近一次 :meth:`_build_metadata` 按通道绑定写入，
+        因此这里与最终生成的信号同口径；只有错误帧的通道也会保留。
+        """
+        with self._access_lock:
+            if self._closed:
+                return []
+            values: dict[int, list[int]] = {}
+            for bucket in self._buckets:
+                row = values.setdefault(bucket.channel, [0, 0, 0, 0])
+                row[0] += 1
+                row[1] += bucket.count
+                if bucket.frame is not None:
+                    row[2] += 1
+                    row[3] += bucket.count
+            for channel in self.error_frames:
+                values.setdefault(channel, [0, 0, 0, 0])
+            return [
+                ChannelMatchStats(
+                    channel=channel,
+                    id_count=ids,
+                    frame_count=frames,
+                    matched_id_count=matched_ids,
+                    matched_frame_count=matched_frames,
+                    error_frames=int(self.error_frames.get(channel, 0) or 0),
+                )
+                for channel, (ids, frames, matched_ids, matched_frames)
+                in sorted(values.items())
+            ]
 
     def _build_metadata(self):
         """报文桶 ∩ 数据库 → VarMetadata（组 = 一个桶）。"""

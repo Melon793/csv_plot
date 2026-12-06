@@ -343,16 +343,21 @@ BLF_BANNER_STYLE_NORMAL = ("#e8f5e9", "#1b5e20")
 BLF_BANNER_STYLE_TRUNCATED = ("#fff8e1", "#8d6e00")
 BLF_BANNER_STYLE_UNMATCHED = ("#fff3e0", "#b26a00")
 # CAN 数据库选择对话框尺寸（遵循「UI 容器需显式设置尺寸」规范）
-BLF_DB_DIALOG_MIN_SIZE = (640, 420)
-BLF_DB_DIALOG_SIZE = (680, 460)
+BLF_DB_DIALOG_MIN_SIZE = (720, 480)
+BLF_DB_DIALOG_SIZE = (760, 520)
 # 表格列宽：优先级 / 文件名(Stretch) / 类型 / 报文·信号 / 命中 / 备注 / 状态
+#
+# 状态列按**最宽平台**定：macOS 下「⚠ 无 CAN 报文」约 86px，Windows 下
+# 同一串约 120px（实测 win10_env + 应用 13pt 字体）。列宽取 136 才能在两边
+# 都完整显示。命中列只放「100.0%」这类短值（Windows 约 60px），回到 76；
+# 之前留到 108 是为 P7 的进度条预留的，P7 未实现，不占宽度。
 BLF_DB_COL_WIDTHS = {
-    "priority": 44,
-    "type": 64,
-    "counts": 150,
+    "priority": 32,
+    "type": 60,
+    "counts": 92,
     "hit": 76,
-    "note": 150,
-    "status": 56,
+    "note": 110,
+    "status": 136,
 }
 # ---------------------------------------------------------------------------
 # BLF 统一文案（§5.8）
