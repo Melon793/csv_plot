@@ -656,6 +656,8 @@ class BLFLazyLoader:
         因此这里与最终生成的信号同口径；只有错误帧的通道也会保留。
         """
         with self._access_lock:
+            if self._closed:
+                return []
             values: dict[int, list[int]] = {}
             for bucket in self._buckets:
                 row = values.setdefault(bucket.channel, [0, 0, 0, 0])

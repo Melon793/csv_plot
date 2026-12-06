@@ -22,7 +22,7 @@ import threading
 from html import escape
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag, QPainter
+from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -68,7 +68,9 @@ from src.data.can_database import SUPPORTED_DB_EXTS, CanDatabaseSet, import_type
 from src.data.blf_loader import prescan_blf_frames
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
+from src.ui import theme
 from src.ui.table_selection import select_table_row
+from src.ui.widgets.elided_label import ElidedLabel
 from src.utils.paths import normalize_input_path
 
 logger = get_logger("ui.can_db_selector")
@@ -130,18 +132,32 @@ _DB_MIME = "application/x-canview-db"
 class _StayOpenMenu(QMenu):
     """勾选类 action 触发后保持打开，供连续多选。"""
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pressed_action = None
+
     def _toggle_active(self, action) -> bool:
         if action is None or not action.isCheckable() or not action.isEnabled():
             return False
         action.setChecked(not action.isChecked())
         return True
 
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_action = self.actionAt(event.position().toPoint())
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
         action = self.actionAt(event.position().toPoint())
-        if (event.button() == Qt.MouseButton.LeftButton
-                and self._toggle_active(action)):
-            event.accept()
-            return
+        pressed = self._pressed_action
+        self._pressed_action = None
+        if event.button() == Qt.MouseButton.LeftButton and action is not None:
+            if action is not pressed:
+                event.ignore()
+                return
+            if self._toggle_active(action):
+                event.accept()
+                return
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
@@ -150,29 +166,6 @@ class _StayOpenMenu(QMenu):
             event.accept()
             return
         super().keyPressEvent(event)
-
-
-class _ElidedLabel(QLabel):
-    def __init__(self, text: str, parent: QWidget | None = None):
-        self._full_text = text
-        super().__init__(text, parent)
-        self.setMinimumWidth(0)
-        self.setToolTip(text)
-
-    def _elided_text(self) -> str:
-        return self.fontMetrics().elidedText(
-            self._full_text, Qt.TextElideMode.ElideRight, self.contentsRect().width()
-        )
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setFont(self.font())
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(
-            self.contentsRect(),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            self._elided_text(),
-        )
 
 
 class _PoolTable(QTableWidget):
@@ -494,16 +487,16 @@ class CanDatabaseSelectorDialog(QDialog):
 
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
-        self.subtitle = _ElidedLabel(self._subtitle_text(), self)
-        self.subtitle.setStyleSheet("color: #666; font-size: 12px;")
+        self.subtitle = ElidedLabel(self._subtitle_text(), self)
+        self.subtitle.setStyleSheet(theme.muted_text())
         self.subtitle.setMinimumWidth(0)
         header_row.addWidget(self.subtitle)
         self.prescan_label = QLabel("", self)
-        self.prescan_label.setStyleSheet("color: #666; font-size: 12px;")
+        self.prescan_label.setStyleSheet(theme.muted_text())
         header_row.addWidget(self.prescan_label)
         header_row.addStretch(1)
         self.title = QLabel("ⓘ BLF 只记录原始报文，需数据库才能还原出信号。", self)
-        self.title.setStyleSheet("font-size: 12px; color: #666;")
+        self.title.setStyleSheet(theme.muted_text())
         self.title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header_row.addWidget(self.title)
         layout.addLayout(header_row)
@@ -526,7 +519,7 @@ class CanDatabaseSelectorDialog(QDialog):
         toolbar.addWidget(self.add_btn)
         toolbar.addSpacing(6)
         priority_label = QLabel("优先级")
-        priority_label.setStyleSheet("color: #666;")
+        priority_label.setStyleSheet(theme.muted_text())
         toolbar.addWidget(priority_label)
         self.up_btn = QPushButton("↑")
         self.up_btn.setFixedWidth(44)
@@ -545,7 +538,7 @@ class CanDatabaseSelectorDialog(QDialog):
         toolbar.addWidget(self.remove_btn)
         toolbar.addStretch(1)
         pool_hint = QLabel("拖行调优先级 · 同 ID 多库时排在上面的库生效")
-        pool_hint.setStyleSheet("color: #666; font-size: 11px;")
+        pool_hint.setStyleSheet(theme.muted_text())
         toolbar.addWidget(pool_hint)
         layout.addLayout(toolbar)
 
@@ -586,6 +579,9 @@ class CanDatabaseSelectorDialog(QDialog):
 
         # ---- 通道绑定分组（默认折叠，重复 ID / 已有绑定时展开）----------
         self.bind_box = QGroupBox("通道绑定")
+        self.bind_box.setStyleSheet(
+            "QGroupBox::title { font-size: 15px; font-weight: 600; }"
+        )
         self.bind_box.setCheckable(True)
         self.bind_box.setChecked(True)
         group_layout = QVBoxLayout(self.bind_box)
@@ -639,7 +635,7 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addLayout(bind_btn_row)
 
         self.bind_hint = QLabel("")
-        self.bind_hint.setStyleSheet("color: #666; font-size: 11px;")
+        self.bind_hint.setStyleSheet(theme.muted_text())
         self.bind_hint.setWordWrap(True)
         bind_layout.addWidget(self.bind_hint)
         layout.addWidget(self.bind_box)
@@ -1153,9 +1149,21 @@ class CanDatabaseSelectorDialog(QDialog):
         menu.addAction("全选（用全局池）").triggered.connect(
             lambda _checked=False, c=channel: self._reset_channel_binding(c)
         )
-        menu.aboutToHide.connect(self._schedule_channel_rebuild)
+        menu.aboutToHide.connect(self._on_binding_menu_hidden)
         btn.setMenu(menu)
         return btn
+
+    def _on_binding_menu_hidden(self) -> None:
+        QToolTip.hideText()
+        self._schedule_channel_rebuild()
+
+    def _binding_menu_is_open(self) -> bool:
+        for row in range(self.bind_table.rowCount()):
+            button = self.bind_table.cellWidget(row, 2)
+            menu = button.menu() if button is not None else None
+            if menu is not None and menu.isVisible():
+                return True
+        return False
 
     def _schedule_channel_rebuild(self) -> None:
         if self._channel_rebuild_timer is None:
@@ -1166,6 +1174,7 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _toggle_binding(self, channel: int, path: str, checked: bool,
                         action=None, menu=None) -> None:
+        QToolTip.hideText()
         current = self._bindings.get(channel)
         paths = list(current) if current is not None else list(self._pool_paths())
         if checked and path not in paths:
@@ -1179,7 +1188,9 @@ class CanDatabaseSelectorDialog(QDialog):
                 action.blockSignals(False)
             if menu is not None:
                 QToolTip.showText(
-                    menu.mapToGlobal(QPoint(menu.width() // 2, menu.height() // 2)),
+                    menu.mapToGlobal(
+                        QPoint(menu.width() // 2, menu.height() + 4)
+                    ),
                     "至少保留 1 个库；要使用全部库请点「全选（用全局池）」",
                 )
             return
@@ -1259,6 +1270,8 @@ class CanDatabaseSelectorDialog(QDialog):
         self._rebuild_channel_table()
 
     def _rebuild_channel_table(self) -> None:
+        if self._binding_menu_is_open():
+            return
         channels = self._channel_numbers()
         self.bind_table.blockSignals(True)
         self.bind_table.setRowCount(len(channels))

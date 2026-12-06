@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from src.core.config import BLF_DB_COLOR_ERROR, BLF_DB_COLOR_OK, BLF_DB_COLOR_WARN
 from src.data.blf_loader import BLFLazyLoader
 from src.data.can_database import DbFileReport
+from src.ui.widgets.elided_label import ElidedLabel
 from src.ui.widgets.status_drawer import _can_db_status
 from tests.fixtures.data_factory import write_blf_pair, write_dbc
 
@@ -154,24 +155,26 @@ def test_channel_table_reports_actual_match_per_bus(blf_flow, tmp_path):
         drawer = host._can_db_drawer
         drawer._refresh(host)
 
-        stats = {row.channel: row for row in loader.channel_match_stats}
         assert drawer.channel_table.rowCount() == 3
         assert drawer.channel_table.item(0, 0).text() == "CAN1 动力CAN"
         assert drawer.channel_table.item(0, 1).text() == "1 个库"
-        assert drawer.channel_table.item(0, 2).text() == (
-            f"{stats[0].matched_id_count} / {stats[0].id_count}"
-        )
-        assert drawer.channel_table.item(0, 3).text() == (
-            f"{stats[0].matched_frame_count:,} / {stats[0].frame_count:,}"
-        )
+        assert drawer.channel_table.item(0, 2).text() == "4 / 4"
+        assert drawer.channel_table.item(0, 3).text() == "20 / 20"
+        assert drawer.channel_table.item(1, 2).text() == "1 / 5"
+        assert drawer.channel_table.item(1, 3).text() == "5 / 24"
         assert drawer.channel_table.item(2, 3).text() == "仅错误帧 3"
         assert "BLF 共 3 路 CAN" in drawer.match_summary.text()
-        assert "仅统计已扫描的前" in drawer.match_summary.text()
+        assert "25 / 44 帧有数据库定义（56.8%）" in drawer.match_summary.text()
+        assert "帧有数据库定义" in drawer.match_summary.text()
+        assert "仅统计已扫描的" in drawer.match_summary.text()
         assert "错误帧 3" in drawer.match_summary.text()
+        assert isinstance(drawer.match_summary, ElidedLabel)
+        assert "font-size" not in drawer.match_summary.styleSheet()
         assert drawer.db_toggle.text() == "展开已加载数据库（2）"
-        assert drawer.db_toggle.isChecked() is False
+        assert drawer.db_toggle.isCheckable() is False
+        assert drawer._database_list_expanded is False
         assert drawer.table.isHidden() is True
-        drawer.db_toggle.setChecked(True)
+        drawer.db_toggle.click()
         assert drawer.table.isHidden() is False
         assert drawer.db_toggle.text() == "收起已加载数据库（2）"
     finally:
@@ -192,7 +195,7 @@ def test_expanding_database_list_repositions_without_overlap(blf_flow, tmp_path)
         QApplication.processEvents()
         collapsed_height = drawer.height()
 
-        drawer.db_toggle.setChecked(True)
+        drawer.db_toggle.click()
         QApplication.processEvents()
 
         assert drawer.height() > collapsed_height
@@ -205,6 +208,35 @@ def test_expanding_database_list_repositions_without_overlap(blf_flow, tmp_path)
             drawer.table.mapTo(drawer, QPoint(0, 0)), drawer.table.size()
         )
         assert not channel_rect.intersects(database_rect)
+
+        drawer.db_toggle.click()
+        QApplication.processEvents()
+        assert drawer.height() == collapsed_height
+        assert drawer.table.isHidden() is True
+    finally:
+        host.close()
+        loader.close()
+
+
+def test_database_list_stays_collapsed_when_window_is_too_short(blf_flow, tmp_path):
+    host, _manager, _threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0, 1))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        host.loader = loader
+        host.resize(900, 280)
+        host.show()
+        QApplication.processEvents()
+        drawer = host._can_db_drawer
+        assert drawer.open_for(host) is True
+
+        drawer.db_toggle.click()
+        QApplication.processEvents()
+
+        assert drawer.isHidden() is False
+        assert drawer._database_list_expanded is False
+        assert drawer.table.isHidden() is True
+        assert drawer.db_toggle.text() == "展开已加载数据库（1）"
     finally:
         host.close()
         loader.close()

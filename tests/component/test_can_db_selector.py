@@ -51,6 +51,7 @@ from src.core.config import (
 from src.core.settings import AppSettings
 from src.data.can_bindings import CanBindings
 from src.data.can_database import CanDatabaseSet
+from src.ui import theme
 from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 from src.ui.file_loader_manager import FileLoaderManager
 from tests.fixtures.data_factory import (
@@ -225,6 +226,20 @@ def test_toolbar_and_configuration_use_native_push_buttons(can_dialog_factory, q
     try:
         for button in (dlg.add_btn, dlg.up_btn, dlg.down_btn, dlg.remove_btn, dlg.cfg_btn):
             assert isinstance(button, QPushButton)
+    finally:
+        dlg.deleteLater()
+
+
+def test_typography_uses_section_body_and_secondary_roles(can_dialog_factory, qapp):
+    dlg = can_dialog_factory()
+    try:
+        labels = [widget for widget in dlg.findChildren(QLabel)]
+        assert all("font-size: 11px" not in label.styleSheet() for label in labels)
+        for label in (dlg.subtitle, dlg.prescan_label, dlg.title, dlg.bind_hint):
+            assert label.styleSheet() == theme.muted_text()
+        assert dlg.bind_box.styleSheet() == (
+            "QGroupBox::title { font-size: 15px; font-weight: 600; }"
+        )
     finally:
         dlg.deleteLater()
 
@@ -849,12 +864,22 @@ def test_dragging_a_pool_row_onto_a_channel_binds_it(can_dialog_factory, qapp, t
         dlg.deleteLater()
 
 
-def _click_menu_action(menu, action) -> None:
+def _click_menu_action(menu, action, release_action=None) -> None:
     position = menu.actionGeometry(action).center()
+    menu.mousePressEvent(
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(position),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    release_position = menu.actionGeometry(release_action or action).center()
     menu.mouseReleaseEvent(
         QMouseEvent(
             QEvent.Type.MouseButtonRelease,
-            QPointF(position),
+            QPointF(release_position),
             Qt.MouseButton.LeftButton,
             Qt.MouseButton.NoButton,
             Qt.KeyboardModifier.NoModifier,
@@ -938,6 +963,51 @@ def test_binding_menu_keyboard_toggle_also_stays_open(can_dialog_factory, qapp, 
         assert menu.isVisible()
         assert not action.isChecked()
         assert dlg._bindings[0] == (str(partial),)
+    finally:
+        dlg.deleteLater()
+
+
+def test_binding_menu_ignores_press_and_release_on_different_items(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        menu = dlg.bind_table.cellWidget(0, 2).menu()
+        first, second = menu.actions()[:2]
+        menu.show()
+        qapp.processEvents()
+
+        _click_menu_action(menu, first, release_action=second)
+
+        assert menu.isVisible()
+        assert first.isChecked() and second.isChecked()
+        assert 0 not in dlg._bindings
+    finally:
+        dlg.deleteLater()
+
+
+def test_channel_rebuild_is_deferred_while_binding_menu_is_open(can_dialog_factory, qapp, tmp_path):
+    full = write_dbc(tmp_path / "full.dbc")
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        initial_paths=[str(full), str(partial)], known_channels=[(0, 20)]
+    )
+    try:
+        button = dlg.bind_table.cellWidget(0, 2)
+        menu = button.menu()
+        menu.show()
+        qapp.processEvents()
+        assert dlg._binding_menu_is_open() is True
+
+        dlg._rebuild_channel_table()
+        assert menu.isVisible()
+        assert dlg.bind_table.cellWidget(0, 2) is button
+
+        menu.hide()
+        qapp.processEvents()
+        assert dlg.bind_table.cellWidget(0, 2) is not button
     finally:
         dlg.deleteLater()
 

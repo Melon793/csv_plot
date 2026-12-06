@@ -402,6 +402,9 @@ def test_channel_match_stats_follow_current_bindings_without_rescan(tmp_path):
         error_only = {row.channel: row for row in loader.channel_match_stats}[9]
         assert error_only.frame_count == 0
         assert error_only.error_frames == 3
+
+        loader.close()
+        assert loader.channel_match_stats == []
     finally:
         loader.close()
 

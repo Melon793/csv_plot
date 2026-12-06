@@ -21,7 +21,7 @@ import os
 import subprocess
 import sys
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -72,6 +73,7 @@ from src.data.file_info import KEY_FILE_NAME, KEY_FOLDER, build_file_rows
 from src.data.var_info import ROW_KEY_FILE_PATH
 from src.ui import theme
 from src.ui.widgets.can_db_banner import CanDbBanner
+from src.ui.widgets.elided_label import ElidedLabel
 from src.utils.paths import format_for_copy
 
 logger = get_logger(__name__)
@@ -260,8 +262,10 @@ class StatusDrawer(QFrame):
 
         # 先定宽再量高：值列的省略与行数都按最终宽度算
         width = min(self.width_cap, max(200, status_bar.width() - 2 * gap))
-        self.resize(width, min(self.sizeHint().height(), room))
-        self.move(bar_top_left.x() + gap, bar_top_left.y() - self.height() - gap)
+        height = min(self.sizeHint().height(), room)
+        self.setGeometry(
+            bar_top_left.x() + gap, bar_top_left.y() - height - gap, width, height
+        )
         self.show()
         self.raise_()
         return True
@@ -961,6 +965,10 @@ _CAN_TABLE_MAX_ROWS = 6
 _CAN_CHANNEL_MAX_ROWS = 4
 
 
+def _binding_path_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
 def _can_db_status(report) -> tuple[str, str]:
     """``DbFileReport`` → (状态文字, 颜色)。
 
@@ -993,6 +1001,9 @@ class CanDbDrawer(StatusDrawer):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.banner = CanDbBanner(self)
+        self._reposition_timer = QTimer(self)
+        self._reposition_timer.setSingleShot(True)
+        self._reposition_timer.timeout.connect(self._reposition_after_toggle)
         self._build()
         # banner 的两个入口（「重选…」/ 未匹配链接与「查看」）都先收抽屉再开
         # 模态框：Popup 盖在模态窗上的焦点问题见 §6.4。
@@ -1001,23 +1012,46 @@ class CanDbDrawer(StatusDrawer):
 
     # -- 打开 ---------------------------------------------------------------
 
+    def _activate_content_layout(self) -> None:
+        self._root.invalidate()
+        self._root.activate()
+        body = self._root.itemAt(0).widget()
+        body_layout = body.layout() if body is not None else None
+        if body_layout is not None:
+            body_layout.invalidate()
+            body_layout.activate()
+
+    def _reposition_after_toggle(self) -> None:
+        if self._anchor_bar is None or not self.isVisible():
+            return
+        self._activate_content_layout()
+        self.open_above(self._anchor_bar)
+
     def open_for(self, mw) -> bool:
         """刷新库清单表后贴状态栏打开；banner 三态不在这里碰（见类注释）。"""
         self._refresh(mw)
-        return self.open_above(mw.statusBar())
+        self._activate_content_layout()
+        opened = self.open_above(mw.statusBar())
+        if opened:
+            self.ensurePolished()
+            self._activate_content_layout()
+            self.open_above(self._anchor_bar)
+        return opened
 
     # -- 构建 ---------------------------------------------------------------
 
     def _build(self) -> None:
-        self.match_summary = QLabel("暂无 BLF 通道信息")
-        self.match_summary.setWordWrap(True)
+        self.match_summary = ElidedLabel("暂无 BLF 通道信息", self)
+        self.match_summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
         self.match_summary.setStyleSheet(
-            f"color: {theme.TEXT_PRIMARY}; font-size: 13px; font-weight: 600;"
+            f"color: {theme.TEXT_PRIMARY}; font-weight: 600;"
         )
 
         self.channel_table = QTableWidget(0, 5)
         self.channel_table.setHorizontalHeaderLabels(
-            ["通道", "绑定库", "ID 命中", "帧命中", "匹配率"]
+            ["通道", "绑定库", "ID 覆盖", "帧覆盖", "覆盖率"]
         )
         self.channel_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.channel_table.setSelectionMode(
@@ -1058,13 +1092,12 @@ class CanDbDrawer(StatusDrawer):
         self.table.setColumnWidth(5, BLF_DB_COL_WIDTHS["status"])
         self._fit_table_height(self.table, 0, _CAN_TABLE_MAX_ROWS)
 
+        self._database_list_expanded = False
         self.db_toggle = QPushButton("展开已加载数据库（0）")
-        self.db_toggle.setCheckable(True)
-        self.db_toggle.setChecked(False)
         self.db_toggle.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        self.db_toggle.toggled.connect(self._toggle_database_list)
+        self.db_toggle.clicked.connect(lambda: self._toggle_database_list())
         self.table.setVisible(False)
 
         self.reselect_btn = self._chip(
@@ -1086,16 +1119,40 @@ class CanDbDrawer(StatusDrawer):
         )
         self.set_body(body)
 
-    def _toggle_database_list(self, checked: bool) -> None:
-        self.table.setVisible(bool(checked))
+    def _toggle_database_list(self) -> None:
+        self._set_database_list_expanded(not self._database_list_expanded)
+
+    def _set_database_list_expanded(self, expanded: bool) -> None:
+        QToolTip.hideText()
+        self._database_list_expanded = bool(expanded)
+        self.table.setVisible(self._database_list_expanded)
         self._update_database_toggle_text()
-        if self._anchor_bar is not None and self.isVisible():
-            self._root.invalidate()
-            self._root.activate()
-            self.open_above(self._anchor_bar)
+        if self._anchor_bar is None or not self.isVisible():
+            return
+        self._activate_content_layout()
+        bar = self._anchor_bar
+        window = bar.window()
+        room = (
+            bar.mapToGlobal(QPoint(0, 0)).y()
+            - window.mapToGlobal(QPoint(0, 0)).y()
+            - 2 * STATUS_DRAWER_EDGE_MARGIN
+        )
+        if self._database_list_expanded and self.sizeHint().height() > room:
+            self._database_list_expanded = False
+            self.table.setVisible(False)
+            self._update_database_toggle_text()
+            self._activate_content_layout()
+            QToolTip.showText(
+                self.db_toggle.mapToGlobal(
+                    QPoint(self.db_toggle.width() // 2, self.db_toggle.height())
+                ),
+                "窗口高度不足，无法展开数据库清单",
+            )
+            return
+        self._reposition_timer.start(0)
 
     def _update_database_toggle_text(self) -> None:
-        action = "收起" if self.db_toggle.isChecked() else "展开"
+        action = "收起" if self._database_list_expanded else "展开"
         self.db_toggle.setText(
             f"{action}已加载数据库（{self.table.rowCount()}）"
         )
@@ -1112,7 +1169,6 @@ class CanDbDrawer(StatusDrawer):
     def _refresh_channels(self, loader, database) -> None:
         stats = list(getattr(loader, "channel_match_stats", None) or [])
         source_files = list(getattr(database, "source_files", None) or [])
-        source_set = set(source_files)
         bindings = dict(getattr(loader, "bindings", None) or {})
         aliases = dict(getattr(loader, "channel_aliases", None) or {})
 
@@ -1126,11 +1182,15 @@ class CanDbDrawer(StatusDrawer):
                 bound_text = f"全部库（{len(source_files)}）"
                 bound_tip = "\n".join(os.path.basename(p) for p in source_files)
             else:
-                bound_set = set(bound)
-                names = [os.path.basename(p) for p in source_files if p in bound_set]
+                bound_keys = {_binding_path_key(p) for p in bound}
+                source_keys = {_binding_path_key(p) for p in source_files}
+                names = [
+                    os.path.basename(p) for p in source_files
+                    if _binding_path_key(p) in bound_keys
+                ]
                 names += sorted(
-                    os.path.basename(p) for p in bound_set
-                    if p not in source_set
+                    os.path.basename(p) for p in bound
+                    if _binding_path_key(p) not in source_keys
                 )
                 bound_text = f"{len(names)} 个库"
                 bound_tip = "\n".join(names)
@@ -1162,7 +1222,7 @@ class CanDbDrawer(StatusDrawer):
                     item.setToolTip(bound_tip or "未绑定数据库")
                 elif column in (2, 3, 4):
                     item.setToolTip(
-                        f"按当前绑定可解出 {stat.matched_id_count} / {stat.id_count} 个 ID，"
+                        f"当前绑定中有定义：{stat.matched_id_count} / {stat.id_count} 个 ID，"
                         f"{stat.matched_frame_count:,} / {stat.frame_count:,} 帧"
                     )
                 self.channel_table.setItem(row, column, item)
@@ -1176,13 +1236,13 @@ class CanDbDrawer(StatusDrawer):
             rate = matched_frames / total_frames * 100
             summary = (
                 f"BLF 共 {len(stats)} 路 CAN · {matched_frames:,} / "
-                f"{total_frames:,} 帧可解出（{rate:.1f}%）"
+                f"{total_frames:,} 帧有数据库定义（{rate:.1f}%）"
             )
         else:
             summary = f"BLF 共 {len(stats)} 路 CAN · 暂无可统计的数据帧"
         if getattr(loader, "truncated", False):
             scanned = int(getattr(loader, "total_messages", 0) or 0)
-            summary += f" · 仅统计已扫描的前 {scanned:,} 帧"
+            summary += f" · 仅统计已扫描的 {scanned:,} 个数据帧"
         if errors:
             summary += f" · 错误帧 {errors:,}"
         self.match_summary.setText(summary)
