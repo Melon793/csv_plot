@@ -25,6 +25,9 @@ class PreparedAutoSave:
     config: PlotSessionConfig | None = None
     identity_snapshot: object | None = None
     failed: bool = False
+    #: R8 自动恢复入口（需求 §11.1）：原始配置 + 身份提案，确认后才套用
+    raw_config: PlotSessionConfig | None = None
+    proposals: tuple = ()
 
 
 def _config_has_placeholders(config) -> bool:
@@ -145,41 +148,66 @@ class AutoSaveManager(QObject):
 
         from src.core.template_identity import resolve_identity_snapshot
 
+        raw_config = config
         snapshot = resolve_identity_snapshot(config, loader)
         config = snapshot.config
         demoted = snapshot.demoted
         config_vars = extract_variables_from_config(config)
         current_vars_set = set(current_vars)
+        proposals: tuple = ()
+        try:
+            from src.core.curve_proposal import propose_identities
+
+            proposals = tuple(propose_identities(raw_config, loader))
+        except Exception:
+            logger.debug(
+                "自动恢复身份提案失败，退回静默套用", exc_info=True
+            )
+
+        def _decision(should, reason, **kwargs):
+            return PreparedAutoSave(
+                should,
+                reason,
+                config,
+                snapshot,
+                raw_config=raw_config,
+                proposals=proposals,
+                **kwargs,
+            )
 
         if not config_vars and not demoted:
             if not _config_has_placeholders(config):
-                return PreparedAutoSave(
-                    False, "Auto-saved config has no variables", config, snapshot
-                )
-            return PreparedAutoSave(
-                True, "Auto-saved config has placeholders only, applying", config, snapshot
+                return _decision(False, "Auto-saved config has no variables")
+            return _decision(
+                True, "Auto-saved config has placeholders only, applying"
             )
 
         if not current_vars_set:
-            return PreparedAutoSave(
-                True, "No current variables, applying auto-saved config", config, snapshot
-            )
+            return _decision(True, "No current variables, applying auto-saved config")
 
         matched = len(config_vars & current_vars_set)
         total = len(config_vars | set(demoted))
         ratio = matched / total if total > 0 else 0.0
+        # 需求 §11.1：身份可解析的数据源（MDF/BLF）不再用 ratio 静默跳过，
+        # 存在不一致时由 R8 确认（确认才套用，取消零副作用）；ratio 只作
+        # 弹窗顶部警示。CSV / Excel / 无 loader 保持原阈值口径（D8）。
+        identity_flow = callable(getattr(loader, "get_channel_info", None))
+        if identity_flow:
+            return _decision(
+                True,
+                f"Match ratio {ratio:.0%}, identity confirmation required for "
+                f"inconsistent entries",
+            )
         if ratio >= self.MIN_MATCH_RATIO:
-            return PreparedAutoSave(
-                True, f"Match ratio {ratio:.0%}, applying auto-saved config", config, snapshot
+            return _decision(
+                True, f"Match ratio {ratio:.0%}, applying auto-saved config"
             )
         if ratio > 0:
-            return PreparedAutoSave(
+            return _decision(
                 False,
                 f"Match ratio only {ratio:.0%}, requires ≥{self.MIN_MATCH_RATIO:.0%}",
-                config,
-                snapshot,
             )
-        return PreparedAutoSave(False, "No matching variables", config, snapshot)
+        return _decision(False, "No matching variables")
 
     def should_apply_auto_save(self, current_vars: list[str], loader=None) -> Tuple[bool, str]:
         """兼容旧二元返回接口。"""

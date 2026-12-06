@@ -75,6 +75,11 @@ from src.ui.drag_drop import (
     parse_legend_anchor,
     set_active_legend_drag,
 )
+from src.ui.identity_labels import (
+    bare_name,
+    load_source_index,
+    source_short_label,
+)
 from src.ui.drag_visuals import (
     DragItem,
     build_drag_pixmap,
@@ -690,9 +695,15 @@ class LegendTextBrowser(QTextBrowser):
             batch = False
         drag = QDrag(self)
         drag.setMimeData(build_legend_var_mimedata(names, pw))
+        loader = getattr(getattr(pw, "plot_context", None), "loader", None)
+        index = load_source_index(loader) if loader is not None else {}
         pixmap = build_drag_pixmap(
             [
-                DragItem(name, getattr(pw.curves.get(name), "color", None))
+                DragItem(
+                    bare_name(name, loader),
+                    getattr(pw.curves.get(name), "color", None),
+                    detail=source_short_label(loader, name, index) or None,
+                )
                 for name in names
             ],
             self.font(),

@@ -85,19 +85,19 @@ def _save_with_identity(asm, curves, identities):
     ))
 
 
-def test_all_demoted_rejects(asm):
-    """全降占位：ratio 0 → 拒放（不走纯占位捷径）。"""
+def test_all_demoted_now_requires_r8_confirmation(asm):
+    """R8（§11.1）：全降占位不再静默拒放，交人工确认；ratio 只作警示。"""
     _save_with_identity(
         asm, ["Press_G0"], {"Press_G0": {"original_name": "Press", "kind": "mdf", "unit": "bar"}}
     )
     loader = _loader_with({"Press_G0": ("Press", "degC"), "Press_G1": ("Press", "bar")})
     should, reason = asm.should_apply_auto_save(list(loader.var_names), loader)
-    assert should is False
-    assert reason == "No matching variables"
+    assert should is True
+    assert "0%" in reason and "confirmation" in reason
 
 
-def test_partial_demoted_below_threshold_rejects(asm):
-    """1/2 匹配（另一条降占位）→ 50% < 60% 拒放。"""
+def test_partial_demoted_below_threshold_now_requires_r8(asm):
+    """1/2 匹配（另一条降占位）→ 不静默跳过，交 R8 确认。"""
     _save_with_identity(
         asm, ["Press_G0", "Speed"],
         {"Press_G0": {"original_name": "Press", "kind": "mdf", "unit": "bar"}},
@@ -107,12 +107,12 @@ def test_partial_demoted_below_threshold_rejects(asm):
         "Speed": ("Speed", "km/h"),
     })
     should, reason = asm.should_apply_auto_save(list(loader.var_names), loader)
-    assert should is False
+    assert should is True
     assert "50%" in reason
 
 
 def test_partial_demoted_above_threshold_applies(asm):
-    """2/3 匹配（另一条降占位）→ 67% ≥ 60% 放行。"""
+    """2/3 匹配（另一条降占位）→ 放行（R8 中确认）。"""
     _save_with_identity(
         asm, ["Press_G0", "Speed", "Rpm"],
         {"Press_G0": {"original_name": "Press", "kind": "mdf", "unit": "bar"}},

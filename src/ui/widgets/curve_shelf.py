@@ -60,6 +60,11 @@ from src.ui.drag_visuals import (
     drag_hotspot,
     transfer_hint,
 )
+from src.ui.identity_labels import (
+    bare_name,
+    load_source_index,
+    source_short_label,
+)
 from src.ui.transfer_broadcast import (
     broadcast_return,
     broadcast_text,
@@ -292,6 +297,31 @@ class CurveShelfWidget(QListWidget):
             self.entries_changed.emit()
         return count
 
+    def remap_variables(self, mapping: dict[str, str]) -> None:
+        """R4 换数据：按旧名→新名改写条目变量名（key 不变）。
+
+        目标名已被其他条目占用时跳过本条，保留原名交给后续 ``revalidate``
+        置灰——静默覆盖会丢用户资产。
+        """
+        if not mapping:
+            return
+        changed = False
+        for entry in self._entries.values():
+            target = mapping.get(entry.var_name)
+            if not target or target == entry.var_name:
+                continue
+            if any(
+                other is not entry and other.var_name == target
+                for other in self._entries.values()
+            ):
+                continue
+            entry.var_name = target
+            entry.stale = False
+            self._refresh_item(entry)
+            changed = True
+        if changed:
+            self.entries_changed.emit()
+
     def revalidate(self, var_names: set[str]) -> list[str]:
         """reload 后置灰：变量不在新数据中 → stale；重新出现则恢复。
 
@@ -312,12 +342,17 @@ class CurveShelfWidget(QListWidget):
             self.entries_changed.emit()
         return newly_stale
 
+    def _identity_loader(self):
+        """宿主 loader；暂存区是独立对话框，必须走注入的主窗口。"""
+        return getattr(self._host_window(), "loader", None)
+
     def _refresh_item(self, entry: ShelfEntry) -> None:
         """按条目状态重绘文本 / 颜色 / 拖拽标志。"""
         item = self.item_for_key(entry.key)
         if item is None:
             return
-        text = entry.var_name
+        # R5 纪律：暂存区同样只显示裸名，内部名留在 key / MIME 中
+        text = bare_name(entry.var_name, self._identity_loader())
         if entry.origin_label:
             text += f"    {entry.origin_label}"
         if entry.stale:
@@ -382,8 +417,19 @@ class CurveShelfWidget(QListWidget):
         keys = [entry.key for entry in entries]
         drag = QDrag(self)
         drag.setMimeData(build_shelf_mimedata(keys, names, self))
+        loader = self._identity_loader()
+        index = load_source_index(loader) if loader is not None else {}
         pixmap = build_drag_pixmap(
-            [DragItem(entry.var_name, entry.color or None) for entry in entries],
+            [
+                DragItem(
+                    bare_name(entry.var_name, loader),
+                    entry.color or None,
+                    detail=source_short_label(
+                        loader, entry.var_name, index
+                    ) or None,
+                )
+                for entry in entries
+            ],
             self.font(),
             hint=transfer_hint(),
         )
@@ -1018,6 +1064,10 @@ class CurveShelfDialog(QDialog):
         """reload 后按新 loader 变量集置灰；返回新 stale 列表。"""
         var_names = set(getattr(loader, "var_names", []) or [])
         return self.shelf.revalidate(var_names)
+
+    def remap_variables(self, mapping: dict[str, str]) -> None:
+        """R4：把重载身份 remap 同步到暂存区条目（旁路同步，§7）。"""
+        self.shelf.remap_variables(mapping)
 
     # ------------------------------------------------------------------
     # 几何记忆（抄 plot_variable_editor 的多显示器拔插守卫）

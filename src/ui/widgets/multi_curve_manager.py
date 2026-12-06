@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import html
 import math
+from collections import Counter
 from copy import deepcopy
 from typing import Any, TYPE_CHECKING
 from urllib.parse import quote
@@ -57,6 +58,7 @@ from src.ui.drag_drop import (
     COLOR_SCHEME,
     parse_legend_anchor,
 )
+from src.ui.identity_labels import bare_name, source_short_label
 from src.ui.widgets.axis_manager import y_autorange_preserved
 
 logger = get_logger("widget.multi_curve")
@@ -247,12 +249,22 @@ def hit_test_curve(pw: Any, scene_pos: QPointF) -> str | None:
     return best_name
 
 
-def curve_display_text(var_name: str, unit: str, display_name: str) -> str:
-    """Legend 显示名口径（D2）：自定义名非空整串替换（不追加单位），
-    空回落 ``var (unit)`` / ``var``。内部锚点/引用仍用 var_name。"""
+def curve_display_text(
+    var_name: str,
+    unit: str,
+    display_name: str,
+    *,
+    loader=None,
+    source: str = "",
+) -> str:
+    """Legend 显示名口径（D2/R7）：自定义名非空整串替换（不追加单位/来源），
+    空回落 ``裸名 (unit)`` / ``裸名``；``source`` 仅在 R7 开关命中同名时传入。
+    内部锚点/引用仍用 var_name，界面不展示 ``_G``。"""
     if display_name:
         return display_name
-    return f"{var_name} ({unit})" if unit else var_name
+    base = bare_name(var_name, loader) if loader is not None else var_name
+    text = f"{base} ({unit})" if unit else base
+    return f"{text} ·{source}" if source else text
 
 
 class MultiCurveManager:
@@ -319,6 +331,48 @@ class MultiCurveManager:
         """兼容别名：委托到 _update_header_for_curves"""
         self._update_header_for_curves()
 
+    def _legend_identity_context(self) -> tuple[object, dict[str, str]]:
+        """图例身份上下文：``(loader, 同名来源标签)``。
+
+        - loader 始终尽量返回：默认图例也要显示裸名（不泄漏 ``_G``）；
+        - 来源标签只在宿主开启 ``_legend_append_source`` 时生成，且仅覆盖
+          “裸名计数 > 1”的曲线（非同名不追加，手动改名在渲染侧不受影响）。
+        """
+        pw = self.pw
+        try:
+            host = pw.window()
+        except (AttributeError, RuntimeError):
+            return None, {}
+        loader = getattr(host, "loader", None)
+        if loader is None:
+            return None, {}
+        if not getattr(host, "_legend_append_source", False):
+            return loader, {}
+
+        names = list(pw.curves)
+        names += list(getattr(pw, "invalid_curves", {}) or {})
+        counts = Counter(bare_name(name, loader) for name in names)
+        siblings = [
+            name
+            for name in names
+            if counts.get(bare_name(name, loader), 0) > 1
+        ]
+        if not siblings:
+            return loader, {}
+        index: dict = {}
+        get_index = getattr(loader, "get_source_index", None)
+        if callable(get_index):
+            try:
+                index = get_index() or {}
+            except (KeyError, AttributeError, RuntimeError):
+                index = {}
+        labels = {}
+        for name in siblings:
+            label = source_short_label(loader, name, index)
+            if label:
+                labels[name] = label
+        return loader, labels
+
     def _build_legend_html(self) -> str:
         """构建图例 HTML（唯一样式来源，供显示与测试复用）
 
@@ -328,13 +382,21 @@ class MultiCurveManager:
         状态栏提示路径，中键可删占位）。
         """
         pw = self.pw
+        # R7：loader 用于裸名；来源标签仅在开关开启且同名时非空
+        loader, source_labels = self._legend_identity_context()
         legend_items = []
         for var_name, ci in pw.curves.items():
             color = ci.color
             unit = pw.units.get(var_name, "")
-            # D2：自定义名整串替换；空回落 var (unit)。锚点仍用内部名
+            # D2：自定义名整串替换；空回落 裸名 (unit)。锚点仍用内部名
             legend_text = html.escape(
-                curve_display_text(var_name, unit, ci.display_name)
+                curve_display_text(
+                    var_name,
+                    unit,
+                    ci.display_name,
+                    loader=loader,
+                    source=source_labels.get(var_name, ""),
+                )
             )
             encoded = quote(var_name, safe="")
 
@@ -362,17 +424,22 @@ class MultiCurveManager:
         invalid_curves = getattr(pw, "invalid_curves", {}) or {}
         for var_name, ref in invalid_curves.items():
             unit = pw.units.get(var_name, "")
+            # 占位分支同样不得泄漏 _G：裸名 +（缺失），来源按开关追加
             legend_text = html.escape(
                 curve_display_text(
-                    var_name, unit, getattr(ref, "display_name", "")
+                    var_name, unit, getattr(ref, "display_name", ""),
+                    loader=loader,
                 )
-            )
+            ) + "（缺失）"
+            source = source_labels.get(var_name)
+            if source:
+                legend_text += f" ·{html.escape(source)}"
             encoded = quote(var_name, safe="")
             legend_items.append(
                 f"<a href='{ANCHOR_SCHEME}:///{encoded}' "
                 f"style='text-decoration: none; opacity: 0.35;'>"
                 f"<span style='color: {ref.color};'>✕</span>&nbsp;"
-                f"<span style='color: gray;'>{legend_text}（缺失）</span></a>"
+                f"<span style='color: gray;'>{legend_text}</span></a>"
             )
         return " | ".join(legend_items)
 

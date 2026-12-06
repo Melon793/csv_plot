@@ -12,6 +12,35 @@ def _mw(loader):
     return SimpleNamespace(loader=loader)
 
 
+FP_A = {
+    "acq_name": "NormalGroup",
+    "comment": "synthetic test group",
+    "names_hash": ["a" * 16, "b" * 16],
+    "truncated": False,
+}
+FP_B = {
+    "acq_name": "DupGroup",
+    "comment": "duplicate channel name group",
+    "names_hash": ["c" * 16],
+    "truncated": False,
+}
+
+
+class GroupLoader(FakeLoader):
+    """带组索引 / 组指纹能力的 loader 替身（MDF 形态）。"""
+
+    def __init__(self, infos, groups, fingerprints):
+        super().__init__(infos)
+        self._groups = groups
+        self._fingerprints = fingerprints
+
+    def get_var_group_index(self, name):
+        return self._groups[name]
+
+    def get_group_fingerprint(self, gi):
+        return dict(self._fingerprints[gi])
+
+
 class TestCollect:
     def test_mdf_si_collected(self):
         cfg = PlotSessionConfig(
@@ -115,3 +144,75 @@ class TestCollect:
         cfg = PlotSessionConfig(plots=[PlotConfig(curves=["Press_G0"])])
         PlotConfigManager._collect_curve_identities(cfg, _mw(Closed()))
         assert cfg.plots[0].curve_identities == {}
+
+
+class TestCollectGroupFingerprint:
+    def _loader(self):
+        return GroupLoader(
+            {
+                "Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+                "Press_G1": mdf_info("Press", "degC", "Dev2", "ECU_B"),
+                "State": mdf_info("State", "st", "Dev1", "ECU_A"),
+            },
+            {"Press_G0": 0, "Press_G1": 1, "State": 0},
+            {0: FP_A, 1: FP_B},
+        )
+
+    def test_group_ref_assigned_in_first_seen_order(self):
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[
+                PlotConfig(curves=["State", "Press_G0", "Press_G1"])
+            ])]
+        )
+        PlotConfigManager._collect_curve_identities(cfg, _mw(self._loader()))
+        plot = cfg.pages[0].plots[0]
+        assert plot.curve_identities["State"]["group_ref"] == "g0"
+        assert plot.curve_identities["Press_G0"]["group_ref"] == "g0"
+        assert plot.curve_identities["Press_G1"]["group_ref"] == "g1"
+
+    def test_same_group_stored_once(self):
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[
+                PlotConfig(curves=["State", "Press_G0"])
+            ])]
+        )
+        PlotConfigManager._collect_curve_identities(cfg, _mw(self._loader()))
+        plot = cfg.pages[0].plots[0]
+        assert set(plot.group_fingerprints) == {"g0"}
+        assert plot.group_fingerprints["g0"] == FP_A
+
+    def test_fingerprints_are_per_plot(self):
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[
+                PlotConfig(curves=["Press_G0"]),
+                PlotConfig(curves=["Press_G1"]),
+            ])]
+        )
+        PlotConfigManager._collect_curve_identities(cfg, _mw(self._loader()))
+        p0, p1 = cfg.pages[0].plots
+        assert p0.group_fingerprints == {"g0": FP_A}
+        assert p1.group_fingerprints == {"g0": FP_B}
+
+    def test_loader_without_group_apis_skips_gracefully(self):
+        cfg = PlotSessionConfig(plots=[PlotConfig(curves=["Press_G0"])])
+        loader = FakeLoader({"Press_G0": mdf_info("Press", "bar")})
+        PlotConfigManager._collect_curve_identities(cfg, _mw(loader))
+        assert cfg.plots[0].curve_identities["Press_G0"]["original_name"] == "Press"
+        assert cfg.plots[0].group_fingerprints == {}
+        assert "group_ref" not in cfg.plots[0].curve_identities["Press_G0"]
+
+    def test_group_api_failure_keeps_identity(self):
+        class Broken(GroupLoader):
+            def get_group_fingerprint(self, gi):
+                raise KeyError("组不存在")
+
+        loader = Broken(
+            {"Press_G0": mdf_info("Press", "bar")},
+            {"Press_G0": 0},
+            {0: FP_A},
+        )
+        cfg = PlotSessionConfig(plots=[PlotConfig(curves=["Press_G0"])])
+        PlotConfigManager._collect_curve_identities(cfg, _mw(loader))
+        entry = cfg.plots[0].curve_identities["Press_G0"]
+        assert entry["original_name"] == "Press"
+        assert "group_ref" not in entry

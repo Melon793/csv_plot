@@ -55,12 +55,21 @@ import copy
 import re
 from dataclasses import dataclass
 
+from src.core.config import (
+    GROUP_FP_MIN_MARGIN,
+    GROUP_FP_MIN_SCORE,
+    IDENTITY_GROUP_FP_ENABLED,
+    IDENTITY_R3_ENABLED,
+    IDENTITY_R3_MIN_CONTAINMENT,
+)
+from src.core.group_fingerprint import hash_name, score_candidate
 from src.core.logger import get_logger
 from src.core.plot_config import PlotSessionConfig
 
 logger = get_logger(__name__)
 
 _SUFFIX_RE = re.compile(r"_G\d+$")
+_R3_GROUP_RE = re.compile(r"_G(\d+)$")
 
 #: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
 #: 采集侧视为空，不得当成 ECU 指纹。
@@ -195,9 +204,17 @@ def _d9_consistent(template: dict, current_info: dict) -> bool:
 class _Resolver:
     """单次 resolve 的解析器：惰性建索引 + memo + 先到先得占用表。"""
 
-    def __init__(self, get_channel_info, var_names: list[str]):
+    def __init__(
+        self,
+        get_channel_info,
+        var_names: list[str],
+        get_group_fingerprint=None,
+        get_var_group_index=None,
+    ):
         self._gci = get_channel_info
         self._var_names = var_names
+        self._ggfp = get_group_fingerprint
+        self._gvgi = get_var_group_index
         self._current_set = set(var_names)
         self._info_cache: dict = {}
         self._by_original: dict[str, list[str]] | None = None
@@ -275,15 +292,194 @@ class _Resolver:
                     seen.setdefault(cand, None)
         return list(seen)
 
+    def same_name_candidates(self, identity: dict) -> list[str]:
+        """同 ``original_name`` 的全部当前变量（不按指纹过滤）。
+
+        供 R8 候选列表使用：SI / 频率变化时 L1 会剔除的候选，仍应展示给
+        用户人工选择。返回顺序沿用 loader 变量顺序。
+        """
+        self._build_index()
+        on = identity.get("original_name") if isinstance(identity, dict) else None
+        if not isinstance(on, str) or not on:
+            return []
+        return list(self._by_original.get(on, []))
+
+    def name_candidates(self, name: str) -> list[str]:
+        """按名字 / 剥 ``_G\\d+$`` 后缀名查当前候选（不按指纹过滤）。"""
+        self._build_index()
+        seen: dict[str, None] = {}
+        for key in (name, _SUFFIX_RE.sub("", name)):
+            for cand in self._by_original.get(key, []):
+                seen.setdefault(cand, None)
+        return list(seen)
+
+    def r2_candidates(
+        self,
+        name: str,
+        identity: dict,
+        group_fp: dict,
+        blocked: frozenset[str] = frozenset(),
+    ) -> list[dict]:
+        """同裸名候选的 R2 打分明细（按未截断原始分降序）。
+
+        每项为 ``score_candidate`` 的返回 + ``{name, identity, group_index}``。
+        仅 MDF 且 loader 提供 ``get_var_group_index`` /
+        ``get_group_fingerprint`` 时可用；失败候选静默跳过。
+        """
+        if self._ggfp is None or self._gvgi is None:
+            return []
+        original = identity.get("original_name") if isinstance(identity, dict) else None
+        if not isinstance(original, str) or not original:
+            return []
+        self._build_index()
+        kind = identity.get("kind")
+        out: list[dict] = []
+        for cand in self._by_original.get(original, []):
+            if cand in blocked:
+                continue
+            info = self._info(cand)
+            if info is None:
+                continue
+            cand_identity = identity_from_channel_info(info)
+            if cand_identity is None or cand_identity.get("kind") != kind:
+                continue
+            try:
+                gi = self._gvgi(cand)
+                cand_fp = self._ggfp(gi)
+            except (KeyError, AttributeError, TypeError):
+                continue
+            detail = score_candidate(
+                group_fp,
+                cand_fp,
+                template_identity=identity,
+                candidate_identity=cand_identity,
+            )
+            detail["name"] = cand
+            detail["identity"] = cand_identity
+            detail["group_index"] = gi
+            out.append(detail)
+        out.sort(key=lambda item: item["raw"], reverse=True)
+        return out
+
+    def _pick_r2(
+        self, name: str, candidates: list[dict]
+    ) -> tuple[str, bool] | None:
+        """按 fail-closed 规则从打分明细中选唯一自动命中目标。
+
+        被其他模板名占用的候选先剔除再评；单位冲突 / 未达阈值 / margin
+        不足 / 无唯一最高一律不自动命中，交回 L2 / R3 / L3。
+        """
+        free = [
+            cand for cand in candidates
+            if self._claimed.get(cand["name"]) in (None, name)
+        ]
+        if not free:
+            return None
+        top = free[0]
+        second = free[1] if len(free) > 1 else None
+        if top["unit_conflict"]:
+            return None
+        if top["score"] < GROUP_FP_MIN_SCORE:
+            return None
+        if second is not None and top["raw"] - second["raw"] < GROUP_FP_MIN_MARGIN:
+            return None
+        self._claim(top["name"], name)
+        return top["name"], False
+
+    def _resolve_r3(
+        self,
+        name: str,
+        identity: dict | None,
+        blocked: frozenset[str],
+        siblings: list[str] | None,
+    ) -> tuple[str, bool] | None:
+        """R3：旧名末尾 ``_G{gi}`` 自推组，按组名包含率唯一最高命中。
+
+        模板路径与重载路径共用。数字只作模板 / 旧名内部分组键，绝不与
+        当前文件组序号对位。无后缀、同组仅 1 条曲线、无唯一最高、包含率
+        不足均返回 None（继续 L2 / L3）。
+        """
+        if not IDENTITY_R3_ENABLED or not siblings:
+            return None
+        if self._ggfp is None or self._gvgi is None:
+            return None
+        match = _R3_GROUP_RE.search(name)
+        if match is None:
+            return None
+        suffix = match.group(1)
+        bucket = [
+            other for other in siblings
+            if (m := _R3_GROUP_RE.search(other)) is not None
+            and m.group(1) == suffix
+        ]
+        if len(bucket) < 2:
+            return None
+        template_hashes = {
+            hash_name(_SUFFIX_RE.sub("", other)) for other in bucket
+        }
+        if not template_hashes:
+            return None
+        bare = _SUFFIX_RE.sub("", name)
+        self._build_index()
+        groups: dict[int, str] = {}
+        for cand in self._by_original.get(bare, []):
+            if cand in blocked:
+                continue
+            if self._claimed.get(cand) not in (None, name):
+                continue
+            try:
+                gi = self._gvgi(cand)
+            except (KeyError, AttributeError, TypeError):
+                continue
+            groups.setdefault(gi, cand)
+        if len(groups) < 2:
+            # 只有一个候选组时 L2 会唯一命中，R3 无需抢跑
+            return None
+        scored: list[tuple[float, str]] = []
+        for gi, cand in groups.items():
+            try:
+                names = set(self._ggfp(gi).get("names_hash") or ())
+            except (KeyError, AttributeError, TypeError):
+                continue
+            containment = len(template_hashes & names) / len(template_hashes)
+            scored.append((containment, cand))
+        if len(scored) < 2:
+            return None
+        scored.sort(key=lambda item: item[0], reverse=True)
+        best, second = scored[0], scored[1]
+        if best[0] < IDENTITY_R3_MIN_CONTAINMENT:
+            return None
+        if best[0] == second[0]:
+            return None
+        self._claim(best[1], name)
+        return best[1], False
+
     def resolve_curve(
-        self, name: str, identity: dict | None, blocked_names: set[str] | None = None
+        self,
+        name: str,
+        identity: dict | None,
+        blocked_names: set[str] | None = None,
+        group_fp: dict | None = None,
+        siblings: list[str] | None = None,
     ) -> tuple[str, bool]:
         """curves 侧解析：返回 (当前显示名, 是否 D9 矛盾降占位)。
 
         降占位仅限「有身份条目 + L0 命中但 D9 矛盾 + L1/L2 无法唯一
         重映射」路径（M-1 方案乙）；L2 唯一候选回选自身不算降占位。
+
+        ``group_fp`` 是**本 plot** 的模板侧组指纹（由调用方按
+        ``plot.group_fingerprints[group_ref]`` 显式传入），禁止 resolver
+        自行全局查 group_ref —— 不同 plot 的同名 ``g0`` 会串味。带组指纹
+        时不走 memo：R2 的结果依赖指纹内容与 claim 状态，无法用轻量 key
+        安全表达。
         """
         blocked = frozenset(blocked_names or ())
+        if group_fp is not None or siblings is not None:
+            # R2 / R3 的结果依赖指纹内容、同 plot 名字集合与 claim 状态，
+            # 无法用轻量 memo key 安全表达，直接绕过 memo。
+            return self._resolve_uncached(
+                name, identity, blocked, group_fp, siblings
+            )
         memo_key = (
             name, tuple(sorted(identity.items())) if identity else None, blocked,
         )
@@ -291,13 +487,28 @@ class _Resolver:
             self._memo[memo_key] = self._resolve_uncached(name, identity, blocked)
         return self._memo[memo_key]
 
-    def resolve_name(self, name: str, identity: dict | None) -> str:
+    def resolve_name(
+        self,
+        name: str,
+        identity: dict | None,
+        siblings: list[str] | None = None,
+        group_fp: dict | None = None,
+    ) -> str:
         """invalid_curves 侧解析：只换名，不降占位（已是占位）。"""
-        return self.resolve_curve(name, identity)[0]
+        return self.resolve_curve(
+            name, identity, group_fp=group_fp, siblings=siblings
+        )[0]
 
     def _resolve_uncached(
-        self, name: str, identity: dict | None, blocked: frozenset[str]
+        self,
+        name: str,
+        identity: dict | None,
+        blocked: frozenset[str],
+        group_fp: dict | None = None,
+        siblings: list[str] | None = None,
     ) -> tuple[str, bool]:
+        # 注意：group_fp 必须是调用方按本 plot 的 group_ref 显式传入的
+        # 指纹，resolver 不做全局查找（不同 plot 的同名 g0 会串味）。
         conflict = False
         d9_failed = False
         # L0：显示名恒等（+D9 校验）。同名被别的模板名占用时也走回退。
@@ -330,6 +541,19 @@ class _Resolver:
                 for cand in self._l1_candidates(name, identity, respect_claim=False)
             ):
                 conflict = True
+        # R2：组指纹评分（L1 与 L2 之间）。前置：模板侧有组指纹且同裸名
+        # 候选 ≥ 2；否则跳过（唯一候选交给 L2，保持现有行为）。
+        if (
+            IDENTITY_GROUP_FP_ENABLED
+            and group_fp is not None
+            and isinstance(identity, dict)
+            and identity.get("kind") == "mdf"
+        ):
+            r2_candidates = self.r2_candidates(name, identity, group_fp, blocked)
+            if len(r2_candidates) >= 2:
+                picked = self._pick_r2(name, r2_candidates)
+                if picked is not None:
+                    return picked
         # L2：查找键唯一候选（D10）
         for key in (name, _SUFFIX_RE.sub("", name)):
             cands = [
@@ -344,6 +568,12 @@ class _Resolver:
                 for cand in self._l2_candidates(key, name, respect_claim=False)
             ):
                 conflict = True
+        # R3：从旧名末尾 _G{gi} 自推组（无模板侧组指纹时兜底）。按计划
+        # §3.3 级联顺序位于 L2 之后、L3 之前；不得抢在 L2 唯一候选之前。
+        if group_fp is None:
+            picked = self._resolve_r3(name, identity, blocked, siblings)
+            if picked is not None:
+                return picked
         # L3：保持原名（套用时因缺失降级为占位）
         if conflict:
             # 终审 m-1：§3.2 明文要求冲突退 L3 必须可观测
@@ -393,7 +623,12 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
     if not callable(gci) or var_names is None:
         return ResolvedIdentity(config, {}, [])
 
-    resolver = _Resolver(gci, list(var_names))
+    resolver = _Resolver(
+        gci,
+        list(var_names),
+        get_group_fingerprint=getattr(loader, "get_group_fingerprint", None),
+        get_var_group_index=getattr(loader, "get_var_group_index", None),
+    )
     resolved = copy.deepcopy(config)
     plots = list(_iter_unique_plots(resolved))
     remap: dict[str, str] = {}
@@ -416,12 +651,28 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
     curve_results: dict[int, tuple[list[str], list[str], dict[str, str]]] = {}
     for plot in plots:
         identities = plot.curve_identities or {}
+        fingerprints = plot.group_fingerprints or {}
+        # R3 的作用域是单个 plot：不同 plot 的同名 _G 数字属于不同组，
+        # 不能跨 plot 合并。
+        siblings = list(plot.curves) + list(plot.invalid_curves)
         local: dict[str, str] = {}
         new_curves: list[str] = []
         demoted_here: list[str] = []
         for name in plot.curves:
+            identity = identities.get(name)
+            group_ref = (identity or {}).get("group_ref")
+            group_fp = (
+                fingerprints.get(group_ref)
+                if isinstance(group_ref, str) and group_ref
+                else None
+            )
             new, dem = resolver.resolve_curve(
-                name, identities.get(name), set(plot.invalid_curves)
+                name,
+                identity,
+                set(plot.invalid_curves),
+                group_fp=group_fp,
+                # R3 只在没有可用组指纹时参与；有指纹时保持 memo 可用
+                siblings=None if group_fp is not None else siblings,
             )
             _record_remap(name, new)
             if new != name:
@@ -446,10 +697,26 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
 
     for plot in plots:
         identities = plot.curve_identities or {}
+        # R2（评审 P1-4）：占位曲线也必须用当前 plot 的指纹，禁止沿用上个
+        # plot 的循环变量——否则多子图时统一取最后一个 plot 的组指纹。
+        fingerprints = plot.group_fingerprints or {}
         new_curves, demoted_here, local = curve_results[id(plot)]
+        siblings = list(plot.curves) + list(plot.invalid_curves)
         new_invalid: list[str] = []
         for name in plot.invalid_curves:
-            new = resolver.resolve_name(name, identities.get(name))
+            identity = identities.get(name)
+            group_ref = (identity or {}).get("group_ref")
+            group_fp = (
+                fingerprints.get(group_ref)
+                if isinstance(group_ref, str) and group_ref
+                else None
+            )
+            new = resolver.resolve_name(
+                name,
+                identity,
+                siblings=None if group_fp is not None else siblings,
+                group_fp=group_fp,
+            )
             _record_remap(name, new)
             if new != name:
                 local[name] = new
@@ -482,6 +749,94 @@ def resolve_identities(
     """兼容旧三元组接口：返回 (resolved_config, remap, demoted)。"""
     snapshot = resolve_identity_snapshot(config, loader)
     return snapshot.config, snapshot.remap, snapshot.demoted
+
+
+def resolve_curve_names(
+    identities: dict[str, dict],
+    loader,
+    names: list[str] | None = None,
+    name_groups: list[list[str]] | None = None,
+) -> tuple[dict[str, str], set[str], list[dict]]:
+    """换数据 / 重载路径的薄解析：只换名，不改配置（R4 使用）。
+
+    R2 不参与：旧 loader 快照没有模板侧 ``group_ref`` /
+    ``group_fingerprints``。R3 必须参与——旧名末尾 ``_G{gi}`` 可自推组
+    信息，因此不能把触发条件限定为 ``identity is None``。
+
+    Args:
+        identities: 旧名 → 身份条目（旧 loader 采集）。
+        loader: 新数据 loader。
+        names: 要解析的名字；缺省为 ``identities`` 的键。
+        name_groups: R3 的作用域分组（每个子列表来自同一子图 / 快照块）；
+            缺省把 ``names`` 视为同一组。不同子图的同名 ``_G`` 数字属于
+            不同组，不能跨子图合并。
+
+    Returns:
+        ``(remap, demoted, details)``。``details`` 每项为
+        ``{name, resolved, status, demoted}``，status 取值
+        ``exact | remapped | unmatched | demoted``，供 R8 组织提案。
+    """
+    identities = identities or {}
+    if names is None:
+        names = list(identities.keys())
+    gci = getattr(loader, "get_channel_info", None)
+    var_names = getattr(loader, "var_names", None)
+    if loader is None or not callable(gci) or var_names is None:
+        return (
+            {name: name for name in names},
+            set(),
+            [
+                {
+                    "name": name,
+                    "resolved": name,
+                    "status": "unmatched",
+                    "demoted": False,
+                }
+                for name in names
+            ],
+        )
+
+    resolver = _Resolver(
+        gci,
+        list(var_names),
+        get_group_fingerprint=getattr(loader, "get_group_fingerprint", None),
+        get_var_group_index=getattr(loader, "get_var_group_index", None),
+    )
+    current_set = set(var_names)
+    siblings_by_name: dict[str, list[str]] = {}
+    for group in (name_groups if name_groups is not None else [names]):
+        group = list(group)
+        for item in group:
+            siblings_by_name[item] = group
+    # 与完整级联同口径：先预占全部旧名，防止两条旧名反向抢同一新名
+    for name in names:
+        resolver.reserve(name)
+    remap: dict[str, str] = {}
+    demoted: set[str] = set()
+    details: list[dict] = []
+    for name in names:
+        new, dem = resolver.resolve_curve(
+            name, identities.get(name), siblings=siblings_by_name.get(name)
+        )
+        remap[name] = new
+        if dem:
+            status = "demoted"
+            demoted.add(new)
+        elif new != name:
+            status = "remapped"
+        elif name in current_set:
+            status = "exact"
+        else:
+            status = "unmatched"
+        details.append(
+            {
+                "name": name,
+                "resolved": new,
+                "status": status,
+                "demoted": bool(dem),
+            }
+        )
+    return remap, demoted, details
 
 
 def merge_demoted(

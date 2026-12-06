@@ -51,10 +51,14 @@ def test_redundant_entries_are_gone(main_window):
     assert mw.toggle_plot_btn.isCheckable() and not mw.toggle_plot_btn.isVisible()
     assert mw._plot_area_visible and mw.plot_widget.isVisible()
 
-    # 撤掉那一行后空位归列表：列表下沿要贴到左面板底部（原先压着两枚按钮 + 间距）
+    # 撤掉那一行后空位归列表：列表下沿交给 R5 信息条，信息条下沿贴左面板底部
     left = mw.left_widget
-    gap = left.height() - (mw.list_widget.y() + mw.list_widget.height())
-    assert gap <= 4, f"列表下方还留着按钮行的空位：{gap}px"
+    info = mw.var_info_label
+    assert info.isVisible(), "R5 变量选中信息条应常驻列表下方"
+    list_bottom = mw.list_widget.y() + mw.list_widget.height()
+    assert info.y() >= list_bottom, "信息条应紧跟在变量列表下方"
+    gap = left.height() - (info.y() + info.height())
+    assert gap <= 4, f"信息条下方还留着按钮行的空位：{gap}px"
 
 
 def test_shortcuts_noop_before_load(main_window, qtbot):

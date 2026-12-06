@@ -8,6 +8,7 @@
 """
 
 from __future__ import annotations
+import copy
 import gc
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import time
 import warnings
 from collections import OrderedDict
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Qt, QStandardPaths, QTimer, QSignalBlocker, Slot
 from PySide6.QtWidgets import (
@@ -27,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from src.core.config import (
     BLF_MAX_MESSAGES,
+    IDENTITY_RELOAD_REMAP_ENABLED,
     BLF_MAX_PAYLOAD_BYTES,
     BLF_TEXT_CANCELLED,
     BLF_TEXT_DB_MISSING,
@@ -40,10 +43,16 @@ from src.core.config import (
     BLF_TEXT_TRUNCATED,
     BLF_TEXT_TRUNCATED_PAYLOAD,
     FILE_SIZE_LIMIT_BACKGROUND_LOADING,
+    RATIO_RESET_PLOTS,
     safe_qt_op,
     widget_alive as _qt_alive,
 )
-from src.core.data_types import AutoDetectError
+from src.core.data_types import (
+    DRAW_MODE_SOURCE_AUTO,
+    LINE_PRESET_AUTO,
+    SYMBOL_POLICY_AUTO,
+    AutoDetectError,
+)
 from src.data.can_bindings import (
     CanBindings,
     is_dir_writable,
@@ -182,6 +191,44 @@ SUPPORTED_EXTENSIONS = (
     ".xlsx",
     ".xlsm",
 )
+
+
+@dataclass
+class _ReloadPlotAsset:
+    """单个子图在 reload 前的曲线资产与身份快照（R4）。
+
+    快照必须在 ``_begin_data_reload``（旧 loader 尚未替换）内采集：
+    ``curves`` / ``invalid_curves`` 的键与样式、旧 loader 的身份条目都在
+    此刻可读；``_swap_loader`` 之后旧 loader 已被释放。
+    """
+
+    page_index: int
+    cell_index: int | None
+    widget: object
+    names: list[str] = field(default_factory=list)
+    invalid_names: list[str] = field(default_factory=list)
+    identities: dict[str, dict | None] = field(default_factory=dict)
+    curve_state: dict[str, dict] = field(default_factory=dict)
+    invalid_refs: dict[str, object] = field(default_factory=dict)
+    #: 第一次重建实际落下的旧名 → 显示名；R8 二次重建据此计算旁路 delta
+    targets: dict[str, str] = field(default_factory=dict)
+    #: 明确降占位、禁止复活循环重画的名字（§7 / §11.2）
+    no_revive: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _ReloadIdentitySnapshot:
+    """R4 换数据 / 重载身份快照，绑定采集时的 ``_data_version``。"""
+
+    version: int
+    loader_type: str
+    plots: list[_ReloadPlotAsset] = field(default_factory=list)
+    proposals: list = field(default_factory=list)
+    #: 提案行号 → (plot 下标, 名字, 是否来自 invalid_curves)
+    rows: list[tuple[int, str, bool]] = field(default_factory=list)
+    pending: bool = False
+    #: 第一次重建的全局旧名 → 新名，供数据表 / 暂存区旁路同步
+    first_pass_global: dict[str, str] = field(default_factory=dict)
 
 
 class FileLoaderManager(MainWindowBaseManager):
@@ -409,6 +456,9 @@ class FileLoaderManager(MainWindowBaseManager):
             return
         self.mw._is_loading_new_data = True
         self.mw._data_version += 1
+        # R4（§7）：旧 loader 尚未替换，此刻采集曲线身份 / 样式快照。
+        # 必须早于本函数后续的拆卸动作（会清 curves 的场景写入口）。
+        self._capture_identity_snapshot()
 
         # v5.8 修复：取消之前的 safety timer，防止跨 reload 的过期 timer 触发 _force_unlock_all。
         # 之前的实现仅靠版本号防污染，但 _safety_unlock_version 会被最新 _end_data_reload 覆盖，
@@ -571,9 +621,542 @@ class FileLoaderManager(MainWindowBaseManager):
         timer.start(max(0, int(msec)))
         return timer
 
+    # ------------------------------------------------------------------
+    # R4：换数据 / 重载身份快照与重映射（需求 §7 / §11.2）
+    # ------------------------------------------------------------------
+
+    def _clear_identity_snapshot(self, version: int | None = None) -> None:
+        """清理 R4 快照；``version`` 给定时只在版本匹配时清理。
+
+        成功、失败、取消、早退、窗口销毁都必须调用（§7「清理」）。
+        """
+        snapshot = getattr(self, "_reload_identity_snapshot", None)
+        if snapshot is None:
+            return
+        if version is not None and snapshot.version != version:
+            return
+        self._reload_identity_snapshot = None
+
+    def _container_page_index(self, container) -> int:
+        page = getattr(container, "page", None)
+        page_index = getattr(self.mw, "page_index", None)
+        if page is not None and callable(page_index):
+            try:
+                index = page_index(page)
+            except Exception:
+                index = -1
+            if index >= 0:
+                return index
+        return 0
+
+    def _container_cell_index(self, container) -> int | None:
+        page = getattr(container, "page", None)
+        widgets = list(getattr(page, "plot_widgets", None) or [])
+        try:
+            return widgets.index(container)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _safe_identity(get_info, name: str) -> dict | None:
+        """``get_channel_info`` → 身份条目；旧 loader 缺变量时静默为 None。"""
+        from src.core.template_identity import identity_from_channel_info
+
+        try:
+            info = get_info(name)
+        except Exception:
+            return None
+        if not isinstance(info, dict):
+            return None
+        try:
+            return identity_from_channel_info(info)
+        except Exception:
+            return None
+
+    def _capture_identity_snapshot(self) -> None:
+        """在旧 loader 被替换前采集曲线身份与样式（§7「采集时机」）。
+
+        只对 MDF 生效：CSV / Excel 无 ``get_channel_info``，BLF 不在本期
+        R4 范围内；跨 kind 不做重映射。
+        """
+        self._clear_identity_snapshot()
+        if not IDENTITY_RELOAD_REMAP_ENABLED:
+            return
+        old_loader = getattr(self.mw, "loader", None)
+        if old_loader is None or getattr(old_loader, "LOADER_TYPE", "") != "mdf":
+            return
+        get_info = getattr(old_loader, "get_channel_info", None)
+        if not callable(get_info):
+            return
+
+        plots: list[_ReloadPlotAsset] = []
+        for container in self._iter_all_containers():
+            widget = getattr(container, "plot_widget", None)
+            if widget is None or not _qt_alive(widget):
+                continue
+            curves = getattr(widget, "curves", None) or {}
+            invalid = getattr(widget, "invalid_curves", None) or {}
+            if not curves and not invalid:
+                continue
+            asset = _ReloadPlotAsset(
+                page_index=self._container_page_index(container),
+                cell_index=self._container_cell_index(container),
+                widget=widget,
+            )
+            for name in list(curves):
+                ci = curves[name]
+                asset.names.append(name)
+                asset.identities[name] = self._safe_identity(get_info, name)
+                asset.curve_state[name] = {
+                    "color": getattr(ci, "color", ""),
+                    "visible": bool(getattr(ci, "visible", True)),
+                    "symbol_policy": getattr(
+                        ci, "symbol_policy", SYMBOL_POLICY_AUTO
+                    ),
+                    "draw_mode": getattr(ci, "draw_mode", None),
+                    "draw_mode_source": getattr(
+                        ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
+                    ),
+                    "line_preset": getattr(
+                        ci, "line_preset", LINE_PRESET_AUTO
+                    ),
+                    "display_name": getattr(ci, "display_name", ""),
+                    "factor": getattr(ci, "factor", 1.0),
+                    "offset": getattr(ci, "offset", 0.0),
+                }
+            for name in list(invalid):
+                asset.invalid_names.append(name)
+                asset.identities[name] = self._safe_identity(get_info, name)
+                # 必须拷贝一份：首次重建会改写 ref.var_name，快照要保留原名
+                asset.invalid_refs[name] = copy.copy(invalid[name])
+            plots.append(asset)
+        if not plots:
+            return
+        self._reload_identity_snapshot = _ReloadIdentitySnapshot(
+            version=self.mw._data_version,
+            loader_type="mdf",
+            plots=plots,
+        )
+        logger.info(
+            "[R4] 身份快照已采集: version=%d, plot=%d, 曲线=%d",
+            self._reload_identity_snapshot.version,
+            len(plots),
+            sum(len(asset.names) for asset in plots),
+        )
+
+    def _invalid_ref_from_state(self, name: str, state: dict):
+        from src.core.data_types import InvalidCurveRef
+
+        return InvalidCurveRef(
+            var_name=name,
+            color=state.get("color") or "gray",
+            visible_preference=bool(state.get("visible", True)),
+            display_name=state.get("display_name", ""),
+            factor=state.get("factor", 1.0),
+            offset=state.get("offset", 0.0),
+            symbol_policy=state.get("symbol_policy", SYMBOL_POLICY_AUTO),
+        )
+
+    def _prepare_reload_identity_remap(self) -> None:
+        """R4 首次重建：按级联推荐改写 widget 键，再交给 replots 重建。
+
+        必须在 ``mw.loader`` 已是新 loader、``replots_after_loading`` 之前
+        调用。只改 ``curves`` / ``invalid_curves`` 的键与样式快照，真正建
+        曲线仍由 replots 完成，避免出现第二套重建逻辑。
+        """
+        snapshot = getattr(self, "_reload_identity_snapshot", None)
+        if snapshot is None:
+            return
+        if (
+            not IDENTITY_RELOAD_REMAP_ENABLED
+            or snapshot.version != getattr(self.mw, "_data_version", -1)
+        ):
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        new_loader = getattr(self.mw, "loader", None)
+        # 0 行数据没有可重建对象：不进入首次改写，保持与改造前一致的早退路径，
+        # 避免 curves / 数据表 / 暂存区被改到一半（评审 P2）。
+        if getattr(new_loader, "datalength", 0) == 0:
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        new_type = getattr(new_loader, "LOADER_TYPE", "")
+        if new_type != snapshot.loader_type or new_loader is None:
+            # 跨 kind（MDF→CSV / Excel / BLF）不做 remap（需求 §7）。
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        get_info = getattr(new_loader, "get_channel_info", None)
+        if not callable(get_info) or getattr(new_loader, "var_names", None) is None:
+            self._clear_identity_snapshot(snapshot.version)
+            return
+
+        from src.core.curve_proposal import (
+            STATUS_CONFLICT,
+            STATUS_DEMOTED,
+            STATUS_REMAPPED,
+            ProposalContext,
+            propose_reload_identities,
+        )
+
+        entries = []
+        rows: list[tuple[int, str, bool]] = []
+        for index, asset in enumerate(snapshot.plots):
+            if not _qt_alive(asset.widget):
+                continue
+            siblings = list(asset.names) + list(asset.invalid_names)
+            blocked = frozenset(asset.invalid_names)
+            for name in asset.names:
+                entries.append(
+                    (
+                        name,
+                        asset.identities.get(name),
+                        blocked,
+                        ProposalContext(
+                            page_index=asset.page_index,
+                            cell_index=asset.cell_index,
+                            plot_ref=asset.widget,
+                            siblings=siblings,
+                        ),
+                    )
+                )
+                rows.append((index, name, False))
+            for name in asset.invalid_names:
+                # 占位自身不能作为 blocked，否则 exact 会被误判为冲突；
+                # 名字占用由 resolver.reserve 统一处理。
+                entries.append(
+                    (
+                        name,
+                        asset.identities.get(name),
+                        frozenset(),
+                        ProposalContext(
+                            page_index=asset.page_index,
+                            cell_index=asset.cell_index,
+                            plot_ref=asset.widget,
+                            siblings=siblings,
+                        ),
+                    )
+                )
+                rows.append((index, name, True))
+        if not entries:
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        proposals = propose_reload_identities(entries, new_loader)
+        if not proposals:
+            self._clear_identity_snapshot(snapshot.version)
+            return
+
+        snapshot.proposals = proposals
+        snapshot.rows = rows
+        per_plot: dict[int, list[tuple[str, bool, object]]] = {}
+        for (plot_index, name, is_invalid), proposal in zip(rows, proposals):
+            per_plot.setdefault(plot_index, []).append(
+                (name, is_invalid, proposal)
+            )
+
+        global_delta: dict[str, str] = {}
+        for plot_index, items in per_plot.items():
+            asset = snapshot.plots[plot_index]
+            targets: dict[str, str] = {}
+            for name, is_invalid, proposal in items:
+                if proposal.status == STATUS_REMAPPED and proposal.target:
+                    target = proposal.target
+                elif not is_invalid and proposal.status in (
+                    STATUS_DEMOTED,
+                    STATUS_CONFLICT,
+                ):
+                    # 降占位 / 撞名：fail-closed，保持占位等待 R8 确认
+                    target = ""
+                else:
+                    target = name
+                targets[name] = target
+                if target and target != name:
+                    global_delta.setdefault(name, target)
+            self._apply_first_pass_mapping(asset, targets)
+            asset.targets = targets
+        snapshot.first_pass_global = global_delta
+        snapshot.pending = any(
+            proposal.status != "exact" for proposal in proposals
+        )
+        logger.info(
+            "[R4] 首次重映射: version=%d, 提案=%d, 待确认=%s, 改名=%d",
+            snapshot.version, len(proposals), snapshot.pending,
+            len(global_delta),
+        )
+
+    def _apply_first_pass_mapping(
+        self, asset: _ReloadPlotAsset, targets: dict[str, str]
+    ) -> None:
+        """按推荐映射改写单个子图的 curves / invalid_curves 键。"""
+        widget = asset.widget
+        curves = getattr(widget, "curves", None) or {}
+        new_curves: dict = {}
+        new_invalid: dict = {}
+        no_revive: set[str] = set()
+        for name in asset.names:
+            ci = curves.get(name)
+            if ci is None:
+                continue
+            target = targets.get(name, name)
+            if target and target not in new_curves:
+                if target != name:
+                    try:
+                        ci.var_name = target
+                    except Exception:
+                        logger.debug(
+                            "改写 CurveInfo.var_name 失败: %s", name, exc_info=True
+                        )
+                new_curves[target] = ci
+                continue
+            if target and target in new_curves:
+                logger.warning(
+                    "[R4] 两条旧名撞同一新名，后到者降占位: %s -> %s",
+                    name, target,
+                )
+            new_invalid.setdefault(
+                name,
+                self._invalid_ref_from_state(
+                    name, asset.curve_state.get(name) or {}
+                ),
+            )
+            no_revive.add(name)
+        for name in asset.invalid_names:
+            ref = asset.invalid_refs.get(name)
+            if ref is None:
+                continue
+            target = targets.get(name, name) or name
+            if target in new_curves:
+                # 曲线优先；占位不得与曲线同名（InvalidCurveRef 不变量）
+                continue
+            if target not in new_invalid:
+                copy_ref = copy.copy(ref)
+                copy_ref.var_name = target
+                new_invalid[target] = copy_ref
+        widget.curves = new_curves
+        widget.invalid_curves = new_invalid
+        asset.no_revive = no_revive
+
+    def _reload_no_revive_map(self) -> dict[int, set[str]] | None:
+        snapshot = getattr(self, "_reload_identity_snapshot", None)
+        if snapshot is None:
+            return None
+        mapping = {
+            id(asset.widget): asset.no_revive
+            for asset in snapshot.plots
+            if asset.no_revive
+        }
+        return mapping or None
+
+    def _apply_reload_bypass_remap(self) -> None:
+        """把首次重映射同步到数据表快照与曲线暂存区（§7 旁路同步）。"""
+        snapshot = getattr(self, "_reload_identity_snapshot", None)
+        if snapshot is None or not snapshot.first_pass_global:
+            return
+        self._remap_bypass(snapshot.first_pass_global, live_columns=False)
+
+    def _remap_bypass(self, mapping: dict[str, str], *, live_columns: bool) -> None:
+        if not mapping:
+            return
+        from src.ui.table_dialog import DataTableDialog
+
+        dialog = DataTableDialog._instance
+        if dialog is not None:
+            method = getattr(
+                dialog,
+                "remap_columns" if live_columns else "remap_variables",
+                None,
+            )
+            if callable(method):
+                try:
+                    method(mapping)
+                except Exception:
+                    logger.debug("数据表身份 remap 失败", exc_info=True)
+        shelf_getter = getattr(self.mw, "curve_shelf_if_open", None)
+        shelf = shelf_getter() if callable(shelf_getter) else None
+        if shelf is not None:
+            method = getattr(shelf, "remap_variables", None)
+            if callable(method):
+                try:
+                    method(mapping)
+                except Exception:
+                    logger.debug("曲线暂存区身份 remap 失败", exc_info=True)
+            if live_columns:
+                try:
+                    shelf.revalidate_against_loader(self.mw.loader)
+                except Exception:
+                    logger.debug("曲线暂存区 revalidate 失败", exc_info=True)
+
+    def _run_identity_dialog(
+        self,
+        proposals,
+        loader,
+        *,
+        subtitle: str,
+        template_name: str = "",
+        low_match_ratio: float | None = None,
+    ) -> tuple[bool, dict[int, str] | None]:
+        """统一 R8 弹窗入口：确认返回用户映射，取消返回 None。"""
+        from src.ui.dialogs.identity_confirm_dialog import (
+            IdentityConfirmDialog,
+        )
+
+        dialog = IdentityConfirmDialog(
+            proposals,
+            template_name=template_name,
+            loader=loader,
+            subtitle=subtitle,
+            low_match_ratio=low_match_ratio,
+            parent=self.mw,
+        )
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            assignments = dialog.assignments() if accepted else None
+        finally:
+            dialog.deleteLater()
+        return accepted, assignments
+
+    def _maybe_confirm_reload_identities(self) -> None:
+        """R8 换数据入口：存在不一致才弹窗；取消按 §11.2 降占位。"""
+        snapshot = getattr(self, "_reload_identity_snapshot", None)
+        if snapshot is None:
+            return
+        mw = self._live_mw()
+        if (
+            mw is None
+            or getattr(mw, "_is_being_destroyed", False)
+            or snapshot.version != getattr(mw, "_data_version", -1)
+        ):
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        proposals = list(snapshot.proposals)
+        if not snapshot.pending or not any(
+            proposal.status != "exact" for proposal in proposals
+        ):
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        loader = getattr(mw, "loader", None)
+        if loader is None:
+            self._clear_identity_snapshot(snapshot.version)
+            return
+
+        subtitle = (
+            f"当前数据：{len(getattr(loader, 'var_names', []) or [])} 个变量 · "
+            f"待确认 {len(proposals)} 条曲线"
+        )
+        accepted, assignments = self._run_identity_dialog(
+            proposals, loader, subtitle=subtitle
+        )
+        if self._window_going_away():
+            self._clear_identity_snapshot(snapshot.version)
+            return
+        if accepted and assignments is not None:
+            final = assignments
+        else:
+            # 取消 = 撤销本次重映射：不一致项降占位，恒等项保留（§11.2）
+            final = {
+                index: (
+                    ""
+                    if proposal.status != "exact"
+                    else (proposal.target or proposal.template_name)
+                )
+                for index, proposal in enumerate(proposals)
+            }
+            demoted = sum(
+                1 for proposal in proposals if proposal.status != "exact"
+            )
+            if demoted:
+                message = getattr(mw, "_show_status_message", None)
+                if callable(message):
+                    message(f"已取消重映射，{demoted} 条不一致曲线降为占位")
+        try:
+            self._apply_reload_identity_choice(snapshot, final)
+        except Exception:
+            logger.exception("[R4] 按 R8 结果重建曲线失败")
+        finally:
+            self._clear_identity_snapshot(snapshot.version)
+
+    def _apply_reload_identity_choice(
+        self, snapshot: _ReloadIdentitySnapshot, assignments: dict[int, str]
+    ) -> None:
+        """按用户映射 / 取消策略执行 R8 二次重建（复用 replots）。"""
+        mw = self._live_mw()
+        if mw is None:
+            return
+        row_by_key = {
+            (plot_index, name, is_invalid): row
+            for row, (plot_index, name, is_invalid) in enumerate(snapshot.rows)
+        }
+        override: dict[int, tuple[dict, dict]] = {}
+        no_revive: dict[int, set[str]] = {}
+        delta: dict[str, str] = {}
+        demoted = 0
+        for plot_index, asset in enumerate(snapshot.plots):
+            widget = asset.widget
+            if not _qt_alive(widget):
+                continue
+            saved_state: dict = {}
+            invalid_state: dict = {}
+            blocked: set[str] = set()
+            for name in asset.names:
+                row = row_by_key.get((plot_index, name, False))
+                raw = assignments.get(row, "") if row is not None else ""
+                target = str(raw or "")
+                style = dict(asset.curve_state.get(name) or {})
+                if target and target in saved_state:
+                    logger.warning(
+                        "[R4] 用户映射撞名，后到者降占位: %s -> %s",
+                        name, target,
+                    )
+                    target = ""
+                if target:
+                    saved_state[target] = style
+                else:
+                    invalid_state.setdefault(
+                        name, self._invalid_ref_from_state(name, style)
+                    )
+                    blocked.add(name)
+                    demoted += 1
+                first = asset.targets.get(name, name)
+                final = target or name
+                if first and first != final:
+                    delta.setdefault(first, final)
+            for name in asset.invalid_names:
+                row = row_by_key.get((plot_index, name, True))
+                raw = assignments.get(row, name) if row is not None else name
+                target = str(raw or "") or name
+                ref = asset.invalid_refs.get(name)
+                if ref is None:
+                    continue
+                if target not in saved_state and target not in invalid_state:
+                    copy_ref = copy.copy(ref)
+                    copy_ref.var_name = target
+                    invalid_state[target] = copy_ref
+                if not str(raw or ""):
+                    # 占位选择（含取消语义）：即使新数据里同名有效也不复活
+                    blocked.add(target)
+                    demoted += 1
+                first = asset.targets.get(name, name)
+                if first and first != target:
+                    delta.setdefault(first, target)
+            widget.curves = {}
+            widget.invalid_curves = invalid_state
+            override[id(widget)] = (saved_state, invalid_state)
+            no_revive[id(widget)] = blocked
+
+        if override:
+            mw.cursor_sync_manager.replots_after_loading(
+                skip_pin_reset=True,
+                asset_override=override,
+                no_revive=no_revive,
+            )
+        self._remap_bypass(delta, live_columns=True)
+        if demoted:
+            message = getattr(mw, "_show_status_message", None)
+            if callable(message):
+                message(f"已按确认结果重建曲线，{demoted} 条保留为占位")
+
     def _restore_cursor_state_after_reload(self):
         """延迟恢复 cursor 状态（在 UI 稳定后调用）"""
         if getattr(self.mw, "_is_being_destroyed", False):
+            self._clear_identity_snapshot()
             self._force_unlock_all()
             return
 
@@ -1153,6 +1736,8 @@ class FileLoaderManager(MainWindowBaseManager):
         按钮按「当前是否还有有效数据」恢复，而不是无条件置真 —— 失败前若本来
         就没有数据，把它们点亮等于让用户去点必然再报错的入口。
         """
+        # R4（§7）：失败路径不得把快照跨加载残留
+        self._clear_identity_snapshot()
         mw = self._live_mw()
         if mw is None:
             return
@@ -1993,6 +2578,8 @@ class FileLoaderManager(MainWindowBaseManager):
         if self._blf_cancelled_version == load_version:
             return
         self._blf_cancelled_version = load_version
+        # R4（§7）：取消路径清理快照（加载未成立，不做身份重映射）
+        self._clear_identity_snapshot()
         logger.info(BLF_TEXT_CANCELLED.format(path=file_path))
         thread = getattr(self.mw, "_thread", None)
         if thread is not None and hasattr(thread, "request_cancel"):
@@ -2069,6 +2656,8 @@ class FileLoaderManager(MainWindowBaseManager):
             # 都把整个文件重扫一遍（实测 655 万帧 9.16 s/轮 vs 重绑 3.7 ms）。
             self._blf_pending_loader = new_loader
             # 与 G 路径同理：这轮导入根本没成立，没理由把用户原有的画布留空
+            # R4（§7）：导入未成立，身份快照一并清理
+            self._clear_identity_snapshot()
             self._restore_curves_after_abort()
             self._end_data_reload()
             self.set_button_status(self._has_valid_data)
@@ -2143,6 +2732,8 @@ class FileLoaderManager(MainWindowBaseManager):
             self._close_blf_progress()
             return
         logger.error("BLF 后台加载失败: %s", msg)
+        # R4（§7）：失败路径清理身份快照（BLF 不在本期 remap 范围）
+        self._clear_identity_snapshot()
         # P1-C：收口段自身抛异常（控件已销毁、恢复链失败等）也不得跳过解锁，
         # 与 _on_load_done / _on_blf_done 成功尾段的 try/finally 同口径。
         try:
@@ -2474,6 +3065,8 @@ class FileLoaderManager(MainWindowBaseManager):
 
     def _post_load_actions(self, file_path: str, is_reload: bool = False):
         if self._window_going_away():
+            # R4（§7）：窗口销毁 / 断链早退，快照不得跨加载残留
+            self._clear_identity_snapshot()
             return
         # D4（review 第二轮 m3）：reload **成功**才记解锁归属版本——本函数只在
         # 同步 status=True / 异步 applied=True 分支被排程，失败链不到这里。
@@ -2531,22 +3124,98 @@ class FileLoaderManager(MainWindowBaseManager):
                             "自动恢复失败：无法读取可用配置", "warn"
                         )
                     elif decision.should:
-                        success = manager.apply_config(
-                            self.mw,
-                            decision.config,
-                            identity_snapshot=decision.identity_snapshot,
+                        # 需求 §11.1：先 proposal，再 R8；确认才套用，取消
+                        # 零副作用。ratio 只作为弹窗顶部警示，不再静默跳过。
+                        config_to_apply = decision.config
+                        snapshot_to_apply = decision.identity_snapshot
+                        proposals = list(
+                            getattr(decision, "proposals", ()) or ()
                         )
-                        if success:
-                            logger.info("自动恢复配置成功: %s", decision.reason)
-                            self._announce_auto_restore(
-                                decision.config,
-                                current_vars,
-                                identity_snapshot=decision.identity_snapshot,
+                        needs_confirm = any(
+                            proposal.status != "exact"
+                            for proposal in proposals
+                        )
+                        confirmed = True
+                        if needs_confirm:
+                            low_ratio = None
+                            try:
+                                from src.core.template_identity import (
+                                    merge_demoted,
+                                )
+
+                                ratio, matched, unmatched = (
+                                    manager.check_template_match(
+                                        decision.config, current_vars
+                                    )
+                                )
+                                ratio, _matched, _unmatched = merge_demoted(
+                                    matched,
+                                    unmatched,
+                                    getattr(
+                                        decision.identity_snapshot,
+                                        "demoted",
+                                        (),
+                                    ),
+                                )
+                                if ratio < RATIO_RESET_PLOTS:
+                                    low_ratio = ratio
+                            except Exception:
+                                logger.debug(
+                                    "自动恢复匹配度计算失败", exc_info=True
+                                )
+                            confirmed, assignments = self._run_identity_dialog(
+                                proposals,
+                                getattr(self.mw, "loader", None),
+                                subtitle=(
+                                    f"自动恢复：当前数据 {len(current_vars)} 个变量"
+                                    f" · 待确认 {len(proposals)} 条曲线"
+                                ),
+                                template_name="自动恢复",
+                                low_match_ratio=low_ratio,
                             )
-                        else:
-                            recovery_failure = (
-                                "自动恢复失败：布局套用未完成", "warn"
+                            if self._window_going_away():
+                                self._clear_identity_snapshot()
+                                return
+                            if confirmed:
+                                from src.core.curve_proposal import (
+                                    build_resolved_snapshot,
+                                )
+
+                                resolved = build_resolved_snapshot(
+                                    getattr(decision, "raw_config", None)
+                                    or decision.config,
+                                    proposals,
+                                    assignments or {},
+                                    getattr(self.mw, "loader", None),
+                                    base_snapshot=getattr(
+                                        decision, "identity_snapshot", None
+                                    ),
+                                )
+                                config_to_apply = resolved.config
+                                snapshot_to_apply = resolved
+                            else:
+                                logger.info(
+                                    "用户取消自动恢复身份确认，未做任何改动"
+                                )
+                        if confirmed:
+                            success = manager.apply_config(
+                                self.mw,
+                                config_to_apply,
+                                identity_snapshot=snapshot_to_apply,
                             )
+                            if success:
+                                logger.info(
+                                    "自动恢复配置成功: %s", decision.reason
+                                )
+                                self._announce_auto_restore(
+                                    config_to_apply,
+                                    current_vars,
+                                    identity_snapshot=snapshot_to_apply,
+                                )
+                            else:
+                                recovery_failure = (
+                                    "自动恢复失败：布局套用未完成", "warn"
+                                )
                     else:
                         logger.info("不应用自动保存: %s", decision.reason)
         except Exception:
@@ -2570,6 +3239,10 @@ class FileLoaderManager(MainWindowBaseManager):
         if messages:
             level = "error" if recovery_failure and recovery_failure[1] == "error" else "warn"
             self.mw._broadcast("；".join(messages), level=level)
+        # R8 换数据入口（§11.1）：加载收尾全部完成后才弹，且只在存在不一致
+        # 时出现；无快照时不建定时器（首载 / 非 MDF 路径零开销）。
+        if getattr(self, "_reload_identity_snapshot", None) is not None:
+            self._schedule_delayed(0, self._maybe_confirm_reload_identities)
 
     def _announce_auto_restore(
         self, config, current_vars, *, identity_snapshot=None
@@ -2802,6 +3475,8 @@ class FileLoaderManager(MainWindowBaseManager):
 
     def _on_load_error(self, msg):
         logger.error("后台加载失败: %s", msg)
+        # R4（§7）：失败路径清理身份快照
+        self._clear_identity_snapshot()
         self._close_load_progress()
         self.mw.end_load_feedback(f"加载失败：{msg}", level="error")
         QMessageBox.critical(self.mw, "读取失败", msg)
@@ -2826,9 +3501,23 @@ class FileLoaderManager(MainWindowBaseManager):
         self.mw.data_validity = self.mw.loader.df_validity
         self.mw.data = self.mw.loader.df
 
+        source_index: dict = {}
+        get_source_index = getattr(self.mw.loader, "get_source_index", None)
+        if callable(get_source_index):
+            try:
+                source_index = get_source_index() or {}
+            except Exception:
+                logger.debug("获取来源索引失败", exc_info=True)
         self.mw.list_widget.populate(
-            self.mw.var_names, self.mw.units, self.mw.data_validity
+            self.mw.var_names,
+            self.mw.units,
+            self.mw.data_validity,
+            loader=self.mw.loader,
+            source_index=source_index,
         )
+        reconcile_filter = getattr(self.mw, "reconcile_source_filter", None)
+        if callable(reconcile_filter):
+            reconcile_filter(source_index)
 
         if self.mw.placeholder_label.parent():
             self.mw.placeholder_label.setParent(None)
@@ -2860,16 +3549,32 @@ class FileLoaderManager(MainWindowBaseManager):
         # BLF：banner 与「CAN 数据库…」按钮跟数据源走（非 BLF 时自动隐去）
         self._update_can_db_ui()
 
+        # R4（§7）：新 loader 已挂上，先把旧曲线键按身份推荐改写，再交给
+        # replots 统一重建（不另写第二套重建逻辑）。
+        self._prepare_reload_identity_remap()
+        identity_no_revive = self._reload_no_revive_map()
+
         # v5.11: reload 场景下跳过 pin 状态重置，保留 _restore_cursor_state_after_reload 恢复的 cursor 状态
         try:
             self._last_replot_result = (
                 self.mw.cursor_sync_manager.replots_after_loading(
-                    skip_pin_reset=is_reload
+                    skip_pin_reset=is_reload,
+                    no_revive=identity_no_revive,
                 )
             )
         except Exception:
             self._last_replot_result = "failed"
             raise
+        finally:
+            # 失败 / 0 行数据没有可重映射的对象：快照就地清理，避免跨加载残留
+            if (
+                self._last_replot_result == "failed"
+                or getattr(self.mw.loader, "datalength", 0) == 0
+            ):
+                self._clear_identity_snapshot()
+
+        # 数据表 / 暂存区旁路同步必须在 update_data / revalidate 之前改写旧名
+        self._apply_reload_bypass_remap()
 
         # 曲线暂存区 revalidate 必须挂调用方：replots_after_loading 自身
         # 在 datalength==0 时早退（cursor_sync_manager），挂在方法内会漏掉
@@ -2915,7 +3620,12 @@ class FileLoaderManager(MainWindowBaseManager):
         except Exception:
             logger.debug("刷新变量信息窗口失败", exc_info=True)
 
-        if self.mw.filter_input.text() or self.mw.unit_filter_input.text():
+        source_active = getattr(self.mw, "_source_filter_active", None)
+        if (
+            self.mw.filter_input.text()
+            or self.mw.unit_filter_input.text()
+            or (callable(source_active) and source_active())
+        ):
             self.mw.cursor_sync_manager.filter_variables()
         if self.mw.mark_region_btn.isChecked():
             # 曲线原位重建（同名换文件/reload）时 region 钉在旧数据坐标：

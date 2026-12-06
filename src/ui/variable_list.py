@@ -1,6 +1,7 @@
 """变量列表面板 —— MyTableWidget + NoHoverDelegate"""
 
 from __future__ import annotations
+from collections import Counter
 from itertools import groupby
 from PySide6.QtCore import Qt, QTimer, QRect
 from PySide6.QtGui import QDrag, QPen, QColor, QAction
@@ -20,7 +21,13 @@ from src.core.logger import get_logger
 from src.core.config import VAR_INFO_MAX_TABS, is_grouped_loader
 from src.ui.drag_drop import build_var_mimedata
 from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
-from src.ui.tooltip_text import var_tooltip
+from src.ui.identity_labels import (
+    bare_name,
+    display_label,
+    identity_line,
+    source_short_label,
+)
+from src.ui.tooltip_text import identity_tooltip
 from src.ui.variable_actions import (
     add_variables_to_blank_plot,
     add_variables_to_data_table,
@@ -28,6 +35,66 @@ from src.ui.variable_actions import (
 )
 
 logger = get_logger(__name__)
+
+
+def selection_summary(loader, names, units, source_index=None) -> tuple[str, str]:
+    """R5 信息条：返回 ``(单行摘要, 完整 tooltip)``。
+
+    单选：只给列表里看不到的来源信息 ``ecu · device · group``（值，
+    不带标签），不再重复变量名与单位（无来源时为空）；
+    多选：``已选 N 条 · ECU×2…``，tooltip 逐条给
+    ``裸名 · ECU · 设备 · 组 · 单位``。
+    """
+    names = list(names or [])
+    if not names:
+        return "", ""
+    index = source_index or {}
+    unit_map = units or {}
+
+    def _line(name: str) -> str:
+        info = index.get(name) or {}
+        parts = [bare_name(name, loader)]
+        for key in ("ecu", "device", "group"):
+            value = str(info.get(key) or "").strip()
+            if value:
+                parts.append(value)
+        unit = str(unit_map.get(name, "") or "").strip()
+        if unit and unit not in ("", "-"):
+            parts.append(unit)
+        return " · ".join(parts)
+
+    if len(names) == 1:
+        line = identity_line(loader, names[0], source_index)
+        return line, line
+
+    tooltip = "\n".join(_line(name) for name in names)
+    # 需求 §9.2：多选给来源分布（ECU 优先，缺失时回退设备 / 组）
+    sources = Counter()
+    for name in names:
+        info = index.get(name) or {}
+        label = str(
+            info.get("ecu") or info.get("device") or info.get("group") or ""
+        ).strip()
+        if label:
+            sources[label] += 1
+    if sources:
+        pairs = sorted(sources.items(), key=lambda item: (-item[1], item[0]))
+        summary = "，".join(f"{label}×{count}" for label, count in pairs)
+        return f"已选 {len(names)} 条 · {summary}", tooltip
+
+    # CSV / Excel / BLF 无来源信息：退回单位一致性，保持信息条可用
+    selected_units = {
+        str(unit_map.get(name, "") or "").strip()
+        for name in names
+        if str(unit_map.get(name, "") or "").strip() not in ("", "-")
+    }
+    if not selected_units:
+        unit_text = "无单位"
+    elif len(selected_units) == 1:
+        unit_text = f"单位一致（{next(iter(selected_units))}）"
+    else:
+        unit_text = "单位不一致"
+    return f"已选 {len(names)} 条 · {unit_text}", tooltip
 
 
 class NoHoverDelegate(QStyledItemDelegate):
@@ -107,8 +174,10 @@ class NoHoverDelegate(QStyledItemDelegate):
         else:
             color = self._get_validity_color(valid) if valid is not None else None
 
-        # 获取原始变量名（存储在UserRole+1中）
-        original_name = index.data(Qt.ItemDataRole.UserRole + 1)
+        # 获取原始变量名（UserRole+3 = 裸名显示文本；缺失时回退内部名）
+        original_name = index.data(Qt.ItemDataRole.UserRole + 3) or index.data(
+            Qt.ItemDataRole.UserRole + 1
+        )
         if not original_name:
             return
 
@@ -196,10 +265,14 @@ class MyTableWidget(QTableWidget):
         self.original_indices = {}  # 存储原始索引
         self._column_sort_order = {}  # 记录每列的当前排序状态：{column_index: order}
         self._row_var_names = []   # 当前每行对应的变量名（行号 → 变量名）
+        self._row_display_names = []  # 裸名（R5 搜索 / 展示用）
+        self._loader = None
+        self._source_index = {}
         self._is_full_table = False  # 是否已填充全量表
         self._current_name_keywords = []
         self._current_unit_keywords = []
         self._current_units = {}
+        self._current_source_filter = None
 
         # 设置自定义委托，从绘制层面彻底禁用悬停和焦点效果
         self.setItemDelegate(NoHoverDelegate(self))
@@ -351,7 +424,16 @@ class MyTableWidget(QTableWidget):
 
             # 存储原始变量名到UserRole+1（用于delegate绘制和所有操作）
             name_item.setData(Qt.ItemDataRole.UserRole + 1, original_name)
-            name_item.setToolTip(var_tooltip(original_name, unit))
+            # R5：排序重建同样要写裸名显示角色，否则 delegate 回退内部名泄漏 _G
+            name_item.setData(
+                Qt.ItemDataRole.UserRole + 3,
+                bare_name(original_name, self._loader),
+            )
+            name_item.setToolTip(
+                identity_tooltip(
+                    self._loader, original_name, unit, self._source_index
+                )
+            )
 
             # 设置有效性数据（用于排序和delegate绘制彩色方块）
             name_item.setData(Qt.ItemDataRole.UserRole, valid_value)
@@ -378,13 +460,23 @@ class MyTableWidget(QTableWidget):
             self.item(row, 0).data(Qt.ItemDataRole.UserRole + 1)
             for row in range(self.rowCount())
         ]
+        self._row_display_names = [
+            self.item(row, 0).data(Qt.ItemDataRole.UserRole + 3)
+            or bare_name(name, self._loader)
+            for row, name in enumerate(self._row_var_names)
+        ]
 
         # 排序后重新应用当前过滤条件
-        if self._current_name_keywords or self._current_unit_keywords:
+        if (
+            self._current_name_keywords
+            or self._current_unit_keywords
+            or self._current_source_filter is not None
+        ):
             self.hide_non_matching(
                 self._current_name_keywords,
                 self._current_unit_keywords,
                 self._current_units,
+                source_filter=self._current_source_filter,
             )
 
     def _selected_var_names(self) -> list:
@@ -547,7 +639,16 @@ class MyTableWidget(QTableWidget):
         drag.setMimeData(build_var_mimedata(var_names))
 
         preview_pixmap = build_drag_pixmap(
-            [DragItem(name) for name in var_names],
+            [
+                DragItem(
+                    bare_name(name, self._loader),
+                    detail=source_short_label(
+                        self._loader, name, self._source_index
+                    )
+                    or None,
+                )
+                for name in var_names
+            ],
             self.font(),
             hint="Shift = 替换",
         )
@@ -604,12 +705,21 @@ class MyTableWidget(QTableWidget):
 
         super().mouseDoubleClickEvent(event)
 
-    def populate(self, var_names, units, validity):
+    def populate(self, var_names, units, validity, *, loader=None,
+                 source_index=None):
+        """重建变量表。
+
+        ``loader`` / ``source_index`` 用于 R5：显示裸名、来源 tooltip 与
+        来源筛选。缺省时退化为旧行为（显示内部名），旧测试与 CSV 调用不受
+        影响。
+        """
         # 换文件/重载后不能沿用上一份文件的排序状态与箭头
         self._reset_sort_state()
         self.clearContents()
         self.clearSelection()  # 清除选择状态
         self.setRowCount(len(var_names))
+        self._loader = loader
+        self._source_index = dict(source_index or {})
 
         # 创建列表并排序: 先按validity降序, 然后按原顺序 (使用stable sort)
         items = list(
@@ -647,9 +757,15 @@ class MyTableWidget(QTableWidget):
                 Qt.ItemDataRole.DisplayRole, idx
             )  # 设置为整数，便于数字排序
 
-            # 存储原始变量名到UserRole+1（用于delegate绘制和所有操作）
+            # 存储原始变量名到UserRole+1（逻辑键 / 剪贴板）
             name_item.setData(Qt.ItemDataRole.UserRole + 1, name)
-            name_item.setToolTip(var_tooltip(name, unit))
+            # UserRole+3：界面显示文本 = 裸名（R5 纪律：永不显示 _G）
+            name_item.setData(
+                Qt.ItemDataRole.UserRole + 3, bare_name(name, loader)
+            )
+            name_item.setToolTip(
+                identity_tooltip(loader, name, unit, self._source_index)
+            )
 
             # 为所有item设置有效性数据（用于排序和delegate绘制彩色方块）
             name_item.setData(Qt.ItemDataRole.UserRole, valid)
@@ -662,15 +778,23 @@ class MyTableWidget(QTableWidget):
             self.setItem(row, 2, index_item)  # 第2列：序号
 
         self._row_var_names = sorted_names
+        self._row_display_names = [
+            bare_name(name, loader) for name in sorted_names
+        ]
         self._is_full_table = True
 
-    def hide_non_matching(self, name_keywords, unit_keywords, units):
+    def hide_non_matching(
+        self, name_keywords, unit_keywords, units, source_filter=None
+    ):
         """通过 setRowHidden 过滤行，不重建任何 QTableWidgetItem
 
         关键词支持通配符：`*` 任意长度、`?` 恰好一个字符；其余字符按字面量
         处理（不需要转义）。多个关键词仍是「任一命中即保留」（OR，调用方
         按空格拆分后传入），语义不变；不含通配符的关键词走原子串匹配，
         行为零变化。
+
+        R5：名称匹配使用裸名（显示文本），内部名不参与搜索；
+        ``source_filter(info) -> bool`` 为来源筛选谓词，返回 False 即隐藏。
         """
         if not self._is_full_table:
             return False
@@ -678,6 +802,7 @@ class MyTableWidget(QTableWidget):
         self._current_name_keywords = name_keywords
         self._current_unit_keywords = unit_keywords
         self._current_units = units
+        self._current_source_filter = source_filter
 
         # 每个关键词只编译一次，逐行复用
         name_matchers = [KeywordMatcher(kw) for kw in name_keywords]
@@ -687,7 +812,12 @@ class MyTableWidget(QTableWidget):
         try:
             for row, name in enumerate(self._row_var_names):
                 if name_matchers:
-                    name_lower = str(name).lower()
+                    display = (
+                        self._row_display_names[row]
+                        if row < len(self._row_display_names)
+                        else bare_name(name, self._loader)
+                    )
+                    name_lower = str(display).lower()
                     if not any(m.matches_lower(name_lower) for m in name_matchers):
                         self.setRowHidden(row, True)
                         continue
@@ -696,10 +826,34 @@ class MyTableWidget(QTableWidget):
                     if not any(m.matches_lower(unit_lower) for m in unit_matchers):
                         self.setRowHidden(row, True)
                         continue
+                if source_filter is not None:
+                    info = self._source_index.get(name) or {}
+                    if not source_filter(info):
+                        self.setRowHidden(row, True)
+                        continue
                 self.setRowHidden(row, False)
         finally:
             self.setUpdatesEnabled(True)
         return True
+
+    def visible_row_count(self) -> int:
+        """当前可见行数（来源筛选徽章用）。"""
+        if not self._is_full_table:
+            return 0
+        return sum(
+            1 for row in range(self.rowCount()) if not self.isRowHidden(row)
+        )
+
+    def var_name_at(self, row: int) -> str | None:
+        """行号 → 内部变量名（逻辑键）；越界返回 None。"""
+        if 0 <= row < len(self._row_var_names):
+            return self._row_var_names[row]
+        return None
+
+    @property
+    def source_index(self) -> dict:
+        """当前变量 → {device, ecu, group} 来源索引（只读副本）。"""
+        return dict(self._source_index)
 
     def show_all_rows(self):
         """取消所有行隐藏，恢复全量表显示"""
@@ -707,6 +861,7 @@ class MyTableWidget(QTableWidget):
             return False
         self._current_name_keywords = []
         self._current_unit_keywords = []
+        self._current_source_filter = None
         self.setUpdatesEnabled(False)
         try:
             for row in range(self.rowCount()):

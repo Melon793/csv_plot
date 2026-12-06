@@ -54,6 +54,26 @@ def _config_with_identities() -> PlotSessionConfig:
     )
 
 
+GROUP_FP = {
+    "acq_name": "NormalGroup",
+    "comment": "synthetic test group",
+    "names_hash": ["0" * 16, "1" * 16],
+    "truncated": False,
+}
+
+
+def _config_with_group_fingerprints() -> PlotSessionConfig:
+    identity = dict(MDF_ENTRY)
+    identity["group_ref"] = "g0"
+    return PlotSessionConfig(
+        pages=[PlotPageConfig(plots=[PlotConfig(
+            curves=["Press_G0"],
+            curve_identities={"Press_G0": identity},
+            group_fingerprints={"g0": dict(GROUP_FP)},
+        )])]
+    )
+
+
 def _editor(manager, qtbot, config=None, edit_template_id=None):
     dlg = TemplateEditorDialog(
         manager, current_config=config, edit_template_id=edit_template_id
@@ -116,4 +136,42 @@ def test_no_identities_no_key(manager, qtbot):
         assert "curve_identities" not in payload["pages"][0]["plots"][0]
     finally:
         editor.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_generated_yaml_carries_group_fingerprints(manager, qtbot):
+    editor = _editor(manager, qtbot, _config_with_group_fingerprints())
+    try:
+        payload = yaml.safe_load(editor._yaml_edit.toPlainText())
+        plot = payload["pages"][0]["plots"][0]
+        assert plot["curve_identities"]["Press_G0"]["group_ref"] == "g0"
+        assert plot["group_fingerprints"]["g0"] == GROUP_FP
+    finally:
+        editor.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_edit_save_roundtrip_keeps_group_fingerprints(manager, qtbot):
+    """编辑 → 保存 → 组指纹仍在（V14 扩展）。"""
+    saved_ids: list[str] = []
+    editor = _editor(manager, qtbot, _config_with_group_fingerprints())
+    try:
+        editor.template_saved.connect(saved_ids.append)
+        editor._name_edit.setText("组指纹模板")
+        editor._save_btn.click()
+        assert saved_ids, "保存必须成功"
+        template = manager.get_template(saved_ids[-1])
+        plot = template.config["pages"][0]["plots"][0]
+        assert plot["group_fingerprints"]["g0"] == GROUP_FP
+        assert plot["curve_identities"]["Press_G0"]["group_ref"] == "g0"
+    finally:
+        editor.deleteLater()
+        flush_deferred_deletes()
+
+    editor2 = _editor(manager, qtbot, edit_template_id=saved_ids[-1])
+    try:
+        payload = yaml.safe_load(editor2._yaml_edit.toPlainText())
+        assert payload["pages"][0]["plots"][0]["group_fingerprints"]["g0"] == GROUP_FP
+    finally:
+        editor2.deleteLater()
         flush_deferred_deletes()

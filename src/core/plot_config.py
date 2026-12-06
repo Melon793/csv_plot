@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from src.core.config import GROUP_FP_MAX_NAMES
+
 
 @dataclass
 class PlotConfig:
@@ -43,9 +45,14 @@ class PlotConfig:
     #: 披露：占位名导出时不在 loader，永远拿不到身份条目；占位跨文件
     #: 回退只靠引擎的 L2 名字启发式（D10）。
     curve_identities: dict = field(default_factory=dict)
+    #: 模板身份匹配（R2，需求 v2.1）：{group_ref: 组指纹}。组指纹记录同组
+    #: 曲线的 acq_name / comment / 组内 original_name 裸名哈希集合，同一组
+    #: 只存一份，由 curve_identities[*].group_ref 引用。可选字段——仅非空
+    #: 才写键；旧档缺省读作空 dict，旧版软件读新模板忽略未知键，往返零影响。
+    group_fingerprints: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        """序列化为字典（invalid_curves/cell_index/cell_row/cell_col/curve_settings/curve_identities 仅有值才写，保持旧档兼容）"""
+        """序列化为字典（可选字段仅有值才写，保持旧档兼容）"""
         data = {"curves": self.curves}
         if self.invalid_curves:
             data["invalid_curves"] = list(self.invalid_curves)
@@ -61,6 +68,10 @@ class PlotConfig:
         if self.curve_identities:
             data["curve_identities"] = {
                 str(k): dict(v) for k, v in self.curve_identities.items()
+            }
+        if self.group_fingerprints:
+            data["group_fingerprints"] = {
+                str(k): dict(v) for k, v in self.group_fingerprints.items()
             }
         return data
 
@@ -109,6 +120,9 @@ class PlotConfig:
             cell_col=cell_col,
             curve_settings=parse_curve_settings(data.get("curve_settings")),
             curve_identities=parse_curve_identities(data.get("curve_identities")),
+            group_fingerprints=parse_group_fingerprints(
+                data.get("group_fingerprints")
+            ),
         )
 
 
@@ -215,7 +229,46 @@ def parse_curve_identities(raw) -> dict:
             if not valid:
                 continue
             entry.update(frame=frame, extended=ext, **nums)
+        # R2：组指纹引用（同 plot 的 group_fingerprints 键）。仅收非空 str；
+        # 指向不存在指纹由引擎视为“无组指纹”，不在此处丢弃整条身份。
+        group_ref = val.get("group_ref")
+        if isinstance(group_ref, str) and group_ref.strip():
+            entry["group_ref"] = group_ref.strip()
         out[str(key)] = entry
+    return out
+
+
+def parse_group_fingerprints(raw) -> dict:
+    """group_fingerprints 容错解析（R2）。
+
+    非 dict → 空；键 str 化；条目非 dict 丢弃；acq_name / comment 仅收
+    非空 str；names_hash 只收非空 str 列表并截断到 GROUP_FP_MAX_NAMES；
+    truncated 只收 bool；未知键忽略。全空条目丢弃（与 to_dict 仅非空写
+    键同口径），保证 to_dict → from_dict 往返稳定。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for key, val in raw.items():
+        if key is None or not isinstance(val, dict):
+            continue
+        entry: dict = {}
+        for fld in ("acq_name", "comment"):
+            v = val.get(fld)
+            if isinstance(v, str) and v.strip():
+                entry[fld] = v
+        names = val.get("names_hash")
+        if isinstance(names, list):
+            hashes = [
+                h for h in names if isinstance(h, str) and h.strip()
+            ][:GROUP_FP_MAX_NAMES]
+            if hashes:
+                entry["names_hash"] = hashes
+        trunc = val.get("truncated")
+        if isinstance(trunc, bool):
+            entry["truncated"] = trunc
+        if entry:
+            out[str(key)] = entry
     return out
 
 

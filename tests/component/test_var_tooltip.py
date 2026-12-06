@@ -156,8 +156,9 @@ def _tooltip_of(widget, name):
 
 
 def test_variable_list_tooltip_populate(var_table):
-    assert LONG in _tooltip_of(var_table, LONG)
-    assert "单位: deg" in _tooltip_of(var_table, LONG)
+    tip = _tooltip_of(var_table, LONG)
+    assert LONG in tip
+    assert "(deg)" in tip
 
 
 def test_variable_list_tooltip_survives_sort(var_table):
@@ -233,7 +234,7 @@ def test_editor_name_column_tooltip(editor):
         LONG, types.SimpleNamespace(visible=True, color="#ff0000")
     )
     tip = editor.var_table.item(0, 1).toolTip()
-    assert LONG in tip and "单位: deg" in tip
+    assert LONG in tip and "(deg)" in tip
 
 
 def test_editor_missing_row_tooltip_uses_raw_name(editor):

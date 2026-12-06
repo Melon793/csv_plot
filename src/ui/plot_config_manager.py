@@ -111,12 +111,20 @@ class PlotConfigManager(QObject):
         → 跳过该曲线。占位永远拿不到身份（D2 披露），跨文件回退靠 L2。
         实测 get_channel_info 零磁盘 I/O（~30μs/次），百条约 3ms。
         """
+        from src.core.config import IDENTITY_GROUP_FP_ENABLED
         from src.core.template_identity import identity_from_channel_info
 
         loader = getattr(main_window, "loader", None)
         gci = getattr(loader, "get_channel_info", None)
         if not callable(gci):
             return
+        # R2 采集能力：MDF loader 提供组索引 + 组指纹；CSV / Excel / BLF
+        # 没有这两个接口时只采集曲线级身份，不报错。
+        gvgi = getattr(loader, "get_var_group_index", None)
+        ggfp = getattr(loader, "get_group_fingerprint", None)
+        collect_groups = (
+            IDENTITY_GROUP_FP_ENABLED and callable(gvgi) and callable(ggfp)
+        )
         seen: set[int] = set()
         plots = list(config.plots) + [
             p for page in config.pages for p in page.plots
@@ -125,14 +133,35 @@ class PlotConfigManager(QObject):
             if id(plot) in seen:
                 continue
             seen.add(id(plot))
+            # 每个 plot 内按首次出现顺序分配稳定 group_ref（g0、g1…），
+            # 同一组只存一份指纹；数字只是模板内键，不与文件组序号对位。
+            # 重新采集前清空旧指纹，避免上一版模板的 g0 残留成孤儿。
+            plot.group_fingerprints = {}
+            group_refs: dict[int, str] = {}
             for name in plot.curves:
                 try:
                     info = gci(name)
                 except (KeyError, AttributeError):
                     continue
                 entry = identity_from_channel_info(info)
-                if entry:
-                    plot.curve_identities[name] = entry
+                if not entry:
+                    continue
+                if collect_groups and entry.get("kind") == "mdf":
+                    try:
+                        gi = gvgi(name)
+                        ref = group_refs.get(gi)
+                        if ref is None:
+                            # 先取指纹再登记 ref：ggfp 失败时不留下
+                            # 指向不存在指纹的 group_ref
+                            fingerprint = ggfp(gi)
+                            ref = f"g{len(group_refs)}"
+                            group_refs[gi] = ref
+                            plot.group_fingerprints[ref] = fingerprint
+                        entry["group_ref"] = ref
+                    except (KeyError, AttributeError, TypeError):
+                        # 单条组指纹失败不影响曲线级身份采集
+                        pass
+                plot.curve_identities[name] = entry
 
     @staticmethod
     def _export_page(page) -> PlotPageConfig:

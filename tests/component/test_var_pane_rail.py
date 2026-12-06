@@ -748,3 +748,103 @@ class TestStartupRestore:
             assert mw._message_text == COLLAPSED_MSG_FIRST
         finally:
             _close_window(mw, qapp)
+
+
+# ---------------------------------------------------------------------------
+# 筛选入口：漏斗图标在单位行，动作行只留数据文件动作
+# ---------------------------------------------------------------------------
+
+
+def _left_layout(mw):
+    return mw._var_pane_stack.widget(0).layout()
+
+
+def _row_containing(layout, widget):
+    for i in range(layout.count()):
+        row = layout.itemAt(i).layout()
+        if row is None:
+            continue
+        for j in range(row.count()):
+            if row.itemAt(j).widget() is widget:
+                return row
+    return None
+
+
+class TestFilterEntry:
+    def test_filter_entry_in_unit_row(self, rail_env):
+        mw, _ = rail_env
+        row = _row_containing(_left_layout(mw), mw.unit_filter_input)
+        assert row is not None
+        assert row.itemAt(0).widget() is mw.source_filter_btn
+        assert row.itemAt(1).widget() is mw.unit_filter_input
+
+    def test_filter_entry_icon_only_and_accessible(self, rail_env):
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        assert btn.width() == 28
+        assert btn.text() == ""
+        assert "筛选变量" in btn.toolTip()
+        assert btn.accessibleName() == "筛选"
+
+    def test_filter_entry_flat_not_native_bevel(self, rail_env):
+        """28×23 的 Mini 档原生 bevel 画不全，入口改为扁平自绘壳。"""
+        from src.ui.widgets.chrome_button import ChromeButton
+
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        assert not isinstance(btn, ChromeButton)
+        assert btn.paintEvent is not ChromeButton.paintEvent
+
+    def test_filter_entry_has_rest_chrome(self, rail_env):
+        """C2：白底 + 细边框，常态就有控件边界，不会被当成装饰图标。"""
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        image = btn.grab().toImage()
+        # 中线从右往左扫第一处明显非白像素，即右侧 1px 描边
+        y = image.height() // 2
+        border = None
+        for x in range(image.width() - 1, -1, -1):
+            pixel = image.pixelColor(x, y)
+            if min(pixel.red(), pixel.green(), pixel.blue()) < 245:
+                border = pixel
+                break
+        assert border is not None, "未找到描边（rest 只剩裸图标）"
+        # 描边应比白底明显更深，但仍是浅灰系（不是图标墨色）
+        assert border.red() >= 190
+
+    def test_action_row_only_data_actions(self, rail_env):
+        mw, _ = rail_env
+        row = _row_containing(_left_layout(mw), mw.load_btn)
+        assert row is not None
+        widgets = [
+            row.itemAt(i).widget()
+            for i in range(row.count())
+            if row.itemAt(i).widget() is not None
+        ]
+        assert widgets == [mw.load_btn, mw.reload_btn]
+
+    def test_filter_entry_does_not_inflate_window_min_width(self, rail_env):
+        mw, _ = rail_env
+        with_chip = mw.minimumSizeHint().width()
+        mw.source_filter_btn.hide()
+        without_chip = mw.minimumSizeHint().width()
+        mw.source_filter_btn.show()
+        QApplication.processEvents()
+
+        assert with_chip - without_chip < 28
+        assert with_chip <= 800
+
+    def test_filter_entry_active_tint(self, rail_env):
+        from src.ui import theme
+
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        assert not btn.is_active()
+        mw._source_filter_state.toggle_value("device", "X", False)
+        mw._sync_filter_entry_state()
+        assert btn.is_active()
+        assert btn._glyph_color().name().upper() == theme.ACCENT.upper()
+        mw._source_filter_state.reset()
+        mw._sync_filter_entry_state()
+        assert not btn.is_active()
+        assert btn._glyph_color().name().upper() == theme.TEXT_PRIMARY.upper()

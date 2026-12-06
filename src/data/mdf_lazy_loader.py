@@ -25,6 +25,8 @@ from src.data.metadata import (
     is_mdf3_version,
     extract_enum_map,
 )
+from src.core.group_fingerprint import build_group_fingerprint
+from src.data.mdf_attribution import parse_hd_devices, source_fields
 from src.core.logger import get_logger
 
 logger = get_logger("data.mdf")
@@ -95,6 +97,10 @@ class MDFLazyLoader:
         self._original_to_aggregated: dict[tuple[int, str], str] = {}
         self._group_master_ci: dict[int, int] = {}
         self._current_group_index: int = 0
+        # 身份一致性（R2/R5）：组指纹与来源索引跟随 loader 实例缓存；
+        # 换 loader 即自然重建，无需额外失效逻辑。
+        self._group_fp_cache: dict[int, dict] = {}
+        self._source_index: dict[str, dict] | None = None
 
         self._validate_file()
         logger.info("开始加载 MDF 文件: %s (%.1f MB)", path, self._file_size / 1024 / 1024)
@@ -540,10 +546,12 @@ class MDFLazyLoader:
                 "_enum_cache",
                 "_metadata",
                 "_var_to_meta",
+                "_group_fp_cache",
             ):
                 container = getattr(self, attr, None)
                 if container is not None:
                     container.clear()
+            self._source_index = None
             # 上面只清容器，两份 LRU 的字节账要单独归零（直接赋值：__del__ 走到
             # 早期构造失败态时这两个属性可能还不存在）
             self._signal_cache_bytes = 0
@@ -705,6 +713,110 @@ class MDFLazyLoader:
                 short = comment.strip()[:20]
                 return f"{short} (G{group_index})"
             return f"G{group_index}"
+
+    def get_group_fingerprint(self, group_index: int) -> dict:
+        """返回指定 channel group 的组指纹（R2）。
+
+        由组内数据通道 ``original_name``（裸名，排除时间通道）的 64 位
+        哈希集合 + ``acq_name`` + ``comment`` 构成。必须用裸名：显示名含
+        ``_G{gi}``，组序漂移会让指纹自毁。
+
+        Args:
+            group_index: channel group 索引
+
+        Returns:
+            ``{acq_name, comment, names_hash, truncated}``（副本）
+
+        Raises:
+            KeyError: 数据源已关闭或组不存在
+        """
+        with self._access_lock:
+            self._ensure_open()
+            cached = self._group_fp_cache.get(group_index)
+            if cached is None:
+                metas = self._raw_metadata.get(group_index)
+                if metas is None:
+                    raise KeyError(f"channel group {group_index} 不存在")
+                group_obj = self._mdf.groups[group_index]
+                cg = getattr(group_obj, "channel_group", None)
+                cached = build_group_fingerprint(
+                    [
+                        m.original_name
+                        for m in metas
+                        if not m.is_time_channel
+                    ],
+                    getattr(cg, "acq_name", "") or "",
+                    getattr(cg, "comment", "") or "",
+                )
+                self._group_fp_cache[group_index] = cached
+            # 返回副本：调用方会写进模板并再次序列化，禁止污染缓存
+            return {
+                "acq_name": cached["acq_name"],
+                "comment": cached["comment"],
+                "names_hash": list(cached["names_hash"]),
+                "truncated": bool(cached["truncated"]),
+            }
+
+    def get_source_index(self) -> dict[str, dict]:
+        """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
+
+        数据来源是 asammdf 原始 channel / channel_group / header 块，**不遍历
+        ``_metadata``**：``VarMetadata`` 不含 SI 字段，且 display_names 等块
+        属性只有原始通道对象上才有。首次调用时一次遍历并缓存；结果随
+        loader 实例自然失效（换 loader 即重建）。
+
+        解析口径与 ``mdf_attribution.source_fields`` 共用：
+        - 设备：SI.path 优先，缺失时回退通道名后缀；
+        - ECU：SI.name（过滤 asammdf 伪影源名）；
+        - 组：acq_name 优先，comment 兜底。
+
+        Returns:
+            dict[str, dict]: 仅包含有来源信息的变量（副本）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            if self._source_index is not None:
+                return {k: dict(v) for k, v in self._source_index.items()}
+            header = self._block_attrs(
+                getattr(self._mdf, "header", None), self._HEADER_ATTRS
+            )
+            devices = parse_hd_devices(header.get("comment"))
+            index: dict[str, dict] = {}
+            for gi, metas in self._raw_metadata.items():
+                group_obj = self._mdf.groups[gi]
+                cg = getattr(group_obj, "channel_group", None)
+                cg_info = {
+                    "acq_name": getattr(cg, "acq_name", "") or "",
+                    "comment": getattr(cg, "comment", "") or "",
+                }
+                channels = getattr(group_obj, "channels", None) or []
+                for meta in metas:
+                    if meta.is_time_channel:
+                        continue
+                    ci = meta.channel_index
+                    if ci < 0 or ci >= len(channels):
+                        continue
+                    display = self._original_to_aggregated.get((gi, meta.name))
+                    if display is None:
+                        continue
+                    ch = channels[ci]
+                    src = getattr(ch, "source", None)
+                    channel_info = {
+                        "name": getattr(ch, "name", "") or "",
+                        "source": (
+                            {
+                                "name": getattr(src, "name", "") or "",
+                                "path": getattr(src, "path", "") or "",
+                            }
+                            if src is not None
+                            else {}
+                        ),
+                    }
+                    fields = source_fields(channel_info, cg_info, devices)
+                    if fields:
+                        index[display] = fields
+            self._source_index = index
+            return {k: dict(v) for k, v in index.items()}
 
     def get_group_variables(self, group_index: int) -> list[str]:
         """列出指定 channel group 内的全部变量名（聚合后显示名，按通道顺序）。

@@ -69,6 +69,8 @@ class ConfigKey(StrEnum):
     # 整理布局对话框「显示隐藏区」开关：跨会话记忆；首次打开默认收起
     # （正向标签 + 默认关：勾选才展开隐藏行列，收纳是低频操作）
     ARRANGE_SHOW_HIDDEN = "arrange/show_hidden"
+    # R7：图例是否对同名曲线追加来源短标签（默认关，仅影响显示层）
+    LEGEND_APPEND_SOURCE = "legend/append_source"
 
 
 class AppSettings:
@@ -215,6 +217,14 @@ class AppSettings:
 
     def set_auto_save_enabled(self, enabled: bool) -> None:
         self._settings.setValue(ConfigKey.AUTO_SAVE_ENABLED, enabled)
+
+    def is_legend_append_source_enabled(self) -> bool:
+        return self._settings.value(
+            ConfigKey.LEGEND_APPEND_SOURCE, False, type=bool
+        )
+
+    def set_legend_append_source_enabled(self, enabled: bool) -> None:
+        self._settings.setValue(ConfigKey.LEGEND_APPEND_SOURCE, enabled)
 
     def get_log_window_geometry(self) -> Any:
         return self._settings.value(ConfigKey.LOG_WINDOW_GEOMETRY)

@@ -1,0 +1,751 @@
+"""来源筛选浮层（R5 / S1）。
+
+两个维度（设备 / ECU）独立启用、默认全选；停用只暂停并保留选择。
+值列表按变量数倒序，默认只建高频前 12 项，其余点「显示全部」再懒加载，
+保证 5950 通道数据源下打开浮层不做全量控件创建。
+
+采集组 / 报文维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
+采样任务），不适合作为复选框列表；组数据仍保留在 source_index 中，
+供 tooltip、底部信息条与身份匹配使用。
+
+外观：壳（圆角 + 投影 + 边框）自绘，批量操作为 ghost 小按钮 + 主色
+「完成」；浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），不提供
+拖拽调整大小。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.ui import theme
+
+DIMENSIONS = (
+    ("device", "测量设备 / 通道"),
+    ("ecu", "源节点 / ECU"),
+)
+DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
+#: 每个维度默认创建的高频值行数。
+TOP_VALUES = 12
+
+#: 面板自绘圆角与投影外边距。Qt::Popup 无窗口框，拿不到平台阴影；圆角又必须
+#: 靠半透明背景才不露直角，所以整块壳由 ``paintEvent`` 自绘（见 SourceFilterPopup）。
+PANEL_RADIUS = 6
+PANEL_MARGIN = 10
+
+#: 派生色：行 hover 比按钮 hover 更浅；按压更深；主色按钮 hover 压暗一档。
+_ROW_HOVER = theme.mix_hex(theme.CHIP_OFF_BG, "#FFFFFF", 0.4)
+_GHOST_PRESSED = theme.mix_hex(theme.CHIP_OFF_BG, theme.TEXT_PRIMARY, 0.07)
+_ACCENT_DARK = theme.lighten_hex(theme.ACCENT, 0.87)
+
+#: 面板内 QSS。按钮 chrome 在这里自绘（ghost / 主色）而不是走平台原生壳：
+#: 浮层是无框 Popup 面板，原生 Aqua 按钮与全应用的扁平语言（rail / tab strip /
+#: chip）不是同一套，且原生壳在无框浮层里尺寸档位不可控。
+_PANEL_QSS = (
+    f"QLineEdit {{ border: 1px solid {theme.CHIP_OFF_BD};"
+    " border-radius: 6px; padding: 5px 8px; font-size: 12px;"
+    f" background: {theme.BG}; }}"
+    f"QLineEdit:focus {{ border: 1px solid {theme.ACCENT}; }}"
+    "QToolButton { border: none; background: transparent; padding: 0; }"
+    f"QToolButton:hover {{ background: {theme.CHIP_OFF_BG};"
+    " border-radius: 4px; }"
+    "QCheckBox { font-size: 12px; padding: 2px 0; }"
+    "#sourceRow { background: transparent; border-radius: 4px; }"
+    f"#sourceRow:hover {{ background: {_ROW_HOVER}; }}"
+    f"#sourceCount {{ color: {theme.TEXT_MUTED}; font-size: 11px; }}"
+    "QPushButton#ghostSmall { border: 1px solid transparent;"
+    " background: transparent; border-radius: 4px; padding: 3px 8px;"
+    f" color: {theme.TEXT_PRIMARY}; font-size: 12px; }}"
+    f"QPushButton#ghostSmall:hover {{ background: {theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#ghostSmall:pressed {{ background: {_GHOST_PRESSED}; }}"
+    f"QPushButton#primaryAction {{ border: 1px solid {theme.ACCENT};"
+    f" background: {theme.ACCENT}; border-radius: 6px; padding: 3px 14px;"
+    " color: #FFFFFF; font-size: 12px; }"
+    f"QPushButton#primaryAction:hover {{ border-color: {_ACCENT_DARK};"
+    f" background: {_ACCENT_DARK}; }}"
+    "QPushButton#moreAction { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 4px; }"
+)
+
+
+def _norm(value) -> str:
+    return str(value or "").strip()
+
+
+def source_counts(source_index: dict | None) -> dict[str, Counter]:
+    counts = {key: Counter() for key in DIMENSION_KEYS}
+    for info in (source_index or {}).values():
+        if not isinstance(info, dict):
+            info = {}
+        for key in DIMENSION_KEYS:
+            counts[key][_norm(info.get(key))] += 1
+    return counts
+
+
+def available_values(counts: dict[str, Counter]) -> dict[str, set[str]]:
+    """可展示的真实值（不含空来源）。"""
+    return {
+        key: {value for value in counts.get(key, {}) if value}
+        for key in DIMENSION_KEYS
+    }
+
+
+@dataclass
+class SourceFilterState:
+    """来源筛选状态；可跨 reload 复用，值不存在时由 reconcile 复位。"""
+
+    enabled: dict[str, bool] = field(
+        default_factory=lambda: {key: False for key in DIMENSION_KEYS}
+    )
+    excluded: dict[str, set[str]] = field(
+        default_factory=lambda: {key: set() for key in DIMENSION_KEYS}
+    )
+
+    def reset(self) -> None:
+        for key in DIMENSION_KEYS:
+            self.enabled[key] = False
+            self.excluded[key].clear()
+
+    def set_enabled(self, key: str, value: bool) -> None:
+        self.enabled[key] = bool(value)
+
+    def toggle_value(self, key: str, value: str, included: bool) -> None:
+        """值勾选变化；未启用时自动启用（需求 S1）。"""
+        self.enabled[key] = True
+        if included:
+            self.excluded[key].discard(value)
+        else:
+            self.excluded[key].add(value)
+
+    def has_active(self) -> bool:
+        """有实际排除项才算激活（启用但全选不改变结果，不显示徽章）。"""
+        return any(
+            self.enabled.get(key) and self.excluded.get(key)
+            for key in DIMENSION_KEYS
+        )
+
+    def allows(self, info: dict | None) -> bool:
+        info = info if isinstance(info, dict) else {}
+        for key in DIMENSION_KEYS:
+            if not self.enabled.get(key):
+                continue
+            excluded = self.excluded.get(key)
+            if excluded and _norm(info.get(key)) in excluded:
+                return False
+        return True
+
+    def select_all(self, counts: dict[str, Counter]) -> None:
+        for key in DIMENSION_KEYS:
+            if counts.get(key):
+                self.enabled[key] = True
+                self.excluded[key].clear()
+
+    def invert(self, counts: dict[str, Counter]) -> None:
+        for key in DIMENSION_KEYS:
+            present = set(counts.get(key, {}))
+            if not present:
+                continue
+            self.enabled[key] = True
+            self.excluded[key] = present - self.excluded[key]
+
+    def select_none(self, counts: dict[str, Counter]) -> None:
+        for key in DIMENSION_KEYS:
+            present = set(counts.get(key, {}))
+            if not present:
+                continue
+            self.enabled[key] = True
+            # 空来源（""）也要排除：全不选 = 结果为空
+            self.excluded[key] = set(present) | {""}
+
+    def reconcile(self, counts: dict[str, Counter]) -> list[str]:
+        """新数据对账：维度无值则停用；有值但旧选择不存在则恢复全选。
+
+        Returns:
+            在新数据中不存在、已被恢复的旧值列表（供状态栏提示）。
+        """
+        removed: list[str] = []
+        for key in DIMENSION_KEYS:
+            present = set(counts.get(key, {}))
+            real_values = {value for value in present if value}
+            if not real_values:
+                removed.extend(sorted(self.excluded[key] - present))
+                self.enabled[key] = False
+                self.excluded[key].clear()
+                continue
+            missing = self.excluded[key] - present
+            if missing:
+                removed.extend(sorted(missing))
+                # 需求 S1：值不存在 → 该维度恢复为「全部」，而不是只删单值
+                self.excluded[key].clear()
+        return removed
+
+
+class _Section(QWidget):
+    """单维度：启用开关 + 折叠 + 值勾选列表。"""
+
+    #: 行区内容变化（显示全部 / 折叠切换）后通知外部重新按内容定高
+    expanded = Signal()
+
+    def __init__(
+        self,
+        key: str,
+        label: str,
+        state: SourceFilterState,
+        on_change,
+    ):
+        super().__init__()
+        self.key = key
+        self._state = state
+        self._on_change = on_change
+        self._counts: Counter = Counter()
+        self._search = ""
+        self._limit = TOP_VALUES
+        self._value_checks: list[QCheckBox] = []
+        self.setObjectName("sourceFilterSection")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 6)
+        layout.setSpacing(4)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        self.collapse_btn = QToolButton(self)
+        self.collapse_btn.setText("▾")
+        self.collapse_btn.setCheckable(True)
+        self.collapse_btn.setChecked(True)
+        self.collapse_btn.setAutoRaise(True)
+        self.collapse_btn.setFixedSize(16, 16)
+        self.collapse_btn.setToolTip("展开 / 折叠")
+        header.addWidget(self.collapse_btn)
+        self.enable_check = QCheckBox(label, self)
+        header.addWidget(self.enable_check)
+        self.summary = QLabel("未启用", self)
+        self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.summary.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        header.addWidget(self.summary, 1)
+        layout.addLayout(header)
+
+        self.body = QWidget(self)
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(18, 0, 0, 0)
+        self.body_layout.setSpacing(2)
+        layout.addWidget(self.body)
+
+        self.collapse_btn.toggled.connect(self.body.setVisible)
+        # 折叠/展开改变分区高度，同样需要重新按内容定高
+        self.collapse_btn.toggled.connect(lambda _checked: self.expanded.emit())
+        self.enable_check.toggled.connect(self._on_enable_toggled)
+
+    # -- 外部接口 -----------------------------------------------------
+    def set_values(self, counts: Counter, search: str) -> None:
+        self._counts = Counter(counts or {})
+        self._search = (search or "").strip().lower()
+        self._rebuild_body()
+        self.sync()
+
+    def sync(self) -> None:
+        """按状态刷新启用开关 / 摘要 / 每个值勾选（不重建控件）。"""
+        with QSignalBlocker(self.enable_check):
+            self.enable_check.setChecked(bool(self._state.enabled.get(self.key)))
+        self._sync_summary()
+        excluded = self._state.excluded.get(self.key, set())
+        for value, check in getattr(self, "_value_map", []):
+            with QSignalBlocker(check):
+                check.setChecked(value not in excluded)
+        paused = not self._state.enabled.get(self.key)
+        # 停用只弱化标题行：值保持正常可读（未参与筛选 ≠ 不可用），
+        # 点击任一值仍会自动启用该维度（需求 S1）。
+        color = theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY
+        self.enable_check.setStyleSheet(f"QCheckBox {{ color: {color}; }}")
+
+    def has_real_values(self) -> bool:
+        """该维度是否存在非空来源值（空来源不算可筛选项）。"""
+        return any(value for value in self._counts)
+
+    def has_matching_values(self) -> bool:
+        """当前搜索词下是否有值命中（含「无来源」标签）。"""
+        return any(self._matches(value) for value in self._counts)
+
+    def value_rows(self) -> list[QCheckBox]:
+        return list(self._value_checks)
+
+    def value_check(self, value: str) -> QCheckBox | None:
+        for item_value, check in getattr(self, "_value_map", []):
+            if item_value == value:
+                return check
+        return None
+
+    # -- 内部 ---------------------------------------------------------
+    def _on_enable_toggled(self, checked: bool) -> None:
+        self._state.set_enabled(self.key, checked)
+        self.sync()
+        self._on_change()
+
+    def _on_value_toggled(self, value: str, checked: bool) -> None:
+        self._state.toggle_value(self.key, value, checked)
+        with QSignalBlocker(self.enable_check):
+            self.enable_check.setChecked(True)
+        self.sync()
+        self._on_change()
+
+    def _sync_summary(self) -> None:
+        present = set(self._counts)
+        real = {value for value in present if value}
+        if not real:
+            self.summary.setText("无可用值")
+            return
+        excluded = self._state.excluded.get(self.key, set())
+        included = len(present - excluded)
+        if not self._state.enabled.get(self.key):
+            text = "未启用" if not excluded else f"已停用（保留 {included} 项）"
+        elif included == 0:
+            text = "已全部排除"
+        else:
+            text = f"保留 {included} / {len(present)}"
+        self.summary.setText(text)
+
+    def _filtered_values(self) -> list[tuple[str, int]]:
+        values = [
+            (value, count)
+            for value, count in self._counts.items()
+            if self._matches(value)
+        ]
+        # 需求：已排除的值始终置顶；其余按出现次数降序
+        excluded = self._state.excluded.get(self.key, set())
+        values.sort(
+            key=lambda item: (
+                0 if item[0] in excluded else 1,
+                -item[1],
+                item[0],
+            )
+        )
+        return values
+
+    def _matches(self, value: str) -> bool:
+        if not self._search:
+            return True
+        label = "无来源" if not value else value
+        return self._search in str(label).lower()
+
+    def _clear_body(self) -> None:
+        while self.body_layout.count():
+            item = self.body_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._value_checks = []
+        self._value_map: list[tuple[str, QCheckBox]] = []
+
+    def _add_body_widget(self, widget: QWidget) -> None:
+        """加入行区并立即显示。
+
+        新建控件默认 hidden，布局会按空项计；不先 show 的话，
+        SourceFilterPopup._fit_to_content 同帧量到的高度偏小
+        （展开 / 搜索会把浮层量矮）。
+        """
+        self.body_layout.addWidget(widget)
+        widget.show()
+
+    def _rebuild_body(self) -> None:
+        self._clear_body()
+        filtered = self._filtered_values()
+        if not filtered:
+            hint = QLabel(
+                "没有匹配的来源" if self._search else "无可用值", self.body
+            )
+            hint.setStyleSheet(
+                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            )
+            self._add_body_widget(hint)
+            return
+        limit = (
+            len(filtered)
+            if self._search
+            else min(len(filtered), self._limit)
+        )
+        excluded = self._state.excluded.get(self.key, set())
+        for value, count in filtered[:limit]:
+            label = "（无来源）" if not value else value
+            # 行 = 勾选框（占满）+ 右侧计数；整行 hover 浅底，热区不只字面
+            row = QWidget(self.body)
+            row.setObjectName("sourceRow")
+            row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(4, 1, 4, 1)
+            row_layout.setSpacing(6)
+            check = QCheckBox(label, row)
+            check.setToolTip(label)
+            check.setChecked(value not in excluded)
+            check.toggled.connect(
+                lambda checked, v=value: self._on_value_toggled(v, checked)
+            )
+            count_label = QLabel(str(count), row)
+            count_label.setObjectName("sourceCount")
+            row_layout.addWidget(check, 1)
+            row_layout.addWidget(count_label, 0)
+            self._add_body_widget(row)
+            self._value_checks.append(check)
+            self._value_map.append((value, check))
+        if not self._search and len(filtered) > limit:
+            more = QPushButton(
+                f"显示全部 {len(filtered)} 项", self.body
+            )
+            more.setObjectName("moreAction")
+            more.setFlat(True)
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
+            more.clicked.connect(self._show_all)
+            self._add_body_widget(more)
+
+    def _show_all(self) -> None:
+        self._limit = max(self._limit, len(self._counts))
+        self._rebuild_body()
+        self.sync()
+        self.expanded.emit()
+
+
+class SourceFilterPopup(QFrame):
+    """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
+
+    壳（圆角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
+    拿不到平台阴影；圆角又必须靠半透明背景才不露直角。浮层尺寸完全由内容
+    决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+    """
+
+    filter_changed = Signal()
+
+    def __init__(self, state: SourceFilterState, parent=None):
+        super().__init__(parent)
+        self._state = state
+        self._source_index: dict = {}
+        self._counts: dict[str, Counter] = {
+            key: Counter() for key in DIMENSION_KEYS
+        }
+        self._has_any_source = False
+        self.setObjectName("sourceFilterPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowFlags(
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+        )
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(
+            PANEL_MARGIN + 10,
+            PANEL_MARGIN + 6,
+            PANEL_MARGIN + 10,
+            PANEL_MARGIN + 8,
+        )
+        layout.setSpacing(6)
+
+        title = QLabel("筛选", self)
+        title.setStyleSheet(
+            f"color: {theme.TEXT_PRIMARY}; font-size: 13px; font-weight: 600;"
+        )
+        layout.addWidget(title)
+
+        self.search_input = QLineEdit(self)
+        self.search_input.setPlaceholderText("搜索设备 / ECU…")
+        self.search_input.textChanged.connect(self._on_search)
+        layout.addWidget(self.search_input)
+
+        self.search_hint = QLabel("", self)
+        self.search_hint.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+        )
+        self.search_hint.setVisible(False)
+        layout.addWidget(self.search_hint)
+
+        self._empty_hint = QLabel(
+            "当前数据没有来源信息（CSV / Excel / BLF）", self
+        )
+        self._empty_hint.setWordWrap(True)
+        self._empty_hint.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+        )
+        self._empty_hint.setVisible(False)
+        layout.addWidget(self._empty_hint)
+
+        self._sections: list[_Section] = []
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget(scroll)
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(2)
+        for key, label in DIMENSIONS:
+            section = _Section(key, label, state, self._emit_changed)
+            section.expanded.connect(self._fit_to_content)
+            self._sections.append(section)
+            body_layout.addWidget(section)
+        body_layout.addStretch(1)
+        scroll.setWidget(body)
+        self._scroll = scroll
+        layout.addWidget(scroll, 1)
+
+        # 批量操作工具条（搜索框下方）：小号 ghost + 主色「完成」。
+        # objectName 必须先于 setStyleSheet 设置：id 选择器不会因改名重新 polish。
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(6)
+        for text, slot in (
+            ("全选", self._select_all),
+            ("反选", self._invert),
+            ("全不选", self._select_none),
+            ("重置", self._reset),
+        ):
+            button = QPushButton(text, self)
+            button.setObjectName("ghostSmall")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(slot)
+            toolbar.addWidget(button)
+        toolbar.addStretch(1)
+        done = QPushButton("完成", self)
+        done.setObjectName("primaryAction")
+        done.setCursor(Qt.CursorShape.PointingHandCursor)
+        done.clicked.connect(self.close)
+        toolbar.addWidget(done)
+        layout.insertLayout(layout.indexOf(self.search_input) + 1, toolbar)
+
+        self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
+        self.setMinimumHeight(160)
+        self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
+
+    # -- 壳自绘 -------------------------------------------------------
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        """圆角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        margin = PANEL_MARGIN
+        rect = QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(margin, 0, -1):
+            spread = i * 0.55
+            shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
+            painter.setBrush(QColor(0, 0, 0, 7))
+            painter.drawRoundedRect(
+                shadow, PANEL_RADIUS + spread, PANEL_RADIUS + spread
+            )
+        painter.setBrush(QColor(theme.BG))
+        painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
+        painter.drawRoundedRect(
+            rect.adjusted(0.5, 0.5, -0.5, -0.5), PANEL_RADIUS, PANEL_RADIUS
+        )
+        painter.end()
+
+    # -- 外部接口 -----------------------------------------------------
+    def refresh(self, source_index: dict | None) -> None:
+        self._source_index = source_index or {}
+        self._counts = source_counts(self._source_index)
+        self._state.reconcile(self._counts)
+        self._has_any_source = any(
+            real for real in available_values(self._counts).values()
+        )
+        self._empty_hint.setVisible(not self._has_any_source)
+        self._scroll.setVisible(self._has_any_source)
+        search = self.search_input.text()
+        for section in self._sections:
+            section.set_values(self._counts[section.key], search)
+        self._apply_visibility(search)
+        if self._has_any_source:
+            self._update_search_hint(search)
+        else:
+            # 空数据由 _empty_hint 单独承载，避免与搜索提示双显
+            self.search_hint.setText("")
+            self.search_hint.setVisible(False)
+        self._fit_to_content()
+
+    def _invalidate_layouts(self) -> None:
+        """测量前把整条布局链置脏并强制激活。
+
+        分区重建行之后，各级父布局的缓存尺寸不会同步刷新（实测分区报 127/103
+        而父布局仍报 68、分区自身在激活前只算到标题行），必须显式失效 + 激活。
+        """
+        layouts = [self.layout(), self._scroll.widget().layout()]
+        for section in self._sections:
+            layouts.append(section.layout())
+            layouts.append(section.body.layout())
+        for layout in layouts:
+            if layout is None:
+                continue
+            layout.invalidate()
+            layout.activate()
+
+    def _content_height(self) -> int:
+        """列表内容高度 = 可见分区高度之和 + 段间距。"""
+        self._invalidate_layouts()
+        visible = [s for s in self._sections if not s.isHidden()]
+        if not visible:
+            return 0
+        layout = self._scroll.widget().layout()
+        spacing = layout.spacing() if layout is not None else 0
+        return sum(s.sizeHint().height() for s in visible) + spacing * (
+            len(visible) - 1
+        )
+
+    def _preferred_size(self, max_h: int) -> tuple[int, int]:
+        """按内容算尺寸：高度 = 壳外框 + 列表内容，超出封顶后滚动。
+
+        QScrollArea 的 sizeHint 很小，直接用 popup 的 sizeHint 会得到一个
+        远小于内容的高度（内容被裁 + 冒滚动条），所以要把列表内容高度加回来。
+        """
+        chrome = self.sizeHint().height() - self._scroll.sizeHint().height()
+        height = max(
+            self.minimumHeight(), min(chrome + self._content_height(), max_h)
+        )
+        width = max(
+            380, self.sizeHint().width(), self.layout().minimumSize().width()
+        )
+        return width, height
+
+    def _fit_to_content(self) -> None:
+        """内容变化（搜索 / 显示全部 / 刷新）后重新定高；不可见时不动。"""
+        if not self.isVisible():
+            return
+        max_h = self.maximumHeight()
+        if max_h <= 0 or max_h > 100000:
+            max_h = 480
+        _width, height = self._preferred_size(max_h)
+        self.resize(self.width(), height)
+
+    def show_below(self, anchor: QWidget) -> None:
+        screen = (
+            anchor.screen()
+            if hasattr(anchor, "screen")
+            else QGuiApplication.primaryScreen()
+        )
+        available = (
+            screen.availableGeometry()
+            if screen is not None
+            else None
+        )
+        max_h = (
+            int(available.height() * 0.6)
+            if available is not None
+            else 480
+        )
+        self.setMaximumHeight(max_h)
+        width, height = self._preferred_size(max_h)
+        if available is not None:
+            width = min(width, available.width() - 20)
+            height = min(height, max_h)
+        self.resize(width, height)
+        pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 2))
+        if available is not None:
+            if pos.x() + self.width() > available.right():
+                pos.setX(max(available.left(), available.right() - self.width()))
+            if pos.y() + self.height() > available.bottom():
+                top = anchor.mapToGlobal(QPoint(0, 0)).y()
+                pos.setY(max(available.top(), top - self.height() - 2))
+        self.move(pos)
+        self.show()
+        self.raise_()
+        # Qt::Popup 默认不会成为 key window；不激活的话键盘事件会继续发给
+        # 主窗口当前焦点控件（实测：在搜索框打字，字符跑到「变量名关键词」）。
+        self.activateWindow()
+        self.search_input.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """Esc 关闭。
+
+        搜索框接管焦点后，Qt 对 Popup 的内置 Esc 处理不再必然生效，
+        这里显式兜底，保证浮层始终可键盘退出。
+        """
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def sections(self) -> list[_Section]:
+        return list(self._sections)
+
+    # -- 内部 ---------------------------------------------------------
+    def _emit_changed(self) -> None:
+        self.filter_changed.emit()
+
+    def _apply_visibility(self, text: str) -> None:
+        """无值 / 无匹配的维度整段隐藏。"""
+        search = (text or "").strip()
+        for section in self._sections:
+            section.setVisible(
+                section.has_real_values()
+                and (not search or section.has_matching_values())
+            )
+
+    def _on_search(self, text: str) -> None:
+        for section in self._sections:
+            section.set_values(self._counts[section.key], text)
+        self._apply_visibility(text)
+        self._update_search_hint(text)
+        self._fit_to_content()
+
+    def _update_search_hint(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text or not self._has_any_source:
+            self.search_hint.setVisible(False)
+            return
+        if not any(section.has_matching_values() for section in self._sections):
+            self.search_hint.setText("没有匹配的来源")
+            self.search_hint.setVisible(True)
+            return
+        needle = text.lower()
+        matched = 0
+        for info in self._source_index.values():
+            if not isinstance(info, dict):
+                info = {}
+            if any(
+                needle
+                in (
+                    "无来源" if not _norm(info.get(key)) else _norm(info.get(key))
+                ).lower()
+                for key in DIMENSION_KEYS
+            ):
+                matched += 1
+        self.search_hint.setText(f"仅保留匹配的 {matched} 项")
+        self.search_hint.setVisible(True)
+
+    def _sync_all(self) -> None:
+        for section in self._sections:
+            section.set_values(
+                self._counts[section.key], self.search_input.text()
+            )
+
+    def _select_all(self) -> None:
+        self._state.select_all(self._counts)
+        self._sync_all()
+        self._emit_changed()
+
+    def _invert(self) -> None:
+        self._state.invert(self._counts)
+        self._sync_all()
+        self._emit_changed()
+
+    def _select_none(self) -> None:
+        self._state.select_none(self._counts)
+        self._sync_all()
+        self._emit_changed()
+
+    def _reset(self) -> None:
+        self._state.reset()
+        self._sync_all()
+        self._emit_changed()

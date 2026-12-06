@@ -1,0 +1,320 @@
+"""R8 匹配提案（C2）：状态、上下文、候选与冲突复检。"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from src.core.curve_proposal import (
+    ProposalContext,
+    propose_identities,
+    propose_reload_identities,
+    recheck_conflicts,
+)
+from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
+
+from tests.unit.core.test_template_identity import (
+    FakeLoader,
+    blf_info,
+    mdf_identity,
+    mdf_info,
+)
+from tests.unit.core.test_template_identity_r2 import (
+    IDENTITY as R2_IDENTITY,
+    TEMPLATE_FP as R2_TEMPLATE_FP,
+    _loader as r2_loader,
+)
+
+
+def _config(*plots, group_fingerprints=None):
+    plots = list(plots)
+    if group_fingerprints is not None:
+        plots[0].group_fingerprints = group_fingerprints
+    return PlotSessionConfig(
+        pages=[PlotPageConfig(plots=list(plots))],
+        plots=[PlotConfig.from_dict(p.to_dict()) for p in plots],
+    )
+
+
+class TestProposeIdentities:
+    def test_all_exact(self):
+        cfg = _config(PlotConfig(curves=["Press_G0", "Speed"]))
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar"),
+            "Speed": mdf_info("Speed", "km/h"),
+        })
+        proposals = propose_identities(cfg, loader)
+        assert [p.status for p in proposals] == ["exact", "exact"]
+        assert [p.target for p in proposals] == ["Press_G0", "Speed"]
+        assert all(p.mode == "template" for p in proposals)
+
+    def test_remapped_and_unmatched(self):
+        cfg = _config(
+            PlotConfig(
+                curves=["Press_G0", "Ghost_G0"],
+                curve_identities={"Press_G0": mdf_identity("Press", "bar")},
+            )
+        )
+        loader = FakeLoader({"Press_G3": mdf_info("Press", "bar")})
+        proposals = propose_identities(cfg, loader)
+        press, ghost = proposals
+        assert press.status == "remapped"
+        assert press.target == "Press_G3"
+        assert ghost.status == "unmatched"
+        assert ghost.target == ""
+
+    def test_demoted_status(self):
+        cfg = _config(
+            PlotConfig(
+                curves=["Press_G0"],
+                curve_identities={"Press_G0": mdf_identity("Press", "bar")},
+            )
+        )
+        # 同名多候选（L2 无法唯一）→ D9 矛盾降占位
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "degC"),
+            "Press_G1": mdf_info("Press", "degC"),
+            "Press_G2": mdf_info("Press", "degC"),
+        })
+        proposal = propose_identities(cfg, loader)[0]
+        assert proposal.status == "demoted"
+        assert proposal.target == ""
+
+    def test_context_carries_page_cell_plot_and_group(self):
+        plot = PlotConfig(
+            curves=["Press_G0"],
+            cell_index=3,
+            curve_identities={
+                "Press_G0": {**mdf_identity("Press", "bar"), "group_ref": "g0"}
+            },
+        )
+        cfg = _config(plot)
+        loader = FakeLoader({"Press_G0": mdf_info("Press", "bar")})
+        proposal = propose_identities(cfg, loader)[0]
+        assert proposal.page_index == 0
+        assert proposal.cell_index == 3
+        assert proposal.plot_ref is plot
+        assert proposal.group_ref == "g0"
+
+    def test_candidates_list_same_original_name(self):
+        cfg = _config(
+            PlotConfig(
+                curves=["Press_G0"],
+                curve_identities={"Press_G0": mdf_identity("Press", "bar")},
+            )
+        )
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar"),
+            "Press_G1": mdf_info("Press", "bar"),
+            "Speed": mdf_info("Speed"),
+        })
+        proposal = propose_identities(cfg, loader)[0]
+        assert [c.name for c in proposal.candidates] == ["Press_G0", "Press_G1"]
+
+    def test_csv_loader_returns_empty(self):
+        cfg = _config(PlotConfig(curves=["speed"]))
+        assert propose_identities(cfg, SimpleNamespace(var_names=["speed"])) == []
+
+
+class TestCandidatesAndConflicts:
+    def test_candidate_occupied_by_other_template_name(self):
+        cfg = _config(
+            PlotConfig(
+                curves=["Press_G0", "Alias"],
+                curve_identities={
+                    "Press_G0": mdf_identity("Press", "bar", "Dev1", "ECU_A"),
+                    "Alias": mdf_identity("Press", "bar", "Dev2", "ECU_B"),
+                },
+            )
+        )
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G1": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        proposals = propose_identities(cfg, loader)
+        by_name = {p.template_name: p for p in proposals}
+        assert by_name["Alias"].status == "remapped"
+        assert by_name["Alias"].target == "Press_G1"
+        candidates = {c.name: c for c in by_name["Press_G0"].candidates}
+        assert candidates["Press_G1"].occupied is True
+        assert candidates["Press_G0"].occupied is False
+
+    def test_recheck_conflicts_marks_rows(self):
+        cfg = _config(PlotConfig(curves=["A", "B"]))
+        loader = FakeLoader({"A": mdf_info("A"), "B": mdf_info("B")})
+        proposals = propose_identities(cfg, loader)
+        assert recheck_conflicts(proposals) == set()
+        conflicts = recheck_conflicts(proposals, {0: "B", 1: "B"})
+        assert conflicts == {0, 1}
+
+    def test_same_template_name_shared_target_not_conflict(self):
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[
+                PlotConfig(curves=["A"]),
+                PlotConfig(curves=["A"]),
+            ])]
+        )
+        loader = FakeLoader({"A": mdf_info("A")})
+        proposals = propose_identities(cfg, loader)
+        assert recheck_conflicts(proposals) == set()
+
+
+class TestProposeReload:
+    def test_reload_mode_and_cancel_policy(self):
+        loader = FakeLoader({"Press_G3": mdf_info("Press", "bar")})
+        entries = [
+            (
+                "Press_G0",
+                mdf_identity("Press", "bar"),
+                frozenset(),
+                ProposalContext(cell_index=1, group_ref=""),
+            )
+        ]
+        proposals = propose_reload_identities(entries, loader)
+        assert proposals[0].status == "remapped"
+        assert proposals[0].target == "Press_G3"
+        assert proposals[0].mode == "reload"
+        assert proposals[0].cancel_policy == "placeholder"
+        assert proposals[0].cell_index == 1
+
+    def test_blf_identity_flow(self):
+        loader = FakeLoader({
+            "EngineData.EngineSpeed_G0": blf_info(
+                "EngineSpeed", "EngineData", 0x1A0
+            )
+        })
+        entries = [(
+            "EngineData.EngineSpeed_G1",
+            {
+                "original_name": "EngineSpeed", "kind": "blf",
+                "frame": "EngineData", "can_id": 0x1A0,
+                "extended": False, "bus_channel": 0,
+            },
+            frozenset(),
+            ProposalContext(),
+        )]
+        proposals = propose_reload_identities(entries, loader)
+        # L1 四元组全等唯一命中
+        assert proposals[0].status == "remapped"
+        assert proposals[0].target == "EngineData.EngineSpeed_G0"
+
+
+class TestR2ProposalConsistency:
+    """级联与 proposal 必须共用同一打分核：目标与分数一致。"""
+
+    def test_proposal_matches_cascade(self):
+        from src.core.template_identity import resolve_identities
+
+        loader = r2_loader(
+            ["Press", "State", "Label"],
+            ["Press", "State", "Label", "Other"],
+        )
+        cfg = PlotConfig(
+            curves=["Press_G9"],
+            curve_identities={"Press_G9": dict(R2_IDENTITY)},
+            group_fingerprints={"g0": R2_TEMPLATE_FP},
+        )
+        session_cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[cfg])],
+            plots=[PlotConfig.from_dict(cfg.to_dict())],
+        )
+        _resolved, remap, _demoted = resolve_identities(session_cfg, loader)
+        proposal = propose_identities(session_cfg, loader)[0]
+        assert proposal.status == "remapped"
+        assert proposal.target == remap["Press_G9"] == "Press_G0"
+        assert proposal.confidence >= 0.6
+        target_candidate = next(
+            c for c in proposal.candidates if c.name == proposal.target
+        )
+        assert target_candidate.score == proposal.confidence
+
+
+class TestBuildResolvedSnapshot:
+    """R8 用户映射落地：按选择重写、占位迁移、元数据改键。"""
+
+    def _config(self):
+        cfg = PlotConfig(
+            curves=["A_G0", "B_G1"],
+            curve_settings={
+                "A_G0": {"factor": 2.0},
+                "B_G1": {"offset": 1.0},
+                "orphan": {"factor": 3.0},
+            },
+        )
+        return PlotSessionConfig(pages=[PlotPageConfig(plots=[cfg])])
+
+    def test_placeholder_and_settings_kept_by_old_key(self):
+        from src.core.curve_proposal import build_resolved_snapshot
+
+        loader = FakeLoader({"A_G0": mdf_info("A"), "B_G1": mdf_info("B")})
+        cfg = self._config()
+        proposals = propose_identities(cfg, loader)
+        snapshot = build_resolved_snapshot(
+            cfg, proposals, {0: "A_G0", 1: ""}, loader
+        )
+        plot = snapshot.config.pages[0].plots[0]
+        assert plot.curves == ["A_G0"]
+        assert "B_G1" in plot.invalid_curves
+        assert plot.curve_settings["B_G1"] == {"offset": 1.0}
+        assert plot.curve_settings["orphan"] == {"factor": 3.0}
+        assert snapshot.demoted == ["B_G1"]
+        assert snapshot.remap == {}
+
+    def test_user_target_rewrites_curve_and_metadata_key(self):
+        from src.core.curve_proposal import build_resolved_snapshot
+
+        loader = FakeLoader({"A_G0": mdf_info("A"), "B_G5": mdf_info("B")})
+        cfg = self._config()
+        proposals = propose_identities(cfg, loader)
+        snapshot = build_resolved_snapshot(
+            cfg, proposals, {0: "A_G0", 1: "B_G5"}, loader
+        )
+        plot = snapshot.config.pages[0].plots[0]
+        assert plot.curves == ["A_G0", "B_G5"]
+        assert plot.curve_settings["B_G5"] == {"offset": 1.0}
+        assert "B_G1" not in plot.curve_settings
+        assert snapshot.remap == {"B_G1": "B_G5"}
+        assert snapshot.demoted == []
+        # 顶层 plots 是 pages[0] 的镜像，必须同步重写
+        assert snapshot.config.plots[0].curves == ["A_G0", "B_G5"]
+
+    def test_reused_base_snapshot_avoids_second_resolve(self, monkeypatch):
+        import src.core.template_identity as ti
+        from src.core.curve_proposal import build_resolved_snapshot
+
+        loader = FakeLoader({"A_G0": mdf_info("A"), "B_G1": mdf_info("B")})
+        cfg = self._config()
+        base = ti.resolve_identity_snapshot(cfg, loader)
+        calls = []
+        real = ti.resolve_identity_snapshot
+
+        def counted(config, target_loader):
+            calls.append(1)
+            return real(config, target_loader)
+
+        monkeypatch.setattr(ti, "resolve_identity_snapshot", counted)
+        build_resolved_snapshot(
+            cfg, propose_identities(cfg, loader), {0: "A_G0", 1: ""},
+            loader, base_snapshot=base,
+        )
+        assert calls == []
+
+
+class TestReservationConsistency:
+    def test_template_names_reserved_like_cascade(self):
+        """提案必须先预占模板字面名，结果必须与 resolve_identity_snapshot 一致。"""
+        from src.core.template_identity import resolve_identities
+
+        loader = FakeLoader({"Press": mdf_info("Press", "bar")})
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[PlotConfig(
+                curves=["Press_G9", "Press"],
+                curve_identities={"Press_G9": mdf_identity("Press", "bar")},
+            )])]
+        )
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        proposals = propose_identities(cfg, loader)
+        by_name = {p.template_name: p for p in proposals}
+        assert "Press_G9" not in remap
+        assert by_name["Press_G9"].status == "unmatched"
+        assert by_name["Press"].status == "exact"
+        assert by_name["Press"].target == "Press"

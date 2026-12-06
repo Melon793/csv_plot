@@ -170,7 +170,9 @@ def test_apply_loader_records_explicit_replot_result(qapp, monkeypatch, status):
                 df=object(),
                 datalength=3,
             )
-            self.list_widget = SimpleNamespace(populate=lambda *args: None)
+            self.list_widget = SimpleNamespace(
+                populate=lambda *args, **kwargs: None
+            )
             self.placeholder_label = QLabel()
             self.filter_input = SimpleNamespace(text=lambda: "")
             self.unit_filter_input = SimpleNamespace(text=lambda: "")

@@ -1063,3 +1063,70 @@ class TestIdentityFromInfo:
 
     def test_empty_original_name_rejected(self):
         assert identity_from_channel_info(mdf_info("", "bar")) is None
+
+class TestResolveCurveNames:
+    """R4 薄解析：只换名，不改配置（C2 接口，R3 评分在 C3 接入）。"""
+
+    def test_exact_kept(self):
+        from src.core.template_identity import resolve_curve_names
+
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar"),
+            "Speed": mdf_info("Speed", "km/h"),
+        })
+        remap, demoted, details = resolve_curve_names(
+            {"Press_G0": mdf_identity("Press", "bar")}, loader,
+            names=["Press_G0", "Speed"],
+        )
+        assert remap == {"Press_G0": "Press_G0", "Speed": "Speed"}
+        assert demoted == set()
+        assert [d["status"] for d in details] == ["exact", "exact"]
+
+    def test_l2_remaps_stale_suffix(self):
+        from src.core.template_identity import resolve_curve_names
+
+        loader = FakeLoader({"Press_G3": mdf_info("Press", "bar")})
+        remap, demoted, details = resolve_curve_names(
+            {"Press_G0": mdf_identity("Press", "bar")}, loader
+        )
+        # L1 指纹（无 device/ecu）不命中，L2 裸名唯一命中 Press_G3
+        assert remap == {"Press_G0": "Press_G3"}
+        assert demoted == set()
+        assert details[0]["status"] == "remapped"
+
+    def test_missing_name_reports_unmatched(self):
+        from src.core.template_identity import resolve_curve_names
+
+        loader = FakeLoader({"Speed": mdf_info("Speed", "km/h")})
+        remap, demoted, details = resolve_curve_names(
+            {"Ghost_G0": None}, loader
+        )
+        assert remap == {"Ghost_G0": "Ghost_G0"}
+        assert demoted == set()
+        assert details[0]["status"] == "unmatched"
+
+    def test_d9_contradiction_reports_demoted(self):
+        from src.core.template_identity import resolve_curve_names
+
+        # 同名多候选 → L2 无法唯一，D9 矛盾降占位
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "degC"),
+            "Press_G1": mdf_info("Press", "degC"),
+            "Press_G2": mdf_info("Press", "degC"),
+        })
+        remap, demoted, details = resolve_curve_names(
+            {"Press_G0": mdf_identity("Press", "bar")}, loader
+        )
+        assert remap == {"Press_G0": "Press_G0"}
+        assert demoted == {"Press_G0"}
+        assert details[0]["status"] == "demoted"
+
+    def test_none_loader_degrades(self):
+        from src.core.template_identity import resolve_curve_names
+
+        remap, demoted, details = resolve_curve_names(
+            {"Press_G0": mdf_identity("Press")}, None, names=["Press_G0"]
+        )
+        assert remap == {"Press_G0": "Press_G0"}
+        assert demoted == set()
+        assert details[0]["status"] == "unmatched"
