@@ -79,6 +79,8 @@ def test_value_toggle_updates_state_and_emits(popup):
             "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
+    state.set_enabled("device", True)
+    widget.sections()[0].sync()
     emitted: list[int] = []
     widget.filter_changed.connect(lambda: emitted.append(1))
 
@@ -94,18 +96,20 @@ def test_value_toggle_updates_state_and_emits(popup):
     assert not state.allows({"device": "Dev2"})
 
 
-def test_click_value_in_disabled_dimension_auto_enables(popup):
+def test_click_value_in_paused_dimension_keeps_paused(popup):
+    """D8：暂停时点子项只改勾选，不自动启用（开关是唯一启停入口）。"""
     widget, state = popup
     widget.refresh(
         {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
     )
-    state.set_enabled("device", False)
 
     check = widget.sections()[0].value_check("Dev2")
     check.setChecked(False)
 
-    assert state.enabled["device"] is True
+    assert state.enabled["device"] is False
     assert "Dev2" in state.excluded["device"]
+    # 未启用维度不参与筛选：勾选只被保存
+    assert state.allows({"device": "Dev2"})
 
 
 def test_search_filters_values_and_shows_matched_count(popup):
@@ -144,7 +148,7 @@ def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
     assert "筛选" in titles
     assert "来源筛选" not in titles
 
-    expected = {"全选", "反选", "全不选", "重置", "完成"}
+    expected = {"清除筛选", "完成"}
     buttons = {
         button.text(): button
         for button in widget.findChildren(QPushButton)
@@ -152,10 +156,7 @@ def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
     }
     assert set(buttons) == expected
     assert buttons["完成"].objectName() == "primaryAction"
-    assert {
-        buttons[text].objectName()
-        for text in ("全选", "反选", "全不选", "重置")
-    } == {"ghostSmall"}
+    assert buttons["清除筛选"].objectName() == "ghostSmall"
 
 
 def test_popup_has_no_resize_grip(popup):
@@ -164,8 +165,10 @@ def test_popup_has_no_resize_grip(popup):
     assert not hasattr(widget, "_grip")
 
 
-def test_paused_dimension_only_dims_header(popup):
-    """未启用只弱化标题行，值保持正常可读（未参与筛选 ≠ 不可用）。"""
+def test_paused_dimension_dims_body_and_keeps_selection(popup):
+    """未启用：整组降透明 + 摘要标注，勾选保留（未参与筛选 ≠ 不可用）。"""
+    from PySide6.QtWidgets import QGraphicsOpacityEffect
+
     widget, state = popup
     widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
     section = widget.sections()[0]
@@ -173,12 +176,106 @@ def test_paused_dimension_only_dims_header(popup):
     state.set_enabled("device", False)
     section.sync()
 
-    assert section.body.styleSheet() == ""
-    assert theme.TEXT_MUTED in section.enable_check.styleSheet()
+    effect = section.body.graphicsEffect()
+    assert isinstance(effect, QGraphicsOpacityEffect)
+    assert abs(effect.opacity() - 0.45) < 1e-6
+    assert section.summary.text() == "未启用 · 保留 2 项"
+    assert theme.TEXT_MUTED in section.title_label.styleSheet()
+    assert section.enable_switch.isChecked() is False
 
     state.set_enabled("device", True)
     section.sync()
-    assert theme.TEXT_PRIMARY in section.enable_check.styleSheet()
+    assert section.body.graphicsEffect() is None
+    assert section.summary.text() == "保留 2 / 2"
+    assert theme.TEXT_PRIMARY in section.title_label.styleSheet()
+    assert section.enable_switch.isChecked() is True
+
+
+def test_group_title_and_switch_toggle_dimension(popup):
+    """组头开关是唯一启停入口；点组名等价于拨开关。"""
+    widget, state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    section = widget.sections()[0]
+
+    section.enable_switch.setChecked(True)
+    assert state.enabled["device"] is True
+    assert section.summary.text() == "保留 2 / 2"
+
+    section.title_label.clicked.emit()
+    assert state.enabled["device"] is False
+    assert section.enable_switch.isChecked() is False
+
+
+def test_excluded_value_uses_strikethrough_and_muted_color(popup):
+    """未勾选 = 次要色 + 删除线；勾选 = 主文字色（不靠勾形单独承载）。"""
+    widget, _state = popup
+    widget.refresh(
+        {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
+    )
+    section = widget.sections()[0]
+    kept = section.value_check("Dev1")
+    dropped = section.value_check("Dev2")
+
+    dropped.setChecked(False)
+
+    assert dropped.font().strikeOut() is True
+    assert "text-decoration: line-through" in dropped.styleSheet()
+    assert theme.TEXT_MUTED in dropped.styleSheet()
+    assert kept.font().strikeOut() is False
+    assert "text-decoration" not in kept.styleSheet()
+    assert theme.TEXT_PRIMARY in kept.styleSheet()
+
+    dropped.setChecked(True)
+    assert dropped.font().strikeOut() is False
+    assert "text-decoration" not in dropped.styleSheet()
+
+
+def test_footer_previews_filtered_variable_count(popup):
+    """底部实时计数：任何勾选/开关变化的后果立即可见。"""
+    widget, _state = popup
+    widget.refresh(
+        {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
+    )
+    assert widget._result_label.text() == "筛选后 2 / 2 个变量"
+    assert widget._result_label.isHidden() is False
+
+    section = widget.sections()[0]
+    section.enable_switch.setChecked(True)
+    section.value_check("Dev2").setChecked(False)
+
+    assert widget._result_label.text() == "筛选后 1 / 2 个变量"
+
+    section.enable_switch.setChecked(False)
+    assert widget._result_label.text() == "筛选后 2 / 2 个变量"
+
+
+def test_excluded_value_beyond_top_limit_stays_visible(popup):
+    """稳定排序不置顶；已排除值仍补进已加载行，保证可回勾。"""
+    widget, state = popup
+    index = {
+        f"v{i:02d}": {"device": f"Dev{i:02d}"}
+        for i in range(20)
+    }
+    state.excluded["device"] = {"Dev19"}
+    state.set_enabled("device", True)
+    widget.refresh(index)
+
+    section = widget.sections()[0]
+    assert len(section.value_rows()) == TOP_VALUES + 1
+    assert section.value_check("Dev19") is not None
+    assert section.value_check("Dev19").isChecked() is False
+
+
+def test_enable_switch_is_not_a_checkbox(popup):
+    """父级语义与行勾选分离：组头是开关，不再被误读成全选。"""
+    from PySide6.QtWidgets import QCheckBox
+
+    from src.ui.widgets.source_filter_popup import _Switch
+
+    widget, _state = popup
+    section = widget.sections()[0]
+    assert isinstance(section.enable_switch, _Switch)
+    assert not isinstance(section.enable_switch, QCheckBox)
 
 
 def test_first_open_height_fits_content(popup):
@@ -245,11 +342,11 @@ def test_first_open_toolbar_buttons_not_clipped(popup):
 
     assert widget.width() >= 380
     for button in widget.findChildren(QPushButton):
-        if button.text() in {"全选", "反选", "全不选", "重置", "完成"}:
+        if button.text() in {"清除筛选", "完成"}:
             assert button.width() >= button.minimumSizeHint().width()
 
 
-def test_footer_select_none_clears_everything(popup):
+def test_clear_filter_resets_all_dimensions(popup):
     widget, state = popup
     widget.refresh(
         {
@@ -257,43 +354,39 @@ def test_footer_select_none_clears_everything(popup):
             "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
+    state.set_enabled("device", True)
+    state.excluded["device"] = {"Dev1"}
+    state.set_enabled("ecu", True)
+    state.excluded["ecu"] = {"ECU_A"}
+    widget._sync_all()
+    widget._sync_clear_state()
 
-    widget._select_none()
+    assert widget._clear_btn.isEnabled()
 
-    assert state.enabled["device"] and state.enabled["ecu"]
-    assert state.excluded["device"] == {"Dev1", "Dev2", ""}
-    # 缺失来源也要排除
-    assert not state.allows({})
-    assert not state.allows({"device": "Dev1", "ecu": "ECU_A"})
+    widget._clear_btn.click()
 
-    widget._reset()
     assert not state.has_active()
+    assert not any(state.enabled.values())
+    assert not any(state.excluded.values())
     assert state.allows({})
+    assert not widget._clear_btn.isEnabled()
 
 
-def test_select_none_does_not_enable_hidden_dimension(popup):
+def test_clear_filter_disabled_when_neutral(popup):
     widget, state = popup
     widget.refresh(
-        {
-            "a": {"device": "Dev1"},
-            "b": {"device": "Dev2"},
-            "c": {"device": ""},
-        }
+        {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
     )
-    device, ecu, message = widget.sections()
-    assert ecu.isHidden() is True
-    assert message.isHidden() is True
+    assert not widget._clear_btn.isEnabled()
 
-    widget._select_none()
-    assert state.enabled["device"] is True
-    assert state.enabled["ecu"] is False
-    assert state.excluded["ecu"] == set()
-    assert state.enabled["message"] is False
-    assert state.excluded["message"] == set()
+    widget.sections()[0].value_check("Dev2").setChecked(False)
+    assert widget._clear_btn.isEnabled()
 
-    device.value_check("Dev1").setChecked(True)
-    assert state.allows({"device": "Dev1", "ecu": ""})
-    assert not state.allows({"device": "Dev2", "ecu": ""})
+    widget._clear_btn.click()
+    assert not widget._clear_btn.isEnabled()
+    assert all(
+        check.isChecked() for check in widget.sections()[0].value_rows()
+    )
 
 
 def test_search_no_source_matches_empty_source_rows(popup):
@@ -339,8 +432,12 @@ def test_message_dimension_values_and_search(popup):
     assert widget.search_hint.text() == "仅保留匹配的 1 项"
 
     message.value_check("0x200 MsgB").setChecked(False)
-    assert state.enabled["message"] is True
+    assert state.enabled["message"] is False
     assert "0x200 MsgB" in state.excluded["message"]
+
+    message.enable_switch.setChecked(True)
+    assert state.enabled["message"] is True
+    assert not state.allows({"message": "0x200 MsgB"})
 
 
 def test_search_no_source_ignores_missing_message(popup):
@@ -434,6 +531,7 @@ def test_empty_source_index_shows_degrade_hint(popup):
     assert all(section.isHidden() for section in widget.sections())
     assert not state.has_active()
     assert all(not section.value_rows() for section in widget.sections())
+    assert widget._result_label.isHidden() is True
     # 不抛异常即满足「降级为空，不报错」
     assert source_counts({})["device"] == {}
 

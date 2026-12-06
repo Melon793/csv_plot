@@ -1,7 +1,8 @@
 """来源筛选浮层（R5 / S1）。
 
 维度按数据源提供：设备 / ECU 通用，BLF 额外提供报文；各维度独立启用、
-默认全选；停用只暂停并保留选择。值列表按变量数倒序，默认只建高频前 12 项，
+默认全选；停用整组降透明并保留选择，组头开关是唯一启停入口（暂停时点
+子项只改勾选，不自动启用）。值列表按变量数倒序，默认只建高频前 12 项，
 其余点「显示全部」再懒加载，保证 5950 通道数据源下打开浮层不做全量控件创建。
 
 MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
@@ -9,9 +10,9 @@ MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CA
 供 tooltip、底部信息条与身份匹配使用。BLF 的报文维度（P1）是独立键
 ``message``：值同质（DBC 报文，带 ID/名称）、可搜索，不恢复 MDF 组维度。
 
-外观：壳（圆角 + 投影 + 边框）自绘，批量操作为 ghost 小按钮 + 主色
-「完成」；浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），不提供
-拖拽调整大小。
+外观：壳（圆角 + 投影 + 边框）自绘，批量操作只保留「清除筛选」+ 主色
+「完成」；未勾选行为次要色 + 删除线；底部实时显示筛选后变量数。浮层尺寸
+完全由内容决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
 """
 
 from __future__ import annotations
@@ -22,8 +23,10 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QCheckBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -50,6 +53,10 @@ TOP_VALUES = 12
 PANEL_RADIUS = 6
 PANEL_MARGIN = 10
 
+#: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
+_SWITCH_OFF = "#E1E5EA"
+_PAUSED_OPACITY = 0.45
+
 #: 派生色：行 hover 比按钮 hover 更浅；按压更深；主色按钮 hover 压暗一档。
 _ROW_HOVER = theme.mix_hex(theme.CHIP_OFF_BG, "#FFFFFF", 0.4)
 _GHOST_PRESSED = theme.mix_hex(theme.CHIP_OFF_BG, theme.TEXT_PRIMARY, 0.07)
@@ -75,6 +82,7 @@ _PANEL_QSS = (
     f" color: {theme.TEXT_PRIMARY}; font-size: 12px; }}"
     f"QPushButton#ghostSmall:hover {{ background: {theme.CHIP_OFF_BG}; }}"
     f"QPushButton#ghostSmall:pressed {{ background: {_GHOST_PRESSED}; }}"
+    f"QPushButton#ghostSmall:disabled {{ color: {theme.TEXT_MUTED}; }}"
     f"QPushButton#primaryAction {{ border: 1px solid {theme.ACCENT};"
     f" background: {theme.ACCENT}; border-radius: 6px; padding: 3px 14px;"
     " color: #FFFFFF; font-size: 12px; }"
@@ -132,9 +140,16 @@ class SourceFilterState:
     def set_enabled(self, key: str, value: bool) -> None:
         self.enabled[key] = bool(value)
 
-    def toggle_value(self, key: str, value: str, included: bool) -> None:
-        """值勾选变化；未启用时自动启用（需求 S1）。"""
-        self.enabled[key] = True
+    def toggle_value(
+        self, key: str, value: str, included: bool, *, auto_enable: bool = True
+    ) -> None:
+        """值勾选变化；默认未启用时自动启用（需求 S1）。
+
+        UI 传 ``auto_enable=False``：暂停时点子项只改勾选，开关是唯一
+        启停入口。
+        """
+        if auto_enable:
+            self.enabled[key] = True
         if included:
             self.excluded[key].discard(value)
         else:
@@ -204,6 +219,56 @@ class SourceFilterState:
         return removed
 
 
+class _Switch(QAbstractButton):
+    """维度启用开关：30×17 胶囊自绘。
+
+    用开关而不是复选框表达「是否参与筛选」，与行内「保留 / 排除」勾选
+    彻底分离，避免父级复选框被误读成全选。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(30, 17)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        radius = (self.height() - 1) / 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(
+            QColor(theme.ACCENT if self.isChecked() else _SWITCH_OFF)
+        )
+        painter.drawRoundedRect(
+            QRectF(0.5, 0.5, self.width() - 1, self.height() - 1),
+            radius,
+            radius,
+        )
+        knob_d = self.height() - 4
+        left = self.width() - 2 - knob_d if self.isChecked() else 2
+        knob = QRectF(left, 2, knob_d, knob_d)
+        painter.setBrush(QColor(16, 24, 40, 46))
+        painter.drawEllipse(knob.translated(0, 0.6))
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(knob)
+        painter.end()
+
+
+class _ClickableLabel(QLabel):
+    """可点击标签：组名点击等价于切换启用开关（与原 QCheckBox 标签一致）。"""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class _Section(QWidget):
     """单维度：启用开关 + 折叠 + 值勾选列表。"""
 
@@ -233,7 +298,7 @@ class _Section(QWidget):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(4)
+        header.setSpacing(6)
         self.collapse_btn = QToolButton(self)
         self.collapse_btn.setText("▾")
         self.collapse_btn.setCheckable(True)
@@ -242,8 +307,14 @@ class _Section(QWidget):
         self.collapse_btn.setFixedSize(16, 16)
         self.collapse_btn.setToolTip("展开 / 折叠")
         header.addWidget(self.collapse_btn)
-        self.enable_check = QCheckBox(label, self)
-        header.addWidget(self.enable_check)
+        self.enable_switch = _Switch(self)
+        self.enable_switch.setToolTip("启用 / 暂停该维度的来源筛选")
+        self.enable_switch.setAccessibleName(f"启用筛选：{label}")
+        header.addWidget(self.enable_switch)
+        self.title_label = _ClickableLabel(label, self)
+        self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title_label.setToolTip("启用 / 暂停该维度的来源筛选")
+        header.addWidget(self.title_label)
         self.summary = QLabel("未启用", self)
         self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.summary.setAlignment(
@@ -261,7 +332,8 @@ class _Section(QWidget):
         self.collapse_btn.toggled.connect(self.body.setVisible)
         # 折叠/展开改变分区高度，同样需要重新按内容定高
         self.collapse_btn.toggled.connect(lambda _checked: self.expanded.emit())
-        self.enable_check.toggled.connect(self._on_enable_toggled)
+        self.enable_switch.toggled.connect(self._on_enable_toggled)
+        self.title_label.clicked.connect(self.enable_switch.toggle)
 
     # -- 外部接口 -----------------------------------------------------
     def set_values(self, counts: Counter, search: str) -> None:
@@ -271,19 +343,40 @@ class _Section(QWidget):
         self.sync()
 
     def sync(self) -> None:
-        """按状态刷新启用开关 / 摘要 / 每个值勾选（不重建控件）。"""
-        with QSignalBlocker(self.enable_check):
-            self.enable_check.setChecked(bool(self._state.enabled.get(self.key)))
+        """按状态刷新开关 / 摘要 / 行勾选样式与暂停降透明（不重建控件）。"""
+        paused = not self._state.enabled.get(self.key)
+        with QSignalBlocker(self.enable_switch):
+            self.enable_switch.setChecked(not paused)
         self._sync_summary()
         excluded = self._state.excluded.get(self.key, set())
         for value, check in getattr(self, "_value_map", []):
+            included = value not in excluded
             with QSignalBlocker(check):
-                check.setChecked(value not in excluded)
-        paused = not self._state.enabled.get(self.key)
-        # 停用只弱化标题行：值保持正常可读（未参与筛选 ≠ 不可用），
-        # 点击任一值仍会自动启用该维度（需求 S1）。
-        color = theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY
-        self.enable_check.setStyleSheet(f"QCheckBox {{ color: {color}; }}")
+                check.setChecked(included)
+            # 勾选态：未勾选 = 次要色 + 删除线（不靠勾形单独承载）
+            style = (
+                f"QCheckBox {{ color: {theme.TEXT_PRIMARY}; }}"
+                if included
+                else (
+                    f"QCheckBox {{ color: {theme.TEXT_MUTED};"
+                    " text-decoration: line-through; }"
+                )
+            )
+            if check.styleSheet() != style:
+                check.setStyleSheet(style)
+        # 暂停 = 整组变暗（勾选保留但未参与筛选）；此时再点值不唤醒维度
+        if paused:
+            effect = self.body.graphicsEffect()
+            if not isinstance(effect, QGraphicsOpacityEffect):
+                effect = QGraphicsOpacityEffect(self.body)
+                effect.setOpacity(_PAUSED_OPACITY)
+                self.body.setGraphicsEffect(effect)
+        elif self.body.graphicsEffect() is not None:
+            self.body.setGraphicsEffect(None)
+        self.title_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY};"
+            " font-size: 12px;"
+        )
 
     def has_real_values(self) -> bool:
         """该维度是否存在非空来源值（空来源不算可筛选项）。"""
@@ -309,9 +402,9 @@ class _Section(QWidget):
         self._on_change()
 
     def _on_value_toggled(self, value: str, checked: bool) -> None:
-        self._state.toggle_value(self.key, value, checked)
-        with QSignalBlocker(self.enable_check):
-            self.enable_check.setChecked(True)
+        self._state.toggle_value(
+            self.key, value, checked, auto_enable=False
+        )
         self.sync()
         self._on_change()
 
@@ -324,7 +417,7 @@ class _Section(QWidget):
         excluded = self._state.excluded.get(self.key, set())
         included = len(present - excluded)
         if not self._state.enabled.get(self.key):
-            text = "未启用" if not excluded else f"已停用（保留 {included} 项）"
+            text = f"未启用 · 保留 {included} 项"
         elif included == 0:
             text = "已全部排除"
         else:
@@ -337,15 +430,9 @@ class _Section(QWidget):
             for value, count in self._counts.items()
             if self._matches(value)
         ]
-        # 需求：已排除的值始终置顶；其余按出现次数降序
-        excluded = self._state.excluded.get(self.key, set())
-        values.sort(
-            key=lambda item: (
-                0 if item[0] in excluded else 1,
-                -item[1],
-                item[0],
-            )
-        )
+        # 稳定排序（仅按出现次数）：取消勾选时行不跳位；已排除值由
+        # _rebuild_body 补进已加载行，保证仍可回勾。
+        values.sort(key=lambda item: (-item[1], item[0]))
         return values
 
     def _matches(self, value: str) -> bool:
@@ -391,7 +478,16 @@ class _Section(QWidget):
             else min(len(filtered), self._limit)
         )
         excluded = self._state.excluded.get(self.key, set())
-        for value, count in filtered[:limit]:
+        shown = filtered[:limit]
+        if not self._search:
+            # 稳定排序下已排除值不再置顶：把它们补进已加载行，保证可回勾
+            loaded = {value for value, _count in shown}
+            shown = shown + [
+                item
+                for item in filtered[limit:]
+                if item[0] in excluded and item[0] not in loaded
+            ]
+        for value, count in shown:
             label = "（无来源）" if not value else value
             # 行 = 勾选框（占满）+ 右侧计数；整行 hover 浅底，热区不只字面
             row = QWidget(self.body)
@@ -510,22 +606,16 @@ class SourceFilterPopup(QFrame):
         self._scroll = scroll
         layout.addWidget(scroll, 1)
 
-        # 批量操作工具条（搜索框下方）：小号 ghost + 主色「完成」。
+        # 工具条（搜索框下方）：唯一批量操作「清除筛选」+ 主色「完成」。
         # objectName 必须先于 setStyleSheet 设置：id 选择器不会因改名重新 polish。
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(6)
-        for text, slot in (
-            ("全选", self._select_all),
-            ("反选", self._invert),
-            ("全不选", self._select_none),
-            ("重置", self._reset),
-        ):
-            button = QPushButton(text, self)
-            button.setObjectName("ghostSmall")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(slot)
-            toolbar.addWidget(button)
+        self._clear_btn = QPushButton("清除筛选", self)
+        self._clear_btn.setObjectName("ghostSmall")
+        self._clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_btn.clicked.connect(self._clear_filter)
+        toolbar.addWidget(self._clear_btn)
         toolbar.addStretch(1)
         done = QPushButton("完成", self)
         done.setObjectName("primaryAction")
@@ -533,6 +623,14 @@ class SourceFilterPopup(QFrame):
         done.clicked.connect(self.close)
         toolbar.addWidget(done)
         layout.insertLayout(layout.indexOf(self.search_input) + 1, toolbar)
+
+        # 底部实时结果计数：任何勾选/开关变化立即反映筛选后果
+        self._result_label = QLabel("", self)
+        self._result_label.setStyleSheet(
+            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+        )
+        self._result_label.setVisible(False)
+        layout.addWidget(self._result_label)
 
         self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
         self.setMinimumHeight(160)
@@ -580,6 +678,9 @@ class SourceFilterPopup(QFrame):
             # 空数据由 _empty_hint 单独承载，避免与搜索提示双显
             self.search_hint.setText("")
             self.search_hint.setVisible(False)
+        # 先刷新计数行显隐，再按内容定高（页脚显隐改变 chrome 高度）
+        self._sync_clear_state()
+        self._update_result_label()
         self._fit_to_content()
 
     def _invalidate_layouts(self) -> None:
@@ -689,7 +790,30 @@ class SourceFilterPopup(QFrame):
 
     # -- 内部 ---------------------------------------------------------
     def _emit_changed(self) -> None:
+        self._sync_clear_state()
+        self._update_result_label()
         self.filter_changed.emit()
+
+    def _sync_clear_state(self) -> None:
+        """中性态（全勾选 + 全停用）时「清除筛选」置灰。"""
+        state = self._state
+        neutral = not any(state.enabled.values()) and not any(
+            state.excluded.values()
+        )
+        self._clear_btn.setEnabled(not neutral)
+
+    def _update_result_label(self) -> None:
+        if not self._has_any_source:
+            self._result_label.setVisible(False)
+            return
+        total = len(self._source_index)
+        matched = sum(
+            1
+            for info in self._source_index.values()
+            if self._state.allows(info)
+        )
+        self._result_label.setText(f"筛选后 {matched:,} / {total:,} 个变量")
+        self._result_label.setVisible(True)
 
     def _apply_visibility(self, text: str) -> None:
         """无值 / 无匹配的维度整段隐藏。"""
@@ -746,22 +870,8 @@ class SourceFilterPopup(QFrame):
                 self._counts[section.key], self.search_input.text()
             )
 
-    def _select_all(self) -> None:
-        self._state.select_all(self._counts)
-        self._sync_all()
-        self._emit_changed()
-
-    def _invert(self) -> None:
-        self._state.invert(self._counts)
-        self._sync_all()
-        self._emit_changed()
-
-    def _select_none(self) -> None:
-        self._state.select_none(self._counts)
-        self._sync_all()
-        self._emit_changed()
-
-    def _reset(self) -> None:
+    def _clear_filter(self) -> None:
+        """所有维度（设备 / ECU / 报文）全部保留并停用，回到中性态。"""
         self._state.reset()
         self._sync_all()
         self._emit_changed()
