@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QBrush,
     QPainterPath,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from src.core.startup_metrics import get_metrics
 
@@ -48,10 +48,14 @@ class SplashScreen(QWidget):
         self.elapsed_timer = QElapsedTimer()
         self.elapsed = 0
 
-        # Qt 会自动回退缺失字体，无需为 splash 每帧/首帧枚举系统字体表。
-        self._title_font = QFont("Space Grotesk", 34, QFont.Weight.Bold)
+        # 用应用默认字体族：请求缺失字族会让 Qt 枚举全系统字体建别名表（实测 ~60–80ms）。
+        base_font = QApplication.font()
+        self._title_font = QFont(base_font)
+        self._title_font.setPointSize(34)
+        self._title_font.setWeight(QFont.Weight.Bold)
         self._title_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
-        self._subtitle_font = QFont("Space Grotesk", 10)
+        self._subtitle_font = QFont(base_font)
+        self._subtitle_font.setPointSize(10)
         self._subtitle_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 3)
         self._subtitle_font.setCapitalization(QFont.Capitalization.AllUppercase)
 
