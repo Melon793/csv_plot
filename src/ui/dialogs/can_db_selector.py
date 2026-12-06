@@ -1165,10 +1165,10 @@ class CanDatabaseSelectorDialog(QDialog):
     def _existing_channels(self) -> set[int]:
         """表里已经存在的通道 = 手动补行之外的一切来源。
 
-        三档来源都要算：日志真实通道（loader 已扫桶 + 预扫）、配置里
-        记住的绑定与别名、用户手动补的行。少算一档就会漏出假删除入口：
-        例如「记住此配置」带出的 CAN1 绑定了某个库，它既不是日志通道
-        也不是手动行，撞号后拿到删按钮，点下去会连配置绑定一起清掉。
+        两档来源都要算：日志真实通道（loader 已扫桶 + 预扫）、配置里
+        记住的绑定与别名。少算一档就会漏出假删除入口：例如「记住此配置」
+        带出的 CAN1 绑定了某个库，它既不是日志通道也不是手动行，撞号后
+        拿到删按钮，点下去会连配置绑定一起清掉。
         """
         channels = self._log_channels()
         channels.update(self._bindings)
@@ -1176,16 +1176,21 @@ class CanDatabaseSelectorDialog(QDialog):
         return channels
 
     def _sync_manual_channels(self) -> None:
-        """把已被其他来源占用的通道号从「手动补行」名单里摘出去。
+        """把与日志真实通道撞号的手动补行从「手动补行」名单里摘出去。
 
-        手动补的通道号若与已有通道撞号，它就是那一条已有通道：留着手动
-        标记会给一个点下去行又冒出来、且按钮随之消失的假删除入口。
+        只按**日志真实通道**摘（loader 已扫桶 + 预扫）：绑定与别名是用户
+        在这条手动行上自己加的（手动补了通道 → 给它绑库 / 起别名），
+        拿它们去摘手动标记会让这一行永远失去删除入口，用户在本会话内
+        删不掉它。删入口按手动标记给，标记没了按钮就没了。
+
+        与其它来源撞号（配置里记住的绑定 / 别名）在**补行入口**就挡住
+        （见 :meth:`_on_add_channel`），不必在这里持续剔除。
         """
-        existing = self._existing_channels()
-        if not existing:
+        log_channels = self._log_channels()
+        if not log_channels:
             return
         self._manual_channels = [
-            c for c in self._manual_channels if c not in existing
+            c for c in self._manual_channels if c not in log_channels
         ]
 
     def _binding_allowed(self, channel: int, pool: dict[str, frozenset]) -> set[str]:
@@ -1460,6 +1465,11 @@ class CanDatabaseSelectorDialog(QDialog):
         """
         channel = self._prompt_channel_number()
         if channel is None:
+            return
+        if channel in self._existing_channels():
+            # 这一行已经存在（日志真实通道 / 配置里记住的绑定或别名），
+            # 补行入口直接挡住：它是那一条已有通道，不能建成手动行 ——
+            # 否则会给它挂上删除入口，点下去会连配置绑定一起清掉。
             return
         if channel not in self._manual_channels:
             self._manual_channels.append(channel)

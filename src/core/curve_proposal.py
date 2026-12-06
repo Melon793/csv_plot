@@ -369,12 +369,15 @@ def build_resolved_snapshot(
     remap: dict[str, str] = {}
     demoted: list[str] = []
     row = 0
-    for orig_page, page in zip(orig_pages, new_pages):
+    for page_index, (orig_page, page) in enumerate(zip(orig_pages, new_pages)):
         orig_plots = orig_page.plots if orig_page is not None else config.plots
         plots = page.plots if page is not None else resolved.plots
-        for orig_plot, plot in zip(orig_plots, plots):
+        for plot_index, (orig_plot, plot) in enumerate(zip(orig_plots, plots)):
             final_curves: list[str] = []
             placeholders: list[str] = []
+            #: 本次被用户映射走的旧名（含其 base 解析名）：它们已被画出来，
+            #: 不能同时留成幽灵占位。
+            mapped_away: set[str] = set()
             # 元数据键以**原始模板**为准（base 快照已按算法改过名，
             # 不能用来匹配用户对旧名的映射）
             old_settings = dict(orig_plot.curve_settings or {})
@@ -382,10 +385,15 @@ def build_resolved_snapshot(
             # 占位侧元数据键须跟随 base 快照的级联改名（与 resolve 的
             # _rename_metadata 同口径），否则身份/设置挂在旧键上与占位名
             # 脱钩，下次解析丢元数据。
+            # 取表必须是**逐子图**的：base.remap 是跨子图的全局表且按
+            # 「首次写入优先」记录，同名旧模板在两个子图解析到不同目标时
+            # 全局表只有一个映射，用它会把 plot0 的占位元数据迁到 plot1
+            # 的曲线名上（身份与曲线设置静默挂错对象）。
+            plot_remap = base.plot_remaps.get((page_index, plot_index), {})
             invalid_rename = {
-                name: base.remap[name]
+                name: plot_remap[name]
                 for name in (orig_plot.invalid_curves or ())
-                if name in base.remap
+                if name in plot_remap
             }
             moved_settings: dict = {}
             moved_identities: dict = {}
@@ -401,6 +409,10 @@ def build_resolved_snapshot(
                         final_curves.append(target)
                     if target != old_name:
                         remap[old_name] = target
+                    # 该曲线被映射走了：它的旧名与 base 解析名都不能再留成
+                    # 占位（否则同一条曲线既被绘制又留幽灵占位）。
+                    mapped_away.add(old_name)
+                    mapped_away.add(plot_remap.get(old_name, old_name))
                     if old_name in old_settings:
                         moved_settings.setdefault(
                             target, old_settings.pop(old_name)
@@ -424,7 +436,7 @@ def build_resolved_snapshot(
             invalid = [
                 name
                 for name in (plot.invalid_curves or [])
-                if name not in final_curves
+                if name not in final_curves and name not in mapped_away
             ]
             for name in placeholders:
                 if name not in final_curves and name not in invalid:

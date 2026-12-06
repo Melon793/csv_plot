@@ -1298,6 +1298,59 @@ def test_manual_channel_colliding_with_remembered_binding_is_not_deletable(
         dlg.deleteLater()
 
 
+def test_manual_channel_keeps_delete_entry_after_binding_or_alias(
+    can_dialog_factory, qapp, tmp_path, monkeypatch
+):
+    """P1-05：手动补的行一旦绑库或起别名，不得永久失去「删」按钮。
+
+    删除入口按「手动标记」给；旧实现把「有绑定 / 有别名」也算成外部来源，
+    把手动标记摘掉 → 这一行在本会话内再也删不掉，只能关窗重开清掉。
+    """
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20)])
+    try:
+        table = dlg.bind_table
+        monkeypatch.setattr(
+            type(dlg), "_prompt_channel_number",
+            lambda self: 2,
+        )
+        dlg._on_add_channel()
+        assert 2 in dlg._manual_channels
+
+        def _delete_button(channel: int):
+            row = next(
+                r for r in range(table.rowCount())
+                if table.item(r, 0).data(Qt.ItemDataRole.UserRole) == channel
+            )
+            return table.cellWidget(row, 4)
+
+        assert _delete_button(2) is not None
+
+        # 绑一个库：手动标记与删除入口都要留着
+        dlg._set_channel_binding(2, [str(dbc)])
+        assert 2 in dlg._manual_channels, "绑库不应抹掉手动标记"
+        assert _delete_button(2) is not None, "绑库后仍要能删掉这条手动行"
+
+        # 起别名：同样不该抹掉手动标记
+        dlg._on_alias_edited(2, "动力CAN")
+        dlg._rebuild_channel_table()
+        assert 2 in dlg._manual_channels, "起别名不应抹掉手动标记"
+        assert _delete_button(2) is not None, "起别名后仍要能删掉这条手动行"
+
+        # 解除绑定也不该剥夺删除入口
+        dlg._reset_channel_binding(2)
+        dlg._rebuild_channel_table()
+        assert _delete_button(2) is not None
+
+        # 删得掉：点「删」后这一行连同绑定 / 别名一起消失
+        dlg._on_remove_channel(2)
+        assert 2 not in dlg._manual_channels
+        assert all(c != 2 for c, _t in _bind_rows(dlg))
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
 def test_delete_button_keeps_native_size_in_cell(can_dialog_factory, qapp, tmp_path):
     """删按钮必须落在原生尺寸档，否则 macOS 渲染成灰方块挤字。
 

@@ -5,15 +5,46 @@ from __future__ import annotations
 import time
 
 import pytest
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from src.ui import theme
 from src.ui.widgets.source_filter_popup import (
+    _PAUSED_OPACITY,
     TOP_VALUES,
     SourceFilterPopup,
     SourceFilterState,
     source_counts,
 )
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    c = QColor(color)
+    return (c.red(), c.green(), c.blue())
+
+
+def _mix_over_bg(fg: str, bg: str, alpha: float) -> tuple[int, int, int]:
+    """按 alpha 把前景色混到背景色上（QGraphicsOpacityEffect 的混色口径）。"""
+    f, b = _rgb(fg), _rgb(bg)
+    return tuple(
+        round(f[i] * alpha + b[i] * (1 - alpha)) for i in range(3)
+    )
+
+
+def _relative_luminance(rgb) -> float:
+    def _channel(value: int) -> float:
+        c = value / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (_channel(v) for v in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(fg, bg) -> float:
+    """WCAG 2.x 对比度。"""
+    l1, l2 = _relative_luminance(fg), _relative_luminance(bg)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def _index(count: int) -> dict:
@@ -178,8 +209,8 @@ def test_paused_dimension_dims_body_and_keeps_selection(popup):
 
     effect = section.body.graphicsEffect()
     assert isinstance(effect, QGraphicsOpacityEffect)
-    assert abs(effect.opacity() - 0.45) < 1e-6
-    assert section.summary.text() == "未启用 · 保留 2 项"
+    assert abs(effect.opacity() - _PAUSED_OPACITY) < 1e-6
+    assert section.summary.text() == "未启用 · 保留 2 / 2"
     assert theme.TEXT_MUTED in section.title_label.styleSheet()
     assert section.enable_switch.isChecked() is False
 
@@ -189,6 +220,56 @@ def test_paused_dimension_dims_body_and_keeps_selection(popup):
     assert section.summary.text() == "保留 2 / 2"
     assert theme.TEXT_PRIMARY in section.title_label.styleSheet()
     assert section.enable_switch.isChecked() is True
+
+
+def test_paused_body_keeps_wcag_aa_text_contrast(popup):
+    """P1-01：暂停维度的正文不得跌破 WCAG AA（4.5:1）。
+
+    旧实现整组挂 0.45 透明度：正文 #1F2329 在白底上原对比度 15.8:1，
+    混色后只剩 2.75:1 —— 首开三个维度全暂停，整片正文发灰，
+    用户会误以为面板不可用。0.80 混色后仍有 8.2:1。
+    """
+    from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    section = widget.sections()[0]
+
+    effect = section.body.graphicsEffect()
+    assert isinstance(effect, QGraphicsOpacityEffect)
+    mixed = _mix_over_bg(
+        theme.TEXT_PRIMARY, theme.BG, effect.opacity()
+    )
+    assert _contrast_ratio(mixed, _rgb(theme.BG)) >= 4.5
+
+
+def test_pause_dim_is_per_section_not_shared_container(popup):
+    """降透明只作用在单个维度的行区，不落在所有维度共用的容器上。
+
+    报告里的「共同容器整体降透明」在实现上不成立（每个维度各有自己的
+    行区），这里锁住这个结构：启用一个维度不得把兄弟维度一起点亮，
+    共用容器上也不许挂效果。
+    """
+    from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
+        }
+    )
+    device, ecu, _message = widget.sections()
+
+    assert widget._scroll.widget().graphicsEffect() is None
+
+    state.set_enabled("device", True)
+    device.sync()
+
+    assert device.body.graphicsEffect() is None
+    effect = ecu.body.graphicsEffect()
+    assert isinstance(effect, QGraphicsOpacityEffect)
+    assert ecu.body.graphicsEffect() is not device.body.graphicsEffect()
 
 
 def test_group_title_and_switch_toggle_dimension(popup):
@@ -207,12 +288,18 @@ def test_group_title_and_switch_toggle_dimension(popup):
 
 
 def test_excluded_value_uses_strikethrough_and_muted_color(popup):
-    """未勾选 = 次要色 + 删除线；勾选 = 主文字色（不靠勾形单独承载）。"""
-    widget, _state = popup
+    """未勾选 = 次要色 + 删除线；勾选 = 主文字色（不靠勾形单独承载）。
+
+    删除线是「已排除」的语义标记，只在排除**真的生效**（维度已启用）
+    时才画。
+    """
+    widget, state = popup
     widget.refresh(
         {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
     )
     section = widget.sections()[0]
+    state.set_enabled("device", True)
+    section.sync()
     kept = section.value_check("Dev1")
     dropped = section.value_check("Dev2")
 
@@ -228,6 +315,39 @@ def test_excluded_value_uses_strikethrough_and_muted_color(popup):
     dropped.setChecked(True)
     assert dropped.font().strikeOut() is False
     assert "text-decoration" not in dropped.styleSheet()
+
+
+def test_paused_exclusion_is_pending_not_applied(popup):
+    """P1-02：维度未启用时点掉的子项只是**待排除**，不得画成已排除。
+
+    未启用维度不参与筛选（allows 跳过未启用维度），实际一项都没被排除；
+    旧实现照画删除线 + 摘要报「保留 N 项」，用户以为已经排除，直到拨动
+    维度开关结果才突然变化。
+    """
+    widget, state = popup
+    widget.refresh(
+        {"a": {"device": "Dev1"}, "b": {"device": "Dev2"}}
+    )
+    section = widget.sections()[0]
+    dropped = section.value_check("Dev2")
+
+    dropped.setChecked(False)
+
+    # 实际结果：一个都没排除
+    assert state.allows({"device": "Dev2"})
+    assert widget._result_label.text() == "筛选后 2 / 2 个变量"
+    # 可见状态不得宣称「已排除」：无删除线，且明说暂不生效
+    assert "text-decoration" not in dropped.styleSheet()
+    assert "暂不生效" in dropped.toolTip()
+    # 摘要如实报实际结果 + 待排除数
+    assert section.summary.text() == "未启用 · 保留 2 / 2（1 项待排除）"
+
+    # 启用维度后排除才生效，删除线与摘要同步跟上
+    section.enable_switch.setChecked(True)
+    assert not state.allows({"device": "Dev2"})
+    assert "text-decoration: line-through" in dropped.styleSheet()
+    assert section.summary.text() == "保留 1 / 2"
+    assert widget._result_label.text() == "筛选后 1 / 2 个变量"
 
 
 def test_footer_previews_filtered_variable_count(popup):

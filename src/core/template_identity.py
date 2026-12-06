@@ -53,7 +53,7 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.core.config import (
     GROUP_FP_MIN_MARGIN,
@@ -86,6 +86,15 @@ class ResolvedIdentity:
     config: PlotSessionConfig
     remap: dict[str, str]
     demoted: list[str]
+    #: 每个子图的改名表：``(页序, 子图序)`` → {原始模板名: 本子图解析名}。
+    #:
+    #: ``remap`` 是**跨子图的全局表**且按「首次写入优先」记录：同一个旧
+    #: 模板名在两个子图解析到不同目标时，全局表只留其中一个映射。占位
+    #: 元数据迁移必须按子图取表，否则 plot0 的占位元数据会迁到 plot1 的
+    #: 曲线名上（身份与曲线设置静默挂错对象）。
+    plot_remaps: dict[tuple[int, int], dict[str, str]] = field(
+        default_factory=dict
+    )
 
 
 def _norm_unit(unit) -> str:
@@ -598,6 +607,22 @@ def _iter_unique_plots(config: PlotSessionConfig):
                 yield plot
 
 
+def _plot_index_keys(config: PlotSessionConfig) -> dict[int, tuple[int, int]]:
+    """子图对象 → ``(页序, 子图序)``；与 :func:`_iter_unique_plots` 同口径
+    （同一子图对象重复出现时以首次出现的位置为准）。
+
+    供调用方按子图定位解析结果：全局 remap 跨子图不唯一，逐子图的改名
+    表必须能按稳定坐标取回。
+    """
+    keys: dict[int, tuple[int, int]] = {}
+    pages = config.pages if config.pages else [None]
+    for page_index, page in enumerate(pages):
+        plots = page.plots if page is not None else config.plots
+        for plot_index, plot in enumerate(plots):
+            keys.setdefault(id(plot), (page_index, plot_index))
+    return keys
+
+
 def _rename_metadata(values, local: dict[str, str]):
     if not local:
         return values
@@ -631,8 +656,11 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
     )
     resolved = copy.deepcopy(config)
     plots = list(_iter_unique_plots(resolved))
+    index_keys = _plot_index_keys(resolved)
     remap: dict[str, str] = {}
     demoted: list[str] = []
+    #: 逐子图的改名表（原始模板名 → 本子图解析名）。
+    plot_remaps: dict[tuple[int, int], dict[str, str]] = {}
 
     for plot in plots:
         identities = plot.curve_identities or {}
@@ -731,6 +759,11 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
         plot.invalid_curves = new_invalid
         plot.curve_settings = _rename_metadata(plot.curve_settings, local)
         plot.curve_identities = _rename_metadata(identities, local)
+        # 逐子图留存改名表：全局 remap 跨子图不唯一，占位元数据迁移必须
+        # 按子图取表（否则会迁到别的子图的曲线名上）。
+        index_key = index_keys.get(id(plot))
+        if index_key is not None:
+            plot_remaps[index_key] = dict(local)
 
     if resolved.pages:
         fallback = resolved.pages[0].plots
@@ -740,7 +773,7 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
             resolved.plots = copy.deepcopy(fallback)
     drawn = {name for plot in plots for name in plot.curves}
     demoted = [name for name in demoted if name not in drawn]
-    return ResolvedIdentity(resolved, remap, demoted)
+    return ResolvedIdentity(resolved, remap, demoted, plot_remaps)
 
 
 def resolve_identities(

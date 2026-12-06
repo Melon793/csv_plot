@@ -1,9 +1,15 @@
 """来源筛选浮层（R5 / S1）。
 
 维度按数据源提供：设备 / ECU 通用，BLF 额外提供报文；各维度独立启用、
-默认全选；停用整组降透明并保留选择，组头开关是唯一启停入口（暂停时点
-子项只改勾选，不自动启用）。值列表按变量数倒序，默认只建高频前 12 项，
-其余点「显示全部」再懒加载，保证 5950 通道数据源下打开浮层不做全量控件创建。
+默认未启用（需求：默认未启用，启用后默认全选）；停用整组降透明并保留选择，
+组头开关是唯一启停入口（暂停时点子项只改勾选，不自动启用）。值列表按变量数
+倒序，默认只建高频前 12 项，其余点「显示全部」再懒加载，保证 5950 通道
+数据源下打开浮层不做全量控件创建。
+
+暂停维度的语义（可见状态必须与实际结果一致）：
+* 暂停 = 该维度不参与筛选 → 排除项**不生效**，一个值都没被排除；
+* 行上因此**不画删除线**（删除线 = 已排除），只在摘要里报「待排除」；
+* 摘要按实际结果报「未启用 · 保留 N / N」，不再按待排除数报保留数。
 
 MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
 采样任务），不适合作为复选框列表；组数据仍保留在 source_index 中，
@@ -54,7 +60,11 @@ PANEL_MARGIN = 10
 
 #: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
 _SWITCH_OFF = "#E1E5EA"
-_PAUSED_OPACITY = 0.45
+#: 暂停维度的整组透明度。取值按 WCAG AA 定：正文主文字 #1F2329 在白底上
+#: 原对比度 15.78:1，按 0.45 混色后只剩 2.75:1（低于 AA 的 4.5:1，
+#: 正文整片发灰、读起来像面板不可用）；0.80 混色后仍有 8.2:1，
+#: 既保住「停用整组降透明」的语言，又不跌破 AA。
+_PAUSED_OPACITY = 0.8
 
 #: 派生色：行 hover 比按钮 hover 更浅；按压更深；主色按钮 hover 压暗一档。
 _ROW_HOVER = theme.mix_hex(theme.CHIP_OFF_BG, "#FFFFFF", 0.4)
@@ -145,7 +155,8 @@ class SourceFilterState:
         """值勾选变化；默认未启用时自动启用（需求 S1）。
 
         UI 传 ``auto_enable=False``：暂停时点子项只改勾选，开关是唯一
-        启停入口。
+        启停入口。暂停期间该维度的排除**不参与筛选**（``allows`` 跳过
+        未启用维度），此时排除项只是「待排除」，UI 侧据此不画删除线。
         """
         if auto_enable:
             self.enabled[key] = True
@@ -352,17 +363,27 @@ class _Section(QWidget):
             included = value not in excluded
             with QSignalBlocker(check):
                 check.setChecked(included)
-            # 勾选态：未勾选 = 次要色 + 删除线（不靠勾形单独承载）
-            style = (
-                f"QCheckBox {{ color: {theme.TEXT_PRIMARY}; }}"
-                if included
-                else (
+            # 勾选态：未勾选 = 次要色 + 删除线（不靠勾形单独承载）。
+            # 删除线只在**排除真的生效**时画：维度暂停时排除不参与筛选，
+            # 画删除线等于宣称「已排除」，而实际一项都没排除。
+            if included:
+                style = f"QCheckBox {{ color: {theme.TEXT_PRIMARY}; }}"
+            elif paused:
+                # 待排除：只降次要色，不画删除线
+                style = f"QCheckBox {{ color: {theme.TEXT_MUTED}; }}"
+            else:
+                style = (
                     f"QCheckBox {{ color: {theme.TEXT_MUTED};"
                     " text-decoration: line-through; }"
                 )
-            )
             if check.styleSheet() != style:
                 check.setStyleSheet(style)
+            label = "（无来源）" if not value else value
+            tip = label
+            if not included and paused:
+                tip = f"{label}（该维度未启用：此项排除暂不生效）"
+            if check.toolTip() != tip:
+                check.setToolTip(tip)
         # 暂停 = 整组变暗（勾选保留但未参与筛选）；此时再点值不唤醒维度
         if paused:
             effect = self.body.graphicsEffect()
@@ -414,10 +435,18 @@ class _Section(QWidget):
             self.summary.setText("无可用值")
             return
         excluded = self._state.excluded.get(self.key, set())
-        included = len(present - excluded)
         if not self._state.enabled.get(self.key):
-            text = f"未启用 · 保留 {included} 项"
-        elif included == 0:
+            # 未启用 = 该维度不参与筛选（allows 跳过未启用维度）→ 实际一项都
+            # 没被排除，如实报「全部保留」；用户已勾掉的子项只是**待排除**，
+            # 启用该维度后才生效，必须在摘要里写明，否则用户会以为已经排除。
+            pending = len(present & excluded)
+            text = f"未启用 · 保留 {len(present)} / {len(present)}"
+            if pending:
+                text += f"（{pending} 项待排除）"
+            self.summary.setText(text)
+            return
+        included = len(present - excluded)
+        if included == 0:
             text = "已全部排除"
         else:
             text = f"保留 {included} / {len(present)}"

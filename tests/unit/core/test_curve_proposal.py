@@ -329,6 +329,101 @@ class TestBuildResolvedSnapshot:
         )
         assert calls == []
 
+    def test_placeholder_metadata_stays_in_own_plot_on_name_collision(self):
+        """P1-03：同名旧模板在两个子图解析到不同目标时，占位元数据不得
+        迁到另一个子图的曲线名上。
+
+        base.remap 是跨子图的全局表且按「首次写入优先」记录：这里 'X' 在
+        plot0 解析成 'Xa'、在 plot1 解析成 'Xb'，全局表只留 'Xb'。旧实现
+        直接拿全局表改名，plot0 的占位设置被挂到 plot1 的曲线名上，
+        plot0 自己的占位反而丢元数据（身份与曲线设置静默挂错对象）。
+        """
+        from src.core.curve_proposal import build_resolved_snapshot
+        from src.core.template_identity import resolve_identity_snapshot
+
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(plots=[
+                    PlotConfig(
+                        curves=["Other"],
+                        invalid_curves=["X"],
+                        curve_identities={
+                            "X": mdf_identity("X", "bar", "D1", "E1"),
+                        },
+                        curve_settings={"X": {"factor": 2.0}},
+                    ),
+                ]),
+                PlotPageConfig(plots=[
+                    PlotConfig(
+                        curves=["X"],
+                        curve_identities={
+                            "X": mdf_identity("X", "degC", "D2", "E2"),
+                        },
+                        curve_settings={"X": {"factor": 3.0}},
+                    ),
+                ]),
+            ],
+            plots=[],
+        )
+        loader = FakeLoader({
+            "Xa": mdf_info("X", "bar", "D1", "E1"),
+            "Xb": mdf_info("X", "degC", "D2", "E2"),
+        })
+
+        base = resolve_identity_snapshot(cfg, loader)
+        # 全局表按首次写入优先，只留一个映射（这正是串味的来源）
+        assert base.remap == {"X": "Xb"}
+        # 逐子图表必须给出各自的映射
+        assert base.plot_remaps[(0, 0)] == {"X": "Xa"}
+        assert base.plot_remaps[(1, 0)] == {"X": "Xb"}
+
+        proposals = propose_identities(cfg, loader)
+        snapshot = build_resolved_snapshot(cfg, proposals, {}, loader)
+
+        plot0 = snapshot.config.pages[0].plots[0]
+        plot1 = snapshot.config.pages[1].plots[0]
+        # plot0 的占位元数据跟着自己的占位名走（'Other' 未匹配 → 降占位）
+        assert plot0.invalid_curves == ["Xa", "Other"]
+        assert plot0.curve_settings == {"Xa": {"factor": 2.0}}
+        assert "Xb" not in plot0.curve_settings
+        assert list(plot0.curve_identities) == ["Xa"]
+        # plot1 不受影响
+        assert plot1.curves == ["Xb"]
+        assert plot1.curve_settings == {"Xb": {"factor": 3.0}}
+
+    def test_remapped_placeholder_leaves_no_ghost_invalid(self):
+        """P1-04：用户把占位曲线改映射到别的候选后，base 残留的占位要剔除。
+
+        base 把 Press_G0 降成占位（fail-closed）；用户经 R8 把它改映射到
+        Press_G1 后，Press_G0 已经被画出来，就不能再留成幽灵占位
+        （否则同一条曲线既被绘制又留占位，播报与匹配率口径跟着失真）。
+        """
+        from src.core.curve_proposal import build_resolved_snapshot
+        from src.core.template_identity import resolve_identity_snapshot
+
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            curve_identities={"Press_G0": mdf_identity("Press", "bar")},
+        ))
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "degC"),
+            "Press_G1": mdf_info("Press", "degC"),
+            "Press_G2": mdf_info("Press", "degC"),
+        })
+
+        base = resolve_identity_snapshot(cfg, loader)
+        base_plot = base.config.pages[0].plots[0]
+        assert base_plot.invalid_curves == ["Press_G0"]
+
+        proposals = propose_identities(cfg, loader)
+        snapshot = build_resolved_snapshot(cfg, proposals, {0: "Press_G1"}, loader)
+
+        plot = snapshot.config.pages[0].plots[0]
+        assert plot.curves == ["Press_G1"]
+        assert "Press_G0" not in plot.invalid_curves
+        # 用户没有把它降占位，就不该出现在 demoted 里
+        assert snapshot.demoted == []
+
 
 class TestReservationConsistency:
     def test_demoted_name_claimable_like_cascade(self):
