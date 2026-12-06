@@ -59,7 +59,9 @@ def test_refresh_is_fast_and_creates_only_top_values(popup):
     elapsed = time.perf_counter() - started
 
     assert elapsed < 0.2, f"5950 通道打开耗时 {elapsed:.3f}s"
-    assert [section.key for section in widget.sections()] == ["device", "ecu"]
+    assert [section.key for section in widget.sections()] == [
+        "device", "ecu", "message",
+    ]
     counts = source_counts(index)
     for section in widget.sections():
         assert len(section.value_rows()) == min(
@@ -132,6 +134,7 @@ def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
 
     assert widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert widget.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert widget.search_input.placeholderText() == "搜索设备 / ECU / 报文…"
 
     qss = widget.styleSheet()
     assert "QPushButton#ghostSmall" in qss
@@ -277,13 +280,16 @@ def test_select_none_does_not_enable_hidden_dimension(popup):
             "c": {"device": ""},
         }
     )
-    device, ecu = widget.sections()
+    device, ecu, message = widget.sections()
     assert ecu.isHidden() is True
+    assert message.isHidden() is True
 
     widget._select_none()
     assert state.enabled["device"] is True
     assert state.enabled["ecu"] is False
     assert state.excluded["ecu"] == set()
+    assert state.enabled["message"] is False
+    assert state.excluded["message"] == set()
 
     device.value_check("Dev1").setChecked(True)
     assert state.allows({"device": "Dev1", "ecu": ""})
@@ -298,12 +304,13 @@ def test_search_no_source_matches_empty_source_rows(popup):
             "b": {"device": "", "ecu": ""},
         }
     )
-    device, ecu = widget.sections()
+    device, ecu, message = widget.sections()
 
     widget.search_input.setText("无来源")
 
     assert device.isHidden() is False
     assert ecu.isHidden() is False
+    assert message.isHidden() is True
     assert [row.text() for row in device.value_rows()] == ["（无来源）"]
     assert _counts(device) == ["1"]
     assert [row.text() for row in ecu.value_rows()] == ["（无来源）"]
@@ -312,17 +319,81 @@ def test_search_no_source_matches_empty_source_rows(popup):
     assert widget.search_hint.isHidden() is False
 
 
+def test_message_dimension_values_and_search(popup):
+    widget, state = popup
+    widget.refresh({
+        "a": {"device": "Dev1", "ecu": "ECU_A", "message": "0x100 MsgA"},
+        "b": {"device": "Dev1", "ecu": "ECU_A", "message": "0x100 MsgA"},
+        "c": {"device": "Dev2", "ecu": "ECU_B", "message": "0x200 MsgB"},
+    })
+    message = widget.sections()[2]
+    assert message.isHidden() is False
+    assert [row.text() for row in message.value_rows()] == [
+        "0x100 MsgA", "0x200 MsgB",
+    ]
+    assert _counts(message) == ["2", "1"]
+
+    widget.search_input.setText("MsgB")
+    assert message.isHidden() is False
+    assert [row.text() for row in message.value_rows()] == ["0x200 MsgB"]
+    assert widget.search_hint.text() == "仅保留匹配的 1 项"
+
+    message.value_check("0x200 MsgB").setChecked(False)
+    assert state.enabled["message"] is True
+    assert "0x200 MsgB" in state.excluded["message"]
+
+
+def test_search_no_source_ignores_missing_message(popup):
+    """MDF 形索引没有 message：隐藏段不得把“无来源”算成命中（R1/R2 回归）。"""
+    widget, _state = popup
+    widget.refresh({
+        "a": {"device": "Dev1", "ecu": "ECU_A"},
+        "b": {"device": "Dev2", "ecu": "ECU_B"},
+    })
+
+    widget.search_input.setText("无来源")
+
+    assert widget.search_hint.text() == "没有匹配的来源"
+
+
+def test_search_only_message_dimension_counts_message_rows(popup):
+    """device/ecu 全空被隐藏；计数与早退只看可见的报文段。"""
+    widget, _state = popup
+    widget.refresh({
+        "a": {"device": "", "ecu": "", "message": "0x100 MsgA"},
+        "b": {"device": "", "ecu": "", "message": "0x200 MsgB"},
+    })
+    device, ecu, message = widget.sections()
+    assert device.isHidden() is True
+    assert ecu.isHidden() is True
+    assert message.isHidden() is False
+
+    widget.search_input.setText("0x100")
+    assert widget.search_hint.text() == "仅保留匹配的 1 项"
+    assert [row.text() for row in message.value_rows()] == ["0x100 MsgA"]
+
+    widget.search_input.setText("无来源")
+    assert widget.search_hint.text() == "没有匹配的来源"
+
+
 def test_section_hidden_when_dimension_has_no_values(popup):
     widget, _state = popup
     widget.refresh({"a": {"device": "Dev1"}})
 
-    device, ecu = widget.sections()
+    device, ecu, message = widget.sections()
     assert device.isHidden() is False
     assert ecu.isHidden() is True
+    assert message.isHidden() is True
 
     widget.refresh({"a": {"device": "Dev1", "ecu": "ECU_A"}})
     assert device.isHidden() is False
     assert ecu.isHidden() is False
+    assert message.isHidden() is True
+
+    widget.refresh({
+        "a": {"device": "Dev1", "ecu": "ECU_A", "message": "0x100 MsgA"}
+    })
+    assert message.isHidden() is False
 
 
 def test_search_hides_unmatched_sections_and_reports_no_match(popup):
@@ -333,11 +404,12 @@ def test_search_hides_unmatched_sections_and_reports_no_match(popup):
             "b": {"device": "Dev2", "ecu": "ECU_B"},
         }
     )
-    device, ecu = widget.sections()
+    device, ecu, message = widget.sections()
 
     widget.search_input.setText("Dev1")
     assert device.isHidden() is False
     assert ecu.isHidden() is True
+    assert message.isHidden() is True
     assert widget.search_hint.text() == "仅保留匹配的 1 项"
 
     widget.search_input.setText("zzz")
@@ -357,6 +429,7 @@ def test_empty_source_index_shows_degrade_hint(popup):
     widget.refresh({})
 
     assert widget._empty_hint.isHidden() is False
+    assert widget._empty_hint.text() == "当前数据没有来源信息（CSV / Excel）"
     assert widget.search_hint.isHidden() is True
     assert all(section.isHidden() for section in widget.sections())
     assert not state.has_active()

@@ -17,6 +17,7 @@ def _counts(**overrides):
     base = {
         "device": Counter({"Dev1": 2, "Dev2": 1}),
         "ecu": Counter({"ECU_A": 2, "ECU_B": 1}),
+        "message": Counter({"Msg_A": 2, "Msg_B": 1}),
     }
     counts.update(base)
     for key, value in overrides.items():
@@ -24,12 +25,18 @@ def _counts(**overrides):
     return counts
 
 
-def test_group_dimension_removed():
-    """采集组 / 报文不再作为来源筛选维度；数据仍保留在 source_index。"""
-    assert DIMENSION_KEYS == ("device", "ecu")
-    counts = source_counts({"a": {"device": "Dev1", "group": "10ms"}})
+def test_group_stays_removed_but_message_is_a_dimension():
+    """MDF 采集组仍不是筛选维度；BLF 报文是独立的新维度。"""
+    assert DIMENSION_KEYS == ("device", "ecu", "message")
+    counts = source_counts({
+        "a": {"device": "Dev1", "group": "10ms", "message": "0x123 Msg"},
+        "b": {"device": "Dev2"},
+    })
     assert "group" not in counts
     assert counts["device"]["Dev1"] == 1
+    assert counts["message"]["0x123 Msg"] == 1
+    # 缺失 message 只计空值，不算真实可筛值
+    assert counts["message"][""] == 1
 
 
 def test_default_allows_everything_and_has_no_badge():
@@ -84,6 +91,7 @@ def test_select_all_invert_and_select_none():
     assert all(state.enabled[key] for key in DIMENSION_KEYS)
     for key in DIMENSION_KEYS:
         assert state.excluded[key] == set(counts[key]) | {""}
+    assert state.excluded["message"] == {"Msg_A", "Msg_B", ""}
     assert not state.allows({"device": "Dev1", "ecu": "ECU_A"})
     # 缺失来源也要被排除（全不选 = 结果为空）
     assert not state.allows({})
@@ -98,16 +106,20 @@ def test_select_all_invert_and_select_none():
 
 
 def test_batch_ops_skip_dimension_without_real_values():
-    counts = _counts(ecu=Counter({"": 7}))
+    # message 显式置空：本用例只测 device/ecu 的“无真实值维度”语义
+    counts = _counts(ecu=Counter({"": 7}), message=Counter())
     state = SourceFilterState()
 
     state.select_all(counts)
     assert state.enabled["device"] is True
     assert state.enabled["ecu"] is False
+    assert state.enabled["message"] is False
 
     state.select_none(counts)
     assert state.enabled["ecu"] is False
     assert state.excluded["ecu"] == set()
+    assert state.enabled["message"] is False
+    assert state.excluded["message"] == set()
     assert state.excluded["device"] == {"Dev1", "Dev2", ""}
 
     # 用户场景钢性回归：全不选后勾回单值，不得被隐藏维度清空
@@ -125,6 +137,9 @@ def test_invert_skips_dimension_without_real_values():
     assert state.excluded["ecu"] == set()
     # invert 只做 present - excluded，_counts 的 device 无 ""，故不含空值
     assert state.excluded["device"] == {"Dev1", "Dev2"}
+    # message 有真实值：首次反选 = 全部排除
+    assert state.enabled["message"] is True
+    assert state.excluded["message"] == {"Msg_A", "Msg_B"}
 
 
 def test_reconcile_resets_dimension_when_value_disappears():
@@ -200,6 +215,9 @@ def test_source_counts_and_available_values_skip_empty_source():
     counts = source_counts(index)
     assert counts["device"]["Dev1"] == 2
     assert counts["device"][""] == 1
+    # 缺失 message 也计空值（搜索提示必须把它当隐藏值处理）
+    assert counts["message"][""] == 3
     available = available_values(counts)
     assert available["device"] == {"Dev1"}
     assert available["ecu"] == {"ECU_A"}
+    assert available["message"] == set()

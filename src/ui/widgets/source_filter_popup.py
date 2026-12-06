@@ -1,12 +1,13 @@
 """来源筛选浮层（R5 / S1）。
 
-两个维度（设备 / ECU）独立启用、默认全选；停用只暂停并保留选择。
-值列表按变量数倒序，默认只建高频前 12 项，其余点「显示全部」再懒加载，
-保证 5950 通道数据源下打开浮层不做全量控件创建。
+维度按数据源提供：设备 / ECU 通用，BLF 额外提供报文；各维度独立启用、
+默认全选；停用只暂停并保留选择。值列表按变量数倒序，默认只建高频前 12 项，
+其余点「显示全部」再懒加载，保证 5950 通道数据源下打开浮层不做全量控件创建。
 
-采集组 / 报文维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
+MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
 采样任务），不适合作为复选框列表；组数据仍保留在 source_index 中，
-供 tooltip、底部信息条与身份匹配使用。
+供 tooltip、底部信息条与身份匹配使用。BLF 的报文维度（P1）是独立键
+``message``：值同质（DBC 报文，带 ID/名称）、可搜索，不恢复 MDF 组维度。
 
 外观：壳（圆角 + 投影 + 边框）自绘，批量操作为 ghost 小按钮 + 主色
 「完成」；浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），不提供
@@ -38,6 +39,7 @@ from src.ui import theme
 DIMENSIONS = (
     ("device", "测量设备 / 通道"),
     ("ecu", "源节点 / ECU"),
+    ("message", "报文（CAN）"),
 )
 DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
@@ -469,7 +471,7 @@ class SourceFilterPopup(QFrame):
         layout.addWidget(title)
 
         self.search_input = QLineEdit(self)
-        self.search_input.setPlaceholderText("搜索设备 / ECU…")
+        self.search_input.setPlaceholderText("搜索设备 / ECU / 报文…")
         self.search_input.textChanged.connect(self._on_search)
         layout.addWidget(self.search_input)
 
@@ -481,7 +483,7 @@ class SourceFilterPopup(QFrame):
         layout.addWidget(self.search_hint)
 
         self._empty_hint = QLabel(
-            "当前数据没有来源信息（CSV / Excel / BLF）", self
+            "当前数据没有来源信息（CSV / Excel）", self
         )
         self._empty_hint.setWordWrap(True)
         self._empty_hint.setStyleSheet(
@@ -710,11 +712,19 @@ class SourceFilterPopup(QFrame):
         if not text or not self._has_any_source:
             self.search_hint.setVisible(False)
             return
-        if not any(section.has_matching_values() for section in self._sections):
+        # 隐藏维度不参与搜索：MDF 没有 message 键时，该段计数是 {"": N}，
+        # 段被 _apply_visibility 隐藏，但 has_matching_values() 仍会把
+        # “无来源”算成命中，导致早退失效、命中数虚增或虚减。
+        real_sections = [s for s in self._sections if s.has_real_values()]
+        if not any(section.has_matching_values() for section in real_sections):
             self.search_hint.setText("没有匹配的来源")
             self.search_hint.setVisible(True)
             return
         needle = text.lower()
+        real_keys = [
+            key for key in DIMENSION_KEYS
+            if _has_real_values(self._counts, key)
+        ]
         matched = 0
         for info in self._source_index.values():
             if not isinstance(info, dict):
@@ -724,7 +734,7 @@ class SourceFilterPopup(QFrame):
                 in (
                     "无来源" if not _norm(info.get(key)) else _norm(info.get(key))
                 ).lower()
-                for key in DIMENSION_KEYS
+                for key in real_keys
             ):
                 matched += 1
         self.search_hint.setText(f"仅保留匹配的 {matched} 项")
