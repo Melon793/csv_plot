@@ -157,12 +157,15 @@ def test_channel_table_reports_actual_match_per_bus(blf_flow, tmp_path):
 
         assert drawer.channel_table.rowCount() == 3
         assert drawer.channel_table.item(0, 0).text() == "CAN1 动力CAN"
-        assert drawer.channel_table.item(0, 1).text() == "1 个库"
+        assert drawer.channel_table.item(0, 1).text() == os.path.basename(
+            str(dbc_full)
+        ), "唯一绑定库直接显示库名，不再只给计数"
         assert drawer.channel_table.item(0, 2).text() == "4 / 4"
         assert drawer.channel_table.item(0, 3).text() == "20 / 20"
         assert drawer.channel_table.item(1, 2).text() == "1 / 5"
         assert drawer.channel_table.item(1, 3).text() == "5 / 24"
         assert drawer.channel_table.item(2, 3).text() == "仅错误帧 3"
+        assert drawer.channel_table.item(2, 1).text() == "全部库（2）"
         assert "BLF 共 3 路 CAN" in drawer.match_summary.text()
         assert "25 / 44 帧有数据库定义（56.8%）" in drawer.match_summary.text()
         assert "帧有数据库定义" in drawer.match_summary.text()
@@ -177,6 +180,45 @@ def test_channel_table_reports_actual_match_per_bus(blf_flow, tmp_path):
         drawer.db_toggle.click()
         assert drawer.table.isHidden() is False
         assert drawer.db_toggle.text() == "收起已加载数据库（2）"
+    finally:
+        loader.close()
+
+
+def test_single_database_pool_shows_its_name_in_channel_table(blf_flow, tmp_path):
+    """池里只有一个库：绑定库列直接署名，不再显示「全部库（1）」。"""
+    host, _manager, _threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0,))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        host.loader = loader
+        drawer = host._can_db_drawer
+        drawer._refresh(host)
+        assert drawer.channel_table.item(0, 1).text() == os.path.basename(
+            str(dbc)
+        )
+    finally:
+        loader.close()
+
+
+def test_bound_library_missing_from_loaded_set_falls_back_to_count(
+    blf_flow, tmp_path
+):
+    """唯一绑定库已不在已加载列表时，名字会让人误以为在生效 → 回退计数。"""
+    host, _manager, _threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0,))
+    missing = tmp_path / "gone.dbc"
+    loader = BLFLazyLoader(
+        str(blf),
+        db_paths=[str(dbc)],
+        bindings={0: frozenset({str(missing)})},
+    )
+    try:
+        host.loader = loader
+        drawer = host._can_db_drawer
+        drawer._refresh(host)
+        item = drawer.channel_table.item(0, 1)
+        assert item.text() == "1 个库"
+        assert "gone.dbc" in item.toolTip(), "缺失的绑定库仍要在 tooltip 里可见"
     finally:
         loader.close()
 

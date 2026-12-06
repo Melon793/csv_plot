@@ -866,6 +866,47 @@ def test_dragging_a_pool_row_onto_a_channel_binds_it(can_dialog_factory, qapp, t
         dlg.deleteLater()
 
 
+def test_binding_button_shows_library_name_when_exactly_one_effective(
+    can_dialog_factory, qapp, tmp_path
+):
+    """生效库恰好 1 个时按钮直接署名；多个才收敛成「N 个库」。"""
+    blf, dbc_full = write_blf_pair(tmp_path, n=16, buses=(0, 1))
+    partial = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_full), str(partial)]
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        dlg._set_channel_binding(0, [str(partial)])
+        btn = dlg._binding_button(0)
+        assert btn.text() == "partial.dbc"
+        assert btn.toolTip().startswith("partial.dbc"), "全名单仍要留 tooltip"
+        # 未绑定且池有 2 个库：保持计数口径
+        assert dlg._binding_button(1).text() == "全部库（2）"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_single_library_pool_shows_name_for_remembered_explicit_binding(
+    can_dialog_factory, qapp, tmp_path
+):
+    """「记住此配置」回灌的显式绑定在单库池里也直接署名。
+
+    池里只有一个库时，UI 勾选会被归一成未绑定；但记住的配置刻意保留
+    「显式绑定 = 全池」，以前这里显示「1 个库」。
+    """
+    dbc = write_dbc(tmp_path / "a.dbc")
+    cfg = CanBindings.from_paths(
+        [str(dbc)], by_channel={0: (str(dbc),)}
+    )
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], initial_cfg=cfg)
+    try:
+        assert dlg._binding_button(0).text() == "a.dbc"
+    finally:
+        dlg.deleteLater()
+
+
 def _click_menu_action(menu, action, release_action=None) -> None:
     position = menu.actionGeometry(action).center()
     menu.mousePressEvent(

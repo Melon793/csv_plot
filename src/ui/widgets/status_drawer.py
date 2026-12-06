@@ -1192,20 +1192,29 @@ class CanDbDrawer(StatusDrawer):
                 channel_text += f"  ⚠{stat.error_frames}"
             bound = bindings.get(stat.channel)
             if bound is None:
-                bound_text = f"全部库（{len(source_files)}）"
                 bound_tip = "\n".join(os.path.basename(p) for p in source_files)
+                bound_text = (
+                    os.path.basename(source_files[0])
+                    if len(source_files) == 1
+                    else f"全部库（{len(source_files)}）"
+                )
             else:
                 bound_keys = {_binding_path_key(p) for p in bound}
                 source_keys = {_binding_path_key(p) for p in source_files}
-                names = [
+                source_names = [
                     os.path.basename(p) for p in source_files
                     if _binding_path_key(p) in bound_keys
                 ]
-                names += sorted(
+                names = source_names + sorted(
                     os.path.basename(p) for p in bound
                     if _binding_path_key(p) not in source_keys
                 )
-                bound_text = f"{len(names)} 个库"
+                # 唯一绑定库若已不在已加载列表（文件被移走/删除），显示名字
+                # 会让人以为它在生效，回退成计数。
+                bound_text = (
+                    names[0] if len(names) == 1 and source_names
+                    else f"{len(names)} 个库"
+                )
                 bound_tip = "\n".join(names)
             if stat.id_count:
                 id_text = f"{stat.matched_id_count} / {stat.id_count}"

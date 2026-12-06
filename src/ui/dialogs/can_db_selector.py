@@ -1198,15 +1198,16 @@ class CanDatabaseSelectorDialog(QDialog):
         current = self._bindings.get(channel)
         names = [os.path.basename(path) for path in pool]
         if current is None:
-            text = f"全部库（{len(pool)}）"
             tip = "\n".join(names)
+            text = names[0] if len(names) == 1 else f"全部库（{len(pool)}）"
         else:
             bound = set(current)
             picked = [name for name, path in zip(names, pool) if path in bound]
-            text = f"{len(picked)} 个库"
             tip = "\n".join(picked)
+            text = picked[0] if len(picked) == 1 else f"{len(picked)} 个库"
         # 壳与页面其它按钮同族（QPushButton 胶囊）：QToolButton 在 macOS 下是
-        # 灰色斜面方块，与整页不统一；完整库名放 tooltip，列宽不再被撑开。
+        # 灰色斜面方块，与整页不统一。生效库恰好 1 个时直接显示库名；多个才
+        # 收敛成计数（全名单放 tooltip，避免列被多个名字撑开）。
         btn = QPushButton(text)
         btn.setToolTip(
             (tip + "\n\n" if tip else "")

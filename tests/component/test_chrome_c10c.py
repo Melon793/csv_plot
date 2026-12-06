@@ -272,7 +272,8 @@ def test_can_db_binding_button_is_a_native_push_button(request, tmp_path):
 
     原 D-j 结论（QToolButton popup）在本轮被 UI 反馈推翻：macOS 下
     QToolButton 是灰色斜面方块，与同一行的胶囊按钮不同族；且按钮文字是
-    完整库名时会把列撑开。改为 QPushButton + 菜单，文案收敛成「N 个库」。
+    多个完整库名时会把列撑开。改为 QPushButton + 菜单：生效库恰好 1 个时
+    直接显示库名，多个才收敛成「N 个库」。
     """
     from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
     from tests.fixtures.data_factory import write_dbc
@@ -285,7 +286,7 @@ def test_can_db_binding_button_is_a_native_push_button(request, tmp_path):
     assert not btn.styleSheet()
     assert btn.menu() is not None
     assert "▾" not in btn.text()  # 箭头交给原生 popup 指示器
-    assert btn.text() == "全部库（1）"
+    assert btn.text() == "a.dbc"
 
 
 def test_can_db_text_area_click_opens_menu(qtbot, request, tmp_path):
