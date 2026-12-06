@@ -43,7 +43,16 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
 )
 from src.ui import action_receipts, theme  # noqa: E402  # 段间竖线色值与抽屉共用同一份色板
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, QPointF, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QEvent,
+    QEventLoop,
+    QObject,
+    QPointF,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (  # noqa: E402
     QColor,
     QIcon,
@@ -59,7 +68,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
     QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
-    QSizePolicy,
+    QSizePolicy, QStyle, QStyleOptionFocusRect, QToolButton,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -149,26 +158,41 @@ class _TitleCollapseChip(ChromeButton):
             )
 
 
-class _FunnelChip(ChromeButton):
-    """单位行筛选入口：矢量漏斗＋原生壳，激活态品牌蓝。
+class _FunnelChip(QToolButton):
+    """单位行筛选入口：矢量漏斗＋常驻壳（白底 + 细边框）。
 
-    ChromeButton 默认把 mac 尺寸钉在 Large 档；这里要与约 23px 高的单位
-    输入框同高，故改 Mini 档（Win/Fusion 忽略该属性）。纯图标入口，语义
-    依赖 tooltip 与 accessibleName。
+    不走 ``ChromeButton`` 的原生壳：28×23 落在 Mini 档，QMacStyle 的
+    ``CE_PushButtonBevel`` 在这个尺寸下画不全（右/下有残线、左/上无边框），
+    观感是"坏掉的方框"。这里自绘壳，沿用应用的 chip 描边语言：rest 为
+    白底 + 细边框（与同行的单位输入框同款控件感），只画 glyph 会被当成
+    装饰图标而忽略；hover 浅灰底、激活态浅蓝底 + 品牌蓝边。颜色只作状态
+    提示，不引入第二套视觉语言。纯图标入口，语义依赖 tooltip 与
+    accessibleName。
     """
+
+    _COLOR_HOVER = "#1F2329"
+    _COLOR_DISABLED = "#B5B5B5"
+    #: 常驻壳（C2）：白底 + 细边框，与旁边输入框同款控件感；
+    #: 只画 glyph 时会被当成装饰图标而忽略。
+    _BG_REST = QColor(theme.BG)
+    _BD_REST = QColor(theme.CHIP_OFF_BD)
+    _BG_HOVER = QColor("#F5F6F8")
+    _BD_HOVER = QColor("#C9CED6")
+    _BG_ACTIVE = QColor(theme.TINT_SOFT)
+    _BD_ACTIVE = QColor(theme.ACCENT)
+    _BG_RADIUS = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._active = False
-        self.setAttribute(Qt.WidgetAttribute.WA_MacNormalSize, False)
-        self.setAttribute(Qt.WidgetAttribute.WA_MacMiniSize, True)
         self.setToolTip("筛选变量（设备 / ECU）")
         self.setAccessibleName("筛选")
         self.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        # 纯图标入口需要键盘可达；焦点环在 mac 可能被 rect 裁切，验收时确认。
+        # 纯图标入口需要键盘可达（焦点环见 paintEvent）
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_active(self, active: bool) -> None:
         active = bool(active)
@@ -179,7 +203,7 @@ class _FunnelChip(ChromeButton):
     def is_active(self) -> bool:
         return self._active
 
-    def _glyph_color(self):
+    def _glyph_color(self) -> QColor:
         if not self.isEnabled():
             return QColor(self._COLOR_DISABLED)
         if self._active:
@@ -194,14 +218,49 @@ class _FunnelChip(ChromeButton):
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        path = QPainterPath(center + QPointF(-5.2, -4.6))
-        path.lineTo(center + QPointF(5.2, -4.6))
-        path.lineTo(center + QPointF(1.6, 0.2))
-        path.lineTo(center + QPointF(1.6, 4.4))
-        path.lineTo(center + QPointF(-1.6, 3.2))
-        path.lineTo(center + QPointF(-1.6, 0.2))
+        # 12×10.4：比初版（10.4×9）略放大，在小按钮里更饱满
+        path = QPainterPath(center + QPointF(-6.0, -5.3))
+        path.lineTo(center + QPointF(6.0, -5.3))
+        path.lineTo(center + QPointF(1.8, 0.2))
+        path.lineTo(center + QPointF(1.8, 5.1))
+        path.lineTo(center + QPointF(-1.8, 3.7))
+        path.lineTo(center + QPointF(-1.8, 0.2))
         path.closeSubpath()
         painter.drawPath(path)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if self._active:
+            fill, border = self._BG_ACTIVE, self._BD_ACTIVE
+        elif self.isEnabled() and (self.underMouse() or self.isDown()):
+            fill, border = self._BG_HOVER, self._BD_HOVER
+        else:
+            fill, border = self._BG_REST, self._BD_REST
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, 1))
+        painter.drawRoundedRect(rect, self._BG_RADIUS, self._BG_RADIUS)
+        self._draw_glyph(painter, self._glyph_color())
+        if self.hasFocus():
+            focus_opt = QStyleOptionFocusRect()
+            focus_opt.initFrom(self)
+            focus_opt.rect = rect.toRect()
+            self.style().drawPrimitive(
+                QStyle.PrimitiveElement.PE_FrameFocusRect,
+                focus_opt,
+                painter,
+                self,
+            )
+        painter.end()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().leaveEvent(event)
+        self.update()
 
 
 class _ElidedLabel(QLabel):

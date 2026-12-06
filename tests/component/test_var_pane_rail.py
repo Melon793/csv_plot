@@ -786,6 +786,32 @@ class TestFilterEntry:
         assert "筛选变量" in btn.toolTip()
         assert btn.accessibleName() == "筛选"
 
+    def test_filter_entry_flat_not_native_bevel(self, rail_env):
+        """28×23 的 Mini 档原生 bevel 画不全，入口改为扁平自绘壳。"""
+        from src.ui.widgets.chrome_button import ChromeButton
+
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        assert not isinstance(btn, ChromeButton)
+        assert btn.paintEvent is not ChromeButton.paintEvent
+
+    def test_filter_entry_has_rest_chrome(self, rail_env):
+        """C2：白底 + 细边框，常态就有控件边界，不会被当成装饰图标。"""
+        mw, _ = rail_env
+        btn = mw.source_filter_btn
+        image = btn.grab().toImage()
+        # 中线从右往左扫第一处明显非白像素，即右侧 1px 描边
+        y = image.height() // 2
+        border = None
+        for x in range(image.width() - 1, -1, -1):
+            pixel = image.pixelColor(x, y)
+            if min(pixel.red(), pixel.green(), pixel.blue()) < 245:
+                border = pixel
+                break
+        assert border is not None, "未找到描边（rest 只剩裸图标）"
+        # 描边应比白底明显更深，但仍是浅灰系（不是图标墨色）
+        assert border.red() >= 190
+
     def test_action_row_only_data_actions(self, rail_env):
         mw, _ = rail_env
         row = _row_containing(_left_layout(mw), mw.load_btn)
