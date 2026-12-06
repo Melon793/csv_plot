@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import os
 
+from PySide6.QtCore import QPoint, QRect
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import BLF_DB_COLOR_ERROR, BLF_DB_COLOR_OK, BLF_DB_COLOR_WARN
 from src.data.blf_loader import BLFLazyLoader
 from src.data.can_database import DbFileReport
 from src.ui.widgets.status_drawer import _can_db_status
-from tests.fixtures.data_factory import write_blf_pair
+from tests.fixtures.data_factory import write_blf_pair, write_dbc
 
 
 def _frame(can_id=0x1A0, name="EngineData", sig="Speed", factor=1.0):
@@ -134,6 +135,79 @@ def test_the_table_mirrors_reports_including_the_failed_file(blf_flow, tmp_path)
     host.loader = None
     host._can_db_drawer._refresh(host)
     assert host._can_db_drawer.table.rowCount() == 0
+
+
+def test_channel_table_reports_actual_match_per_bus(blf_flow, tmp_path):
+    host, _manager, _threads = blf_flow
+    blf, dbc_full = write_blf_pair(tmp_path, n=20, buses=(0, 1))
+    chassis = write_dbc(tmp_path / "chassis.dbc", [_frame(can_id=0x1A0)])
+    loader = BLFLazyLoader(
+        str(blf),
+        db_paths=[str(dbc_full), str(chassis)],
+        bindings={0: frozenset({str(dbc_full)}), 1: frozenset({str(chassis)})},
+        aliases={0: "动力CAN"},
+    )
+    try:
+        loader.error_frames[9] = 3
+        loader.truncated = True
+        host.loader = loader
+        drawer = host._can_db_drawer
+        drawer._refresh(host)
+
+        stats = {row.channel: row for row in loader.channel_match_stats}
+        assert drawer.channel_table.rowCount() == 3
+        assert drawer.channel_table.item(0, 0).text() == "CAN1 动力CAN"
+        assert drawer.channel_table.item(0, 1).text() == "1 个库"
+        assert drawer.channel_table.item(0, 2).text() == (
+            f"{stats[0].matched_id_count} / {stats[0].id_count}"
+        )
+        assert drawer.channel_table.item(0, 3).text() == (
+            f"{stats[0].matched_frame_count:,} / {stats[0].frame_count:,}"
+        )
+        assert drawer.channel_table.item(2, 3).text() == "仅错误帧 3"
+        assert "BLF 共 3 路 CAN" in drawer.match_summary.text()
+        assert "仅统计已扫描的前" in drawer.match_summary.text()
+        assert "错误帧 3" in drawer.match_summary.text()
+        assert drawer.db_toggle.text() == "展开已加载数据库（2）"
+        assert drawer.db_toggle.isChecked() is False
+        assert drawer.table.isHidden() is True
+        drawer.db_toggle.setChecked(True)
+        assert drawer.table.isHidden() is False
+        assert drawer.db_toggle.text() == "收起已加载数据库（2）"
+    finally:
+        loader.close()
+
+
+def test_expanding_database_list_repositions_without_overlap(blf_flow, tmp_path):
+    host, _manager, _threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0, 1))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        host.loader = loader
+        host.resize(900, 640)
+        host.show()
+        QApplication.processEvents()
+        drawer = host._can_db_drawer
+        assert drawer.open_for(host) is True
+        QApplication.processEvents()
+        collapsed_height = drawer.height()
+
+        drawer.db_toggle.setChecked(True)
+        QApplication.processEvents()
+
+        assert drawer.height() > collapsed_height
+        assert drawer.height() >= drawer.sizeHint().height()
+        channel_rect = QRect(
+            drawer.channel_table.mapTo(drawer, QPoint(0, 0)),
+            drawer.channel_table.size(),
+        )
+        database_rect = QRect(
+            drawer.table.mapTo(drawer, QPoint(0, 0)), drawer.table.size()
+        )
+        assert not channel_rect.intersects(database_rect)
+    finally:
+        host.close()
+        loader.close()
 
 
 def test_the_note_column_mirrors_the_user_remark(blf_flow, tmp_path):
