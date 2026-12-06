@@ -49,6 +49,7 @@ from src.core.config import (
 )
 from src.core.data_types import (
     DRAW_MODE_SOURCE_AUTO,
+    DRAW_MODE_SOURCE_USER,
     LINE_PRESET_AUTO,
     SYMBOL_POLICY_AUTO,
     AutoDetectError,
@@ -713,9 +714,15 @@ class FileLoaderManager(MainWindowBaseManager):
                     "symbol_policy": getattr(
                         ci, "symbol_policy", SYMBOL_POLICY_AUTO
                     ),
-                    "draw_mode": getattr(ci, "draw_mode", None),
-                    "draw_mode_source": getattr(
-                        ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
+                    # 与统一 reload 路径同口径：仅用户钉住的绘制方式跨
+                    # reload 接力；'auto' 来源交给新数据元数据重新判定
+                    "draw_mode": (
+                        getattr(ci, "draw_mode", None)
+                        if getattr(
+                            ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
+                        )
+                        == DRAW_MODE_SOURCE_USER
+                        else None
                     ),
                     "line_preset": getattr(
                         ci, "line_preset", LINE_PRESET_AUTO

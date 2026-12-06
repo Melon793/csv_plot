@@ -2,6 +2,7 @@
 
 覆盖：
 - 旧 loader 快照采集与 ``_data_version`` 绑定；
+- draw_mode 仅用户钉住时进入接力快照（与统一 reload 同口径）；
 - L1 身份唯一命中 → 首次重建改写 widget 键；
 - 撞名 fail-closed（后到者降占位、禁止复活）；
 - R8 取消 → 不一致项降占位、恒等项保留；
@@ -267,6 +268,20 @@ def test_capture_binds_data_version_and_identity(env):
     identities = snapshot.plots[0].identities
     assert identities["Press"]["ecu"] == "ECU_A"
     assert identities["Speed"]["original_name"] == "Speed"
+
+
+def test_capture_keeps_draw_mode_only_when_user_pinned(env):
+    """R8 二次重建的接力状态与统一 reload 同口径：auto 判定不冒充用户钉住。"""
+    _mw, manager, widget = env
+    widget.curves["Press"].draw_mode = "line"
+    widget.curves["Press"].draw_mode_source = "user"
+    widget.curves["Speed"].draw_mode = "enum"
+    widget.curves["Speed"].draw_mode_source = "auto"
+    manager._capture_identity_snapshot()
+
+    state = manager._reload_identity_snapshot.plots[0].curve_state
+    assert state["Press"]["draw_mode"] == "line"
+    assert state["Speed"]["draw_mode"] is None
 
 
 def test_first_pass_l1_remaps_widget_keys(env):
