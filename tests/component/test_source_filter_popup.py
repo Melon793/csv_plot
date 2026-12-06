@@ -268,6 +268,28 @@ def test_footer_select_none_clears_everything(popup):
     assert state.allows({})
 
 
+def test_select_none_does_not_enable_hidden_dimension(popup):
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1"},
+            "b": {"device": "Dev2"},
+            "c": {"device": ""},
+        }
+    )
+    device, ecu = widget.sections()
+    assert ecu.isHidden() is True
+
+    widget._select_none()
+    assert state.enabled["device"] is True
+    assert state.enabled["ecu"] is False
+    assert state.excluded["ecu"] == set()
+
+    device.value_check("Dev1").setChecked(True)
+    assert state.allows({"device": "Dev1", "ecu": ""})
+    assert not state.allows({"device": "Dev2", "ecu": ""})
+
+
 def test_search_no_source_matches_empty_source_rows(popup):
     widget, _state = popup
     widget.refresh(

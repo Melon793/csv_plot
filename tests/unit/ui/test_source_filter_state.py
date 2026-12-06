@@ -97,6 +97,36 @@ def test_select_all_invert_and_select_none():
     assert state.excluded["device"] == {"Dev2"}
 
 
+def test_batch_ops_skip_dimension_without_real_values():
+    counts = _counts(ecu=Counter({"": 7}))
+    state = SourceFilterState()
+
+    state.select_all(counts)
+    assert state.enabled["device"] is True
+    assert state.enabled["ecu"] is False
+
+    state.select_none(counts)
+    assert state.enabled["ecu"] is False
+    assert state.excluded["ecu"] == set()
+    assert state.excluded["device"] == {"Dev1", "Dev2", ""}
+
+    # 用户场景钢性回归：全不选后勾回单值，不得被隐藏维度清空
+    state.toggle_value("device", "Dev1", True)
+    assert state.allows({"device": "Dev1", "ecu": ""})
+    assert not state.allows({"device": "Dev2", "ecu": ""})
+
+
+def test_invert_skips_dimension_without_real_values():
+    counts = _counts(ecu=Counter({"": 7}))
+    state = SourceFilterState()
+    state.invert(counts)
+    assert state.enabled["device"] is True
+    assert state.enabled["ecu"] is False
+    assert state.excluded["ecu"] == set()
+    # invert 只做 present - excluded，_counts 的 device 无 ""，故不含空值
+    assert state.excluded["device"] == {"Dev1", "Dev2"}
+
+
 def test_reconcile_resets_dimension_when_value_disappears():
     state = SourceFilterState()
     state.set_enabled("device", True)

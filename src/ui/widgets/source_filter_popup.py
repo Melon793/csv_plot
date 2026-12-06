@@ -106,6 +106,11 @@ def available_values(counts: dict[str, Counter]) -> dict[str, set[str]]:
     }
 
 
+def _has_real_values(counts, key: str) -> bool:
+    """维度是否存在非空来源值（与 reconcile 的 real_values 同口径）。"""
+    return any(value for value in counts.get(key, {}))
+
+
 @dataclass
 class SourceFilterState:
     """来源筛选状态；可跨 reload 复用，值不存在时由 reconcile 复位。"""
@@ -152,23 +157,24 @@ class SourceFilterState:
 
     def select_all(self, counts: dict[str, Counter]) -> None:
         for key in DIMENSION_KEYS:
-            if counts.get(key):
-                self.enabled[key] = True
-                self.excluded[key].clear()
+            if not _has_real_values(counts, key):
+                continue
+            self.enabled[key] = True
+            self.excluded[key].clear()
 
     def invert(self, counts: dict[str, Counter]) -> None:
         for key in DIMENSION_KEYS:
-            present = set(counts.get(key, {}))
-            if not present:
+            if not _has_real_values(counts, key):
                 continue
+            present = set(counts.get(key, {}))
             self.enabled[key] = True
             self.excluded[key] = present - self.excluded[key]
 
     def select_none(self, counts: dict[str, Counter]) -> None:
         for key in DIMENSION_KEYS:
-            present = set(counts.get(key, {}))
-            if not present:
+            if not _has_real_values(counts, key):
                 continue
+            present = set(counts.get(key, {}))
             self.enabled[key] = True
             # 空来源（""）也要排除：全不选 = 结果为空
             self.excluded[key] = set(present) | {""}
