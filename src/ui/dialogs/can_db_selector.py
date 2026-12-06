@@ -474,6 +474,8 @@ class CanDatabaseSelectorDialog(QDialog):
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
         self._bind_user_toggled = False
         self._fit_timer: QTimer | None = None
+        #: 最近一次 fit 时的宽度：宽度变了折行高度跟着变，需重算
+        self._fit_width = 0
         self._channel_rebuild_timer: QTimer | None = None
         #: 表格最小高度的紧凑档位（0 = 未压缩），只增不减
         self._compact_level = 0
@@ -806,6 +808,12 @@ class CanDatabaseSelectorDialog(QDialog):
         super().showEvent(event)
         self._post_fit_height()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        # 只有宽度变化才影响折行高度；高度拖动已由最小高度钳住。
+        if self.width() != self._fit_width:
+            self._post_fit_height()
+
     def _post_fit_height(self) -> None:
         if self._fit_timer is None:
             self._fit_timer = QTimer(self)
@@ -819,7 +827,10 @@ class CanDatabaseSelectorDialog(QDialog):
         lay = self.layout()
         lay.invalidate()
         lay.activate()
-        need = max(self.minimumSizeHint().height(), BLF_DB_DIALOG_SIZE[1])
+        # QLabel 折行后的高度只体现在 heightForWidth，不进 minimumSizeHint：
+        # 用后者会把「提示条 / 绑定说明换行」多出来的高度漏算，fit 完的窗口
+        # 比内容矮一截，通道表的行与按钮行直接被压到重叠。
+        need = max(lay.heightForWidth(self.width()), BLF_DB_DIALOG_SIZE[1])
         screen = self.screen()
         cap = screen.availableGeometry().height() - 80 if screen else need
         if need > cap:
@@ -832,10 +843,14 @@ class CanDatabaseSelectorDialog(QDialog):
                 self.bind_table.setMinimumHeight(bind_min)
                 lay.invalidate()
                 lay.activate()
-                if self.minimumSizeHint().height() <= cap:
+                if lay.minimumSize().height() <= cap:
                     break
             logger.info("对话框内容高于可用屏幕 %dpt，已下调表格最小高度", cap)
-            need = min(self.minimumSizeHint().height(), cap)
+            need = cap
+        # 最小高度跟随内容：手动拖矮会止步于内容边界，布局不再压缩子控件
+        # （压缩同样会让按钮行叠到通道表上）。
+        self.setMinimumHeight(need)
+        self._fit_width = self.width()
         if self.height() < need:
             self.resize(self.width(), need)
 

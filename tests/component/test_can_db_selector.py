@@ -224,6 +224,60 @@ def test_the_dialog_keeps_the_specified_sizes(can_dialog_factory, qapp, dbc_a):
     assert dlg.acceptDrops() is True, "§5.2：把 dbc/arxml 直拖进对话框"
 
 
+def test_auto_fit_height_covers_wrapped_labels(can_dialog_factory, qapp, dbc_a, dbc_b):
+    """回归：fit 按 heightForWidth 取内容高度，打开即不压扁通道区。
+
+    按下限口径（minimumSizeHint）fit 时，折行 QLabel 的高度不进最小尺寸，
+    窗口会比内容矮一截，Qt 压缩布局后绑定按钮行会叠到通道表上。
+    """
+    paths = [str(dbc_a), str(dbc_b)]
+    dlg = can_dialog_factory(
+        initial_paths=paths,
+        known_channels=[(0, 20), (1, 5)],
+        initial_cfg=CanBindings.from_paths(
+            paths, by_channel={0: (paths[0],), 1: (paths[1],)}
+        ),
+    )
+    try:
+        dlg.show()
+        for _ in range(5):
+            qapp.processEvents()
+        table = dlg.bind_table.geometry()
+        for button in (dlg.add_ch_btn, dlg.reset_bind_btn):
+            assert button.geometry().top() >= table.bottom(), "按钮行压到了通道表上"
+        assert dlg.minimumHeight() >= BLF_DB_DIALOG_SIZE[1]
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_manual_shrink_stops_at_content_height(can_dialog_factory, qapp, dbc_a, dbc_b):
+    """手动拖矮不能低于内容高度：布局一旦被压破，按钮行就叠到通道表上。"""
+    paths = [str(dbc_a), str(dbc_b)]
+    dlg = can_dialog_factory(
+        initial_paths=paths,
+        known_channels=[(0, 20), (1, 5)],
+        initial_cfg=CanBindings.from_paths(
+            paths, by_channel={0: (paths[0],), 1: (paths[1],)}
+        ),
+    )
+    try:
+        dlg.show()
+        for _ in range(5):
+            qapp.processEvents()
+        dlg.resize(dlg.width(), 200)
+        for _ in range(5):
+            qapp.processEvents()
+        assert dlg.height() > 200
+        assert dlg.height() >= dlg.layout().minimumSize().height()
+        table = dlg.bind_table.geometry()
+        for button in (dlg.add_ch_btn, dlg.reset_bind_btn):
+            assert button.geometry().top() >= table.bottom(), "按钮行压到了通道表上"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
 def test_toolbar_and_configuration_use_native_push_buttons(can_dialog_factory, qapp):
     dlg = can_dialog_factory()
     try:
