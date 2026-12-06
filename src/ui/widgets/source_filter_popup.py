@@ -48,9 +48,8 @@ DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
 
-#: 面板自绘圆角与投影外边距。Qt::Popup 无窗口框，拿不到平台阴影；圆角又必须
-#: 靠半透明背景才不露直角，所以整块壳由 ``paintEvent`` 自绘（见 SourceFilterPopup）。
-PANEL_RADIUS = 6
+#: 面板自绘投影外边距。Qt::Popup 无窗口框，拿不到平台阴影，整块壳由
+#: ``paintEvent`` 自绘（见 SourceFilterPopup）；直角外形与页签目录浮层一致。
 PANEL_MARGIN = 10
 
 #: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
@@ -529,9 +528,9 @@ class _Section(QWidget):
 class SourceFilterPopup(QFrame):
     """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
 
-    壳（圆角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
-    拿不到平台阴影；圆角又必须靠半透明背景才不露直角。浮层尺寸完全由内容
-    决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+    壳（直角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
+    拿不到平台阴影。浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
+    不提供拖拽调整大小。
     """
 
     filter_changed = Signal()
@@ -638,7 +637,7 @@ class SourceFilterPopup(QFrame):
 
     # -- 壳自绘 -------------------------------------------------------
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        """圆角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
+        """直角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         margin = PANEL_MARGIN
@@ -648,14 +647,10 @@ class SourceFilterPopup(QFrame):
             spread = i * 0.55
             shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
             painter.setBrush(QColor(0, 0, 0, 7))
-            painter.drawRoundedRect(
-                shadow, PANEL_RADIUS + spread, PANEL_RADIUS + spread
-            )
+            painter.drawRect(shadow)
         painter.setBrush(QColor(theme.BG))
         painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
-        painter.drawRoundedRect(
-            rect.adjusted(0.5, 0.5, -0.5, -0.5), PANEL_RADIUS, PANEL_RADIUS
-        )
+        painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         painter.end()
 
     # -- 外部接口 -----------------------------------------------------

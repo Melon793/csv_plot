@@ -131,7 +131,7 @@ def test_search_filters_values_and_shows_matched_count(popup):
 
 
 def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
-    """浮层壳自绘圆角投影；批量操作走 ghost 工具条，「完成」为主色实心。"""
+    """浮层壳自绘直角投影；批量操作走 ghost 工具条，「完成」为主色实心。"""
     from PySide6.QtCore import Qt
 
     widget, _state = popup
