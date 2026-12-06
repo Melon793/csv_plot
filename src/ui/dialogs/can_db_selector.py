@@ -315,6 +315,60 @@ class _PoolTable(QTableWidget):
         event.ignore()
 
 
+class _AddChannelDialog(QInputDialog):
+    """手动添加通道号。
+
+    刻意不用 ``QInputDialog.getInt`` 静态版，两个原因：
+
+    1. **撞号就地提示**：静态版一按 OK 窗口就没了，撞号提示只能塞回
+       主对话框顶部的黄条里 —— 那是「文件缺失」这类告警的位置，用户
+       的视线在通道表上，提示落在几寸之外等于没提示。这里重写
+       ``accept()``：撞号就不关窗，把提示写在输入框正上方。
+    2. **默认值给下一个可用通道号**：已有 CAN1/CAN2 时默认填 3，
+       用户直接点 OK 就得到想要的结果，不必先看到 1 再手动改。
+    """
+
+    _HINT = "通道号（1 基，与 CANoe / 记录仪一致）："
+
+    def __init__(self, parent=None, *, existing: set[int] | None = None):
+        super().__init__(parent)
+        self._existing = set(existing or ())
+        self.setWindowTitle("手动添加通道")
+        self.setInputMode(QInputDialog.InputMode.IntInput)
+        self.setIntRange(1, 9999)
+        self.setLabelText(self._HINT)
+        self.setIntValue(self._suggested_value())
+
+    def _suggested_value(self) -> int:
+        """下一个未被占用的通道号（1 基）。全空时给 1。"""
+        if not self._existing:
+            return 1
+        return max(self._existing) + 2
+
+    def _hint_label(self) -> QLabel | None:
+        """QInputDialog 的说明标签（对象名 ``label``）。"""
+        label = self.findChild(QLabel, "label")
+        if label is None:
+            labels = self.findChildren(QLabel)
+            label = labels[0] if labels else None
+        return label
+
+    def accept(self) -> None:
+        """撞号时不关闭：把提示写到输入框正上方，等用户改值。"""
+        channel = self.intValue() - 1
+        if channel in self._existing:
+            label = self._hint_label()
+            if label is not None:
+                label.setTextFormat(Qt.TextFormat.RichText)
+                label.setText(
+                    f"{self._HINT}<br>"
+                    f"<span style='color:#d93025'><b>"
+                    f"{format_bus_channel(channel)} 已在表中</b></span>，请换一个通道号。"
+                )
+            return
+        super().accept()
+
+
 class _ChannelTable(QTableWidget):
     """通道绑定表：接受从库池拖来的库行（drop = 加入该通道绑定）。"""
 
@@ -669,8 +723,10 @@ class CanDatabaseSelectorDialog(QDialog):
 
         self.bind_table = _ChannelTable(self)
         self.bind_table.setColumnCount(5)
+        # 第 5 列常驻（避免随可删行有无而显隐导致整表宽度跳动），
+        # 表头写明用途：空行位是「这一行没有删除入口」，不是画漏了。
         self.bind_table.setHorizontalHeaderLabels(
-            ["通道", "别名（可选）", "绑定库", "该通道命中", ""]
+            ["通道", "别名（可选）", "绑定库", "该通道命中", "删除"]
         )
         self.bind_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.bind_table.setSelectionMode(
@@ -678,6 +734,11 @@ class CanDatabaseSelectorDialog(QDialog):
         )
         self.bind_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.bind_table.verticalHeader().setVisible(False)
+        # 行高 33：单元格内按钮净高恰好 32px = macOS 原生 push button 的
+        # Large 档高度。默认行高 30 时净高只有 29，跌破门槛后 QMacStyle
+        # 改用 mini 档渲染 —— 按钮变成灰色方块、字被挤变形（真机实测）。
+        # 30/32/34 三档都退化，只有 33 落在原生档（探针 probe_rowheight_mac.py）。
+        self.bind_table.verticalHeader().setDefaultSectionSize(33)
         self.bind_table.setMinimumHeight(96)
         bind_header = self.bind_table.horizontalHeader()
         bind_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -1075,6 +1136,43 @@ class CanDatabaseSelectorDialog(QDialog):
             channels.update(ch for ch, _aid, _ext in self._prescan_counts)
         return sorted(channels)
 
+    def _log_channels(self) -> set[int]:
+        """日志里真实存在的通道：loader 已扫桶 + 预扫结果。
+
+        这些通道是文件的事实而非用户补的行，所以不提供删除入口 —— 删掉
+        表里一行并不会让解码少解这个通道（桶来自 BLF 扫描，与本表解耦）。
+        """
+        channels = set(self._known_channels)
+        if self._prescan_counts:
+            channels.update(ch for ch, _aid, _ext in self._prescan_counts)
+        return channels
+
+    def _existing_channels(self) -> set[int]:
+        """表里已经存在的通道 = 手动补行之外的一切来源。
+
+        三档来源都要算：日志真实通道（loader 已扫桶 + 预扫）、配置里
+        记住的绑定与别名、用户手动补的行。少算一档就会漏出假删除入口：
+        例如「记住此配置」带出的 CAN1 绑定了某个库，它既不是日志通道
+        也不是手动行，撞号后拿到删按钮，点下去会连配置绑定一起清掉。
+        """
+        channels = self._log_channels()
+        channels.update(self._bindings)
+        channels.update(self._aliases)
+        return channels
+
+    def _sync_manual_channels(self) -> None:
+        """把已被其他来源占用的通道号从「手动补行」名单里摘出去。
+
+        手动补的通道号若与已有通道撞号，它就是那一条已有通道：留着手动
+        标记会给一个点下去行又冒出来、且按钮随之消失的假删除入口。
+        """
+        existing = self._existing_channels()
+        if not existing:
+            return
+        self._manual_channels = [
+            c for c in self._manual_channels if c not in existing
+        ]
+
     def _binding_allowed(self, channel: int, pool: dict[str, frozenset]) -> set[str]:
         bound = self._bindings.get(channel)
         return set(bound) if bound is not None else set(pool)
@@ -1328,14 +1426,26 @@ class CanDatabaseSelectorDialog(QDialog):
                 item.setText(format_bus_channel(channel, self._aliases.get(channel)))
                 break
 
+    def _prompt_channel_number(self) -> int | None:
+        """弹「手动添加通道」对话框，返回选定的通道号（0 基）；取消返回 None。
+
+        单独成方法是为了给测试一个接缝：模态 ``exec()`` 在 offscreen 下
+        会一直阻塞，测试不能真弹窗。
+        """
+        dialog = _AddChannelDialog(self, existing=self._existing_channels())
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.intValue() - 1
+
     def _on_add_channel(self) -> None:
-        value, ok = QInputDialog.getInt(
-            self, "手动添加通道",
-            "通道号（1 基，与 CANoe / 记录仪一致）：", 1, 1, 9999,
-        )
-        if not ok:
+        """手动补一行通道。
+
+        撞号的提示就地落在对话框里（``_AddChannelDialog.accept``），
+        不再走顶部黄条 —— 那里是文件缺失类告警的位置，离用户视线太远。
+        """
+        channel = self._prompt_channel_number()
+        if channel is None:
             return
-        channel = int(value) - 1
         if channel not in self._manual_channels:
             self._manual_channels.append(channel)
         self._rebuild_channel_table()
@@ -1374,7 +1484,9 @@ class CanDatabaseSelectorDialog(QDialog):
     def _rebuild_channel_table(self) -> None:
         if self._binding_menu_is_open():
             return
+        self._sync_manual_channels()
         channels = self._channel_numbers()
+        deletable = set(self._manual_channels)
         self._clear_binding_cell_widgets()
         self.bind_table.blockSignals(True)
         self.bind_table.setRowCount(len(channels))
@@ -1405,14 +1517,20 @@ class CanDatabaseSelectorDialog(QDialog):
             hit_item.setToolTip(hit_tip)
             self.bind_table.setItem(row, 3, hit_item)
 
-            if channel in self._manual_channels:
+            if channel in deletable:
                 remove = QPushButton("删")
-                remove.setFixedWidth(34)
+                # 不钉宽度：原生按钮的 sizeHint 才是它的自然档位，钉窄会
+                # 让 QMacStyle 降级 mini 档（灰方块 + 挤字）。单元格会把它
+                # 撑到列宽，高度由行高 33 保证落在原生 32px 档。
+                remove.setToolTip("删除这条手动添加的通道行")
                 remove.clicked.connect(
                     lambda _checked=False, c=channel: self._on_remove_channel(c)
                 )
                 self.bind_table.setCellWidget(row, 4, remove)
         self.bind_table.blockSignals(False)
+        # 删除列常驻：随可删行有无而显隐会让整表宽度跳一下（绑定库列是
+        # Stretch，会跟着被挤窄再弹回）。空行位留白可接受，宽度跳动不可。
+        self.bind_table.setColumnHidden(4, False)
 
         self.bind_table.setVisible(bool(channels))
         rollup = self._compute_binding_rollup()
@@ -1421,6 +1539,8 @@ class CanDatabaseSelectorDialog(QDialog):
         self.bind_hint.setText(
             "拖库行到通道行 = 绑定。通道号填 CANoe / 记录仪里看到的编号（1 基）。"
             "已绑定通道只在其绑定库中找定义；找不到进未匹配列表，不会借用其他通道的库。"
+            "通道行来自日志实际报文或上次记住的配置，不能删（删了也不影响解码）；"
+            "只有手动补的行有「删」按钮。"
         )
         if not self._bind_user_toggled:
             expand = (

@@ -1087,20 +1087,196 @@ def test_known_channels_fill_rows_when_prescan_is_unavailable(can_dialog_factory
 
 
 def test_manual_channel_row_can_be_added_and_removed(can_dialog_factory, qapp, tmp_path, monkeypatch):
-    import src.ui.dialogs.can_db_selector as cds
-
     _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
     dlg = can_dialog_factory(initial_paths=[str(dbc)])
     try:
         monkeypatch.setattr(
-            cds.QInputDialog, "getInt",
-            staticmethod(lambda *a, **k: (3, True)),
+            type(dlg), "_prompt_channel_number",
+            lambda self: 2,
         )
         dlg._on_add_channel()
         assert (2, "CAN3") in _bind_rows(dlg)
 
         dlg._on_remove_channel(2)
         assert all(c != 2 for c, _t in _bind_rows(dlg))
+    finally:
+        dlg.deleteLater()
+
+
+def test_log_channels_have_no_delete_button_and_column_is_resident(
+    can_dialog_factory, qapp, tmp_path
+):
+    """日志里的真实通道不提供删除入口；删除列常驻不随行内容显隐。
+
+    列显隐会让整表宽度跳一下（绑定库列是 Stretch，会跟着挤窄再弹回）；
+    空行位留白可接受，宽度跳动不可。
+    """
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20), (1, 5)])
+    try:
+        table = dlg.bind_table
+        assert len(_bind_rows(dlg)) == 2
+        for row in range(table.rowCount()):
+            assert table.cellWidget(row, 4) is None
+        assert not table.isColumnHidden(4), "删除列应常驻，避免列宽跳动"
+    finally:
+        dlg.deleteLater()
+
+
+def test_manual_channel_shows_delete_button_without_toggling_column(
+    can_dialog_factory, qapp, tmp_path, monkeypatch
+):
+    """手动补一行后只有该行带按钮；删除列保持常驻。"""
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20)])
+    try:
+        table = dlg.bind_table
+
+        monkeypatch.setattr(
+            type(dlg), "_prompt_channel_number",
+            lambda self: 2,
+        )
+        dlg._on_add_channel()
+
+        assert not table.isColumnHidden(4), "删除列应常驻"
+        buttons = [
+            table.cellWidget(r, 4)
+            for r in range(table.rowCount())
+            if table.cellWidget(r, 4) is not None
+        ]
+        assert len(buttons) == 1
+        assert buttons[0].text() == "删"
+    finally:
+        dlg.deleteLater()
+
+
+def test_add_channel_dialog_blocks_collision_with_log_channel(
+    can_dialog_factory, qapp, tmp_path
+):
+    """手动补的通道号与真实通道撞号：对话框不关闭，就地提示。
+
+    撞号提示就地落在输入框上方（用户视线就在那儿），不再塞进主对话框
+    顶部的黄条 —— 那里是文件缺失类告警的位置，离视线太远等于没提示。
+    """
+    from src.ui.dialogs.can_db_selector import _AddChannelDialog
+
+    dialog = _AddChannelDialog(existing={0})
+    try:
+        dialog.setIntValue(1)
+        dialog.accept()
+        assert dialog.result() != QDialog.DialogCode.Accepted, "撞号不应通过校验"
+        assert not dialog.isVisible() or dialog.result() != QDialog.DialogCode.Accepted
+        label = dialog._hint_label()
+        assert label is not None
+        assert "已在表中" in label.text()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_add_channel_dialog_suggests_next_free_channel(qapp):
+    """已有 CAN1/CAN2 时，默认值给 3（1 基），用户直接点 OK 即得 wanted。"""
+    from src.ui.dialogs.can_db_selector import _AddChannelDialog
+
+    dialog = _AddChannelDialog(existing={0, 1})
+    try:
+        assert dialog.intValue() == 3
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    empty = _AddChannelDialog(existing=set())
+    try:
+        assert empty.intValue() == 1
+    finally:
+        empty.close()
+        empty.deleteLater()
+
+
+def test_manual_channel_colliding_with_log_channel_is_not_deletable(
+    can_dialog_factory, qapp, tmp_path, monkeypatch
+):
+    """手动补的通道号与真实通道撞号：不给假删除入口。
+
+    此前该行带「删」按钮，点下去行会立刻从 known 侧回来、按钮消失，
+    用户看到的是「删了又冒出来且再也删不掉」。
+    """
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20)])
+    try:
+        table = dlg.bind_table
+        monkeypatch.setattr(
+            type(dlg), "_prompt_channel_number",
+            lambda self: 0,
+        )
+        dlg._on_add_channel()
+
+        assert 0 not in dlg._manual_channels, "撞号的手动标记应被摘掉"
+        assert table.cellWidget(0, 4) is None, "真实通道行不应带删除按钮"
+    finally:
+        dlg.deleteLater()
+
+
+def test_manual_channel_colliding_with_remembered_binding_is_not_deletable(
+    can_dialog_factory, qapp, tmp_path, monkeypatch
+):
+    """手动补的通道号撞上「记住此配置」带出的绑定行：同样不给删按钮。
+
+    这档来源既不是日志通道也不是手动行：漏算它就会漏出假删除入口，
+    且点下去会连配置绑定一起清掉（用户配好的通道被静默抹掉）。
+    """
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    cfg = CanBindings.from_paths([str(dbc)], by_channel={0: (str(dbc),), 1: (str(dbc),)})
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], initial_cfg=cfg)
+    try:
+        table = dlg.bind_table
+        monkeypatch.setattr(
+            type(dlg), "_prompt_channel_number",
+            lambda self: 0,
+        )
+        dlg._on_add_channel()
+
+        assert 0 not in dlg._manual_channels
+        assert table.cellWidget(0, 4) is None, "配置绑定行不应带删除按钮"
+        # 配置绑定必须原样保留：不能被手动补行挤掉
+        assert dlg._bindings.get(0) == (str(dbc),)
+    finally:
+        dlg.deleteLater()
+
+
+def test_delete_button_keeps_native_size_in_cell(can_dialog_factory, qapp, tmp_path):
+    """删按钮必须落在原生尺寸档，否则 macOS 渲染成灰方块挤字。
+
+    单元格净高 = 行高 − 1；原生 push button 的 Large 档高 32px，
+    行高 30 时净高只有 29，跌破门槛后 QMacStyle 改用 mini 档
+    （真机实测 30/32/34 三档都退化，33 落在原生档）。
+    """
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20)])
+    try:
+        table = dlg.bind_table
+        assert table.rowHeight(0) == 33, "行高须保证按钮落在原生 32px 档"
+        dlg._manual_channels.append(2)
+        dlg._rebuild_channel_table()
+        # 通道按号升序排列：CAN1(0) 在第 0 行，手动补的 CAN3(2) 在第 1 行
+        row = next(
+            r for r in range(table.rowCount())
+            if table.item(r, 0).data(Qt.ItemDataRole.UserRole) == 2
+        )
+        button = table.cellWidget(row, 4)
+        assert button is not None
+        # 不钉死窄宽：钉窄会让按钮低于原生 sizeHint 而降级 mini 档
+        assert button.minimumWidth() <= button.sizeHint().width()
+    finally:
+        dlg.deleteLater()
+
+
+def test_bind_hint_explains_channel_deletion_rule(can_dialog_factory, qapp, tmp_path):
+    """提示行要说清「日志通道不能删」这个限制。"""
+    _blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], known_channels=[(0, 20)])
+    try:
+        assert "不能删" in dlg.bind_hint.text()
     finally:
         dlg.deleteLater()
 
