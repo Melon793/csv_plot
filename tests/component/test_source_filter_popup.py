@@ -341,3 +341,74 @@ def test_empty_source_index_shows_degrade_hint(popup):
     assert all(not section.value_rows() for section in widget.sections())
     # 不抛异常即满足「降级为空，不报错」
     assert source_counts({})["device"] == {}
+
+
+# ---------------------------------------------------------------- 定高回归
+# 背景：在可见父窗口里新建的子控件默认 hidden，布局会按空项计；
+# 重建行后同帧量高会把浮层量矮。以下用例锁住「高度不缩水」。
+
+
+def _open(widget, qapp, index) -> int:
+    widget.refresh(index)
+    widget.show_below(QPushButton("anchor"))
+    qapp.processEvents()
+    return widget.maximumHeight()
+
+
+def test_show_all_does_not_shrink_popup(popup, qapp):
+    """点「显示全部」后高度不得变小；另一维取小值，避免封顶掩盖回归。"""
+    widget, _state = popup
+    index = {
+        f"v{i}": {"device": f"Dev_{i % 3}", "ecu": f"ECU_{i % 20:02d}"}
+        for i in range(60)
+    }
+    max_h = _open(widget, qapp, index)
+
+    ecu = widget.sections()[1]
+    before = widget.height()
+    more = ecu.body.findChild(QPushButton, "moreAction")
+    assert more is not None
+    more.click()
+    qapp.processEvents()
+
+    assert len(ecu.value_rows()) == 20
+    assert widget.height() >= before
+    assert widget.height() == widget._preferred_size(max_h)[1]
+
+
+def test_search_typing_fits_content(popup, qapp):
+    widget, _state = popup
+    max_h = _open(widget, qapp, _index(200))
+
+    widget.search_input.setText("Dev1")
+    qapp.processEvents()
+
+    assert widget.height() == widget._preferred_size(max_h)[1]
+
+
+def test_refresh_while_visible_keeps_height(popup, qapp):
+    widget, _state = popup
+    small = {f"e{i}": {"ecu": f"E{i}"} for i in range(3)}
+    max_h = _open(widget, qapp, small)
+    before = widget.height()
+
+    big = {f"e{i}": {"ecu": f"E{i}"} for i in range(30)}
+    widget.refresh(big)
+    qapp.processEvents()
+
+    assert widget.height() >= before
+    assert widget.height() == widget._preferred_size(max_h)[1]
+
+
+def test_collapse_toggle_refits_height(popup, qapp):
+    widget, _state = popup
+    max_h = _open(widget, qapp, _index(200))
+
+    device = widget.sections()[0]
+    device.collapse_btn.setChecked(False)
+    qapp.processEvents()
+    assert widget.height() == widget._preferred_size(max_h)[1]
+
+    device.collapse_btn.setChecked(True)
+    qapp.processEvents()
+    assert widget.height() == widget._preferred_size(max_h)[1]

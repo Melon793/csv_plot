@@ -199,7 +199,7 @@ class SourceFilterState:
 class _Section(QWidget):
     """单维度：启用开关 + 折叠 + 值勾选列表。"""
 
-    #: 点「显示全部」后通知外部重新按内容定高
+    #: 行区内容变化（显示全部 / 折叠切换）后通知外部重新按内容定高
     expanded = Signal()
 
     def __init__(
@@ -251,6 +251,8 @@ class _Section(QWidget):
         layout.addWidget(self.body)
 
         self.collapse_btn.toggled.connect(self.body.setVisible)
+        # 折叠/展开改变分区高度，同样需要重新按内容定高
+        self.collapse_btn.toggled.connect(lambda _checked: self.expanded.emit())
         self.enable_check.toggled.connect(self._on_enable_toggled)
 
     # -- 外部接口 -----------------------------------------------------
@@ -353,6 +355,16 @@ class _Section(QWidget):
         self._value_checks = []
         self._value_map: list[tuple[str, QCheckBox]] = []
 
+    def _add_body_widget(self, widget: QWidget) -> None:
+        """加入行区并立即显示。
+
+        新建控件默认 hidden，布局会按空项计；不先 show 的话，
+        SourceFilterPopup._fit_to_content 同帧量到的高度偏小
+        （展开 / 搜索会把浮层量矮）。
+        """
+        self.body_layout.addWidget(widget)
+        widget.show()
+
     def _rebuild_body(self) -> None:
         self._clear_body()
         filtered = self._filtered_values()
@@ -363,7 +375,7 @@ class _Section(QWidget):
             hint.setStyleSheet(
                 f"color: {theme.TEXT_MUTED}; font-size: 11px;"
             )
-            self.body_layout.addWidget(hint)
+            self._add_body_widget(hint)
             return
         limit = (
             len(filtered)
@@ -390,7 +402,7 @@ class _Section(QWidget):
             count_label.setObjectName("sourceCount")
             row_layout.addWidget(check, 1)
             row_layout.addWidget(count_label, 0)
-            self.body_layout.addWidget(row)
+            self._add_body_widget(row)
             self._value_checks.append(check)
             self._value_map.append((value, check))
         if not self._search and len(filtered) > limit:
@@ -401,7 +413,7 @@ class _Section(QWidget):
             more.setFlat(True)
             more.setCursor(Qt.CursorShape.PointingHandCursor)
             more.clicked.connect(self._show_all)
-            self.body_layout.addWidget(more)
+            self._add_body_widget(more)
 
     def _show_all(self) -> None:
         self._limit = max(self._limit, len(self._counts))
