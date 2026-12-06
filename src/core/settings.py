@@ -66,8 +66,6 @@ class ConfigKey(StrEnum):
     # 常驻保证折叠态有物理恢复入口，才敢恢复折叠态（方案 A 对 B 的本质优势）。
     VAR_PANE_COLLAPSED = "var_pane/collapsed"
     VAR_PANE_WIDTH = "var_pane/width"
-    # 筛选浮层尺寸（JSON [w,h]）：跨重启记忆；只有用户拖拽右下角后才写入。
-    SOURCE_FILTER_POPUP_SIZE = "source_filter/popup_size"
     # 整理布局对话框「显示隐藏区」开关：跨会话记忆；首次打开默认收起
     # （正向标签 + 默认关：勾选才展开隐藏行列，收纳是低频操作）
     ARRANGE_SHOW_HIDDEN = "arrange/show_hidden"
@@ -623,33 +621,4 @@ class AppSettings:
 
     def set_var_pane_width(self, width: int) -> None:
         self._settings.setValue(ConfigKey.VAR_PANE_WIDTH, int(width))
-        self._settings.sync()
-
-    def get_source_filter_popup_size(self) -> tuple[int, int] | None:
-        """读取筛选浮层尺寸；无存档/脏值/越界返回 None（调用方走默认）。"""
-        raw = self._settings.value(
-            ConfigKey.SOURCE_FILTER_POPUP_SIZE, "", type=str
-        ) or ""
-        raw = str(raw).strip()
-        if not raw:
-            return None
-        try:
-            data = json.loads(raw)
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(data, list) or len(data) != 2:
-            return None
-        try:
-            width, height = int(data[0]), int(data[1])
-        except (TypeError, ValueError):
-            return None
-        if not (300 <= width <= 4096 and 240 <= height <= 4096):
-            return None
-        return width, height
-
-    def set_source_filter_popup_size(self, width: int, height: int) -> None:
-        self._settings.setValue(
-            ConfigKey.SOURCE_FILTER_POPUP_SIZE,
-            json.dumps([int(width), int(height)]),
-        )
         self._settings.sync()

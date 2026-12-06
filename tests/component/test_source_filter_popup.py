@@ -7,6 +7,7 @@ import time
 import pytest
 from PySide6.QtWidgets import QLabel, QPushButton
 
+from src.ui import theme
 from src.ui.widgets.source_filter_popup import (
     TOP_VALUES,
     SourceFilterPopup,
@@ -25,19 +26,26 @@ def _index(count: int) -> dict:
     }
 
 
+def _counts(section) -> list[str]:
+    """当前行内右侧计数文本（只取仍在布局里的行，避开 deleteLater 残留）。"""
+    out = []
+    layout = section.body_layout
+    for i in range(layout.count()):
+        row = layout.itemAt(i).widget()
+        if row is None or row.objectName() != "sourceRow":
+            continue
+        label = row.findChild(QLabel, "sourceCount")
+        out.append(label.text() if label is not None else "")
+    return out
+
+
 @pytest.fixture()
 def popup(qapp, app_settings):
-    from src.core.settings import ConfigKey
-
-    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
-    app_settings.sync()
     state = SourceFilterState()
     widget = SourceFilterPopup(state)
     yield widget, state
     widget.hide()
     widget.deleteLater()
-    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
-    app_settings.sync()
 
 
 def test_refresh_is_fast_and_creates_only_top_values(popup):
@@ -110,98 +118,124 @@ def test_search_filters_values_and_shows_matched_count(popup):
     widget.search_input.setText("ECU_A")
 
     ecu_section = widget.sections()[1]
-    assert [row.text() for row in ecu_section.value_rows()] == ["ECU_A  (1)"]
+    assert [row.text() for row in ecu_section.value_rows()] == ["ECU_A"]
+    assert _counts(ecu_section) == ["1"]
     assert widget.search_hint.text() == "仅保留匹配的 1 项"
     assert widget.search_hint.isHidden() is False
 
 
-def test_popup_chrome_square_and_native_footer(popup):
-    """浮层壳改直角，底部动作全部回归原生按钮。"""
+def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
+    """浮层壳自绘圆角投影；批量操作走 ghost 工具条，「完成」为主色实心。"""
+    from PySide6.QtCore import Qt
+
     widget, _state = popup
 
-    assert "border-radius: 8px" not in widget.styleSheet()
-    assert "border-radius: 4px" in widget.styleSheet()
+    assert widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert widget.windowFlags() & Qt.WindowType.FramelessWindowHint
+
+    qss = widget.styleSheet()
+    assert "QPushButton#ghostSmall" in qss
+    assert "QPushButton#primaryAction" in qss
 
     titles = [label.text() for label in widget.findChildren(QLabel)]
     assert "筛选" in titles
     assert "来源筛选" not in titles
 
     expected = {"全选", "反选", "全不选", "重置", "完成"}
-    buttons = [
-        button
+    buttons = {
+        button.text(): button
         for button in widget.findChildren(QPushButton)
         if button.text() in expected
-    ]
-    assert {button.text() for button in buttons} == expected
-    assert all(not button.isFlat() for button in buttons)
-    assert all(button.styleSheet() == "" for button in buttons)
+    }
+    assert set(buttons) == expected
+    assert buttons["完成"].objectName() == "primaryAction"
+    assert {
+        buttons[text].objectName()
+        for text in ("全选", "反选", "全不选", "重置")
+    } == {"ghostSmall"}
 
 
-def test_grip_click_does_not_persist_size(popup):
-    """原地按下再松开不应写入尺寸存档。"""
+def test_popup_has_no_resize_grip(popup):
+    """V3+ 去掉右下角拖拽柄：尺寸完全由内容决定。"""
+    widget, _state = popup
+    assert not hasattr(widget, "_grip")
+
+
+def test_paused_dimension_only_dims_header(popup):
+    """未启用只弱化标题行，值保持正常可读（未参与筛选 ≠ 不可用）。"""
+    widget, state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    section = widget.sections()[0]
+
+    state.set_enabled("device", False)
+    section.sync()
+
+    assert section.body.styleSheet() == ""
+    assert theme.TEXT_MUTED in section.enable_check.styleSheet()
+
+    state.set_enabled("device", True)
+    section.sync()
+    assert theme.TEXT_PRIMARY in section.enable_check.styleSheet()
+
+
+def test_first_open_height_fits_content(popup):
+    """首次打开按内容定高：列表内容不被裁、不冒滚动条。"""
+    widget, _state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
+        }
+    )
+    widget.show_below(QPushButton("anchor"))
+
+    content = sum(
+        section.sizeHint().height()
+        for section in widget.sections()
+        if not section.isHidden()
+    )
+    assert widget._scroll.height() >= content
+    assert widget.height() >= content
+
+
+def test_tall_content_is_capped_by_screen(popup):
+    """内容超高时封顶到 0.6 屏高，超出部分滚动。"""
+    widget, _state = popup
+    widget.refresh(_index(200))
+    widget.show_below(QPushButton("anchor"))
+
+    assert widget.height() <= widget.maximumHeight()
+
+
+def test_show_below_focuses_search_input(popup, qapp):
+    """打开即接管键盘焦点，避免打字跑到主窗口「变量名关键词」。"""
+    from PySide6.QtWidgets import QApplication
+
+    widget, _state = popup
+    widget.refresh(_index(20))
+    widget.show_below(QPushButton("anchor"))
+    qapp.processEvents()
+
+    assert QApplication.focusWidget() is widget.search_input
+    assert widget.isActiveWindow()
+
+
+def test_escape_closes_popup(popup, qapp):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
-    from src.core.settings import AppSettings
-
     widget, _state = popup
+    widget.refresh(_index(20))
     widget.show_below(QPushButton("anchor"))
-    grip = widget._grip
-    center = grip.rect().center()
+    qapp.processEvents()
 
-    QTest.mousePress(
-        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center
-    )
-    QTest.mouseRelease(
-        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center
-    )
+    QTest.keyClick(widget.search_input, Qt.Key.Key_Escape)
+    qapp.processEvents()
 
-    assert AppSettings().get_source_filter_popup_size() is None
+    assert not widget.isVisible()
 
 
-def test_grip_drag_resizes_and_persists(popup):
-    """拖动自绘 grip 应改变浮层尺寸并在松手后写入存档。"""
-    from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtTest import QTest
-
-    from src.core.settings import AppSettings
-
-    widget, _state = popup
-    widget.show_below(QPushButton("anchor"))
-    grip = widget._grip
-    before = widget.size()
-    start = grip.rect().center()
-    end = start + QPoint(36, 24)
-
-    QTest.mousePress(
-        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start
-    )
-    QTest.mouseMove(grip, end)
-    QTest.mouseRelease(
-        grip, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end
-    )
-
-    assert widget.width() == before.width() + 36
-    assert widget.height() == before.height() + 24
-    assert AppSettings().get_source_filter_popup_size() == (
-        widget.width(),
-        widget.height(),
-    )
-
-
-def test_popup_restores_saved_size(qapp, app_settings):
-    from src.core.settings import ConfigKey
-
-    app_settings.set_source_filter_popup_size(520, 380)
-    widget = SourceFilterPopup(SourceFilterState())
-    assert widget.width() == max(520, widget.minimumWidth())
-    assert widget.height() == 380
-    widget.deleteLater()
-    app_settings.set_value(ConfigKey.SOURCE_FILTER_POPUP_SIZE, "")
-    app_settings.sync()
-
-
-def test_popup_first_open_fits_footer_minimum(popup):
+def test_first_open_toolbar_buttons_not_clipped(popup):
     widget, _state = popup
     widget.refresh(_index(20))
     widget.show_below(QPushButton("anchor"))
@@ -248,8 +282,10 @@ def test_search_no_source_matches_empty_source_rows(popup):
 
     assert device.isHidden() is False
     assert ecu.isHidden() is False
-    assert [row.text() for row in device.value_rows()] == ["（无来源）  (1)"]
-    assert [row.text() for row in ecu.value_rows()] == ["（无来源）  (1)"]
+    assert [row.text() for row in device.value_rows()] == ["（无来源）"]
+    assert _counts(device) == ["1"]
+    assert [row.text() for row in ecu.value_rows()] == ["（无来源）"]
+    assert _counts(ecu) == ["1"]
     assert widget.search_hint.text() == "仅保留匹配的 1 项"
     assert widget.search_hint.isHidden() is False
 

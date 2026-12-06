@@ -7,6 +7,10 @@
 采集组 / 报文维度已移除：实测组值可达 310 个且语义混杂（CAN 报文 /
 采样任务），不适合作为复选框列表；组数据仍保留在 source_index 中，
 供 tooltip、底部信息条与身份匹配使用。
+
+外观：壳（圆角 + 投影 + 边框）自绘，批量操作为 ghost 小按钮 + 主色
+「完成」；浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），不提供
+拖拽调整大小。
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -29,7 +33,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.settings import AppSettings
 from src.ui import theme
 
 DIMENSIONS = (
@@ -39,6 +42,46 @@ DIMENSIONS = (
 DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
+
+#: 面板自绘圆角与投影外边距。Qt::Popup 无窗口框，拿不到平台阴影；圆角又必须
+#: 靠半透明背景才不露直角，所以整块壳由 ``paintEvent`` 自绘（见 SourceFilterPopup）。
+PANEL_RADIUS = 6
+PANEL_MARGIN = 10
+
+#: 派生色：行 hover 比按钮 hover 更浅；按压更深；主色按钮 hover 压暗一档。
+_ROW_HOVER = theme.mix_hex(theme.CHIP_OFF_BG, "#FFFFFF", 0.4)
+_GHOST_PRESSED = theme.mix_hex(theme.CHIP_OFF_BG, theme.TEXT_PRIMARY, 0.07)
+_ACCENT_DARK = theme.lighten_hex(theme.ACCENT, 0.87)
+
+#: 面板内 QSS。按钮 chrome 在这里自绘（ghost / 主色）而不是走平台原生壳：
+#: 浮层是无框 Popup 面板，原生 Aqua 按钮与全应用的扁平语言（rail / tab strip /
+#: chip）不是同一套，且原生壳在无框浮层里尺寸档位不可控。
+_PANEL_QSS = (
+    f"QLineEdit {{ border: 1px solid {theme.CHIP_OFF_BD};"
+    " border-radius: 6px; padding: 5px 8px; font-size: 12px;"
+    f" background: {theme.BG}; }}"
+    f"QLineEdit:focus {{ border: 1px solid {theme.ACCENT}; }}"
+    "QToolButton { border: none; background: transparent; padding: 0; }"
+    f"QToolButton:hover {{ background: {theme.CHIP_OFF_BG};"
+    " border-radius: 4px; }"
+    "QCheckBox { font-size: 12px; padding: 2px 0; }"
+    "#sourceRow { background: transparent; border-radius: 4px; }"
+    f"#sourceRow:hover {{ background: {_ROW_HOVER}; }}"
+    f"#sourceCount {{ color: {theme.TEXT_MUTED}; font-size: 11px; }}"
+    "QPushButton#ghostSmall { border: 1px solid transparent;"
+    " background: transparent; border-radius: 4px; padding: 3px 8px;"
+    f" color: {theme.TEXT_PRIMARY}; font-size: 12px; }}"
+    f"QPushButton#ghostSmall:hover {{ background: {theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#ghostSmall:pressed {{ background: {_GHOST_PRESSED}; }}"
+    f"QPushButton#primaryAction {{ border: 1px solid {theme.ACCENT};"
+    f" background: {theme.ACCENT}; border-radius: 6px; padding: 3px 14px;"
+    " color: #FFFFFF; font-size: 12px; }"
+    f"QPushButton#primaryAction:hover {{ border-color: {_ACCENT_DARK};"
+    f" background: {_ACCENT_DARK}; }}"
+    "QPushButton#moreAction { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 4px; }"
+)
 
 
 def _norm(value) -> str:
@@ -156,6 +199,9 @@ class SourceFilterState:
 class _Section(QWidget):
     """单维度：启用开关 + 折叠 + 值勾选列表。"""
 
+    #: 点「显示全部」后通知外部重新按内容定高
+    expanded = Signal()
+
     def __init__(
         self,
         key: str,
@@ -185,12 +231,16 @@ class _Section(QWidget):
         self.collapse_btn.setCheckable(True)
         self.collapse_btn.setChecked(True)
         self.collapse_btn.setAutoRaise(True)
+        self.collapse_btn.setFixedSize(16, 16)
         self.collapse_btn.setToolTip("展开 / 折叠")
         header.addWidget(self.collapse_btn)
         self.enable_check = QCheckBox(label, self)
         header.addWidget(self.enable_check)
         self.summary = QLabel("未启用", self)
         self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.summary.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         header.addWidget(self.summary, 1)
         layout.addLayout(header)
 
@@ -220,12 +270,10 @@ class _Section(QWidget):
             with QSignalBlocker(check):
                 check.setChecked(value not in excluded)
         paused = not self._state.enabled.get(self.key)
-        self.body.setProperty("paused", paused)
-        # 停用仅染色，值仍可点击（点击即自动启用，需求 S1）
+        # 停用只弱化标题行：值保持正常可读（未参与筛选 ≠ 不可用），
+        # 点击任一值仍会自动启用该维度（需求 S1）。
         color = theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY
-        self.body.setStyleSheet(
-            f"QCheckBox, QLabel {{ color: {color}; font-size: 12px; }}"
-        )
+        self.enable_check.setStyleSheet(f"QCheckBox {{ color: {color}; }}")
 
     def has_real_values(self) -> bool:
         """该维度是否存在非空来源值（空来源不算可筛选项）。"""
@@ -309,8 +357,6 @@ class _Section(QWidget):
         self._clear_body()
         filtered = self._filtered_values()
         if not filtered:
-            self._value_checks = []
-            self._value_map = []
             hint = QLabel(
                 "没有匹配的来源" if self._search else "无可用值", self.body
             )
@@ -327,23 +373,33 @@ class _Section(QWidget):
         excluded = self._state.excluded.get(self.key, set())
         for value, count in filtered[:limit]:
             label = "（无来源）" if not value else value
-            check = QCheckBox(f"{label}  ({count})", self.body)
+            # 行 = 勾选框（占满）+ 右侧计数；整行 hover 浅底，热区不只字面
+            row = QWidget(self.body)
+            row.setObjectName("sourceRow")
+            row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(4, 1, 4, 1)
+            row_layout.setSpacing(6)
+            check = QCheckBox(label, row)
             check.setToolTip(label)
             check.setChecked(value not in excluded)
             check.toggled.connect(
                 lambda checked, v=value: self._on_value_toggled(v, checked)
             )
-            self.body_layout.addWidget(check)
+            count_label = QLabel(str(count), row)
+            count_label.setObjectName("sourceCount")
+            row_layout.addWidget(check, 1)
+            row_layout.addWidget(count_label, 0)
+            self.body_layout.addWidget(row)
             self._value_checks.append(check)
             self._value_map.append((value, check))
         if not self._search and len(filtered) > limit:
             more = QPushButton(
                 f"显示全部 {len(filtered)} 项", self.body
             )
+            more.setObjectName("moreAction")
             more.setFlat(True)
-            more.setStyleSheet(
-                f"color: {theme.ACCENT}; font-size: 11px; text-align: left;"
-            )
+            more.setCursor(Qt.CursorShape.PointingHandCursor)
             more.clicked.connect(self._show_all)
             self.body_layout.addWidget(more)
 
@@ -351,80 +407,16 @@ class _Section(QWidget):
         self._limit = max(self._limit, len(self._counts))
         self._rebuild_body()
         self.sync()
-
-
-class _Grip(QWidget):
-    """右下角自绘拖拽柄，只在真实拖动后发信号。
-
-    macOS + Qt 6.12 下 QSizeGrip 位于 Qt::Popup 窗口时，按下鼠标即
-    SIGSEGV（普通窗口正常）；这里手动计算尺寸，不依赖平台实现。
-    """
-
-    drag_finished = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(14, 14)
-        self.setCursor(Qt.CursorShape.SizeFDiagCursor)
-        self.setToolTip("拖动调整大小")
-        self._press_global: QPoint | None = None
-        self._press_size = None
-        self._moved = False
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        pen = QPen(QColor(theme.TEXT_MUTED))
-        painter.setPen(pen)
-        width, height = self.width(), self.height()
-        for offset in (4, 8, 12):
-            painter.drawLine(
-                width - offset, height - 2, width - 2, height - offset
-            )
-        painter.end()
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
-            return
-        self._press_global = event.globalPosition().toPoint()
-        self._press_size = self.window().size()
-        self._moved = False
-        event.accept()
-
-    def mouseMoveEvent(self, event) -> None:
-        if self._press_global is None:
-            super().mouseMoveEvent(event)
-            return
-        delta = event.globalPosition().toPoint() - self._press_global
-        if delta.manhattanLength() >= 2:
-            self._moved = True
-        window = self.window()
-        width = self._press_size.width() + delta.x()
-        height = self._press_size.height() + delta.y()
-        window.resize(
-            min(max(window.minimumWidth(), width), window.maximumWidth()),
-            min(max(window.minimumHeight(), height), window.maximumHeight()),
-        )
-        event.accept()
-
-    def mouseReleaseEvent(self, event) -> None:
-        if (
-            event.button() != Qt.MouseButton.LeftButton
-            or self._press_global is None
-        ):
-            super().mouseReleaseEvent(event)
-            return
-        moved = self._moved
-        self._press_global = None
-        self._press_size = None
-        self._moved = False
-        event.accept()
-        if moved:
-            self.drag_finished.emit()
+        self.expanded.emit()
 
 
 class SourceFilterPopup(QFrame):
-    """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。"""
+    """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
+
+    壳（圆角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
+    拿不到平台阴影；圆角又必须靠半透明背景才不露直角。浮层尺寸完全由内容
+    决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+    """
 
     filter_changed = Signal()
 
@@ -436,23 +428,20 @@ class SourceFilterPopup(QFrame):
             key: Counter() for key in DIMENSION_KEYS
         }
         self._has_any_source = False
-        self._has_saved_size = False
         self.setObjectName("sourceFilterPopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setWindowFlags(
             Qt.WindowType.Popup
             | Qt.WindowType.FramelessWindowHint
         )
-        self.setStyleSheet(
-            f"#sourceFilterPopup {{ background: #FFFFFF; border: 1px solid "
-            f"{theme.SEP}; }}"
-            f"QLineEdit {{ border: 1px solid {theme.SEP};"
-            f" border-radius: {theme.R_FIELD}px;"
-            f" padding: 3px 6px; font-size: 12px; }}"
-        )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(
+            PANEL_MARGIN + 10,
+            PANEL_MARGIN + 6,
+            PANEL_MARGIN + 10,
+            PANEL_MARGIN + 8,
+        )
         layout.setSpacing(6)
 
         title = QLabel("筛选", self)
@@ -493,6 +482,7 @@ class SourceFilterPopup(QFrame):
         body_layout.setSpacing(2)
         for key, label in DIMENSIONS:
             section = _Section(key, label, state, self._emit_changed)
+            section.expanded.connect(self._fit_to_content)
             self._sections.append(section)
             body_layout.addWidget(section)
         body_layout.addStretch(1)
@@ -500,9 +490,11 @@ class SourceFilterPopup(QFrame):
         self._scroll = scroll
         layout.addWidget(scroll, 1)
 
-        footer = QHBoxLayout()
-        footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(6)
+        # 批量操作工具条（搜索框下方）：小号 ghost + 主色「完成」。
+        # objectName 必须先于 setStyleSheet 设置：id 选择器不会因改名重新 polish。
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(6)
         for text, slot in (
             ("全选", self._select_all),
             ("反选", self._invert),
@@ -510,26 +502,43 @@ class SourceFilterPopup(QFrame):
             ("重置", self._reset),
         ):
             button = QPushButton(text, self)
+            button.setObjectName("ghostSmall")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(slot)
-            footer.addWidget(button)
-        footer.addStretch(1)
+            toolbar.addWidget(button)
+        toolbar.addStretch(1)
         done = QPushButton("完成", self)
+        done.setObjectName("primaryAction")
+        done.setCursor(Qt.CursorShape.PointingHandCursor)
         done.clicked.connect(self.close)
-        footer.addWidget(done)
-        self._grip = _Grip(self)
-        self._grip.drag_finished.connect(self._on_grip_released)
-        footer.addWidget(self._grip)
-        layout.addLayout(footer)
+        toolbar.addWidget(done)
+        layout.insertLayout(layout.indexOf(self.search_input) + 1, toolbar)
 
-        self.setMinimumHeight(240)
+        self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
+        self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
-        saved = AppSettings().get_source_filter_popup_size()
-        if saved is not None:
-            self.resize(
-                max(saved[0], self.minimumWidth()),
-                max(saved[1], self.minimumHeight()),
+
+    # -- 壳自绘 -------------------------------------------------------
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
+        """圆角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        margin = PANEL_MARGIN
+        rect = QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i in range(margin, 0, -1):
+            spread = i * 0.55
+            shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
+            painter.setBrush(QColor(0, 0, 0, 7))
+            painter.drawRoundedRect(
+                shadow, PANEL_RADIUS + spread, PANEL_RADIUS + spread
             )
-            self._has_saved_size = True
+        painter.setBrush(QColor(theme.BG))
+        painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
+        painter.drawRoundedRect(
+            rect.adjusted(0.5, 0.5, -0.5, -0.5), PANEL_RADIUS, PANEL_RADIUS
+        )
+        painter.end()
 
     # -- 外部接口 -----------------------------------------------------
     def refresh(self, source_index: dict | None) -> None:
@@ -551,6 +560,60 @@ class SourceFilterPopup(QFrame):
             # 空数据由 _empty_hint 单独承载，避免与搜索提示双显
             self.search_hint.setText("")
             self.search_hint.setVisible(False)
+        self._fit_to_content()
+
+    def _invalidate_layouts(self) -> None:
+        """测量前把整条布局链置脏并强制激活。
+
+        分区重建行之后，各级父布局的缓存尺寸不会同步刷新（实测分区报 127/103
+        而父布局仍报 68、分区自身在激活前只算到标题行），必须显式失效 + 激活。
+        """
+        layouts = [self.layout(), self._scroll.widget().layout()]
+        for section in self._sections:
+            layouts.append(section.layout())
+            layouts.append(section.body.layout())
+        for layout in layouts:
+            if layout is None:
+                continue
+            layout.invalidate()
+            layout.activate()
+
+    def _content_height(self) -> int:
+        """列表内容高度 = 可见分区高度之和 + 段间距。"""
+        self._invalidate_layouts()
+        visible = [s for s in self._sections if not s.isHidden()]
+        if not visible:
+            return 0
+        layout = self._scroll.widget().layout()
+        spacing = layout.spacing() if layout is not None else 0
+        return sum(s.sizeHint().height() for s in visible) + spacing * (
+            len(visible) - 1
+        )
+
+    def _preferred_size(self, max_h: int) -> tuple[int, int]:
+        """按内容算尺寸：高度 = 壳外框 + 列表内容，超出封顶后滚动。
+
+        QScrollArea 的 sizeHint 很小，直接用 popup 的 sizeHint 会得到一个
+        远小于内容的高度（内容被裁 + 冒滚动条），所以要把列表内容高度加回来。
+        """
+        chrome = self.sizeHint().height() - self._scroll.sizeHint().height()
+        height = max(
+            self.minimumHeight(), min(chrome + self._content_height(), max_h)
+        )
+        width = max(
+            380, self.sizeHint().width(), self.layout().minimumSize().width()
+        )
+        return width, height
+
+    def _fit_to_content(self) -> None:
+        """内容变化（搜索 / 显示全部 / 刷新）后重新定高；不可见时不动。"""
+        if not self.isVisible():
+            return
+        max_h = self.maximumHeight()
+        if max_h <= 0 or max_h > 100000:
+            max_h = 480
+        _width, height = self._preferred_size(max_h)
+        self.resize(self.width(), height)
 
     def show_below(self, anchor: QWidget) -> None:
         screen = (
@@ -569,15 +632,7 @@ class SourceFilterPopup(QFrame):
             else 480
         )
         self.setMaximumHeight(max_h)
-        if self._has_saved_size:
-            width = self.width()
-            height = min(self.height(), max_h)
-        else:
-            hint = self.sizeHint()
-            width = max(
-                380, hint.width(), self.layout().minimumSize().width()
-            )
-            height = max(240, min(hint.height(), max_h))
+        width, height = self._preferred_size(max_h)
         if available is not None:
             width = min(width, available.width() - 20)
             height = min(height, max_h)
@@ -592,14 +647,22 @@ class SourceFilterPopup(QFrame):
         self.move(pos)
         self.show()
         self.raise_()
+        # Qt::Popup 默认不会成为 key window；不激活的话键盘事件会继续发给
+        # 主窗口当前焦点控件（实测：在搜索框打字，字符跑到「变量名关键词」）。
+        self.activateWindow()
+        self.search_input.setFocus(Qt.FocusReason.PopupFocusReason)
 
-    def _on_grip_released(self) -> None:
-        width = max(self.minimumWidth(), self.width())
-        height = min(
-            max(self.minimumHeight(), self.height()), self.maximumHeight()
-        )
-        AppSettings().set_source_filter_popup_size(width, height)
-        self._has_saved_size = True
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """Esc 关闭。
+
+        搜索框接管焦点后，Qt 对 Popup 的内置 Esc 处理不再必然生效，
+        这里显式兜底，保证浮层始终可键盘退出。
+        """
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def sections(self) -> list[_Section]:
         return list(self._sections)
@@ -622,6 +685,7 @@ class SourceFilterPopup(QFrame):
             section.set_values(self._counts[section.key], text)
         self._apply_visibility(text)
         self._update_search_hint(text)
+        self._fit_to_content()
 
     def _update_search_hint(self, text: str) -> None:
         text = (text or "").strip()
