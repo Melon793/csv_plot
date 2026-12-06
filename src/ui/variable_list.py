@@ -23,7 +23,6 @@ from src.ui.drag_drop import build_var_mimedata
 from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
 from src.ui.identity_labels import (
     bare_name,
-    display_label,
     identity_line,
     source_short_label,
 )

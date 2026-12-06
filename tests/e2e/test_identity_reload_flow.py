@@ -37,7 +37,7 @@ def reload_files(tmp_path):
 
 
 def test_display_layers_show_bare_names_without_internal_suffix(
-    mdf_window, mdf_files, qapp
+    mdf_window, mdf_files, qapp  # noqa: F811 - fixture
 ):
     """V5/V13：同名组加载后，变量列表与图例都显示裸名，不出现 _G。"""
     mw, load = mdf_window
@@ -61,7 +61,7 @@ def test_display_layers_show_bare_names_without_internal_suffix(
 
 
 def test_reload_follows_identity_and_preserves_style(
-    mdf_window, reload_files, auto_accept_identity_dialog, qapp
+    mdf_window, reload_files, auto_accept_identity_dialog, qapp  # noqa: F811 - fixture
 ):
     mw, load = mdf_window
     a, b = reload_files

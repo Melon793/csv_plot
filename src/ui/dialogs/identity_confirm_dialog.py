@@ -15,7 +15,6 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,

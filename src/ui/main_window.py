@@ -41,7 +41,7 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
     ChromeButton,
     native_push_height,
 )
-from src.ui import action_receipts, theme  # noqa: E402  # 段间竖线色值与抽屉共用同一份色板
+from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
     QEvent,
@@ -3009,10 +3009,7 @@ class MainWindow(QMainWindow):
         current_vars = list(self.loader.var_names)
         # 身份匹配 D12：resolve 前置到调用方，匹配、套用与播报共享同一快照。
         # CSV 无 get_channel_info → 原样返回（D8）。
-        from src.core.curve_proposal import (
-            build_resolved_snapshot,
-            propose_identities,
-        )
+        from src.core.curve_proposal import propose_identities
         from src.core.template_identity import merge_demoted, resolve_identity_snapshot
         raw_config = config
         snapshot = resolve_identity_snapshot(config, self.loader)

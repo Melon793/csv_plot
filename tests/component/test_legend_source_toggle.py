@@ -9,7 +9,6 @@
 """
 
 import re
-import types
 
 import pandas as pd
 import pytest

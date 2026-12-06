@@ -105,7 +105,9 @@ def test_name_filter_matches_bare_name_not_internal(qapp):
 def test_source_filter_combines_with_keywords(qapp):
     table, _loader, _names, units = _table(qapp)
 
-    dev1 = lambda info: (info or {}).get("device") == "Dev1"
+    def dev1(info):
+        return (info or {}).get("device") == "Dev1"
+
     table.hide_non_matching(["press"], [], units, source_filter=dev1)
 
     visible = [
