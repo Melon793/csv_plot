@@ -234,6 +234,9 @@ def propose_resolutions(
             siblings=context.siblings,
         )
         if dem:
+            # 与级联同口径（template_identity._resolve_identity_snapshot）：
+            # 降占位即释放字面名，后置曲线可经 L1 合法占用该名并绘制。
+            resolver.release(name)
             status, target, basis = STATUS_DEMOTED, "", "身份矛盾，无法唯一重映射"
         elif new != name:
             status, target, basis = STATUS_REMAPPED, new, "级联唯一命中"
@@ -376,6 +379,14 @@ def build_resolved_snapshot(
             # 不能用来匹配用户对旧名的映射）
             old_settings = dict(orig_plot.curve_settings or {})
             old_identities = dict(orig_plot.curve_identities or {})
+            # 占位侧元数据键须跟随 base 快照的级联改名（与 resolve 的
+            # _rename_metadata 同口径），否则身份/设置挂在旧键上与占位名
+            # 脱钩，下次解析丢元数据。
+            invalid_rename = {
+                name: base.remap[name]
+                for name in (orig_plot.invalid_curves or ())
+                if name in base.remap
+            }
             moved_settings: dict = {}
             moved_identities: dict = {}
             for old_name in orig_plot.curves:
@@ -402,11 +413,12 @@ def build_resolved_snapshot(
                     if old_name not in demoted:
                         demoted.append(old_name)
                     placeholders.append(old_name)
-            # 未绑定到本次曲线名的元数据（孤儿条目）原样保留
+            # 未绑定到本次曲线名的元数据（孤儿条目）原样保留；
+            # 占位改名过的键迁到 base 解析后的名字
             for key, value in old_settings.items():
-                moved_settings.setdefault(key, value)
+                moved_settings.setdefault(invalid_rename.get(key, key), value)
             for key, value in old_identities.items():
-                moved_identities.setdefault(key, value)
+                moved_identities.setdefault(invalid_rename.get(key, key), value)
 
             plot.curves = final_curves
             invalid = [

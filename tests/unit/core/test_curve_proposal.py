@@ -17,6 +17,7 @@ from tests.unit.core.test_template_identity import (
     blf_info,
     mdf_identity,
     mdf_info,
+    session,
 )
 from tests.unit.core.test_template_identity_r2 import (
     IDENTITY as R2_IDENTITY,
@@ -277,6 +278,36 @@ class TestBuildResolvedSnapshot:
         # 顶层 plots 是 pages[0] 的镜像，必须同步重写
         assert snapshot.config.plots[0].curves == ["A_G0", "B_G5"]
 
+    def test_placeholder_metadata_follows_cascade_rename(self):
+        """占位侧元数据键跟随 base 快照的级联改名迁移，旧键不残留。"""
+        from src.core.curve_proposal import build_resolved_snapshot
+        from src.core.template_identity import resolve_identity_snapshot
+
+        cfg = session(PlotConfig(
+            curves=["A"],
+            invalid_curves=["Old_G0"],
+            curve_settings={"Old_G0": {"factor": 2.0}},
+            curve_identities={
+                "A": mdf_identity("A", "bar", "Dev1", "ECU_A"),
+                "Old_G0": mdf_identity("Press", "degC", "Dev1", "ECU_A"),
+            },
+        ))
+        loader = FakeLoader({
+            "A": mdf_info("A", "bar", "Dev1", "ECU_A"),
+            "Press_G0": mdf_info("Press", "degC", "Dev1", "ECU_A"),
+        })
+        base = resolve_identity_snapshot(cfg, loader)
+        assert base.config.pages[0].plots[0].invalid_curves == ["Press_G0"]
+
+        proposals = propose_identities(cfg, loader)
+        snapshot = build_resolved_snapshot(cfg, proposals, {0: "A"}, loader)
+        plot = snapshot.config.pages[0].plots[0]
+        assert plot.invalid_curves == ["Press_G0"]
+        assert "Press_G0" in plot.curve_identities
+        assert "Old_G0" not in plot.curve_identities
+        assert plot.curve_settings.get("Press_G0") == {"factor": 2.0}
+        assert "Old_G0" not in plot.curve_settings
+
     def test_reused_base_snapshot_avoids_second_resolve(self, monkeypatch):
         import src.core.template_identity as ti
         from src.core.curve_proposal import build_resolved_snapshot
@@ -300,6 +331,32 @@ class TestBuildResolvedSnapshot:
 
 
 class TestReservationConsistency:
+    def test_demoted_name_claimable_like_cascade(self):
+        """先降后占：本行降占位即释放字面名，后置曲线可经 L1 合法占用
+        （与 resolve_identity_snapshot 的 demote→release 同口径）。"""
+        from src.core.template_identity import resolve_identities
+
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "degC", "Dev1", "ECU_A"),
+            "Press_G1": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        cfg = session(PlotConfig(
+            curves=["Press_G0", "Old"],
+            curve_identities={
+                "Press_G0": mdf_identity("Press", "bar"),  # 无 SI，单位矛盾
+                "Old": mdf_identity("Press", "degC", "Dev1", "ECU_A"),  # 全 SI
+            },
+        ))
+        _resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {"Old": "Press_G0"}
+        assert demoted == []
+
+        proposals = propose_identities(cfg, loader)
+        by_name = {p.template_name: p for p in proposals}
+        assert by_name["Press_G0"].status == "demoted"
+        assert by_name["Old"].status == "remapped"
+        assert by_name["Old"].target == "Press_G0"
+
     def test_template_names_reserved_like_cascade(self):
         """提案必须先预占模板字面名，结果必须与 resolve_identity_snapshot 一致。"""
         from src.core.template_identity import resolve_identities
