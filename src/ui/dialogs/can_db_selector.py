@@ -22,7 +22,7 @@ import threading
 from html import escape
 
 from PySide6.QtCore import QMimeData, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag
+from PySide6.QtGui import QColor, QDrag, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -72,7 +72,7 @@ from src.utils.paths import normalize_input_path
 
 logger = get_logger("ui.can_db_selector")
 
-_COLUMNS = ("优先级", "文件", "类型", "报文数 / 信号数", "命中", "备注", "状态")
+_COLUMNS = ("#", "文件", "类型", "报文 / 信号", "命中", "备注", "状态")
 
 #: 备注列下标（抽屉清单表与选库框同序）：放在状态列前，紧邻「这个库现在
 #: 好不好用」的结论，备注解释的正是「为什么选 / 为什么弃用它」。
@@ -124,6 +124,29 @@ class _Row:
 
 
 _DB_MIME = "application/x-canview-db"
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self, text: str, parent: QWidget | None = None):
+        self._full_text = text
+        super().__init__(text, parent)
+        self.setMinimumWidth(0)
+        self.setToolTip(text)
+
+    def _elided_text(self) -> str:
+        return self.fontMetrics().elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, self.contentsRect().width()
+        )
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(
+            self.contentsRect(),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._elided_text(),
+        )
 
 
 class _PoolTable(QTableWidget):
@@ -301,6 +324,8 @@ class CanDatabaseSelectorDialog(QDialog):
         self._user_edited = False
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
         self._bind_user_toggled = False
+        self._fit_timer: QTimer | None = None
+        self._compact_minimums = False
 
         self._build_ui()
         if initial_paths:
@@ -332,6 +357,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._append_notice(BLF_TEXT_PRESCAN_SKIPPED)
             return
         self._prescan_state = "running"
+        self._update_prescan_label()
         self._prescan_box = []
         self._prescan_cancel = False
         self._prescan_thread = threading.Thread(
@@ -385,6 +411,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._prescan_counts = counts
             self._prescan_total = sum(counts.values())
         self._apply_prescan_results()
+        self._update_prescan_label()
         self._rebuild_channel_table()
 
     def _hit_frames_of(self, row: _Row) -> int:
@@ -415,6 +442,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self.notice.setText(self.notice.text() + "<br>" + text)
         else:
             self.set_notice(text)
+        self._post_fit_height()
 
     def _show_sort_notice(self) -> None:
         self._append_notice(
@@ -437,17 +465,21 @@ class CanDatabaseSelectorDialog(QDialog):
         layout.setSpacing(6)
         layout.setContentsMargins(12, 12, 12, 12)
 
-        title = QLabel(
-            "BLF 只记录原始报文，需数据库才能还原出信号。"
-        )
-        title.setStyleSheet("font-weight: bold; font-size: 13px;")
-        title.setWordWrap(True)
-        layout.addWidget(title)
-
-        self.subtitle = QLabel(self._subtitle_text())
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+        self.subtitle = _ElidedLabel(self._subtitle_text(), self)
         self.subtitle.setStyleSheet("color: #666; font-size: 12px;")
-        self.subtitle.setWordWrap(True)
-        layout.addWidget(self.subtitle)
+        self.subtitle.setMinimumWidth(0)
+        header_row.addWidget(self.subtitle)
+        self.prescan_label = QLabel("", self)
+        self.prescan_label.setStyleSheet("color: #666; font-size: 12px;")
+        header_row.addWidget(self.prescan_label)
+        header_row.addStretch(1)
+        self.title = QLabel("ⓘ BLF 只记录原始报文，需数据库才能还原出信号。", self)
+        self.title.setStyleSheet("font-size: 12px; color: #666;")
+        self.title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header_row.addWidget(self.title)
+        layout.addLayout(header_row)
 
         # 路径记忆命中但有文件缺失（§5.1 的 C 路径）时的黄条说明
         self.notice = QLabel("")
@@ -459,6 +491,36 @@ class CanDatabaseSelectorDialog(QDialog):
         )
         self.notice.setVisible(False)
         layout.addWidget(self.notice)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+        self.add_btn = QPushButton("＋ 添加文件…")
+        self.add_btn.clicked.connect(self._on_add_files)
+        toolbar.addWidget(self.add_btn)
+        toolbar.addSpacing(6)
+        priority_label = QLabel("优先级")
+        priority_label.setStyleSheet("color: #666;")
+        toolbar.addWidget(priority_label)
+        self.up_btn = QPushButton("↑")
+        self.up_btn.setFixedWidth(44)
+        self.up_btn.setToolTip("提高优先级")
+        self.up_btn.clicked.connect(lambda: self._move_current(-1))
+        toolbar.addWidget(self.up_btn)
+        self.down_btn = QPushButton("↓")
+        self.down_btn.setFixedWidth(44)
+        self.down_btn.setToolTip("降低优先级")
+        self.down_btn.clicked.connect(lambda: self._move_current(1))
+        toolbar.addWidget(self.down_btn)
+        self.remove_btn = QPushButton("✕")
+        self.remove_btn.setFixedWidth(44)
+        self.remove_btn.setToolTip("移除选中的数据库")
+        self.remove_btn.clicked.connect(self._on_remove)
+        toolbar.addWidget(self.remove_btn)
+        toolbar.addStretch(1)
+        pool_hint = QLabel("拖行调优先级 · 同 ID 多库时排在上面的库生效")
+        pool_hint.setStyleSheet("color: #666; font-size: 11px;")
+        toolbar.addWidget(pool_hint)
+        layout.addLayout(toolbar)
 
         self.table = _PoolTable(self)
         self.table.setColumnCount(len(_COLUMNS))
@@ -495,32 +557,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self.table.itemChanged.connect(self._on_note_changed)
         layout.addWidget(self.table, 1)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        self.add_btn = QPushButton("添加文件…")
-        self.add_btn.clicked.connect(self._on_add_files)
-        btn_row.addWidget(self.add_btn)
-        self.remove_btn = QPushButton("移除")
-        self.remove_btn.clicked.connect(self._on_remove)
-        btn_row.addWidget(self.remove_btn)
-        self.up_btn = QPushButton("↑ 提高优先级")
-        self.up_btn.clicked.connect(lambda: self._move_current(-1))
-        btn_row.addWidget(self.up_btn)
-        self.down_btn = QPushButton("↓ 降低优先级")
-        self.down_btn.clicked.connect(lambda: self._move_current(1))
-        btn_row.addWidget(self.down_btn)
-        btn_row.addStretch(1)
-        layout.addLayout(btn_row)
-
-        hint = QLabel(
-            "ℹ 同一报文 ID 在多库中重复时，排在上面的库生效。"
-            "拖拽：库行上下拖 = 调优先级；拖到下方通道行 = 绑定。"
-        )
-        hint.setStyleSheet("color: #666;")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        # ---- 通道绑定分组（D1：多通道默认展开，单通道默认折叠）----------
+        # ---- 通道绑定分组（默认折叠，重复 ID / 已有绑定时展开）----------
         self.bind_box = QGroupBox("通道绑定")
         self.bind_box.setCheckable(True)
         self.bind_box.setChecked(True)
@@ -532,11 +569,7 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.setSpacing(4)
         group_layout.addWidget(self.bind_content)
 
-        def _toggle_content(checked: bool) -> None:
-            self._bind_user_toggled = True
-            self.bind_content.setVisible(bool(checked))
-
-        self.bind_box.toggled.connect(_toggle_content)
+        self.bind_box.toggled.connect(self._toggle_content)
 
         self.bind_summary = QLabel("")
         self.bind_summary.setTextFormat(Qt.TextFormat.RichText)
@@ -584,30 +617,70 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addWidget(self.bind_hint)
         layout.addWidget(self.bind_box)
 
-        self.remember_check = QCheckBox("记住此配置，下次打开同一文件自动预选")
-        self.remember_check.setChecked(True)
-        layout.addWidget(self.remember_check)
-
-        cfg_row = QHBoxLayout()
-        cfg_row.setSpacing(6)
-        self.save_cfg_btn = QPushButton("保存配置…")
-        self.save_cfg_btn.clicked.connect(self._on_save_config)
-        cfg_row.addWidget(self.save_cfg_btn)
-        self.load_cfg_btn = QPushButton("载入配置…")
-        self.load_cfg_btn.clicked.connect(self._on_load_config)
-        cfg_row.addWidget(self.load_cfg_btn)
-        cfg_row.addStretch(1)
-        layout.addLayout(cfg_row)
-
         self.button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel
         )
-        # 语义是「导入」而不是「打开」；按钮文案直接决定用户是否明白下一步
         self.button_box.button(QDialogButtonBox.StandardButton.Open).setText("导 入")
         self.button_box.button(QDialogButtonBox.StandardButton.Cancel).setText("取 消")
         self.button_box.accepted.connect(self._on_accept)
         self.button_box.rejected.connect(self.reject)
-        layout.addWidget(self.button_box)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        self.remember_check = QCheckBox("记住此配置，下次打开同一文件自动预选")
+        self.remember_check.setChecked(True)
+        footer.addWidget(self.remember_check)
+        self.cfg_btn = QPushButton("配置")
+        cfg_menu = QMenu(self.cfg_btn)
+        save_action = cfg_menu.addAction("保存配置…")
+        save_action.triggered.connect(self._on_save_config)
+        load_action = cfg_menu.addAction("载入配置…")
+        load_action.triggered.connect(self._on_load_config)
+        self.cfg_btn.setMenu(cfg_menu)
+        footer.addWidget(self.cfg_btn)
+        footer.addStretch(1)
+        footer.addWidget(self.button_box)
+        layout.addLayout(footer)
+
+    def _toggle_content(self, checked: bool) -> None:
+        self._bind_user_toggled = True
+        self.bind_content.setVisible(bool(checked))
+        self.bind_box.setTitle("通道绑定" if checked else self._summary_plain())
+        self._post_fit_height()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._post_fit_height()
+
+    def _post_fit_height(self) -> None:
+        if self._fit_timer is None:
+            self._fit_timer = QTimer(self)
+            self._fit_timer.setSingleShot(True)
+            self._fit_timer.timeout.connect(self._request_fit_height)
+        self._fit_timer.start(0)
+
+    def _request_fit_height(self) -> None:
+        if not self.isVisible():
+            return
+        lay = self.layout()
+        lay.invalidate()
+        lay.activate()
+        need = max(self.minimumSizeHint().height(), BLF_DB_DIALOG_SIZE[1])
+        screen = self.screen()
+        cap = screen.availableGeometry().height() - 80 if screen else need
+        if need > cap:
+            for table_min, bind_min in ((120, 64), (100, 52), (80, 44)):
+                self.table.setMinimumHeight(table_min)
+                self.bind_table.setMinimumHeight(bind_min)
+                lay.invalidate()
+                lay.activate()
+                if self.minimumSizeHint().height() <= cap:
+                    break
+            self._compact_minimums = True
+            logger.info("对话框内容高于可用屏幕 %dpt，已下调表格最小高度", cap)
+            need = min(self.minimumSizeHint().height(), cap)
+        if self.height() < need:
+            self.resize(self.width(), need)
 
     def _subtitle_text(self) -> str:
         from src.data.var_info import format_size
@@ -623,6 +696,17 @@ class CanDatabaseSelectorDialog(QDialog):
             parts.append(f"预计 {self._estimated_messages / 1_000_000:.1f} M 帧")
         return "   ".join(parts)
 
+    def _update_prescan_label(self) -> None:
+        if self._prescan_state == "running":
+            self.prescan_label.setText("预扫中…")
+            self.prescan_label.setToolTip("正在后台读取 BLF 报文 ID，完成后更新命中率")
+        elif self._prescan_state == "done":
+            self.prescan_label.setText(f"预扫完成 · {self._prescan_total:,} 帧")
+            self.prescan_label.setToolTip("")
+        else:
+            self.prescan_label.clear()
+            self.prescan_label.setToolTip("")
+
     def set_notice(self, text: str) -> None:
         """C 路径：告诉用户「为什么上次的库不能直接用」。"""
         if text:
@@ -631,6 +715,7 @@ class CanDatabaseSelectorDialog(QDialog):
         else:
             self.notice.setText("")
             self.notice.setVisible(False)
+        self._post_fit_height()
 
     # ------------------------------------------------------------------
     # 行管理
@@ -992,6 +1077,26 @@ class CanDatabaseSelectorDialog(QDialog):
                 )
         return text
 
+    def _summary_plain(self) -> str:
+        channels = self._channel_numbers()
+        bound = sum(ch in self._bindings for ch in channels)
+        parts = ["通道绑定", f"{len(channels)} 个通道"]
+        if bound:
+            parts.append(f"{bound} 个已单独绑定")
+        if self._prescan_state == "done" and self._prescan_total:
+            pool = {
+                r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
+            }
+            ok = 0
+            for (channel, aid, ext), count in self._prescan_counts.items():
+                defined = [
+                    path for path, ids in pool.items() if (aid, ext) in ids
+                ]
+                if any(path in self._binding_allowed(channel, pool) for path in defined):
+                    ok += count
+            parts.append(f"{ok / self._prescan_total * 100:.1f}% 可解出")
+        return " · ".join(parts)
+
     def _binding_button(self, channel: int) -> QToolButton:
         pool = self._pool_paths()
         current = self._bindings.get(channel)
@@ -1151,17 +1256,23 @@ class CanDatabaseSelectorDialog(QDialog):
         self.bind_table.setVisible(bool(channels))
         self.bind_summary.setText(self._summary_text())
         self.bind_hint.setText(
-            "通道号填 CANoe / 记录仪里看到的编号（1 基）。"
+            "拖库行到通道行 = 绑定。通道号填 CANoe / 记录仪里看到的编号（1 基）。"
             "已绑定通道只在其绑定库中找定义；找不到进未匹配列表，不会借用其他通道的库。"
         )
         if not self._bind_user_toggled:
-            # D1：多通道默认展开；单通道 / 尚无通道信息时默认折叠（后者展开
-            # 只为让「手动添加 / 先导入后重选」的出口可见）
-            expand = len(channels) > 1 or not channels
+            expand = (
+                bool(self._bindings)
+                or bool(self._duplicate_cross_channel_ids())
+                or not channels
+            )
             self.bind_box.blockSignals(True)
             self.bind_box.setChecked(expand)
             self.bind_box.blockSignals(False)
             self.bind_content.setVisible(expand)
+        self.bind_box.setTitle(
+            "通道绑定" if self.bind_box.isChecked() else self._summary_plain()
+        )
+        self._post_fit_height()
 
     # ------------------------------------------------------------------
     # 显式配置：保存 / 载入（旁车 YAML 或用户配置目录）

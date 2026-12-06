@@ -1008,7 +1008,7 @@ class CanDbDrawer(StatusDrawer):
     def _build(self) -> None:
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["优先级", "文件", "类型", "报文数 / 信号数", "备注", "状态"]
+            ["#", "文件", "类型", "报文 / 信号", "备注", "状态"]
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)

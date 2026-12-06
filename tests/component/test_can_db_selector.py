@@ -23,14 +23,15 @@ import os
 import pytest
 from shiboken6 import isValid
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHeaderView,
     QLabel,
     QMainWindow,
+    QPushButton,
 )
 
 from src.core.config import (
@@ -213,6 +214,15 @@ def test_the_dialog_keeps_the_specified_sizes(can_dialog_factory, qapp, dbc_a):
     assert dlg.acceptDrops() is True, "§5.2：把 dbc/arxml 直拖进对话框"
 
 
+def test_toolbar_and_configuration_use_native_push_buttons(can_dialog_factory, qapp):
+    dlg = can_dialog_factory()
+    try:
+        for button in (dlg.add_btn, dlg.up_btn, dlg.down_btn, dlg.remove_btn, dlg.cfg_btn):
+            assert isinstance(button, QPushButton)
+    finally:
+        dlg.deleteLater()
+
+
 def test_the_header_explains_why_a_database_is_needed(can_dialog_factory, qapp, tmp_path):
     blf = tmp_path / "log.blf"
     blf.write_bytes(b"\x00" * 2048)
@@ -220,6 +230,44 @@ def test_the_header_explains_why_a_database_is_needed(can_dialog_factory, qapp, 
     titles = [w for w in dlg.children() if isinstance(w, QLabel)]
     assert any("BLF 只记录原始报文" in w.text() for w in titles)
     assert "log.blf" in dlg.subtitle.text()
+
+
+def test_long_data_filename_is_elided_with_full_tooltip(can_dialog_factory, qapp, tmp_path):
+    data_file = tmp_path / ("Demo_" + "x" * 180 + ".blf")
+    dlg = can_dialog_factory(data_file=str(data_file))
+    try:
+        dlg.show()
+        dlg.resize(720, 520)
+        qapp.processEvents()
+        assert dlg.subtitle._elided_text() != dlg.subtitle.text()
+        assert "…" in dlg.subtitle._elided_text()
+        assert data_file.name in dlg.subtitle.toolTip()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_configuration_menu_actions_open_the_matching_dialogs(can_dialog_factory, qapp, dbc_a, monkeypatch):
+    import src.ui.dialogs.can_db_selector as cds
+
+    dlg = can_dialog_factory(initial_paths=[str(dbc_a)])
+    calls = []
+    try:
+        monkeypatch.setattr(
+            cds.QFileDialog, "getSaveFileName",
+            staticmethod(lambda *a, **k: (calls.append("save") or "", "")),
+        )
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a, **k: (calls.append("load") or "", "")),
+        )
+        actions = dlg.cfg_btn.menu().actions()
+        assert [action.text() for action in actions] == ["保存配置…", "载入配置…"]
+        for action in actions:
+            action.trigger()
+        assert calls == ["save", "load"]
+    finally:
+        dlg.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -888,7 +936,7 @@ def test_save_and_load_config_roundtrip(can_dialog_factory, qapp, tmp_path, monk
 # ---------------------------------------------------------------------------
 
 def test_single_channel_group_starts_collapsed_and_multi_expands(can_dialog_factory, qapp, tmp_path):
-    """D1：多通道默认展开；单通道默认折叠（评审 P1）。"""
+    """跨通道同 ID 展开；仅有多个通道但无重复时仍折叠。"""
     blf1, dbc1 = write_blf_pair(tmp_path / "one", n=8, buses=(0,))
     dlg1 = can_dialog_factory(
         data_file=str(blf1), initial_paths=[str(dbc1)]
@@ -911,6 +959,95 @@ def test_single_channel_group_starts_collapsed_and_multi_expands(can_dialog_fact
     finally:
         dlg2._shutdown_prescan()
         dlg2.deleteLater()
+
+
+def test_group_stays_collapsed_with_known_channels_and_no_binding(can_dialog_factory, qapp, tmp_path):
+    blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(
+        data_file="", initial_paths=[str(dbc)], known_channels=[(0, 20), (1, 5)]
+    )
+    try:
+        assert not dlg.bind_box.isChecked()
+        assert "2 个通道" in dlg.bind_box.title()
+        assert "优先级" not in dlg.bind_box.title()
+    finally:
+        dlg.deleteLater()
+
+
+def test_group_starts_expanded_with_existing_binding_or_missing_channels(can_dialog_factory, qapp, tmp_path):
+    blf, dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    cfg = CanBindings.from_paths([str(dbc)], {1: (str(dbc),)}, {})
+    dlg = can_dialog_factory(initial_paths=[str(dbc)], initial_cfg=cfg)
+    try:
+        assert dlg.bind_box.isChecked()
+        assert dlg.bind_box.title() == "通道绑定"
+    finally:
+        dlg.deleteLater()
+
+    empty = can_dialog_factory()
+    try:
+        assert empty.bind_box.isChecked()
+        assert not empty.bind_content.isHidden()
+    finally:
+        empty.deleteLater()
+
+
+def _dialog_rect(dlg, widget) -> QRect:
+    return QRect(widget.mapTo(dlg, QPoint(0, 0)), widget.size())
+
+
+def _assert_layout_not_overlapping(dlg) -> None:
+    table_rect = _dialog_rect(dlg, dlg.table)
+    widgets = [
+        dlg.add_btn, dlg.up_btn, dlg.down_btn, dlg.remove_btn,
+        dlg.bind_box, dlg.remember_check, dlg.button_box,
+    ]
+    if dlg.notice.isVisibleTo(dlg):
+        widgets.append(dlg.notice)
+    for widget in widgets:
+        assert widget.isVisibleTo(dlg)
+        assert not table_rect.intersects(_dialog_rect(dlg, widget)), (
+            f"表格与 {widget.objectName() or widget.text()} 重叠"
+        )
+
+
+@pytest.mark.parametrize("expand,notice", [(False, False), (True, False), (True, True)])
+def test_layout_never_overlaps(can_dialog_factory, qapp, tmp_path, expand, notice):
+    paths = [str(write_dbc(tmp_path / f"db{i}.dbc")) for i in range(6)]
+    dlg = can_dialog_factory(
+        initial_paths=paths, known_channels=[(0, 20), (1, 20), (2, 20)]
+    )
+    try:
+        dlg.show()
+        qapp.processEvents()
+        if expand:
+            dlg.bind_box.setChecked(True)
+        if notice:
+            dlg.set_notice("上次使用的数据库中有 2 个文件不存在或无法读取。")
+        qapp.processEvents()
+        _assert_layout_not_overlapping(dlg)
+        cap = dlg.screen().availableGeometry().height() - 80
+        assert dlg.height() >= min(dlg.minimumSizeHint().height(), cap)
+        height = dlg.height()
+        dlg.bind_box.setChecked(not dlg.bind_box.isChecked())
+        dlg.bind_box.setChecked(expand)
+        qapp.processEvents()
+        assert dlg.height() >= height
+        _assert_layout_not_overlapping(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_status_column_fits_longest_fixed_status(can_dialog_factory, qapp):
+    dlg = can_dialog_factory()
+    try:
+        metrics = QFontMetrics(dlg.table.font())
+        available = dlg.table.columnWidth(6) - 12
+        for text in ("✔ 已加载", "⚠ 无 CAN 报文"):
+            assert metrics.horizontalAdvance(text) <= available
+    finally:
+        dlg.deleteLater()
 
 
 def test_dropping_a_dbc_file_onto_the_pool_table_still_adds_it(can_dialog_factory, qapp, tmp_path):
