@@ -357,6 +357,7 @@ def test_text_scale_preserves_style_parity(demo_snapshot) -> None:
     scaled_font = scaled.plot_items[
         demo_snapshot.plots[0].plot_id
     ].getAxis("bottom").style["tickFont"].pointSizeF()
+    assert scaled_font / baseline_font == pytest.approx(1.2)
 
 
 def test_text_scale_no_source_size_falls_back_to_factor(demo_snapshot) -> None:
