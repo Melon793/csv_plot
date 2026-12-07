@@ -1732,6 +1732,80 @@ def test_a_manual_expand_survives_channel_table_rebuilds(can_dialog_factory, qap
         dlg.deleteLater()
 
 
+# ---------------------------------------------------------------------------
+# 库组合推荐：两个口径必须分别标注，推荐范围只在用户已添加的库里
+# ---------------------------------------------------------------------------
+
+def test_the_recommendation_states_both_coverage_scopes(
+        can_dialog_factory, qapp, tmp_path):
+    """推荐区给出「用哪几个库」，并把两个口径分别标出来。
+
+    「仅用这几个库」（未绑定语义）是完整池覆盖率的下界，「按通道」（已绑定、
+    不回落）是真实覆盖率 —— 两者可以不同，混着说就会误导。
+    """
+    blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
+    # 0x7FF 只在日志里、不在 dbc_full 里 —— 两个库互补，推荐才会给出组合
+    dbc_extra = write_dbc(
+        tmp_path / "extra.dbc", [_frame(can_id=0x7FF, name="Extra")]
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_full), str(dbc_extra)]
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done"
+        pool_text = dlg.recommend_pool.text()
+        assert "推荐组合" in pool_text
+        assert "仅用这几个" in pool_text, "全局推荐必须写明是「仅用所选库」的口径"
+        assert "单用" in pool_text, "推荐多个库时还要给出单库独占占比"
+        channel_text = dlg.recommend_channel.text()
+        assert "按通道" in channel_text
+        assert "CAN1" in channel_text and "CAN2" in channel_text
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_the_recommendation_only_covers_the_libraries_the_user_added(
+        can_dialog_factory, qapp, tmp_path):
+    """推荐只在用户已添加的库里算：不扫描目录、不引入用户没加过的库。"""
+    blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_full)]
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        rec = dlg._recommendation
+        assert rec is not None
+        assert set(rec.libraries) <= {str(dbc_full)}
+        assert set(rec.per_library) == {str(dbc_full)}
+        for chan_rec in rec.per_channel.values():
+            assert set(chan_rec.libraries) <= {str(dbc_full)}
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_the_sampled_recommendation_marks_its_percentages_as_estimates(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """采样模式下推荐的百分比同样带「≈」：估计值不能看起来像精确值。"""
+    blf, dbc_full = write_blf_pair(tmp_path, n=8, buses=(0,))
+    monkeypatch.setattr("src.data.blf_loader.BLF_SCAN_CHUNK_MESSAGES", 4)
+    monkeypatch.setattr(
+        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_SAMPLE_FRAMES", 4
+    )
+    dlg = can_dialog_factory(data_file=str(blf), initial_paths=[str(dbc_full)])
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done"
+        assert dlg._prescan_truncation.get("reason") == "max_frames"
+        assert "≈" in dlg.recommend_pool.text()
+        assert "≈" in dlg.recommend_channel.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
 def test_load_config_reorders_existing_pool_to_yaml_priority(can_dialog_factory, qapp, tmp_path, monkeypatch):
     """P1-3（第 5 轮）：载入配置必须把已有池重排成 YAML 顺序。
 

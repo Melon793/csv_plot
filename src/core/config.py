@@ -409,6 +409,19 @@ BLF_TEXT_PROBE_LIMIT = (
     "≈{pct}（已达{what}上限，仅统计已扫描的 {sampled:,} 帧，"
     "可解出 {hit:,} 帧）"
 )
+# 推荐区文案。**两个百分比口径不同，不能混着说**：
+# 「推荐组合」是「仅用这几个库」（未绑定语义，完整池覆盖率的下界），
+# 「按通道」是「按该通道绑定解码」（已绑定、不回落语义）的真实覆盖率。
+BLF_TEXT_RECOMMEND_POOL = "推荐组合：{libs}（仅用这几个 {pct}）"
+BLF_TEXT_RECOMMEND_POOL_MULTI = (
+    "推荐组合：{libs}（仅用这几个 {pct}；单用 {best} 仅 {best_pct}）"
+)
+BLF_TEXT_RECOMMEND_CHANNEL = "按通道：{items}"
+BLF_TEXT_RECOMMEND_BOUND = "你已绑 {libs}（可解 {pct}）"
+BLF_TEXT_RECOMMEND_TOUCHED = "（你手动改过绑定，未动）"
+BLF_TEXT_APPLY_RECOMMEND = (
+    "已把推荐库置顶 —— 池顺序即同 ID 多库时的优先级，解码结果可能随之改变"
+)
 BLF_TEXT_HELP = (
     "BLF 为 Vector 总线日志格式，只存原始报文，必须搭配 DBC 或 ARXML "
     "数据库才能解码出信号。"

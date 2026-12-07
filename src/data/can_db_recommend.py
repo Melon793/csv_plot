@@ -1,0 +1,167 @@
+"""库组合推荐：贪心集合覆盖（全局 + 按通道）。
+
+选库框要回答两个**口径不同**的问题，混在一起说就会说错：
+
+1. 「只用哪几个库就够？」—— 全局贪心集合覆盖，权重 = 帧数。它是**未绑定**
+   语义（池顺序 first-match），算的是「只用这几个库时」的覆盖率，也就是完整
+   池覆盖率的**下界**；
+2. 「每个通道该用哪些库？」—— 逐通道算，某通道的推荐集就是它的唯一来源，
+   **不做全局回落**（与 :meth:`CanDatabaseSet.find_frame` 的通道敏感语义
+   一致），所以它的百分比天然等于按该绑定解码后的真实覆盖率。
+
+因此「全局说够 100%」与「按通道绑定后只有 88%」可以同时成立 —— 这不是算法
+出错，是两个口径的必然差异，UI 必须分别标注，不能只给一个数字。
+
+推荐范围严格限定在**用户已添加**的库里：不扫描目录、不访问用户没指定的
+路径（本模块只吃调用方给的 ID 集合，天然满足）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+#: 一个库能解出的报文键：(CAN ID, 扩展位)。**不含通道** —— 库的报文定义与
+#: 通道无关，通道只通过绑定（允许用哪些库）参与匹配。
+FrameKey = tuple[int, bool]
+
+
+@dataclass(frozen=True)
+class ChannelRecommendation:
+    """单个通道的推荐绑定。
+
+    覆盖口径与 :meth:`CanDatabaseSet.find_frame` 一致：只用 ``libraries``
+    里的库在该通道上找定义，找不到就是解不出来（不回落全局池）。
+    """
+
+    channel: int
+    #: 该通道推荐的库（按贪心选中的优先级）
+    libraries: tuple[str, ...]
+    #: 按该绑定能解出的帧数
+    covered_frames: int
+    #: 该通道的总帧数
+    total_frames: int
+
+    @property
+    def coverage(self) -> float:
+        return self.covered_frames / self.total_frames if self.total_frames else 0.0
+
+
+@dataclass(frozen=True)
+class PoolRecommendation:
+    """全局推荐组合。
+
+    覆盖口径是**未绑定**语义：只用 ``libraries`` 里的库，池顺序 first-match。
+    """
+
+    #: 推荐库的顺序（贪心选中的优先级）
+    libraries: tuple[str, ...]
+    #: 只用这几个库时可解出的帧数
+    covered_frames: int
+    #: 日志总帧数
+    total_frames: int
+    #: 单库独占占比（只用该库时可解出的比例，与池顺序无关）
+    per_library: dict[str, float]
+    #: 逐通道推荐（只含拿到推荐的通道；没有建议的通道不出现在这里）
+    per_channel: dict[int, ChannelRecommendation]
+
+    @property
+    def coverage(self) -> float:
+        return self.covered_frames / self.total_frames if self.total_frames else 0.0
+
+
+def _greedy(weights: dict[FrameKey, int],
+            lib_ids: dict[str, set[FrameKey]],
+            threshold: float, top_k: int) -> tuple[tuple[str, ...], int]:
+    """贪心集合覆盖：每轮选「新增可解帧数最多」的库。
+
+    Args:
+        weights: ``(CAN ID, 扩展位) → 帧数``，本作用域内的帧权重。
+        lib_ids: 库路径 → 它定义的 ID 集合。
+        threshold: 边际增益下限（帧）。低于它就停止 —— 再加库也不值当。
+        top_k: 最多选几个库。
+
+    Returns:
+        ``(选中的库, 覆盖帧数)``。
+    """
+    remaining = set(weights)
+    chosen: list[str] = []
+    covered = 0
+    while len(chosen) < top_k:
+        best_path = None
+        best_gain = 0
+        for path, ids in lib_ids.items():
+            if not ids or path in chosen:
+                continue
+            gain = sum(weights[key] for key in ids & remaining)
+            if gain > best_gain:
+                best_path, best_gain = path, gain
+        if best_path is None or best_gain < threshold:
+            break
+        chosen.append(best_path)
+        covered += best_gain
+        remaining -= lib_ids[best_path]
+    return tuple(chosen), covered
+
+
+def recommend_pool(counts: dict[tuple[int, int, bool], int],
+                   db_ids: dict[str, set[FrameKey]],
+                   *, top_k: int = 4, min_gain: float = 0.005,
+                   ) -> PoolRecommendation:
+    """贪心集合覆盖：全局推荐组合 + 逐通道推荐。
+
+    Args:
+        counts: ``(通道, CAN ID, 扩展位) → 帧数``。预扫采样与 loader 全量
+            分桶都能直接喂进来 —— 采样时结果是估计值，UI 自行标注。
+        db_ids: 库路径 → 该库定义的 ``(CAN ID, 扩展位)`` 集合。
+        top_k: 最多推荐几个库。
+        min_gain: 边际增益下限，占**全局总帧数**的比例。全局与按通道两套
+            算法统一用它，否则两边的结果不可比。
+
+    Returns:
+        :class:`PoolRecommendation`。``counts`` 为空时返回空推荐。
+    """
+    if not counts:
+        return PoolRecommendation((), 0, 0, {}, {})
+
+    total = sum(counts.values())
+    # 全局口径：ID 跨通道归并（与命中列同口径），通道只在按通道那套里起作用
+    id_weights: dict[FrameKey, int] = {}
+    channel_weights: dict[int, dict[FrameKey, int]] = {}
+    for (ch, aid, ext), n in counts.items():
+        key = (aid, bool(ext))
+        id_weights[key] = id_weights.get(key, 0) + n
+        weights = channel_weights.setdefault(ch, {})
+        weights[key] = weights.get(key, 0) + n
+
+    # ID 集为空的库解不出任何东西，直接跳过（否则会占掉 top_k 名额）
+    libs = {path: set(ids) for path, ids in db_ids.items() if ids}
+    threshold = total * min_gain
+
+    libraries, covered = _greedy(id_weights, libs, threshold, top_k)
+
+    per_library = {
+        path: (sum(id_weights[key] for key in ids if key in id_weights) / total)
+        for path, ids in db_ids.items()
+    }
+
+    per_channel: dict[int, ChannelRecommendation] = {}
+    for channel, weights in channel_weights.items():
+        chosen, ch_covered = _greedy(weights, libs, threshold, top_k)
+        if not chosen:
+            # 没有任何一个库值得为这个通道单独绑：保持全局池，不给建议。
+            # 这里不报「0%」—— 那会把「无需调整」说成「一个都解不出」。
+            continue
+        per_channel[channel] = ChannelRecommendation(
+            channel=channel,
+            libraries=chosen,
+            covered_frames=ch_covered,
+            total_frames=sum(weights.values()),
+        )
+
+    return PoolRecommendation(
+        libraries=libraries,
+        covered_frames=covered,
+        total_frames=total,
+        per_library=per_library,
+        per_channel=per_channel,
+    )

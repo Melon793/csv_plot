@@ -57,6 +57,10 @@ from src.core.config import (
     BLF_TEXT_PROBE_EXACT,
     BLF_TEXT_PROBE_LIMIT,
     BLF_TEXT_PROBE_SAMPLING,
+    BLF_TEXT_RECOMMEND_BOUND,
+    BLF_TEXT_RECOMMEND_CHANNEL,
+    BLF_TEXT_RECOMMEND_POOL,
+    BLF_TEXT_RECOMMEND_POOL_MULTI,
 )
 from src.core.settings import AppSettings
 from src.data.can_bindings import (
@@ -68,6 +72,7 @@ from src.data.can_bindings import (
     sidecar_config_path,
 )
 from src.data.can_database import SUPPORTED_DB_EXTS, CanDatabaseSet, import_type_for
+from src.data.can_db_recommend import PoolRecommendation, recommend_pool
 from src.data.blf_loader import prescan_blf_frames
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
@@ -501,6 +506,8 @@ class CanDatabaseSelectorDialog(QDialog):
         self._compact_level = 0
         #: 最近一次按绑定算出的命中口径（标题摘要与正文摘要共用一次扫描）
         self._binding_rollup: tuple | None = None
+        #: 库组合推荐（贪心集合覆盖），随库池与预扫结果变化
+        self._recommendation: PoolRecommendation | None = None
 
         self._build_ui()
         if initial_paths:
@@ -518,6 +525,7 @@ class CanDatabaseSelectorDialog(QDialog):
         if self._prescan_state == "done":
             # 精确模式：计数已由 loader 提供，不必再扫一遍
             self._update_prescan_label()
+            self._refresh_recommendation()
             return
         if (not self._data_file
                 or os.path.splitext(self._data_file)[1].lower() != ".blf"
@@ -583,6 +591,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._prescan_total = sum(counts.values())
         self._apply_prescan_results()
         self._update_prescan_label()
+        self._refresh_recommendation()
         self._rebuild_channel_table()
 
     def _hit_frames_of(self, row: _Row) -> int:
@@ -738,6 +747,32 @@ class CanDatabaseSelectorDialog(QDialog):
         self.table.currentCellChanged.connect(lambda *_: self._refresh_buttons())
         self.table.itemChanged.connect(self._on_note_changed)
         layout.addWidget(self.table, 1)
+
+        # ---- 推荐区（贪心集合覆盖）--------------------------------------
+        # 独立于通道绑定面板：推荐是「用哪几个库」的结论，不是绑定细节。
+        # 没有推荐时整块收起，不占常驻纵向空间。
+        self.recommend_box = QWidget()
+        recommend_layout = QVBoxLayout(self.recommend_box)
+        recommend_layout.setContentsMargins(0, 6, 0, 0)
+        recommend_layout.setSpacing(4)
+        # 发丝分隔线：推荐区与上方表格分区，避免它看起来像表格的续行
+        recommend_sep = QFrame()
+        recommend_sep.setFrameShape(QFrame.Shape.HLine)
+        recommend_sep.setLineWidth(0)
+        recommend_sep.setFixedHeight(1)
+        recommend_sep.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        recommend_sep.setStyleSheet(theme.separator_style())
+        recommend_layout.addWidget(recommend_sep)
+        self.recommend_pool = QLabel("")
+        self.recommend_pool.setWordWrap(True)
+        self.recommend_pool.setTextFormat(Qt.TextFormat.RichText)
+        recommend_layout.addWidget(self.recommend_pool)
+        self.recommend_channel = QLabel("")
+        self.recommend_channel.setWordWrap(True)
+        self.recommend_channel.setTextFormat(Qt.TextFormat.RichText)
+        recommend_layout.addWidget(self.recommend_channel)
+        self.recommend_box.setVisible(False)
+        layout.addWidget(self.recommend_box)
 
         # ---- 通道绑定区块（自绘标题，默认折叠）---------------------------
         self.bind_box = _BindSection(self)
@@ -968,6 +1003,7 @@ class CanDatabaseSelectorDialog(QDialog):
                 + "、".join(escape(n) for n in missing_names)
             )
         self._rebuild_table()
+        self._refresh_recommendation()
         self._rebuild_channel_table()
         return added
 
@@ -1169,6 +1205,7 @@ class CanDatabaseSelectorDialog(QDialog):
                 + "；".join(parts) + "。"
             )
         self._rebuild_table()
+        self._refresh_recommendation()
         self._rebuild_channel_table()
 
     def _on_add_files(self) -> None:
@@ -1261,17 +1298,20 @@ class CanDatabaseSelectorDialog(QDialog):
         bound = self._bindings.get(channel)
         return set(bound) if bound is not None else set(pool)
 
-    def _channel_hit(self, channel: int) -> tuple[str, str]:
-        if self._prescan_state != "done" or not self._prescan_counts:
-            return "—（导入后可知）", "预扫不可用；导入后按绑定解码，未匹配 ID 会列在状态栏"
-        pool = {
+    def _pool_ids(self) -> dict[str, frozenset]:
+        """可用于绑定的库 → 它定义的 ``(CAN ID, 扩展位)`` 集合。"""
+        return {
             r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
         }
+
+    def _channel_binding_rollup(self, channel: int) -> tuple[int, int, set[str], set[str]]:
+        """某通道按当前绑定的命中统计（**不回落**全局池，与 find_frame 同语义）。"""
+        pool = self._pool_ids()
         allowed = self._binding_allowed(channel, pool)
         ok = total = 0
-        missing: list[str] = []
-        pool_only: list[str] = []
-        for (ch, aid, ext), n in self._prescan_counts.items():
+        missing: set[str] = set()
+        pool_only: set[str] = set()
+        for (ch, aid, ext), n in (self._prescan_counts or {}).items():
             if ch != channel:
                 continue
             total += n
@@ -1280,20 +1320,26 @@ class CanDatabaseSelectorDialog(QDialog):
             if any(p in allowed for p in defined):
                 ok += n
             else:
-                missing.append(hex_id)
+                missing.add(hex_id)
                 if any(p not in allowed for p in defined):
-                    pool_only.append(hex_id)
+                    pool_only.add(hex_id)
+        return ok, total, missing, pool_only
+
+    def _channel_hit(self, channel: int) -> tuple[str, str]:
+        if self._prescan_state != "done" or not self._prescan_counts:
+            return "—（导入后可知）", "预扫不可用；导入后按绑定解码，未匹配 ID 会列在状态栏"
+        ok, total, missing, pool_only = self._channel_binding_rollup(channel)
         pct = ok / total * 100 if total else 0.0
         tip = [f"按当前绑定可解出 {ok:,} / {total:,} 帧"]
         scope = self._prescan_scope()
         if scope:
             tip.insert(0, f"{scope}（估计值）")
         if missing:
-            tip.append("未定义：" + "、".join(sorted(set(missing))[:8]))
+            tip.append("未定义：" + "、".join(sorted(missing)[:8]))
         if pool_only:
             tip.append(
                 "仅全局池有定义（按「不回落」不自动使用）："
-                + "、".join(sorted(set(pool_only))[:8])
+                + "、".join(sorted(pool_only)[:8])
             )
         return f"{ok:,} / {total:,} 帧（{self._pct_text(pct)}）", "\n".join(tip)
 
@@ -1315,9 +1361,7 @@ class CanDatabaseSelectorDialog(QDialog):
         预扫条目可达十万级，而标题摘要与正文摘要各扫一遍就是双倍开销；
         两处共用这一份结果。
         """
-        pool = {
-            r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
-        }
+        pool = self._pool_ids()
         ok = total = 0
         missing: set[str] = set()
         pool_only: set[str] = set()
@@ -1333,6 +1377,81 @@ class CanDatabaseSelectorDialog(QDialog):
                 if any(p not in allowed for p in defined):
                     pool_only.add(hex_id)
         return ok, total, missing, pool_only
+
+    # ------------------------------------------------------------------
+    # 库组合推荐（贪心集合覆盖）
+    # ------------------------------------------------------------------
+
+    def _compute_recommendation(self) -> PoolRecommendation | None:
+        """算库组合推荐。范围严格限定在**用户已添加**的库里。"""
+        if self._prescan_state != "done" or not self._prescan_counts:
+            return None
+        pool = self._pool_ids()
+        if not pool:
+            return None
+        return recommend_pool(self._prescan_counts, pool)
+
+    def _refresh_recommendation(self) -> None:
+        self._recommendation = self._compute_recommendation()
+        self._update_recommend_text()
+
+    def _update_recommend_text(self) -> None:
+        rec = self._recommendation
+        pool_text = self._recommend_pool_text(rec) if rec else ""
+        self.recommend_pool.setText(pool_text)
+        self.recommend_pool.setVisible(bool(pool_text))
+        channel_text = self._recommend_channel_text(rec) if rec else ""
+        self.recommend_channel.setText(channel_text)
+        self.recommend_channel.setVisible(bool(channel_text))
+        # 预扫还没结果时整块收起：没有数据可推荐就别占版面
+        self.recommend_box.setVisible(self._prescan_state == "done")
+
+    def _recommend_pool_text(self, rec: PoolRecommendation) -> str:
+        """全局推荐行：说明「仅用这几个库」能覆盖多少（未绑定口径）。"""
+        if not rec.libraries:
+            return ""
+        libs = " + ".join(os.path.basename(p) for p in rec.libraries)
+        pct = self._pct_text(rec.coverage * 100)
+        if len(rec.libraries) == 1:
+            # 只推一个库时，「单用 X 仅 Y」与前半句是同一件事，不重复
+            return BLF_TEXT_RECOMMEND_POOL.format(libs=libs, pct=pct)
+        best = max(rec.libraries, key=lambda p: rec.per_library.get(p, 0.0))
+        return BLF_TEXT_RECOMMEND_POOL_MULTI.format(
+            libs=libs,
+            pct=pct,
+            best=os.path.basename(best),
+            best_pct=self._pct_text(rec.per_library.get(best, 0.0) * 100),
+        )
+
+    def _recommend_channel_text(self, rec: PoolRecommendation) -> str:
+        """按通道推荐行：每个通道该用哪些库（已绑定、不回落口径）。"""
+        items: list[str] = []
+        for channel in sorted(set(rec.per_channel) | set(self._bindings)):
+            name = format_bus_channel(channel, self._aliases.get(channel))
+            parts: list[str] = []
+            bound = self._bindings.get(channel)
+            if bound:
+                ok, total, _missing, _pool_only = self._channel_binding_rollup(
+                    channel
+                )
+                cur = ok / total * 100 if total else 0.0
+                parts.append(BLF_TEXT_RECOMMEND_BOUND.format(
+                    libs=" + ".join(os.path.basename(p) for p in bound),
+                    pct=self._pct_text(cur),
+                ))
+            chan_rec = rec.per_channel.get(channel)
+            if chan_rec:
+                libs = " + ".join(
+                    os.path.basename(p) for p in chan_rec.libraries
+                )
+                parts.append(
+                    f"→ {libs}（{self._pct_text(chan_rec.coverage * 100)}）"
+                )
+            if parts:
+                items.append(f"{name} " + " ".join(parts))
+        if not items:
+            return ""
+        return BLF_TEXT_RECOMMEND_CHANNEL.format(items=" · ".join(items))
 
     def _summary_text(self, rollup=None) -> str:
         if not self._channel_numbers():
