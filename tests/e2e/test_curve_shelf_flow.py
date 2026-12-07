@@ -379,19 +379,19 @@ def test_reload_empty_data_marks_all_stale(
 
 
 def test_top_bar_shelf_button_is_replaced_by_capsule(loaded_window):
-    from PySide6.QtWidgets import QPushButton
-
     mw = loaded_window
     assert mw.curve_shelf_btn is not None  # 撤入口不撤实现（回滚/兼容）
     assert mw.curve_shelf_btn.isVisible() is False
     capsule = mw.plot_tabs.shelf_capsule
     assert capsule is not None and capsule.isVisible() is True
     assert capsule.isEnabled() is True
-    # top_bar 可见按钮 8 → 7（撤下的正是「暂存区」）
-    visible_buttons = [
+    # 顶栏已全部图标化：可见的纯文本按钮为 0（「暂存区」撤下后由胶囊接管）。
+    from PySide6.QtWidgets import QPushButton
+
+    visible_text_buttons = [
         b for b in mw.plot_widget.findChildren(QPushButton) if b.isVisible()
     ]
-    assert len(visible_buttons) == 7
+    assert visible_text_buttons == []
 
 
 def test_capsule_click_toggles_window_and_state(loaded_window, qapp, qtbot):
