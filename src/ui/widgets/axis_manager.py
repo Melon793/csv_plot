@@ -23,6 +23,7 @@ from src.core.config import (
     MIN_INDEX_LENGTH,
     compute_global_x_limits,
     is_grouped_loader,
+    safe_qt_op,
 )
 from src.core.logger import get_logger
 import numpy as np
@@ -102,6 +103,7 @@ class AxisManager:
             axis.showLabel(True)
         else:
             axis.showLabel(False)
+        safe_qt_op(pw.notify_source_candidate, "轴标签")
 
     def auto_range(
         self,

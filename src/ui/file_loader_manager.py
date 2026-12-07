@@ -3250,6 +3250,11 @@ class FileLoaderManager(MainWindowBaseManager):
         if messages:
             level = "error" if recovery_failure and recovery_failure[1] == "error" else "warn"
             self.mw._broadcast("；".join(messages), level=level)
+        for page in getattr(self.mw, "pages", ()):
+            for container in getattr(page, "plot_widgets", ()):
+                pw = getattr(container, "plot_widget", None)
+                if _qt_alive(pw):
+                    safe_qt_op(pw.notify_source_candidate, "数据重载")
         # R8 换数据入口（§11.1）：加载收尾全部完成后才弹，且只在存在不一致
         # 时出现；无快照时不建定时器（首载 / 非 MDF 路径零开销）。
         if getattr(self, "_reload_identity_snapshot", None) is not None:

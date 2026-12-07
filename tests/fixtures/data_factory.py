@@ -23,6 +23,70 @@ def make_timeseries(
     return x, y
 
 
+def make_export_snapshot(
+    *,
+    revision: int = 1,
+    snapshot_id: str = "snapshot-demo",
+    source_width_px: float = 800.0,
+    source_height_px: float = 600.0,
+    x_range: tuple[float, float] = (0.0, 100.0),
+    y_range: tuple[float, float] = (40.0, 60.0),
+) -> object:
+    """构造单子图导出快照；所有身份和文字均为合成占位值。"""
+
+    from src.core.export_models import (
+        AxisSnapshot,
+        CaptureReason,
+        CurveSnapshot,
+        ExportScope,
+        ExportSnapshot,
+        LayoutSnapshot,
+        PlotSnapshot,
+        SourceSignature,
+    )
+
+    x, y = make_timeseries(n=60)
+    curve = CurveSnapshot(
+        curve_id="curve-demo",
+        var_name="speed",
+        x_data=x,
+        y_data=y,
+        display_name="Demo",
+        unit="m/s",
+    )
+    plot = PlotSnapshot(
+        plot_id="plot-demo",
+        curves=(curve,),
+        x_range=x_range,
+        y_range=y_range,
+        axis=AxisSnapshot(x_label="时间", y_label="数值", x_unit="s"),
+        title="Demo",
+    )
+    return ExportSnapshot(
+        snapshot_id=snapshot_id,
+        revision=revision,
+        data_version=0,
+        scope=ExportScope.CURRENT_PLOT,
+        plots=(plot,),
+        layout=LayoutSnapshot(
+            1,
+            1,
+            (1.0,),
+            ("plot-demo",),
+            source_width_px,
+            source_height_px,
+        ),
+        source_signature=SourceSignature(
+            0,
+            ("curve-demo",),
+            (("plot-demo", *x_range, *y_range),),
+            (1, 1, (1.0,)),
+            (int(source_width_px), int(source_height_px)),
+        ),
+        capture_reason=CaptureReason.OPENED,
+    )
+
+
 def write_csv(
     path: Path | str,
     *,

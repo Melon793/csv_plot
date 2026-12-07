@@ -429,6 +429,7 @@ def apply_arrangement(snapshot: ArrangeSnapshot, state: ArrangeState) -> dict:
                 logger.debug("[ARRANGE] 恢复 X 范围失败", exc_info=True)
         try:
             page.refresh_curve_styles()
+            page._notify_layout_changed()
         except Exception:
             logger.debug("[ARRANGE] 补刷曲线样式失败", exc_info=True)
         services = getattr(page, "services", None)

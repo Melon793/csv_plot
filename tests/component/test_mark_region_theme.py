@@ -21,6 +21,9 @@ class _FakePlotWidget:
         self.mark_region = None
         self.plot_item = _FakePlotItem()
 
+    def notify_source_candidate(self, _reason: str):
+        pass
+
 
 class _FakeCursorManager:
     def __init__(self, pw):

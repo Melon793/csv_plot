@@ -773,7 +773,7 @@ class MainWindow(QMainWindow):
             # 隐藏期间被跳过的 Y 轴宽度自适应：切回后静默补算一次
             if getattr(page, "_axis_width_dirty", False):
                 page._axis_width_dirty = False
-                page.schedule_axis_width_sync()
+                page.schedule_axis_width_sync(context=True)
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()

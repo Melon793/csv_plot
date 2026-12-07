@@ -99,6 +99,12 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
     # 曲线集合变化信号（添加/删除/清空时 emit）
     curves_changed = Signal()
 
+    source_candidate_changed = Signal(str)
+
+    def notify_source_candidate(self, reason: str) -> None:
+        if not getattr(self, "_is_being_destroyed", False):
+            self.source_candidate_changed.emit(reason)
+
     def __init__(self, units_dict, dataframe, time_channels_info=None, synchronizer=None):
         if time_channels_info is None:
             time_channels_info = {}
@@ -393,6 +399,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             cursor.setPosition(0)
             label.setTextCursor(cursor)
         self._plot_ui_manager.update_legend_height()
+        self.notify_source_candidate("图例")
 
     def _refresh_selection_projections(self) -> None:
         """选择集两投影统一收口：legend tint（含 prune）+ 曲线加粗。
@@ -2006,6 +2013,8 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             and not getattr(self, "_batch_adding", False)
         ):
             self.curves_changed.emit()
+        if success and not getattr(self, "_batch_adding", False):
+            self.notify_source_candidate("曲线")
         return success
 
     def _compute_valid_min_max(self, values) -> tuple[float | None, float | None]:
@@ -2026,6 +2035,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             clear_invalid=clear_invalid, strict=strict
         )
         self.curves_changed.emit()
+        self.notify_source_candidate("曲线")
 
     def clear_plot_item(self, clear_invalid: bool = False, *, strict: bool = False):
         """清除绘图项 → 委托到 PlotDataManager
@@ -2038,6 +2048,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             clear_invalid=clear_invalid, strict=strict
         )
         self.curves_changed.emit()
+        self.notify_source_candidate("曲线")
 
     def demote_to_invalid(
         self, var_name: str, color: str, visible_preference: bool = True,

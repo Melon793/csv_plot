@@ -30,6 +30,7 @@ from src.core.config import (
     HIGHLIGHT_CURVE_Z,
     PRESET_CURVE_Z,
     is_grouped_loader,
+    safe_qt_op,
     widget_alive,
 )
 from src.core.data_types import (
@@ -455,7 +456,7 @@ class MultiCurveManager:
         page = getattr(pw, "page", None)
         schedule = getattr(page, "schedule_axis_width_sync", None)
         if callable(schedule):
-            schedule()
+            schedule(context=True)
 
     def toggle_curve_visibility_by_name(self, var_name: str):
         """通过变量名切换曲线可见性（图例名称点击/拖拽恢复共用入口）。
@@ -548,6 +549,7 @@ class MultiCurveManager:
             pw.update_cursor_label()
         if not getattr(pw, "_batch_adding", False):
             pw.curves_changed.emit()
+            safe_qt_op(pw.notify_source_candidate, "曲线显隐")
         return True
 
     def solo_curve_visibility(self, var_name: str) -> bool:
@@ -1473,6 +1475,7 @@ class MultiCurveManager:
             x_width = x_max - x_min
             for var_name, ci in pw.curves.items():
                 pw._apply_curve_style(var_name, resolve_symbol_show(ci, x_width))
+            safe_qt_op(pw.notify_source_candidate, "曲线样式")
         except Exception as e:
             logger.error("刷新选中曲线加粗时出错: %s", e)
 

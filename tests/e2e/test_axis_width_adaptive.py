@@ -22,6 +22,15 @@ def _render_scene(widget) -> None:
         painter.end()
 
 
+def _settle_axis_width(page, qtbot, timeout=4000):
+    """等交互收尾且挂起的轴宽同步真正落地，避免采到初始 48px。"""
+    qtbot.waitUntil(
+        lambda: not page._has_active_interaction()
+        and not page._pending_axis_width_sync,
+        timeout=timeout,
+    )
+
+
 @pytest.fixture()
 def two_rows(loaded_window, qapp, qtbot):
     """同页 2 行 × 1 列：上图画 speed，下图画 rpm（同一列才共享宽度）。"""
@@ -41,6 +50,7 @@ def two_rows(loaded_window, qapp, qtbot):
             timeout=5000,
         )
     settle()
+    _settle_axis_width(page, qtbot)
     return mw, page, top, bottom
 
 
@@ -67,7 +77,7 @@ def test_large_tick_text_grows_column_width(two_rows, qapp, qtbot):
     top.view_box.enableAutoRange(y=False)
     top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
     assert top.axis_y.range[0] < -1e6
-    qtbot.waitUntil(lambda: not page._has_active_interaction(), timeout=2000)
+    _settle_axis_width(page, qtbot)
     qapp.processEvents()
     _render_scene(top)
     page._run_axis_width_sync(page.epoch)
@@ -89,7 +99,7 @@ def test_hiding_curve_triggers_shrink_after_settle(two_rows, qapp, qtbot):
     top.view_box.setLimits(yMin=None, yMax=None)
     top.view_box.enableAutoRange(y=False)
     top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
-    qtbot.waitUntil(lambda: not page._has_active_interaction(), timeout=2000)
+    _settle_axis_width(page, qtbot)
     qapp.processEvents()
     _render_scene(top)
     page._run_axis_width_sync(page.epoch)
@@ -111,7 +121,7 @@ def test_reload_settles_width_without_interaction(two_rows, qapp, qtbot):
     top.view_box.setLimits(yMin=None, yMax=None)
     top.view_box.enableAutoRange(y=False)
     top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
-    qtbot.waitUntil(lambda: not page._has_active_interaction(), timeout=2000)
+    _settle_axis_width(page, qtbot)
     qapp.processEvents()
     _render_scene(top)
     page._run_axis_width_sync(page.epoch)
@@ -137,7 +147,7 @@ def test_interaction_grow_does_not_shrink_back(two_rows, qapp, qtbot):
     top.view_box.setLimits(yMin=None, yMax=None)
     top.view_box.enableAutoRange(y=False)
     top.view_box.setYRange(-1234567.0, 0.0, padding=0.0)
-    qtbot.waitUntil(lambda: not page._has_active_interaction(), timeout=2000)
+    _settle_axis_width(page, qtbot)
     qapp.processEvents()
     _render_scene(top)
     page._run_axis_width_sync(page.epoch)
@@ -146,7 +156,7 @@ def test_interaction_grow_does_not_shrink_back(two_rows, qapp, qtbot):
 
     # 缩回小范围并走一次交互收尾：宽度不回缩
     top.view_box.setYRange(0.0, 50.0, padding=0.0)
-    qtbot.waitUntil(lambda: not page._has_active_interaction(), timeout=2000)
+    _settle_axis_width(page, qtbot)
     qapp.processEvents()
     _render_scene(top)
     page._run_axis_width_sync(page.epoch)

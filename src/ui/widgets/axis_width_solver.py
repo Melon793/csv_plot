@@ -28,6 +28,10 @@ def measure_y_axis_width(axis) -> int:
         return 0
     style = axis.style
     extra = int(style["tickTextOffset"][0]) + max(0, int(style["tickLength"]))
+    label = getattr(axis, "label", None)
+    if label is not None and label.isVisible():
+        # 与 pyqtgraph _updateWidth 对齐：竖排标题厚度取 unrotated 行高 * 0.8
+        extra += int(label.boundingRect().height() * 0.8)
     return text_w + extra
 
 
