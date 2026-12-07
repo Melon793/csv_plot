@@ -2750,6 +2750,11 @@ class MainWindow(QMainWindow):
         self.clear_all_plots_btn.clicked.connect(
             self.cursor_sync_manager.request_clear_current_page
         )
+        # 「清空当前页」入口迁到页签右键菜单（§4 A）：无参信号 + lambda 延迟取
+        # cursor_sync_manager，避免依赖 managers 与 right_panel 的初始化次序。
+        self.plot_tabs.clear_current_page_requested.connect(
+            lambda: self.cursor_sync_manager.request_clear_current_page()
+        )
         self.auto_range_btn.clicked.connect(self.cursor_sync_manager.auto_range_all_plots)
         self.auto_y_btn.clicked.connect(self.cursor_sync_manager.auto_y_in_x_range)
         self.cursor_btn.clicked.connect(self.cursor_sync_manager.toggle_cursor_all)
