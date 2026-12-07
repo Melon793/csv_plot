@@ -2,18 +2,23 @@
 
 描边统一 1.7 栅格单位（RoundCap / RoundJoin）；绘制时按目标尺寸等比缩放，
 16px 下有效描边约 1.13px（偏细时可用 min_stroke 抬到 1.2px 保底）。
+唯一的例外是 yaxis 的箭头杆（见 YAXIS_SHAFT_WIDTH）。
 
 字形来源：
 - fit / undo / redo：导出工作台 ribbon.py 的 _paint_icon（只搬不改）；
-- template / grid / cursor / mark / yaxis：设计稿 GLYPHS 字典。
+- template / grid / cursor / mark：设计稿 GLYPHS 字典；
+- yaxis：上下界横条 + 左右错开的双向箭头（细横条托底，实心箭头为主）；
+- arrange：左上实心方块 + 右下空心方块 + 一对 180° 对称的 S 弧箭头。
 
 cursor 的交点小方块、mark 的竖向阴影带按设计稿自带实心填充。
 """
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 
 #: 字形逻辑栅格边长（所有坐标都写在这个 24×24 空间里）
 GLYPH_GRID = 24.0
@@ -21,6 +26,25 @@ GLYPH_GRID = 24.0
 GLYPH_STROKE_WIDTH = 1.7
 #: 小尺寸下的描边保底值（16px 时等比缩放只有 1.13px）
 GLYPH_MIN_STROKE_WIDTH = 1.2
+#: yaxis 箭头杆的栅格宽度（比通用描边粗，实心箭头才是主体）
+YAXIS_SHAFT_WIDTH = 2.4
+
+#: arrange 的 S 弧（贝塞尔四控制点，栅格坐标）：
+#: 起点在左上实心方块边缘 → 贴左边缘鼓出 → 沿底边绕回 → 终点箭头朝右。
+#: 第二条弧由这条绕栅格中心 180° 旋转得到，中心对称由构造保证。
+ARRANGE_ARC = (
+    (3.8, 6.8),
+    (1.4, 13.6),
+    (4.4, 20.8),
+    (11.8, 19.2),
+)
+#: arrange 两条弧的端点箭头（长、半宽，栅格单位）
+ARRANGE_ARROW_LENGTH = 3.4
+ARRANGE_ARROW_HALF = 2.0
+#: arrange 两个方块标记的边长
+ARRANGE_MARK_SIZE = 5.4
+#: arrange 右下空心方块中心（= 左上实心方块绕中心旋转 180°）
+ARRANGE_HOLLOW_CENTER = (19.0, 19.0)
 
 #: 各字形在 24 栅格里的实心块：(矩形, 不透明度 0-255)
 SOLID_BLOCKS: dict[str, tuple[QRectF, int]] = {
@@ -28,6 +52,8 @@ SOLID_BLOCKS: dict[str, tuple[QRectF, int]] = {
     "cursor": (QRectF(10.5, 10.5, 3.0, 3.0), 255),
     # mark：两条虚线之间的竖向阴影带（设计稿 fill-opacity 0.2）
     "mark": (QRectF(9.0, 5.5, 6.0, 13.0), 51),
+    # arrange：左上实心方块（右下那个是空心描边，随字形本体画）
+    "arrange": (QRectF(2.3, 2.3, 5.4, 5.4), 255),
 }
 
 #: 本库提供的全部字形
@@ -37,10 +63,86 @@ GLYPH_KINDS = (
     "cursor",
     "mark",
     "yaxis",
+    "arrange",
     "fit",
     "undo",
     "redo",
 )
+
+
+def _arrange_rot(point: QPointF) -> QPointF:
+    """绕栅格中心（GLYPH_GRID / 2）180° 旋转。"""
+
+    return QPointF(GLYPH_GRID - point.x(), GLYPH_GRID - point.y())
+
+
+def _solid_arrow_head(
+    painter: QPainter,
+    color: QColor,
+    tip: QPointF,
+    dx: float,
+    dy: float,
+) -> None:
+    """实心三角箭头尖（沿给定方向）。"""
+
+    angle = math.atan2(dy, dx)
+    base_x = tip.x() - ARRANGE_ARROW_LENGTH * math.cos(angle)
+    base_y = tip.y() - ARRANGE_ARROW_LENGTH * math.sin(angle)
+    nx = -math.sin(angle)
+    ny = math.cos(angle)
+    painter.save()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawPolygon(
+        QPolygonF(
+            [
+                tip,
+                QPointF(
+                    base_x + nx * ARRANGE_ARROW_HALF,
+                    base_y + ny * ARRANGE_ARROW_HALF,
+                ),
+                QPointF(
+                    base_x - nx * ARRANGE_ARROW_HALF,
+                    base_y - ny * ARRANGE_ARROW_HALF,
+                ),
+            ]
+        )
+    )
+    painter.restore()
+
+
+def _draw_arrange(painter: QPainter, color: QColor, pen: QPen) -> None:
+    """「重排」：一对 180° 对称的 S 弧箭头 + 右下空心方块。
+
+    左上实心方块走 SOLID_BLOCKS（后画，正好盖住弧尾）。
+    """
+
+    points = [QPointF(x, y) for x, y in ARRANGE_ARC]
+    for path_points in (points, [_arrange_rot(point) for point in points]):
+        path = QPainterPath(path_points[0])
+        path.cubicTo(path_points[1], path_points[2], path_points[3])
+        painter.setPen(pen)
+        painter.drawPath(path)
+        dx = path_points[3].x() - path_points[2].x()
+        dy = path_points[3].y() - path_points[2].y()
+        norm = math.hypot(dx, dy)
+        _solid_arrow_head(
+            painter,
+            color,
+            path_points[3],
+            dx / norm,
+            dy / norm,
+        )
+
+    cx, cy = ARRANGE_HOLLOW_CENTER
+    half = ARRANGE_MARK_SIZE / 2.0
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(
+        QRectF(cx - half, cy - half, ARRANGE_MARK_SIZE, ARRANGE_MARK_SIZE),
+        1.0,
+        1.0,
+    )
 
 
 def device_stroke_width(size: float, min_stroke: float = 0.0) -> float:
@@ -107,15 +209,39 @@ def draw_glyph(
         painter.drawLine(QPointF(9.0, 5.5), QPointF(9.0, 18.5))
         painter.drawLine(QPointF(15.0, 5.5), QPointF(15.0, 18.5))
     elif kind == "yaxis":
-        painter.drawLine(QPointF(12.0, 4.6), QPointF(12.0, 19.4))
-        painter.drawPolyline(
-            [QPointF(9.4, 9.4), QPointF(12.0, 6.4), QPointF(14.6, 9.4)]
+        # 上下界横条：细描边，只作语境，不与箭头抢重量。
+        painter.drawLine(QPointF(3.0, 3.2), QPointF(21.0, 3.2))
+        painter.drawLine(QPointF(3.0, 20.8), QPointF(21.0, 20.8))
+        # 左右错开的双向箭头：左边朝上顶住上界，右边朝下顶住下界。
+        shaft = QPen(pen)
+        shaft.setWidthF(local_stroke * YAXIS_SHAFT_WIDTH / GLYPH_STROKE_WIDTH)
+        painter.setPen(shaft)
+        painter.drawLine(QPointF(7.0, 19.4), QPointF(7.0, 10.4))
+        painter.drawLine(QPointF(17.0, 4.6), QPointF(17.0, 13.6))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(7.0, 4.6),
+                    QPointF(10.6, 10.4),
+                    QPointF(3.4, 10.4),
+                ]
+            )
         )
-        painter.drawPolyline(
-            [QPointF(9.4, 14.6), QPointF(12.0, 17.6), QPointF(14.6, 14.6)]
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(17.0, 19.4),
+                    QPointF(20.6, 13.6),
+                    QPointF(13.4, 13.6),
+                ]
+            )
         )
-        painter.drawLine(QPointF(8.0, 3.2), QPointF(16.0, 3.2))
-        painter.drawLine(QPointF(8.0, 20.8), QPointF(16.0, 20.8))
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+    elif kind == "arrange":
+        _draw_arrange(painter, color, pen)
     elif kind == "fit":
         for points in (
             [QPointF(3.0, 9.0), QPointF(3.0, 3.0), QPointF(9.0, 3.0)],

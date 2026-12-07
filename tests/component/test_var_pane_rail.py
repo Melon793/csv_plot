@@ -832,7 +832,9 @@ class TestFilterEntry:
         QApplication.processEvents()
 
         assert with_chip - without_chip < 28
-        assert with_chip <= 800
+        # 顶栏按钮按展开态计入窗口最小宽：「重排」按钮（76px + 4px 间距）落地后
+        # 由 733 抬到 813，故上界从 800 放宽到 880；delta 仍是主守卫。
+        assert with_chip <= 880
 
     def test_filter_entry_active_tint(self, rail_env):
         from src.ui import theme

@@ -1929,7 +1929,7 @@ class MainWindow(QMainWindow):
         )
         self.clear_all_plots_btn.hide()
 
-        # 页面组（行列 / 模板）：都在左侧，模板带下拉菜单。
+        # 页面组（行列 / 重排 / 模板）：都在左侧，模板带下拉菜单。
         self.grid_layout_btn = RibbonButton(
             "行列",
             "grid",
@@ -1937,6 +1937,16 @@ class MainWindow(QMainWindow):
             parent=self.plot_widget,
         )
         top_bar.addWidget(self.grid_layout_btn)
+
+        # 「重排」与右键菜单「重排子图」同源（open_plot_arrange_dialog）：
+        # 顶栏这枚是发现性入口，右键那枚是就近入口，两者不重复实现。
+        self.arrange_btn = RibbonButton(
+            "重排",
+            "arrange",
+            "重排本页子图：按当前行列重新摆放，提交前可预览",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.arrange_btn)
 
         self._template_menu_btn = RibbonButton(
             "模板",
@@ -2031,9 +2041,10 @@ class MainWindow(QMainWindow):
         )
         top_bar.addWidget(self._redo_placeholder_btn)
 
-        # 窄窗折叠用：只收这 6 枚的标签，占位槽不参与折叠。
+        # 窄窗折叠用：只收这 7 枚的标签，占位槽不参与折叠。
         self._top_bar_buttons = (
             self.grid_layout_btn,
+            self.arrange_btn,
             self._template_menu_btn,
             self.cursor_btn,
             self.mark_region_btn,
@@ -2760,6 +2771,9 @@ class MainWindow(QMainWindow):
         self.toggle_plot_btn.toggled.connect(self.layout_manager.toggle_plot_area)
         self.grid_layout_btn.clicked.connect(
             lambda: self.layout_manager.open_layout_dialog()
+        )
+        self.arrange_btn.clicked.connect(
+            lambda: self.open_plot_arrange_dialog(self.plot_widget)
         )
         self.curve_shelf_btn.toggled.connect(self.toggle_curve_shelf)
         self._grid_layout_shortcut = QShortcut(QKeySequence("Ctrl+L"), self.plot_widget)

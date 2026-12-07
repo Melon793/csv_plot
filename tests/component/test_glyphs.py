@@ -128,6 +128,97 @@ def test_yaxis_is_vertically_symmetric():
     assert mismatches <= compared * 0.1, f"上下不对称：{mismatches}/{compared} 行不一致"
 
 
+def test_yaxis_has_bounds_and_solid_arrowheads():
+    """yaxis：上下两条界横条 + 左上/右下两个实心箭头。"""
+
+    image = _render("yaxis", 48)
+    scale = 48 / GLYPH_GRID
+
+    def ink(x_grid: float, y_grid: float) -> int:
+        return image.pixelColor(int(x_grid * scale), int(y_grid * scale)).alpha()
+
+    assert ink(12.0, 3.2) > 0, "上界横条缺失"
+    assert ink(12.0, 20.8) > 0, "下界横条缺失"
+    assert ink(7.0, 8.0) == 255, "左上箭头未实心填充"
+    assert ink(17.0, 16.0) == 255, "右下箭头未实心填充"
+
+
+def test_yaxis_arrowheads_are_staggered():
+    """左上重、右下重：两个箭头左右错开，而不是对称对置。"""
+
+    image = _render("yaxis", 48)
+    scale = 48 / GLYPH_GRID
+
+    def region_ink(x0: float, x1: float, y0: float, y1: float) -> int:
+        count = 0
+        for y in range(int(y0 * scale), int(y1 * scale)):
+            for x in range(int(x0 * scale), int(x1 * scale)):
+                if image.pixelColor(x, y).alpha() > 0:
+                    count += 1
+        return count
+
+    left_top = region_ink(3.0, 11.0, 4.0, 11.0)
+    right_top = region_ink(13.0, 21.0, 4.0, 11.0)
+    right_bottom = region_ink(13.0, 21.0, 13.0, 20.0)
+    left_bottom = region_ink(3.0, 11.0, 13.0, 20.0)
+    assert left_top > right_top, "上半区应以左上箭头为主"
+    assert right_bottom > left_bottom, "下半区应以右下箭头为主"
+
+
+def test_yaxis_is_rotationally_symmetric():
+    """yaxis 绕栅格中心 180° 旋转对称（错开构图的对称形式）。"""
+
+    image = _render("yaxis", 48)
+    size = image.width()
+    mismatches = 0
+    compared = 0
+    for y in range(size):
+        for x in range(size):
+            a = image.pixelColor(x, y).alpha()
+            b = image.pixelColor(size - 1 - x, size - 1 - y).alpha()
+            compared += 1
+            if abs(a - b) > 24:
+                mismatches += 1
+    assert compared > 0
+    assert mismatches <= compared * 0.02, f"旋转不对称：{mismatches}/{compared} 像素不一致"
+
+
+def test_arrange_marks_are_solid_top_left_and_hollow_bottom_right():
+    """arrange：左上标记实心、右下标记空心（描边不填）。"""
+
+    image = _render("arrange", 48)
+    scale = 48 / GLYPH_GRID
+
+    def ink(x_grid: float, y_grid: float) -> int:
+        return image.pixelColor(int(x_grid * scale), int(y_grid * scale)).alpha()
+
+    assert ink(5.0, 5.0) == 255, "左上标记未实心填充"
+    assert ink(19.0, 19.0) == 0, "右下标记应是空心（中心无墨迹）"
+    assert ink(16.4, 19.0) > 0, "右下标记缺描边"
+
+
+def test_arrange_arcs_are_centrally_symmetric():
+    """arrange 的两条弧 180° 旋转对称（两个标记一实一空，单独断言）。"""
+
+    image = _render("arrange", 48)
+    size = image.width()
+    # 两个方块标记各占一块，旋转后互为对方；它们一实一空，不参与比对。
+    excluded = ((3, 17), (30, 46))
+    mismatches = 0
+    compared = 0
+    for y in range(size):
+        for x in range(size):
+            if any(lo <= x <= hi and lo <= y <= hi for lo, hi in excluded):
+                continue
+            a = image.pixelColor(x, y).alpha()
+            b = image.pixelColor(size - 1 - x, size - 1 - y).alpha()
+            compared += 1
+            if abs(a - b) > 24:
+                mismatches += 1
+    assert compared > 1000
+    assert mismatches <= compared * 0.02, f"弧不中心对称：{mismatches}/{compared} 像素不一致"
+
+
 def test_mark_has_vertical_shadow_band():
     """mark 的竖向阴影带填在两条虚线之间。"""
 

@@ -1,4 +1,4 @@
-"""主窗口顶部条：6 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
+"""主窗口顶部条：7 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
 
 from __future__ import annotations
 
@@ -26,13 +26,26 @@ def _buttons(main_window) -> list:
     return list(main_window._top_bar_buttons)
 
 
-def test_six_icon_buttons_exist_with_labels(main_window):
-    """6 枚图标按钮，标签依次 行列 / 模板 / 游标 / 标记 / 调y / 缩放。"""
+def test_icon_buttons_exist_with_labels(main_window):
+    """7 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调y / 缩放。"""
 
     labels = [b.text() for b in _buttons(main_window)]
-    assert labels == ["行列", "模板", "游标", "标记", "调y", "缩放"]
+    assert labels == ["行列", "重排", "模板", "游标", "标记", "调y", "缩放"]
     for button in _buttons(main_window):
         assert isinstance(button, RibbonButton)
+
+
+def test_arrange_button_opens_arrange_dialog(main_window, monkeypatch):
+    """「重排」按钮与右键菜单同源：点它走 open_plot_arrange_dialog。"""
+
+    calls = []
+    monkeypatch.setattr(
+        main_window,
+        "open_plot_arrange_dialog",
+        lambda plot_widget=None: calls.append(plot_widget),
+    )
+    main_window.arrange_btn.click()
+    assert calls == [main_window.plot_widget]
 
 
 def test_each_button_tooltip_mentions_shortcut(main_window):
