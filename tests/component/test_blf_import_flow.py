@@ -1552,6 +1552,56 @@ def test_zero_signal_texts_distinguish_the_three_causes():
     assert FileLoaderManager._no_signal_text(None) == BLF_TEXT_NO_SIGNAL
 
 
+def test_the_known_scan_falls_back_to_sampling_when_the_file_changed(tmp_path):
+    """文件在扫描之后被改过 → loader 的分桶是过期的，不能当精确值用。
+
+    选库框据此退回采样模式：给个带「≈」的估计值，好过给一个过期的
+    「全文精确覆盖率」。
+    """
+    import os
+
+    from src.data.blf_loader import BLFLazyLoader
+    from src.ui.file_loader_manager import FileLoaderManager
+
+    blf, dbc = write_blf_pair(tmp_path, n=24, buses=(0,))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        counts, errors, reason = FileLoaderManager._known_scan(
+            loader, str(blf)
+        )
+        assert counts, "文件没变时应当给出精确口径"
+        assert reason is None
+
+        # 追加内容 → 大小变了
+        with open(blf, "ab") as fh:
+            fh.write(b"\x00" * 64)
+        assert os.path.getsize(blf) != loader.file_size
+        counts, errors, reason = FileLoaderManager._known_scan(
+            loader, str(blf)
+        )
+        assert counts == {}, "文件变了就不得再交精确口径"
+        assert reason is None
+    finally:
+        loader.close()
+
+
+def test_the_known_scan_rejects_counts_from_another_file(tmp_path):
+    """loader 扫的是别的文件时，它的分桶与本次对话无关。"""
+    from src.data.blf_loader import BLFLazyLoader
+    from src.ui.file_loader_manager import FileLoaderManager
+
+    blf, dbc = write_blf_pair(tmp_path, n=24, buses=(0,))
+    other, _dbc2 = write_blf_pair(tmp_path / "other", n=24, buses=(0,))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        counts, _errors, _reason = FileLoaderManager._known_scan(
+            loader, str(other)
+        )
+        assert counts == {}
+    finally:
+        loader.close()
+
+
 def test_a_reload_keeps_aliases_even_for_unbound_channels(
     blf_flow, tmp_path, remembered, monkeypatch
 ):

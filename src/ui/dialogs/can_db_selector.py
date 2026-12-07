@@ -268,7 +268,7 @@ class _PoolTable(QTableWidget):
         super().__init__(parent)
         self._drag_path = ""
         #: (path, dst_row) -> None，由对话框注入；按路径而不是行号定位，
-        #: 避免预扫自动排序在拖拽期间改变行号（评审 P2 的竞态）
+        #: 避免「应用推荐组合」的置顶在拖拽期间改变行号（评审 P2 的竞态）
         self.on_move = None
         #: (event) -> bool，外部文件拖入的接受/落盘委托给对话框
         self.on_external_accept = None
@@ -1163,7 +1163,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self._move_row(r, dst)
 
     def _move_row_path(self, path: str, dst: int) -> None:
-        """拖拽调序：按路径定位源行，避免预扫自动排序把行号挪走。"""
+        """拖拽调序：按路径定位源行，避免置顶/重排把行号挪走。"""
         for src, row in enumerate(self._rows):
             if row.path == path:
                 self._move_row(src, dst)

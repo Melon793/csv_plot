@@ -148,6 +148,10 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
                 # 上限后面**真的还有**可计数报文才算截断；读到 EOF 仍是精确值。
                 # 错误帧 / 远程帧不计入帧数，要继续往后看，不能一 next 就下结论。
                 while True:
+                    # 尾部若全是错误帧 / 远程帧，前瞻会一直翻到底；不查取消位
+                    # 就会在对话框关掉后继续白读。
+                    if should_cancel is not None and should_cancel():
+                        raise InterruptedError("预扫已取消")
                     nxt = next(iterator, None)
                     if nxt is None:
                         break  # 已到 EOF → 不是截断（精确）
@@ -453,6 +457,12 @@ class BLFLazyLoader:
         if file_size == 0:
             raise ValueError("BLF 文件为空")
         self._file_size = file_size
+        # 记下扫描时刻的文件指纹：文件此后被追加 / 替换时，扫出来的分桶就是
+        # 过期的，不能再当「全文精确值」用（见 FileLoaderManager._known_scan）。
+        try:
+            self._file_mtime = os.path.getmtime(self._path)
+        except OSError:
+            self._file_mtime = 0.0
 
     # ------------------------------------------------------------------
     # 扫描：只读报文，不做任何信号解码
@@ -1387,6 +1397,11 @@ class BLFLazyLoader:
     @property
     def file_size(self) -> int:
         return self._file_size
+
+    @property
+    def file_mtime(self) -> float:
+        """扫描时刻的文件修改时间（unix 秒）。"""
+        return self._file_mtime
 
     @property
     def time_values(self):

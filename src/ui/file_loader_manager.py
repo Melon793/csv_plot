@@ -2211,7 +2211,9 @@ class FileLoaderManager(MainWindowBaseManager):
             return self._ask_can_databases(
                 file_path, initial_cfg=current, missing=bad,
                 known_channels=getattr(self.mw.loader, "channel_stats", None),
-                known_scan=self._known_scan(getattr(self.mw, "loader", None)),
+                known_scan=self._known_scan(
+                    getattr(self.mw, "loader", None), file_path
+                ),
                 notice=BLF_TEXT_DB_MISSING.format(
                     paths=escape("\n".join(bad) or "（无）")
                 ),
@@ -2225,7 +2227,7 @@ class FileLoaderManager(MainWindowBaseManager):
             cfg = self._ask_can_databases(
                 file_path, initial_cfg=preset,
                 known_scan=self._known_scan(
-                    getattr(self, "_blf_pending_loader", None)
+                    getattr(self, "_blf_pending_loader", None), file_path
                 ),
             )
             if cfg is None:
@@ -2330,7 +2332,35 @@ class FileLoaderManager(MainWindowBaseManager):
         )
 
     @staticmethod
-    def _known_scan(loader) -> tuple:
+    def _scan_snapshot_is_stale(loader, file_path: str) -> bool:
+        """loader 扫过的内容与磁盘上的文件是否已经不一致。
+
+        文件在扫描之后被改过（追加录制 / 被替换）时，loader 的分桶就是过期
+        的 —— 把它当「全文精确值」交给选库框，比给个估计值更糟。
+        """
+        if loader is None or not file_path:
+            return False
+        loader_path = getattr(loader, "path", "") or ""
+        if loader_path and os.path.realpath(loader_path) != os.path.realpath(
+            file_path
+        ):
+            return True
+        recorded_size = getattr(loader, "file_size", None)
+        recorded_mtime = getattr(loader, "file_mtime", None)
+        if recorded_size is None:
+            return False
+        try:
+            stat = os.stat(file_path)
+        except OSError:
+            return True
+        if int(stat.st_size) != int(recorded_size):
+            return True
+        if recorded_mtime and abs(stat.st_mtime - float(recorded_mtime)) > 1e-6:
+            return True
+        return False
+
+    @staticmethod
+    def _known_scan(loader, file_path: str = "") -> tuple:
         """把 loader 已扫出的分桶结果交给选库框（精确模式）。
 
         文件已经扫过的时候，命中列应当显示**全文**的精确分布，而不是让
@@ -2342,6 +2372,9 @@ class FileLoaderManager(MainWindowBaseManager):
             return {}, {}, None
         counts = getattr(loader, "id_frame_counts", None) or {}
         if not counts:
+            return {}, {}, None
+        if FileLoaderManager._scan_snapshot_is_stale(loader, file_path):
+            logger.info("BLF 文件在扫描后已变化，命中列退回采样口径")
             return {}, {}, None
         errors = dict(getattr(loader, "error_frames", None) or {})
         reason = None
@@ -2907,7 +2940,7 @@ class FileLoaderManager(MainWindowBaseManager):
             loader.path,
             initial_cfg=current,
             known_channels=getattr(loader, "channel_stats", None),
-            known_scan=self._known_scan(loader),
+            known_scan=self._known_scan(loader, loader.path),
         )
         if cfg is None:
             return
