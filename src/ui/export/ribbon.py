@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.export_models import TEXT_SCALE_STEP
 from src.ui.theme import (
     ACCENT,
     CHIP_OFF_BG,
@@ -332,15 +331,6 @@ class RibbonButton(QToolButton):
             painter.drawPolyline(
                 [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
             )
-        elif kind == "undo":
-            painter.drawPolyline(
-                [QPointF(9.0, 14.0), QPointF(4.0, 9.0), QPointF(9.0, 4.0)]
-            )
-            path = QPainterPath(QPointF(4.0, 9.0))
-            path.lineTo(14.0, 9.0)
-            path.quadTo(20.0, 9.0, 20.0, 14.0)
-            path.lineTo(20.0, 17.0)
-            painter.drawPath(path)
         elif kind == "zoom":
             painter.drawEllipse(QRectF(4.0, 4.0, 12.5, 12.5))
             painter.drawLine(QPointF(15.0, 15.0), QPointF(20.5, 20.5))
@@ -421,8 +411,6 @@ class ExportRibbon(QObject):
     """工作台顶栏；按钮属性名保持与旧 ribbon 一致，便于渐进迁移。"""
 
     refresh_requested = Signal()
-    text_scale_step_requested = Signal(float)
-    text_scale_reset_requested = Signal()
 
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)
@@ -437,38 +425,6 @@ class ExportRibbon(QObject):
             "画布参数：比例、尺寸、边距、背景与查看方式",
             indicator=True,
         )
-
-        self.text_smaller_button = self.compact_button(
-            host,
-            "文字更小",
-            "minus",
-            "文字更小 10%",
-        )
-        self.text_larger_button = self.compact_button(
-            host,
-            "文字更大",
-            "plus",
-            "文字更大 10%",
-        )
-        self.text_reset_button = self.compact_button(
-            host,
-            "恢复标准文字",
-            "undo",
-            "恢复标准文字 100%",
-        )
-        self.text_smaller_button.clicked.connect(
-            lambda: self.text_scale_step_requested.emit(-TEXT_SCALE_STEP)
-        )
-        self.text_larger_button.clicked.connect(
-            lambda: self.text_scale_step_requested.emit(TEXT_SCALE_STEP)
-        )
-        self.text_reset_button.clicked.connect(self.text_scale_reset_requested.emit)
-        for button in (
-            self.text_smaller_button,
-            self.text_larger_button,
-            self.text_reset_button,
-        ):
-            button.setEnabled(False)
 
         actions = self.top_bar.right_layout
         self.zoom_out_button = self._bar(

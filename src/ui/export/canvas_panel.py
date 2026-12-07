@@ -49,6 +49,7 @@ from src.core.export_models import (
     PlotFrame,
     Size2D,
 )
+from src.ui.export.text_scale_row import TextScaleRow
 from src.ui.theme import ACCENT, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
 
 logger = logging.getLogger(__name__)
@@ -252,6 +253,8 @@ class CanvasPanel(QWidget):
     spec_changed = Signal(object)
     preview_checker_changed = Signal(bool)
     preview_dark_changed = Signal(bool)
+    text_scale_step_requested = Signal(float)
+    text_scale_reset_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -282,6 +285,14 @@ class CanvasPanel(QWidget):
         self._build_layout_card(root)
         self._build_preview_card(root)
         root.addStretch(1)
+
+        # 文字大小行归工作台常驻布局：面板只创建并持有控件（与 scope_label
+        # 同口径，未挂进工作台前先隐藏，避免以未布局子控件浮在 (0,0)）。
+        self.text_scale_row = TextScaleRow(self)
+        self.text_scale_row.hide()
+        self.scale_styles_check = self.text_scale_row.scale_styles_check
+        self.text_scale_row.step_requested.connect(self.text_scale_step_requested.emit)
+        self.text_scale_row.reset_requested.connect(self.text_scale_reset_requested.emit)
 
         # 卡片/摘要只画容器面，复选框、下拉等仍走平台原生壳。
         self.setStyleSheet(
@@ -488,19 +499,6 @@ class CanvasPanel(QWidget):
     def _build_preview_card(self, root: QVBoxLayout) -> None:
         card, box = self._new_card("预览与输出")
 
-        self.scale_styles_check = QCheckBox(card)
-        self.scale_styles_check.setChecked(True)
-        self.scale_styles_check.setAccessibleName(
-            "字号与线宽随画布缩放；关闭时按 96DPI 物理尺寸出图"
-        )
-        self.scale_styles_check.setToolTip(
-            "开启时字号、线宽、刻度与图例间距随版框一起缩放，预览与实机观感一致；"
-            "关闭时一律按 96DPI 物理尺寸出图（打印尺寸精确）。"
-        )
-        box.addLayout(
-            self._switch_row("字号/线宽随画布缩放", self.scale_styles_check, card)
-        )
-
         self.preview_checker = QCheckBox(card)
         self.preview_checker.setChecked(True)
         self.preview_checker.setAccessibleName("透明背景棋盘格")
@@ -514,7 +512,6 @@ class CanvasPanel(QWidget):
 
         for check in (
             self.ratio_check,
-            self.scale_styles_check,
             self.preview_checker,
             self.preview_dark,
         ):

@@ -7,7 +7,6 @@ from dataclasses import replace
 from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QFontMetrics,
     QGuiApplication,
     QKeySequence,
     QShortcut,
@@ -30,8 +29,6 @@ from PySide6.QtWidgets import (
 
 from src.core.export_models import (
     TEXT_SCALE_DEFAULT,
-    TEXT_SCALE_MAX,
-    TEXT_SCALE_MIN,
     CanvasSpec,
     ExportSnapshot,
     ExportScope,
@@ -95,8 +92,6 @@ class ExportWorkbench(QWidget):
 
         self.ribbon = ExportRibbon(self)
         self.ribbon.refresh_requested.connect(self.refresh_requested.emit)
-        self.ribbon.text_scale_step_requested.connect(self._step_text_scale)
-        self.ribbon.text_scale_reset_requested.connect(self._reset_text_scale)
         self.ribbon.fit_button.clicked.connect(self._fit_preview)
         self.ribbon.zoom_out_button.clicked.connect(self._zoom_out_preview)
         self.ribbon.zoom_in_button.clicked.connect(self._zoom_in_preview)
@@ -163,6 +158,12 @@ class ExportWorkbench(QWidget):
         self.canvas_panel.spec_changed.connect(self._on_canvas_spec_changed)
         self.canvas_panel.preview_checker_changed.connect(self._on_checker_changed)
         self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
+        self.canvas_panel.text_scale_step_requested.connect(self._step_text_scale)
+        self.canvas_panel.text_scale_reset_requested.connect(self._reset_text_scale)
+        # 文字大小行：创建方在画布面板，布局与可见/可用态归本窗口（§4.5）。
+        root.insertWidget(
+            root.indexOf(self.canvas_host), self.canvas_panel.text_scale_row
+        )
         canvas_body = QWidget(self)
         canvas_body_layout = QVBoxLayout(canvas_body)
         canvas_body_layout.setContentsMargins(0, 0, 0, 0)
@@ -224,22 +225,6 @@ class ExportWorkbench(QWidget):
         # 当前可见时才隐藏它，若用 addWidget 的 QLabel 承载提示，窗口隐藏期间
         # 设置 showMessage 会被跳过隐藏，显示后两层文字叠画。
         self.status_bar.showMessage("样式与当前视图一致，版式按导出画布重新排版")
-        self.text_scale_label = QLabel("文字 —", self)
-        self.text_scale_label.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: 11px;"
-        )
-        self.text_scale_label.setAccessibleName("导出文字大小")
-        self.text_scale_label.setMinimumWidth(
-            QFontMetrics(self.text_scale_label.font()).horizontalAdvance("文字 130%")
-            + 8
-        )
-        self.status_bar.addPermanentWidget(self.text_scale_label)
-        for button in (
-            self.ribbon.text_smaller_button,
-            self.ribbon.text_larger_button,
-            self.ribbon.text_reset_button,
-        ):
-            self.status_bar.addPermanentWidget(button)
         root.addWidget(self.status_bar)
         self._set_preview_enabled(False)
         self._sync_canvas_button()
@@ -254,7 +239,7 @@ class ExportWorkbench(QWidget):
     def _apply_narrow_layout(self) -> None:
         narrow = self.width() < 720
         self.snapshot_value.setVisible(not narrow)
-        self.text_scale_label.setVisible(not narrow)
+        self.canvas_panel.text_scale_row.hint_label.setVisible(not narrow)
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -514,45 +499,15 @@ class ExportWorkbench(QWidget):
     def _sync_text_scale_controls(self) -> None:
         spec = self.canvas_panel.canvas_spec
         has_canvas = self.canvas_view is not None and spec is not None
-        if not has_canvas:
-            label = "文字 —"
-            reason = "先捕获快照"
-        elif not spec.scale_styles:
-            label = "文字 固定"
-            reason = "固定 96DPI 物理尺寸，文字大小不可调"
-        else:
-            label = f"文字 {round(spec.text_scale * 100)}%"
-            reason = ""
-        self.text_scale_label.setText(label)
-        self.text_scale_label.setAccessibleName(f"导出文字大小：{label[3:]}")
-        scale = spec.text_scale if spec is not None else TEXT_SCALE_DEFAULT
-        base_enabled = (
-            has_canvas
-            and spec is not None
-            and spec.scale_styles
-            and not self._export_busy
+        row = self.canvas_panel.text_scale_row
+        # 无快照时整行隐藏（没有画布就没有倍率概念）。
+        row.setVisible(has_canvas)
+        row.sync_state(
+            has_canvas=has_canvas,
+            scale_styles=bool(spec.scale_styles) if spec is not None else True,
+            scale=spec.text_scale if spec is not None else TEXT_SCALE_DEFAULT,
+            busy=self._export_busy,
         )
-        smaller = base_enabled and scale > TEXT_SCALE_MIN + 1e-9
-        larger = base_enabled and scale < TEXT_SCALE_MAX - 1e-9
-        reset = base_enabled and abs(scale - TEXT_SCALE_DEFAULT) > 1e-9
-        current = f"当前 {label[3:]}"
-        hints = (
-            (self.ribbon.text_smaller_button, smaller, "已到最小 80%"),
-            (self.ribbon.text_larger_button, larger, "已到最大 130%"),
-            (self.ribbon.text_reset_button, reset, "当前已是标准 100%"),
-        )
-        for button, enabled, boundary in hints:
-            button.setEnabled(enabled)
-            if not base_enabled:
-                suffix = reason
-            else:
-                suffix = boundary if not enabled else ""
-            parts = [button.base_tooltip]
-            if base_enabled:
-                parts.append(current)
-            if suffix:
-                parts.append(suffix)
-            button.setToolTip("；".join(parts))
 
     def set_scope(self, scope: ExportScope) -> None:
         self.canvas_panel.set_scope(scope)
