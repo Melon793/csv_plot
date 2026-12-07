@@ -470,7 +470,6 @@ class ExportRibbon(QObject):
         ):
             button.setEnabled(False)
 
-
         actions = self.top_bar.right_layout
         self.zoom_out_button = self._bar(
             self.top_bar,

@@ -10,7 +10,6 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QPainter,
-    QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
@@ -21,7 +20,6 @@ from PySide6.QtWidgets import QGraphicsView
 from src.core.export_math import (
     DEFAULT_DPI,
     MM_PER_INCH,
-    POINTS_PER_INCH,
     plot_frames_for_layout,
 )
 from src.core.export_models import (
