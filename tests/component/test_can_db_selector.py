@@ -9,7 +9,8 @@
 * 拖入非 ``.dbc`` / ``.arxml`` 被拒
 * 记忆命中但文件缺失（§5.1 的 C 路径）：标红 + 顶部黄条
 * 「导入」后勾选记忆则写 ``BLF_LAST_DB_PATHS``（不勾则清空）；「取消」不写
-* 后台预扫（不允许静默导入后的匹配度增强）：命中列回填 + 未编辑时按命中排序
+* 后台预扫（不允许静默导入后的匹配度增强）：命中列回填，精确值不带「≈」、
+  估计值带「≈」；行序由用户掌握，绝不按命中排序
 * §5.2 的尺寸与列宽规格（项目规范：UI 容器需显式设置尺寸）
 
 统一用合成 DBC：``canmatrix`` 的 DBC 导入器是逐行正则，垃圾文本会「解析成功
@@ -869,6 +870,32 @@ def test_an_exact_scan_shows_the_hit_column_without_the_estimate_mark(
         assert cell.text().endswith("%")
         assert "可解出" in cell.toolTip()
         assert "精确值" in dlg.prescan_label.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_a_truncated_exact_scan_marks_the_hit_column_as_an_estimate(
+        can_dialog_factory, qapp, tmp_path):
+    """loader 分桶被上限截断时，即便走「文件已扫过」通道，命中列也必须带「≈」。
+
+    「已扫过」不等于「全文」：BLF_MAX_MESSAGES 触顶时分桶只覆盖前一段，
+    误当精确值会让人以为命中率是全文统计。
+    """
+    blf, dbc_full = write_blf_pair(tmp_path, n=8, buses=(0,))
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_full)],
+        known_id_counts={(0, 0x1A0, False): 8},
+        known_error_frames={},
+        known_truncated_reason="messages",
+    )
+    try:
+        assert dlg._prescan_state == "done"
+        assert dlg._prescan_thread is None, "截断也不该再起预扫线程"
+        cell = dlg.table.item(0, 4)
+        assert cell.text().startswith("≈"), "截断分桶是估计值，不能冒充精确值"
+        assert "上限" in cell.toolTip()
+        assert "≈" in dlg.recommend_channel.text()
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
@@ -2112,6 +2139,36 @@ def test_a_small_channel_gets_a_hint_even_though_it_is_below_the_threshold(
         assert "小通道提示" in hint_text
         assert "CAN2" in hint_text
         assert "可能解错" in hint_text
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_the_small_channel_hint_disappears_once_the_binding_covers_it(
+        can_dialog_factory, qapp, tmp_path):
+    """小通道提示描述的是「当前绑定」的缺口：按提示绑好后必须立刻消失。
+
+    只刷新文本、不重算推荐，会把改绑前的结论留在界面上 —— 那时它已经是
+    假话（明明已经绑好，还在说「按全局池顺序可能解错」）。
+    """
+    t0 = 1_700_000_000.0
+    rows = make_blf_messages(t0, n=1000, buses=(0,), with_unmatched=False)
+    rows += make_blf_messages(t0, n=2, buses=(1,), with_unmatched=False)
+    blf = write_blf(tmp_path / "small_channel.blf", rows)
+    dbc_a = write_dbc(tmp_path / "a.dbc", CAN_FRAMES)
+    dbc_b = write_dbc(tmp_path / "b.dbc", CAN_FRAMES)
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_a), str(dbc_b)]
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert 1 in dlg._recommendation.hints
+        assert dlg.recommend_hint.isHidden() is False
+
+        dlg._set_channel_binding(1, [str(dbc_a)])
+        assert 1 not in dlg._recommendation.hints, \
+            "绑定已覆盖该通道，提示必须随推荐重算一起消失"
+        assert dlg.recommend_hint.isHidden() is True
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()

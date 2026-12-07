@@ -970,6 +970,10 @@ def test_path_f_warns_then_loops_straight_back_into_the_dialog(
     _pump(150)
     assert len(dialogs["opened"]) == 2, "§5.1 的 F：warning 后自动重开选择框"
     assert dialogs["opened"][-1].rows, "重开的框要把上一轮的库预填进去（可就地改）"
+    # 换库只需毫秒级：重开的框必须复用已扫分桶（精确模式），不得再起采样
+    reopened = dialogs["opened"][-1]
+    assert reopened._prescan_state == "done"
+    assert reopened._prescan_thread is None
 
     # 答案与上一份完全相同时必须收口：报文没变、库也没变，再走一轮必然还是 0 信号，
     # 而重绑已是毫秒级，没有「重扫天然限速」这道隐性保险了。
@@ -1581,6 +1585,29 @@ def test_the_known_scan_falls_back_to_sampling_when_the_file_changed(tmp_path):
         )
         assert counts == {}, "文件变了就不得再交精确口径"
         assert reason is None
+    finally:
+        loader.close()
+
+
+def test_the_known_scan_carries_the_truncation_reason(tmp_path, monkeypatch):
+    """loader 被上限截断时，_known_scan 必须把原因一起交给选库框。
+
+    只给分桶不给原因，选库框会把「已扫描前缀」的分布当成全文精确值 ——
+    命中列该带的「≈」就丢了。
+    """
+    from src.data.blf_loader import BLFLazyLoader
+    from src.ui.file_loader_manager import FileLoaderManager
+
+    blf, dbc = write_blf_pair(tmp_path, n=24, buses=(0,))
+    monkeypatch.setattr("src.data.blf_loader.BLF_MAX_MESSAGES", 4)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        assert loader.truncated, "样本要先成立：加载器确实被上限截断"
+        counts, _errors, reason = FileLoaderManager._known_scan(
+            loader, str(blf)
+        )
+        assert counts, "截断不等于没数据：已扫描前缀的分布仍要交出去"
+        assert reason == "messages"
     finally:
         loader.close()
 

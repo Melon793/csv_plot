@@ -95,8 +95,10 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
             未被截断（读到 EOF）时**不写入任何键**（调用方以"字典为空"判定精确）。
 
     Returns:
-        ``Counter[(channel, can_id, extended), 帧数]``；帧数总和即参与解码的
-        总帧数。文件损坏 / 无报文 / python-can 缺失时抛异常，由调用方兜底。
+        ``Counter[(channel, can_id, extended), 帧数]``；未被截断时帧数总和即
+        参与解码的总帧数，被截断时只是已扫描前缀的统计（``truncation``
+        会写明原因与样本量）。文件损坏 / 无报文 / python-can 缺失时抛异常，
+        由调用方兜底。
     """
     from collections import Counter
 

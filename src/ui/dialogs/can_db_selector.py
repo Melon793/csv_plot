@@ -479,8 +479,9 @@ class CanDatabaseSelectorDialog(QDialog):
         self._prescan_errors: dict[int, int] = {}
 
         # ---- 后台预扫（方案 §5.2 命中列）---------------------------------
-        # BLF 没有索引，报文 ID 集合只有完整读一遍才知道；预扫在后台线程跑
-        # （不阻塞选库），完成后回填命中列。线程与 UI 的交接刻意用「普通
+        # BLF 没有索引，报文 ID 分布只能读文件才知道；大文件只采样开头一段，
+        # 命中列据此给估计值（带「≈」），读到 EOF 才是精确值。预扫在后台线程
+        # 跑（不阻塞选库），完成后回填命中列。线程与 UI 的交接刻意用「普通
         # list + 轮询定时器」而不是跨线程信号：GIL 保证单次 append 原子，
         # 定时器随对话框析构，不用处理接收者已销毁的竞态。
         self._prescan_state = "off"     # off / running / done / failed
@@ -1480,8 +1481,11 @@ class CanDatabaseSelectorDialog(QDialog):
         hint_text = self._recommend_hint_text(rec) if rec else ""
         self.recommend_hint.setText(hint_text)
         self.recommend_hint.setVisible(bool(hint_text))
-        # 预扫还没结果时整块收起：没有数据可推荐就别占版面
-        self.recommend_box.setVisible(self._prescan_state == "done")
+        # 预扫还没结果、或池里没有任何库可推荐时整块收起：没有数据可推荐
+        # 就别占版面
+        self.recommend_box.setVisible(
+            self._prescan_state == "done" and self._recommendation is not None
+        )
         self._refresh_recommend_buttons()
 
     def _pending_bind_channels(self) -> list[int]:
@@ -1579,13 +1583,15 @@ class CanDatabaseSelectorDialog(QDialog):
                 channels="、".join(format_bus_channel(c) for c in changed)
             ))
         self._rebuild_channel_table()
-        self._update_recommend_text()
+        # 绑定变了：小通道提示的 gap/risky 要按新绑定重算
+        self._refresh_recommendation()
 
     def _recommend_pool_text(self, rec: PoolRecommendation) -> str:
         """兜底行：没有任何通道拿到推荐时，用全局口径说「用哪几个库」。"""
         if not rec.libraries:
             return ""
-        libs = " + ".join(os.path.basename(p) for p in rec.libraries)
+        # 标签是 RichText：文件名里的 < & 必须转义，否则会被当成标记吞掉
+        libs = " + ".join(escape(os.path.basename(p)) for p in rec.libraries)
         return BLF_TEXT_RECOMMEND_POOL.format(
             libs=libs, pct=self._pct_text(rec.coverage * 100),
         )
@@ -1600,7 +1606,7 @@ class CanDatabaseSelectorDialog(QDialog):
         for channel, chan_rec in sorted(rec.per_channel.items()):
             name = format_bus_channel(channel, self._aliases.get(channel))
             libs = " + ".join(
-                os.path.basename(p) for p in chan_rec.libraries
+                escape(os.path.basename(p)) for p in chan_rec.libraries
             )
             items.append(
                 f"{name} → {libs}（{self._pct_text(chan_rec.coverage * 100)}）"
@@ -1620,7 +1626,7 @@ class CanDatabaseSelectorDialog(QDialog):
         items: list[str] = []
         for channel, hint in sorted(rec.hints.items()):
             name = format_bus_channel(channel, self._aliases.get(channel))
-            lib = os.path.basename(hint.library)
+            lib = escape(os.path.basename(hint.library))
             if hint.risky:
                 reason = BLF_TEXT_HINT_RISKY
             else:
@@ -1789,7 +1795,9 @@ class CanDatabaseSelectorDialog(QDialog):
         )
         if rebuild:
             self._rebuild_channel_table()
-        self._update_recommend_text()
+        # 必须重算推荐：小通道提示的 gap/risky 描述的是「当前绑定」的现状，
+        # 只刷新文本会把改绑前的结论留在界面上（此时它已经是假话）。
+        self._refresh_recommendation()
 
     def _reset_channel_binding(self, channel: int) -> None:
         self._set_channel_binding(channel, [], rebuild=False)
@@ -1800,7 +1808,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self._bindings.clear()
         logger.info("已恢复：所有通道使用全局库")
         self._rebuild_channel_table()
-        self._update_recommend_text()
+        self._refresh_recommendation()
 
     def _on_drag_bind(self, channel: int, path: str) -> None:
         if path not in self._pool_paths():
@@ -1826,6 +1834,8 @@ class CanDatabaseSelectorDialog(QDialog):
             if item is not None and item.data(Qt.ItemDataRole.UserRole) == channel:
                 item.setText(format_bus_channel(channel, self._aliases.get(channel)))
                 break
+        # 推荐行里用的是别名：改完别名要让「CANn → 库」同步换名
+        self._update_recommend_text()
 
     def _prompt_channel_number(self) -> int | None:
         """弹「手动添加通道」对话框，返回选定的通道号（0 基）；取消返回 None。
@@ -1862,7 +1872,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self._bindings_touched.add(channel)
         self._aliases.pop(channel, None)
         self._rebuild_channel_table()
-        self._update_recommend_text()
+        self._refresh_recommendation()
 
     def _clear_binding_cell_widgets(self) -> None:
         """清掉上一轮的单元格控件。
@@ -2040,7 +2050,8 @@ class CanDatabaseSelectorDialog(QDialog):
         self._bindings_touched.clear()
         self._aliases = dict(cfg.alias)
         self._rebuild_channel_table()
-        self._update_recommend_text()
+        # 配置可能带来新池与新绑定：提示语要按载入后的状态重算
+        self._refresh_recommendation()
         message = f"已载入配置：{escape(os.path.basename(path))}"
         if issues:
             message += "<br>" + "；".join(escape(i) for i in issues)
