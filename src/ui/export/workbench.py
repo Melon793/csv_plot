@@ -186,9 +186,6 @@ class ExportWorkbench(QWidget):
         self.output_panel.dpi_changed.connect(self._on_output_dpi_changed)
         self.output_panel.format_changed.connect(self._on_output_format_changed)
         self.output_panel.elements_changed.connect(self._on_output_elements_changed)
-        self.output_panel.office_notice.dismissed_changed.connect(
-            self._save_export_preferences
-        )
         self.export_popover = Popover(self, width=360, title="导出")
         self.export_popover.set_content(self.output_panel)
         dialog = self.output_panel.elements_dialog
@@ -201,9 +198,6 @@ class ExportWorkbench(QWidget):
             self.export_popover,
         ):
             self.popovers.add(popover)
-
-        self.output_panel.office_notice.setParent(self)
-        root.addWidget(self.output_panel.office_notice)
 
         self._export_busy = False
         self._stale = False
@@ -339,9 +333,6 @@ class ExportWorkbench(QWidget):
         self.output_panel.load_dpi(preferences.dpi)
         self.output_panel.load_include_elements(preferences.include_elements)
         self.output_panel.set_budget(preferences.budget)
-        self.output_panel.office_notice.set_dismissed(
-            preferences.office_notice_dismissed
-        )
 
     def _save_export_preferences(self, *_args) -> None:
         if self._loading_export_preferences:
@@ -363,7 +354,6 @@ class ExportWorkbench(QWidget):
                 text_scale=spec.text_scale,
                 include_elements=self.output_panel.include_elements,
                 budget=self.output_panel.budget,
-                office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
             )
         preferences = replace(
             self._initial_preferences,
@@ -371,7 +361,6 @@ class ExportWorkbench(QWidget):
             dpi=self.output_panel.dpi,
             include_elements=self.output_panel.include_elements,
             budget=self.output_panel.budget,
-            office_notice_dismissed=self.output_panel.office_notice.is_dismissed,
         )
         settings = AppSettings()
         settings.set_value(
@@ -460,9 +449,6 @@ class ExportWorkbench(QWidget):
 
     def set_last_export(self, path: str, *, succeeded: bool) -> None:
         self.output_panel.set_last_result(path, visible=succeeded)
-
-    def show_office_notice(self) -> None:
-        self.output_panel.office_notice.show_notice()
 
     def default_export_name(self, ranges: dict[str, tuple[float, ...]]) -> str:
         stamp = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")

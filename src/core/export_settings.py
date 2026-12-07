@@ -46,7 +46,6 @@ class ExportPreferences:
         default_factory=lambda: DEFAULT_EXPORT_ELEMENTS
     )
     budget: RasterBudget = field(default_factory=RasterBudget)
-    office_notice_dismissed: bool = False
 
 
 def _enum_value(enum_type, value: object, default):
@@ -217,11 +216,6 @@ def parse_export_preferences(raw: object) -> ExportPreferences:
         ),
         include_elements=_elements(data.get("include_elements")),
         budget=_budget(data.get("budget")),
-        office_notice_dismissed=(
-            data.get("office_notice_dismissed")
-            if isinstance(data.get("office_notice_dismissed"), bool)
-            else False
-        ),
     )
 
 
@@ -304,11 +298,6 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             if isinstance(budget, RasterBudget)
             else None
         ),
-        office_notice_dismissed=(
-            preferences.office_notice_dismissed
-            if isinstance(preferences.office_notice_dismissed, bool)
-            else False
-        ),
     )
     return json.dumps(
         {
@@ -330,7 +319,6 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
                 "bytes_per_pixel": normalized.budget.bytes_per_pixel,
                 "headroom_ratio": normalized.budget.headroom_ratio,
             },
-            "office_notice_dismissed": normalized.office_notice_dismissed,
         },
         ensure_ascii=True,
         allow_nan=False,

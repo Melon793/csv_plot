@@ -412,7 +412,6 @@ class ExportWorkbenchService(QObject):
         self._finish_export_ui()
         if isinstance(result, ClipboardCommitResult):
             if succeeded:
-                self._workbench.show_office_notice()
                 self._workbench.status_bar.showMessage(
                     "高清 PNG 已复制到剪贴板；可粘贴到目标应用"
                 )
@@ -427,7 +426,6 @@ class ExportWorkbenchService(QObject):
         self._workbench.set_last_export(str(result.path), succeeded=succeeded)
         if succeeded:
             self._last_export_path = Path(result.path)
-            self._workbench.show_office_notice()
             self._workbench.status_bar.showMessage(
                 f"{result.format.value.upper()} 已导出：{result.path.name}；"
                 "可打开文件或所在位置"

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QMimeData, QThread
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 from shiboken6 import isValid
 
 from src.core.export_math import pixels_per_meter_to_dpi
@@ -332,7 +331,7 @@ def test_clipboard_rejects_svg_and_runs_encoding_off_gui_thread(
 
 
 @pytest.mark.parametrize("width", [1400, 900])
-def test_copy_button_uses_png_and_shows_collapsible_office_notice(
+def test_copy_button_uses_png_and_reports_status(
     qapp, qtbot, monkeypatch, width
 ) -> None:
     def capture(_source, *, revision, capture_reason):
@@ -362,8 +361,6 @@ def test_copy_button_uses_png_and_shows_collapsible_office_notice(
     wb.output_panel.set_budget(budget)
     started = []
     service.controller.task_started.connect(started.append)
-    notice = wb.output_panel.office_notice
-    assert not notice.isVisible()
 
     wb.ribbon.copy_button.click()
     qtbot.waitUntil(lambda: clipboard.calls == 1, timeout=5000)
@@ -376,19 +373,7 @@ def test_copy_button_uses_png_and_shows_collapsible_office_notice(
     )
     assert "已复制" in wb.status_bar.currentMessage()
     assert wb.ribbon.copy_button.isEnabled()
-    assert notice.isVisible()
-    assert not notice.header_button.isChecked()
-    notice.header_button.setChecked(True)
-    assert notice.content.isVisible()
-    labels = notice.content.findChildren(QLabel)
-    text = "\n".join(label.text() for label in labels)
-    assert "高保真" in text
-    assert "不压缩图像" in text
-    assert "PNG" in text
-    assert "300 DPI" in text
-    assert "深色" in text
-    assert "静态" in text
-    assert "目标文稿" in text
+    assert not hasattr(wb.output_panel, "office_notice")
 
 
 def test_cancel_during_clipboard_commit_restores_service_ui(
@@ -467,7 +452,7 @@ def test_stale_controller_finished_does_not_touch_new_session_ui(qapp) -> None:
         wb.set_export_busy(False)
 
 
-def test_file_export_success_also_reveals_office_notice(
+def test_file_export_success_reports_status(
     qapp, qtbot, tmp_path, monkeypatch
 ) -> None:
     def capture(_source, *, revision, capture_reason):
@@ -493,53 +478,12 @@ def test_file_export_success_also_reveals_office_notice(
     wb.resize(1400, 900)
     wb.show()
     qapp.processEvents()
-    assert not wb.output_panel.office_notice.isVisible()
 
     wb.ribbon.export_button.click()
     qtbot.waitUntil(lambda: not service.controller.busy, timeout=5000)
 
     assert target.exists()
-    assert wb.output_panel.office_notice.isVisible()
     assert "已导出" in wb.status_bar.currentMessage()
-
-
-def test_office_notice_dismissal_persists_across_workbench_recreation(
-    qapp, qtbot, monkeypatch
-) -> None:
-    preferences = {"raw": "", "sync_ok": True}
-    settings = SimpleNamespace(
-        get_value=lambda _key, default=None: preferences["raw"] or default,
-        set_value=lambda _key, value: preferences.__setitem__("raw", value),
-        sync=lambda: preferences["sync_ok"],
-    )
-    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: settings)
-
-    def capture(_source, *, revision, capture_reason):
-        return make_export_snapshot(
-            revision=revision,
-            snapshot_id=f"snapshot-{revision}",
-        )
-
-    monkeypatch.setattr(
-        "src.ui.export.export_controller.SnapshotService.capture_single",
-        staticmethod(capture),
-    )
-    source = QWidget()
-    qtbot.addWidget(source)
-    service = ExportWorkbenchService.get_instance()
-    wb = service.open(source)
-    notice = wb.output_panel.office_notice
-    notice.show_notice()
-    notice.dismiss_check.setChecked(True)
-    assert not notice.isVisible()
-    assert json.loads(preferences["raw"])["office_notice_dismissed"] is True
-
-    ExportWorkbenchService._reset_for_tests()
-    service = ExportWorkbenchService.get_instance()
-    wb = service.open(source)
-    assert wb.output_panel.office_notice.is_dismissed
-    wb.output_panel.office_notice.show_notice()
-    assert not wb.output_panel.office_notice.isVisible()
 
 
 def test_output_panel_copy_budget_is_independent_of_svg_selection(qtbot) -> None:

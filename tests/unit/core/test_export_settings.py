@@ -71,7 +71,6 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
             bytes_per_pixel=4,
             headroom_ratio=1.5,
         ),
-        office_notice_dismissed=True,
     )
 
     encoded = export_preferences_to_json(preferences)
@@ -93,7 +92,6 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         "text_scale",
         "include_elements",
         "budget",
-        "office_notice_dismissed",
     }
     assert "path" not in encoded.lower()
     assert "directory" not in encoded.lower()
@@ -129,7 +127,6 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         ("text_scale", True),
         ("text_scale", "1.1"),
         ("text_scale", float("nan")),
-        ("office_notice_dismissed", 1),
         ("include_elements", "curves"),
         ("include_elements", ["curves", "unknown"]),
         ("include_elements", ["curves", 1]),

@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -30,73 +29,6 @@ from src.ui.theme import TEXT_MUTED
 
 
 DPI_PRESETS = (150.0, 220.0, 300.0, 600.0)
-
-
-class OfficeNotice(QWidget):
-    """复制或导出成功后的非阻塞 Office 使用说明。"""
-
-    dismissed_changed = Signal(bool)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._dismissed = False
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(5)
-        self.header_button = QToolButton(self)
-        self.header_button.setText("Office 清晰度提示")
-        self.header_button.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
-        self.header_button.setCheckable(True)
-        self.header_button.setAccessibleName("展开或收起 Office 清晰度提示")
-        root.addWidget(self.header_button)
-
-        self.content = QFrame(self)
-        content_layout = QVBoxLayout(self.content)
-        content_layout.setContentsMargins(8, 6, 8, 6)
-        content_layout.setSpacing(5)
-        text = QLabel(
-            "• Word/Excel：在“图像大小和质量”中选择“高保真”或“不压缩图像”。\n"
-            "• SVG 接收方不支持时，请改用 PNG。\n"
-            "• 300 DPI 表示源图质量，不保证 Office 插入后的最终清晰度。\n"
-            "• 透明背景在深色文稿上可能不易读，可在“画布”中切换白色背景。\n"
-            "• 输出为静态图片，不随 CSV 更新。\n"
-            "• Office 粘贴后的显示尺寸由目标文稿决定。",
-            self.content,
-        )
-        text.setWordWrap(True)
-        text.setStyleSheet(f"color: {TEXT_MUTED};")
-        content_layout.addWidget(text)
-        self.dismiss_check = QCheckBox("不再提示", self.content)
-        self.dismiss_check.toggled.connect(self._on_dismiss_changed)
-        content_layout.addWidget(self.dismiss_check)
-        self.header_button.toggled.connect(self.content.setVisible)
-        root.addWidget(self.content)
-        self.content.hide()
-        self.hide()
-
-    @property
-    def is_dismissed(self) -> bool:
-        return self._dismissed
-
-    def show_notice(self) -> None:
-        if not self._dismissed:
-            self.show()
-
-    def set_dismissed(self, dismissed: bool) -> None:
-        self._dismissed = dismissed
-        self.dismiss_check.blockSignals(True)
-        self.dismiss_check.setChecked(dismissed)
-        self.dismiss_check.blockSignals(False)
-        if dismissed:
-            self.hide()
-
-    def _on_dismiss_changed(self, checked: bool) -> None:
-        self.set_dismissed(checked)
-        if not checked:
-            self.show_notice()
-        self.dismissed_changed.emit(checked)
 
 
 class OutputPanel(QWidget):
@@ -211,8 +143,6 @@ class OutputPanel(QWidget):
         self.estimate_value.setWordWrap(True)
         self.estimate_value.setStyleSheet(f"color: {TEXT_MUTED};")
         root.addWidget(self.estimate_value)
-        self.office_notice = OfficeNotice(self)
-        root.addWidget(self.office_notice)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(5)
