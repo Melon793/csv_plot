@@ -1,0 +1,117 @@
+"""主窗口顶部条：6 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QPushButton
+
+from src.ui.widgets.ribbon_button import COMPACT_WIDTH, RibbonButton
+
+
+@pytest.fixture()
+def main_window(qapp, app_settings, monkeypatch, qtbot):
+    """真实 MainWindow（离屏）：顶部条在 MainWindow 里建，须真窗口才量得到。"""
+
+    from tests.e2e.conftest import _build_main_window, _teardown_main_window
+
+    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component"])
+    mw.resize(1440, 900)
+    qapp.processEvents()
+    yield mw
+    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
+
+
+def _buttons(main_window) -> list:
+    return list(main_window._top_bar_buttons)
+
+
+def test_six_icon_buttons_exist_with_labels(main_window):
+    """6 枚图标按钮，标签依次 行列 / 模板 / 游标 / 标记 / 调y / 缩放。"""
+
+    labels = [b.text() for b in _buttons(main_window)]
+    assert labels == ["行列", "模板", "游标", "标记", "调y", "缩放"]
+    for button in _buttons(main_window):
+        assert isinstance(button, RibbonButton)
+
+
+def test_each_button_tooltip_mentions_shortcut(main_window):
+    """每枚按钮 tooltip 含对应快捷键。"""
+
+    expected = {
+        "行列": "Ctrl+L",
+        "游标": "Ctrl+R",
+        "标记": "Ctrl+T",
+        "调y": "Ctrl+Y",
+        "缩放": "Ctrl+Shift+Y",
+    }
+    by_label = {b.text(): b for b in _buttons(main_window)}
+    for label, shortcut in expected.items():
+        assert shortcut in by_label[label].toolTip(), f"{label} 的 tooltip 缺 {shortcut}"
+    assert by_label["模板"].toolTip(), "模板按钮必须有 tooltip"
+
+
+def test_undo_redo_placeholders_are_inert(main_window):
+    """撤销/重做占位槽：不可聚焦、不可用、无点击响应、tooltip 写明未落地。"""
+
+    for button in (
+        main_window._undo_placeholder_btn,
+        main_window._redo_placeholder_btn,
+    ):
+        assert button.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert button.isEnabled() is False
+        assert "尚未落地" in button.toolTip()
+        clicks = []
+        button.clicked.connect(lambda: clicks.append(True))
+        button.click()
+        assert not clicks, "占位槽不得响应点击"
+
+
+def test_clear_current_page_button_is_hidden_but_kept(main_window):
+    """「清空当前页」撤出顶栏，但控件与文案保留（既有 e2e 仍点它）。"""
+
+    button = main_window.clear_all_plots_btn
+    assert button.isHidden() is True
+    assert isinstance(button, QPushButton)
+    assert button.text() == "清空当前页"
+    assert "当前页" in button.toolTip()
+
+
+def test_no_plain_text_button_remains_in_top_bar(main_window):
+    """顶栏可见区域内无纯文本按钮（1px 发丝线不算按钮）。"""
+
+    layout = main_window._top_bar_layout
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if widget is None or isinstance(widget, RibbonButton):
+            continue
+        if isinstance(widget, QPushButton):
+            assert widget.isHidden(), f"顶栏仍有可见的文本按钮：{widget}"
+        else:
+            # 允许的只有 1px 发丝线这类无文字装饰
+            assert widget.text() if hasattr(widget, "text") else True
+            assert widget.width() <= 2, f"顶栏出现未知控件：{widget}"
+
+
+def test_narrow_window_folds_labels_to_icons(main_window):
+    """绘图区不够宽时标签收起为图标态，宽度恢复后文字态回来。"""
+
+    buttons = _buttons(main_window)
+    main_window.plot_widget.resize(1400, 800)
+    main_window._sync_top_bar_compact()
+    expanded = [b.width() for b in buttons]
+    assert all(w > COMPACT_WIDTH for w in expanded), "宽窗应为文字态"
+
+    main_window.plot_widget.resize(360, 800)
+    main_window._sync_top_bar_compact()
+    assert all(b.is_compact() for b in buttons)
+    assert all(b.width() == COMPACT_WIDTH for b in buttons)
+    # 折叠只收标签，tooltip 与无障碍名保持不变
+    for button in buttons:
+        assert button.toolTip()
+        assert button.accessibleName()
+
+    main_window.plot_widget.resize(1400, 800)
+    main_window._sync_top_bar_compact()
+    assert not any(b.is_compact() for b in buttons)
+    assert [b.width() for b in buttons] == expanded

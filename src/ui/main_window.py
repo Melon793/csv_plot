@@ -41,6 +41,7 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
     ChromeButton,
     native_push_height,
 )
+from src.ui.widgets.ribbon_button import RibbonButton  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
@@ -1215,6 +1216,14 @@ class MainWindow(QMainWindow):
         )
         if callable(set_shelf_enabled):
             set_shelf_enabled(self.can_execute("curve_shelf"))
+        # 「清空当前页」入口已迁到页签右键菜单：菜单项的可用态与 tooltip
+        # 跟同一份闸门走。
+        set_clear_page_enabled = getattr(
+            getattr(self, "plot_tabs", None), "set_clear_page_enabled", None
+        )
+        if callable(set_clear_page_enabled):
+            reason = self._action_block_reason("clear_plots")
+            set_clear_page_enabled(reason is None, reason or "")
 
     def set_action_availability(
         self, analysis: bool, *, asset_actions: bool | None = None
@@ -1829,6 +1838,52 @@ class MainWindow(QMainWindow):
         self._was_maximized = False
         self._was_fullscreen = False
 
+    def _make_top_bar_separator(self) -> QWidget:
+        """顶部条里的 1px 竖向发丝线（页面组与视图组的分界）。"""
+
+        line = QWidget(self.plot_widget)
+        line.setFixedSize(1, 18)
+        line.setAutoFillBackground(True)
+        palette = line.palette()
+        palette.setColor(line.backgroundRole(), QColor(theme.SEP_ON_BAR))
+        line.setPalette(palette)
+        return line
+
+    def _top_bar_expanded_width(self) -> int:
+        """顶部条展开态所需宽度（含 32px 余量）：窄窗折叠的判据。
+
+        口径与计划 §5 第 2 笔一致：6 枚按钮的展开宽 + 2 枚占位槽宽 +
+        按钮间距 + 32px 余量。
+        """
+
+        layout = self._top_bar_layout
+        total = 0
+        for button in self._top_bar_buttons:
+            total += button.expanded_width()
+        total += 2 * 30  # undo / redo 占位槽
+        total += layout.spacing() * max(0, layout.count() - 1)
+        return total + 32
+
+    def _sync_top_bar_compact(self) -> None:
+        """绘图区不够宽时把顶部条收成图标态（先收标签，不裁按钮）。"""
+
+        buttons = getattr(self, "_top_bar_buttons", None)
+        if not buttons:
+            return
+        compact = self.plot_widget.width() < self._top_bar_expanded_width()
+        for button in buttons:
+            button.set_compact(compact)
+
+    def _schedule_top_bar_compact(self) -> None:
+        """折叠判定的宽度依赖绘图区，而绘图区是分隔条子控件：
+
+        父窗口 resizeEvent 里 plot_widget.width() 还是上一轮的旧值（分隔条
+        要等本轮布局才重排子控件），照旧值判定会在启动后停在错误的折叠态。
+        故一律延到下一轮事件循环再判定。
+        """
+
+        QTimer.singleShot(0, self._sync_top_bar_compact)
+
     def _init_right_panel(self):
         self.plot_widget = QWidget(self.main_splitter)
         root_layout = QVBoxLayout(self.plot_widget)
@@ -1836,19 +1891,36 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 5, 5)
+        top_bar.setContentsMargins(0, 0, 5, 0)
+        top_bar.setSpacing(4)
 
         # 「时间修正」按钮已撤（作者定）：它与状态栏中段的 x 轴抽屉共用
         # layout_manager.apply_time_correction，对绘图的作用完全同源，而抽屉还
         # 多频率输入、预设档位与应用前预览。对话框本体
         # （layout_manager.open_time_correction_dialog）按口径留着，只是暂无入口。
+        # 「清空当前页」入口已迁到页签右键菜单（§5 第 3 笔）：控件保留但隐藏，
+        # 既有 e2e 仍可点它验证清页语义（撤入口不撤实现）。
         self.clear_all_plots_btn = QPushButton("清空当前页", self.plot_widget)
         self.clear_all_plots_btn.setToolTip(
             "清空当前页的所有子图；有曲线或失效占位时二次确认"
         )
-        top_bar.addWidget(self.clear_all_plots_btn)
+        self.clear_all_plots_btn.hide()
 
-        self._template_menu_btn = QPushButton("模板菜单", self.plot_widget)
+        # 页面组（行列 / 模板）：都在左侧，模板带下拉菜单。
+        self.grid_layout_btn = RibbonButton(
+            "行列",
+            "grid",
+            "设置本页可见行列，不改动已有图 (Ctrl+L)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.grid_layout_btn)
+
+        self._template_menu_btn = RibbonButton(
+            "模板",
+            "template",
+            "保存为模板 / 模板管理器",
+            parent=self.plot_widget,
+        )
         self._template_menu = QMenu(self._template_menu_btn)
         self._template_menu_act_quick = None
         self._template_menu_act_save = self._template_menu.addAction("保存为模板")
@@ -1859,28 +1931,47 @@ class MainWindow(QMainWindow):
         self._template_menu_btn.setMenu(self._template_menu)
         top_bar.addWidget(self._template_menu_btn)
 
-        top_bar.addStretch(1)
+        # 页面组与视图组之间的 1px 发丝线。
+        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.auto_range_btn = QPushButton("自动缩放", self.plot_widget)
-        self.auto_range_btn.setToolTip("自动缩放XY轴 (Ctrl+Shift+Y)")
-
-        self.auto_y_btn = QPushButton("仅调节y轴", self.plot_widget)
-        self.auto_y_btn.setToolTip("自动调节Y轴范围 (Ctrl+Y)")
-
-        self.cursor_btn = QPushButton("显示游标", self.plot_widget)
+        # 视图组（游标 / 标记 / 调y / 缩放）：与页面组用发丝线隔开。
+        self.cursor_btn = RibbonButton(
+            "游标",
+            "cursor",
+            "切换游标显示 (Ctrl+R)",
+            parent=self.plot_widget,
+        )
         self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setToolTip("切换游标显示 (Ctrl+R)")
+        top_bar.addWidget(self.cursor_btn)
 
         self.cursor_values_hidden = False
         self.cursor_mode = "1 free cursor"
         self.pinned_x_values = []
 
-        self.mark_region_btn = QPushButton("标记区域", self.plot_widget)
+        self.mark_region_btn = RibbonButton(
+            "标记",
+            "mark",
+            "切换标记区域 (Ctrl+T)",
+            parent=self.plot_widget,
+        )
         self.mark_region_btn.setCheckable(True)
-        self.mark_region_btn.setToolTip("切换标记区域 (Ctrl+T)")
+        top_bar.addWidget(self.mark_region_btn)
 
-        self.grid_layout_btn = QPushButton("调整行列", self.plot_widget)
-        self.grid_layout_btn.setToolTip("设置本页可见行列，不改动已有图 (Ctrl+L)")
+        self.auto_y_btn = RibbonButton(
+            "调y",
+            "yaxis",
+            "自动调节Y轴范围 (Ctrl+Y)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.auto_y_btn)
+
+        self.auto_range_btn = RibbonButton(
+            "缩放",
+            "fit",
+            "自动缩放XY轴 (Ctrl+Shift+Y)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.auto_range_btn)
 
         # 曲线暂存区：入口已迁到页签栏右端 36×20 胶囊（方案 A）；
         # 旧按钮始终创建以兼容既有测试/回滚，仅在开关关闭时才放进工具栏。
@@ -1890,17 +1981,43 @@ class MainWindow(QMainWindow):
             "曲线暂存区：把图例/变量列表中的曲线拖进来，再拖到目标绘图区"
         )
 
-        top_bar.addWidget(self.grid_layout_btn)
         if _SHELF_CAPSULE_ENTRY:
             # 撤入口不撤实现：按钮仍是 toggle 槽的兼容入口（既有测试/回滚用），
             # 但必须 hide——不 hide 会以未布局子控件身份在 (0,0) 冒出来
             self.curve_shelf_btn.hide()
         else:
             top_bar.addWidget(self.curve_shelf_btn)
-        top_bar.addWidget(self.cursor_btn)
-        top_bar.addWidget(self.mark_region_btn)
-        top_bar.addWidget(self.auto_y_btn)
-        top_bar.addWidget(self.auto_range_btn)
+
+        top_bar.addStretch(1)
+
+        # 右端两枚预留槽：undo / redo 功能尚未落地，只留入口不实现。
+        self._undo_placeholder_btn = RibbonButton(
+            "",
+            "undo",
+            "（后期）撤销标注 ⌘Z — 功能尚未落地",
+            variant="placeholder",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self._undo_placeholder_btn)
+        self._redo_placeholder_btn = RibbonButton(
+            "",
+            "redo",
+            "（后期）重做标注 ⇧⌘Z — 功能尚未落地",
+            variant="placeholder",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self._redo_placeholder_btn)
+
+        # 窄窗折叠用：只收这 6 枚的标签，占位槽不参与折叠。
+        self._top_bar_buttons = (
+            self.grid_layout_btn,
+            self._template_menu_btn,
+            self.cursor_btn,
+            self.mark_region_btn,
+            self.auto_y_btn,
+            self.auto_range_btn,
+        )
+        self._top_bar_layout = top_bar
 
         root_layout.addLayout(top_bar)
 
@@ -2800,6 +2917,7 @@ class MainWindow(QMainWindow):
         self._reapply_status_elision()
         self._reposition_status_drawers()
         self.layout_manager._handle_resize(event)
+        self._schedule_top_bar_compact()
         if sys.platform == "win32" and self.isMaximized():
             if not getattr(self, "_in_sync_resize", False):
                 self._in_sync_resize = True
@@ -2843,10 +2961,14 @@ class MainWindow(QMainWindow):
 
     def _refresh_auto_restore_indicator(self):
         enabled = self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
-        if enabled:
-            self._template_menu_btn.setText("模板菜单 ✓")
-        else:
-            self._template_menu_btn.setText("模板菜单")
+        # 「自动恢复已开」改用模板按钮右下角的角标（小勾）表达，不再改按钮文案：
+        # 改文案会让图标条宽度随状态跳动。
+        self._template_menu_btn.set_indicator(enabled)
+        self._template_menu_btn.setToolTip(
+            "保存为模板 / 模板管理器；自动恢复已开启（下次加载沿用当前布局）"
+            if enabled
+            else "保存为模板 / 模板管理器；自动恢复已关闭"
+        )
 
     def save_current_as_template(self):
         """保存当前配置为模板"""

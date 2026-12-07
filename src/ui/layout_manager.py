@@ -794,7 +794,7 @@ class LayoutManager(MainWindowBaseManager):
 
     def toggle_mark_region(self, checked):
         if checked:
-            self.mw.mark_region_btn.setText("关闭标记")
+            # 按钮文案恒为「标记」：勾选态由 accent 字色 + 浅底双通道表达。
             self.mw.mark_region_btn.setChecked(True)
             if len(self.mw.plot_widgets) == 0:
                 self.mw.mark_region_btn.setChecked(False)
@@ -849,7 +849,6 @@ class LayoutManager(MainWindowBaseManager):
             self.mw.mark_stats_window.showNormal()
             self.request_mark_stats_refresh(immediate=True)
         else:
-            self.mw.mark_region_btn.setText("标记区域")
             self.mw.mark_region_btn.setChecked(False)
             pages = list(getattr(self.mw, "pages", []) or [])
             current = getattr(self.mw, "current_page", None)

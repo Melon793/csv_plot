@@ -321,7 +321,8 @@ class CursorSyncManager(MainWindowBaseManager):
             self.mw.cursor_mode = "1 free cursor"
             self.mw.pinned_x_values = []
         self.mw.cursor_btn.setChecked(checked)
-        self.mw.cursor_btn.setText("隐藏游标" if checked else "显示游标")
+        # 按钮文案恒为「游标」：勾选态由 accent 字色 + 浅底双通道表达，
+        # 改文案会让图标条宽度随状态跳动。
         if checked:
             # 须在 setChecked(True) 之后：sync_crosshair 入口检查按钮状态
             self._place_free_cursor_on_open()

@@ -74,7 +74,6 @@ class RibbonButton(QToolButton):
             self.icon_size = STATUS_ICON_SIZE
         else:
             self.icon_size = BAR_ICON_SIZE
-        self.setText(text)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setAutoRaise(True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -82,13 +81,13 @@ class RibbonButton(QToolButton):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         if variant == "bar":
             self.setFixedHeight(BAR_BUTTON_HEIGHT)
-            self._apply_bar_width()
         elif variant == "status":
             self.setFixedSize(COMPACT_WIDTH, COMPACT_WIDTH)
         else:
             self.setFixedSize(PLACEHOLDER_SIZE, PLACEHOLDER_SIZE)
             self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.setEnabled(False)
+        self.setText(text)
         self.setToolTip(tooltip)
 
     # -- 尺寸与紧凑态 ---------------------------------------------------
@@ -104,13 +103,19 @@ class RibbonButton(QToolButton):
         self._apply_bar_width()
         self.update()
 
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        """QToolButton.setText 的覆写：宽度随文字走，避免图标条宽度漂移。"""
+
+        super().setText(text)
+        if getattr(self, "variant", None) == "bar":
+            self._apply_bar_width()
+        self._sync_accessible_name()
+        self.update()
+
     def set_label(self, text: str) -> None:
         """更新按钮文字；顶栏按钮同步重算宽度。"""
 
         self.setText(text)
-        if self.variant == "bar":
-            self._apply_bar_width()
-        self.update()
 
     def expanded_width(self) -> int:
         """展开态（带文字）的宽度：窄窗折叠阈值用它算「顶栏展开所需宽」。"""
@@ -221,10 +226,11 @@ class RibbonButton(QToolButton):
             self.icon_size,
             min_stroke=GLYPH_MIN_STROKE_WIDTH,
         )
+        painter.restore()
         if self.with_text and not self._compact:
             self._paint_bar_label(painter, glyph_color)
-        painter.restore()
-        if self.menu() is not None and self.isEnabled():
+        # 折叠态只剩 30px 图标位，角标无处安放（会压住字形），故不画。
+        if self.menu() is not None and self.isEnabled() and not self._compact:
             self._paint_chevron(painter, glyph_color)
         if self.indicator:
             self._paint_indicator(painter)
@@ -275,13 +281,9 @@ class RibbonButton(QToolButton):
         font = self._label_font()
         painter.setFont(font)
         painter.setPen(color)
-        x = float(self.icon_size) + BAR_ICON_GAP
-        rect = QRectF(
-            x,
-            0.0,
-            self.width() - x - BAR_PADDING_X,
-            float(self.height()),
-        )
+        x = float(BAR_PADDING_X) + self.icon_size + BAR_ICON_GAP
+        # 右内边距留给下拉角标：文字区不得越进右侧 10px。
+        rect = QRectF(x, 0.0, self.width() - x - BAR_PADDING_X, float(self.height()))
         painter.drawText(
             rect,
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
