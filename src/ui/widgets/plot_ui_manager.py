@@ -483,13 +483,37 @@ class LegendTextBrowser(QTextBrowser):
         if chosen is act_copy:
             QApplication.clipboard().setText(var_name)
         elif chosen is act_remove:
+            from src.ui.undo_commands import (
+                CurveRemoveCommand,
+                push_asset_command,
+                snapshot_plot_assets,
+            )
+
+            before = snapshot_plot_assets(pw)
             pw.remove_variable_from_plot(var_name)
+            push_asset_command(
+                main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
+            )
             if main_window is not None and hasattr(main_window, "layout_manager"):
                 main_window.layout_manager.request_mark_stats_refresh()
         elif chosen is act_solo:
+            before = {name: ci.visible for name, ci in pw.curves.items()}
             pw.solo_curve_visibility(var_name)
+            after = {name: ci.visible for name, ci in pw.curves.items()}
+            from src.ui.undo_commands import push_visibility_command
+
+            push_visibility_command(
+                main_window, pw, f"仅显示 {var_name}", before, after
+            )
         elif chosen is act_show_all:
+            from src.ui.undo_commands import push_visibility_command
+
+            before = {name: ci.visible for name, ci in pw.curves.items()}
             pw.show_all_curves()
+            after = {name: ci.visible for name, ci in pw.curves.items()}
+            push_visibility_command(
+                main_window, pw, "显示全部变量", before, after
+            )
         elif chosen is act_editor:
             pw.open_variable_editor()
         elif chosen is act_info:
@@ -531,6 +555,18 @@ class LegendTextBrowser(QTextBrowser):
         if chosen is act_copy:
             QApplication.clipboard().setText(var_name)
         elif chosen is act_remove:
+            from src.ui.undo_commands import (
+                InvalidRemoveCommand,
+                push_undo_command,
+            )
+
+            position = list(invalid).index(var_name)
+            push_undo_command(
+                pw.window(),
+                InvalidRemoveCommand(
+                    f"删除占位 {var_name}", pw, var_name, invalid[var_name], position
+                ),
+            )
             del invalid[var_name]
             pw._update_header_for_curves()
             pw.curves_changed.emit()
@@ -583,6 +619,13 @@ class LegendTextBrowser(QTextBrowser):
             return
 
         ref = invalid[var_name]
+        from src.ui.undo_commands import (
+            InvalidReplaceCommand,
+            push_asset_command,
+            snapshot_plot_assets,
+        )
+
+        before = snapshot_plot_assets(pw)
         # D13②：先 add 后删；quiet 失败不弹模态框，占位原样保留
         ok = pw.add_variable_to_plot(
             new_name,
@@ -611,6 +654,13 @@ class LegendTextBrowser(QTextBrowser):
             del invalid[var_name]
         pw._update_header_for_curves()
         pw.curves_changed.emit()
+        push_asset_command(
+            main_window,
+            pw,
+            before,
+            InvalidReplaceCommand,
+            f"替换占位 {var_name} → {new_name}",
+        )
         # D13⑤：回执一条
         say(f"已替换占位 {var_name} → {new_name}")
 
@@ -629,12 +679,35 @@ class LegendTextBrowser(QTextBrowser):
         show = getattr(main_window, "_show_status_message", None)
 
         if var_name in pw.curves:
+            from src.ui.undo_commands import (
+                CurveRemoveCommand,
+                push_asset_command,
+                snapshot_plot_assets,
+            )
+
+            before = snapshot_plot_assets(pw)
             pw.remove_variable_from_plot(var_name)
+            push_asset_command(
+                main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
+            )
             if main_window is not None and hasattr(main_window, "layout_manager"):
                 main_window.layout_manager.request_mark_stats_refresh()
             if callable(show):
                 show(f"已移除 {var_name}")
         elif var_name in (getattr(pw, "invalid_curves", {}) or {}):
+            from src.ui.undo_commands import (
+                InvalidRemoveCommand,
+                push_undo_command,
+            )
+
+            invalid = pw.invalid_curves
+            position = list(invalid).index(var_name)
+            push_undo_command(
+                main_window,
+                InvalidRemoveCommand(
+                    f"删除占位 {var_name}", pw, var_name, invalid[var_name], position
+                ),
+            )
             del pw.invalid_curves[var_name]
             pw._update_header_for_curves()
             pw.curves_changed.emit()
@@ -895,11 +968,25 @@ class LegendTextBrowser(QTextBrowser):
         elif chosen is act_shelf_cut:
             self._send_selection_to_shelf(selection, cut=True)
         elif chosen is act_solo:
+            from src.ui.undo_commands import push_visibility_command
+
+            before = {name: ci.visible for name, ci in pw.curves.items()}
             pw._multi_curve_manager._apply_visibility(
                 {name: name in selection for name in pw.curves}
             )
+            after = {name: ci.visible for name, ci in pw.curves.items()}
+            push_visibility_command(
+                main_window, pw, f"仅显示所选 {len(selection)} 条", before, after
+            )
         elif chosen is act_show_all:
+            from src.ui.undo_commands import push_visibility_command
+
+            before = {name: ci.visible for name, ci in pw.curves.items()}
             pw.show_all_curves()
+            after = {name: ci.visible for name, ci in pw.curves.items()}
+            push_visibility_command(
+                main_window, pw, "显示全部变量", before, after
+            )
         elif chosen is act_remove:
             self._delete_selection_with_confirm(selection)
         elif chosen is act_copy:
@@ -981,6 +1068,14 @@ class LegendTextBrowser(QTextBrowser):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
+        from src.ui.undo_commands import (
+            CurveRemoveCommand,
+            push_asset_command,
+            snapshot_plot_assets,
+        )
+
+        # 快照必须在清选择之前抓：选择集本身是被删曲线的定位依据
+        before = snapshot_plot_assets(pw)
         removed = 0
         for name in list(names):
             if name in pw.curves:
@@ -988,6 +1083,10 @@ class LegendTextBrowser(QTextBrowser):
                 removed += 1
         self.clear_legend_selection()
         main_window = pw.window()
+        if removed:
+            push_asset_command(
+                main_window, pw, before, CurveRemoveCommand, f"删除 {removed} 条曲线"
+            )
         if main_window is not None and hasattr(main_window, "layout_manager"):
             main_window.layout_manager.request_mark_stats_refresh()
         show = getattr(main_window, "_show_status_message", None)

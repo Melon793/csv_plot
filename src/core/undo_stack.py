@@ -37,9 +37,20 @@ class Command(Protocol):
         ...
 
 
+def _targets_alive(command) -> bool:
+    """命令的目标是否仍存活。
+
+    命令可提供 ``targets_alive()``（弱引用持有页 / 子图）；不提供时
+    一律视为存活（纯标量命令没有目标）。
+    """
+    check = getattr(command, "targets_alive", None)
+    if callable(check):
+        return bool(check())
+    return True
+
+
 class UndoStack:
     """命令栈：顺序、深度上限、redo 清理、变更通知。"""
-
     def __init__(self, limit: int = DEFAULT_UNDO_LIMIT) -> None:
         self._limit = max(1, int(limit))
         self._undo: list[Command] = []
@@ -87,10 +98,16 @@ class UndoStack:
 
         命令返回 False（执行失败）时它留在栈顶：栈深度与顺序都不变，
         用户可以再试一次或改用别的操作。
+
+        目标已失效（页被关、子图被销毁）时整条命令丢弃：回放会摸到死控件。
         """
         if not self._undo:
             return None
         command = self._undo[-1]
+        if not _targets_alive(command):
+            self._undo.pop()
+            self._notify()
+            return None
         if not command.undo():
             return None
         self._undo.pop()
@@ -106,6 +123,10 @@ class UndoStack:
         if not self._redo:
             return None
         command = self._redo[-1]
+        if not _targets_alive(command):
+            self._redo.pop()
+            self._notify()
+            return None
         if not command.redo():
             return None
         self._redo.pop()

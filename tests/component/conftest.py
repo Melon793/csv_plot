@@ -100,6 +100,10 @@ class FakeHost(QWidget):
     def set_x_axis_locked(self, locked: bool, reason: str = "") -> None:
         self._x_axis_locked = bool(locked)
 
+    def _clear_undo_stack(self, reason: str = "") -> None:
+        """清空撤销栈（结构性动作之后）。"""
+        self.undo_stack.clear(reason)
+
 
 @pytest.fixture()
 def plot_factory(qapp):

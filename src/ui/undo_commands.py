@@ -3,18 +3,20 @@
 命令负责「改回去」，栈（``src/core/undo_stack.py``）只管顺序；两者都不碰
 UI 状态栏播报——播报出口在主窗口（需求 v0.7 §5.5）。
 
-两条硬约束：
+三条硬约束：
 
 - **回放期抑制**：整段回放包在 :func:`undo_replay_guard` 里，期间所有
   push 入口直接 return。回放全在主线程，故用模块级计数判定，不看线程。
 - **弱引用目标**：命令只弱引用它作用的页 / 子图；目标失效则整条命令作废，
   不得让已 dispose 的页被栈强引用住。
+- **不复制 numpy**：资产快照只存引用（``dict`` 浅拷贝 + ``CurveInfo`` 引用）。
 """
 
 from __future__ import annotations
 
 import weakref
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -29,24 +31,6 @@ from src.core.config import widget_alive
 
 #: 回放深度计数（> 0 表示正在回放）
 _REPLAY_DEPTH = 0
-
-
-def focus_in_text_editor() -> bool:
-    """当前焦点是否落在文本编辑控件上（撤销 / 重做快捷键的让位判据）。
-
-    离屏 probe 实测 QLineEdit / QSpinBox / QTextEdit 聚焦时，
-    ApplicationShortcut 的 Ctrl+Z 不触发——控件走自己的 StandardKey.Undo。
-    但离屏结论不等于真机结论，且 probe 没覆盖可编辑 QComboBox、
-    QPlainTextEdit 与表格内嵌编辑器，故 handler 里再兜一层白名单早退。
-    """
-    widget = QApplication.focusWidget()
-    if widget is None:
-        return False
-    if isinstance(widget, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
-        return True
-    if isinstance(widget, QComboBox) and widget.isEditable():
-        return True
-    return False
 
 
 @contextmanager
@@ -67,6 +51,24 @@ def undo_replay_guard():
 def in_undo_replay() -> bool:
     """当前是否处于回放期。"""
     return _REPLAY_DEPTH > 0
+
+
+def focus_in_text_editor() -> bool:
+    """当前焦点是否落在文本编辑控件上（撤销 / 重做快捷键的让位判据）。
+
+    离屏 probe 实测 QLineEdit / QSpinBox / QTextEdit 聚焦时，
+    ApplicationShortcut 的 Ctrl+Z 不触发——控件走自己的 StandardKey.Undo。
+    但离屏结论不等于真机结论，且 probe 没覆盖可编辑 QComboBox、
+    QPlainTextEdit 与表格内嵌编辑器，故 handler 里再兜一层白名单早退。
+    """
+    widget = QApplication.focusWidget()
+    if widget is None:
+        return False
+    if isinstance(widget, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+        return True
+    if isinstance(widget, QComboBox) and widget.isEditable():
+        return True
+    return False
 
 
 class CommandBase:
@@ -97,3 +99,433 @@ class CommandBase:
 
     def redo(self) -> bool:  # pragma: no cover - 基类不实现
         raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# 资产快照：增 / 删 / 行序改的都是同一批资产，故共用一套快照与恢复链
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PlotAssets:
+    """子图「命令相关资产」的快照（浅拷贝 + 引用，不复制 numpy）。
+
+    ``curves`` 的键序即行序；``invalid`` 是失效占位。``color_index`` 是
+    取色游标，删空子图时会被归零，撤销要还原。``legend_selection`` 与
+    ``legend_sel_anchor`` 是图例选中态，``table_selection`` 是编辑器表格
+    选中名，``x_axis_locked`` 是 X 轴锁态（删空子图会自动解锁）。
+    """
+
+    curves: dict = field(default_factory=dict)
+    invalid: dict = field(default_factory=dict)
+    color_index: int = 0
+    legend_selection: set = field(default_factory=set)
+    legend_sel_anchor: object = None
+    x_axis_locked: bool = False
+    table_selection: list = field(default_factory=list)
+
+
+def _editors_for(pw) -> list:
+    """作用在该子图上的编辑器实例（可能多个：编辑器是非模态独立窗口）。"""
+    from src.ui.plot_variable_editor import open_editors
+
+    return [editor for editor in open_editors() if editor.plot_widget is pw]
+
+
+def snapshot_plot_assets(pw) -> PlotAssets:
+    """抓取子图当前的资产状态。"""
+    table_selection: list[str] = []
+    for editor in _editors_for(pw):
+        try:
+            table_selection = sorted(editor._selected_var_names())
+        except (AttributeError, RuntimeError):
+            table_selection = []
+        break
+    main_window = pw.window()
+    return PlotAssets(
+        curves=dict(pw.curves),
+        invalid=dict(getattr(pw, "invalid_curves", {}) or {}),
+        color_index=int(getattr(pw, "current_color_index", 0) or 0),
+        legend_selection=set(getattr(pw, "_legend_selection", set()) or set()),
+        legend_sel_anchor=getattr(pw, "_legend_sel_anchor", None),
+        x_axis_locked=bool(getattr(main_window, "_x_axis_locked", False)),
+        table_selection=table_selection,
+    )
+
+
+def _view_x_width(pw) -> float:
+    """当前视野的 X 跨度（symbol 判定用）。"""
+    try:
+        rng = pw.view_box.viewRange()[0]
+        return float(rng[1]) - float(rng[0])
+    except (AttributeError, RuntimeError, TypeError, IndexError):
+        return 0.0
+
+
+def _sync_min_xrange(pw) -> None:
+    main_window = pw.window()
+    sync = getattr(getattr(main_window, "cursor_sync_manager", None), "_sync_min_xrange", None)
+    if callable(sync):
+        sync()
+
+
+def _refresh_mark_stats(pw) -> None:
+    main_window = pw.window()
+    request = getattr(getattr(main_window, "layout_manager", None), "request_mark_stats_refresh", None)
+    if callable(request):
+        request(immediate=True)
+
+
+def _is_current_page(pw) -> bool:
+    """子图是否在当前页（隐藏页只写状态，场景留到切页补建）。"""
+    main_window = pw.window()
+    page = getattr(pw, "page", None)
+    current = getattr(main_window, "current_page", None)
+    if page is None or current is None:
+        return True
+    return page is current
+
+
+def restore_plot_assets(pw, assets: PlotAssets) -> bool:
+    """把子图资产恢复成快照状态，并跑完刷新链。
+
+    结构类命令的恢复入口：曲线 / 占位字典、色索引、图例选中、X 轴锁态
+    一并还原；Y 视野不还原（需求 FR3），只重算 limits。
+
+    Returns:
+        True 表示恢复完成；False 表示刷新链中断（现场可能部分变更，
+        按需求 FR1 的结构类分级处理：不入栈 + 播报）。
+    """
+    from src.core.data_types import resolve_symbol_show, step_mode_for
+
+    try:
+        # 快照里没有的曲线：连同场景项一起清掉
+        for name, ci in list(pw.curves.items()):
+            if name in assets.curves:
+                continue
+            curve = ci.curve
+            if curve is not None and curve.scene() is not None:
+                pw.plot_item.removeItem(curve)
+        # 保留的曲线先摘出场景，随后按快照顺序统一重新入场景
+        for ci in list(pw.curves.values()):
+            curve = ci.curve
+            if curve is not None and curve.scene() is not None:
+                pw.plot_item.removeItem(curve)
+        # 用快照覆盖两个字典（保留字典对象本身：持有旧引用的订阅者不能失效）
+        pw.curves.clear()
+        pw.curves.update(assets.curves)
+        invalid = getattr(pw, "invalid_curves", None)
+        if invalid is not None:
+            invalid.clear()
+            invalid.update(assets.invalid)
+        pw.current_color_index = assets.color_index
+        selection = getattr(pw, "_legend_selection", None)
+        if selection is not None:
+            selection.clear()
+            selection.update(assets.legend_selection)
+        pw._legend_sel_anchor = assets.legend_sel_anchor
+        # 逐条重新入场景
+        for ci in assets.curves.values():
+            curve = ci.curve
+            if curve is None:
+                continue
+            if getattr(ci, "x_data", None) is not None:
+                curve.setData(
+                    ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
+                )
+            if curve.scene() is None:
+                if curve in pw.plot_item.items:
+                    pw.plot_item.removeItem(curve)
+                curve.setParentItem(pw.plot_item.vb.childGroup)
+                pw.plot_item.addItem(curve)
+            curve.setVisible(ci.visible)
+    except Exception:
+        return False
+
+    # 刷新链：样式重放 → 图例 / 轴 / vline / 密度 / 最小 X 范围
+    try:
+        x_width = _view_x_width(pw)
+        for name, ci in assets.curves.items():
+            pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
+        previous_batch = getattr(pw, "_batch_adding", False)
+        pw._batch_adding = True
+        try:
+            pw._finalize_batch_add(
+                scene=_is_current_page(pw),
+                allow_y_expand=False,
+            )
+        finally:
+            pw._batch_adding = previous_batch
+    except Exception:
+        return False
+
+    pw.curves_changed.emit()
+    _refresh_mark_stats(pw)
+    _restore_table_selection(pw, assets.table_selection)
+    _restore_x_axis_lock(pw, assets.x_axis_locked)
+    return True
+
+
+def _restore_table_selection(pw, names) -> None:
+    """恢复编辑器表格的选中行（表格重建后选中会丢）。"""
+    wanted = set(names or ())
+    for editor in _editors_for(pw):
+        try:
+            editor.load_current_curves()
+            editor._reselect_rows_by_names(wanted)
+        except (AttributeError, RuntimeError):
+            continue
+
+
+def _restore_x_axis_lock(pw, locked: bool) -> None:
+    """还原 X 轴锁态（删空子图会自动解锁，撤销要还原）。"""
+    main_window = pw.window()
+    setter = getattr(main_window, "set_x_axis_locked", None)
+    if not callable(setter):
+        return
+    if bool(getattr(main_window, "_x_axis_locked", False)) == bool(locked):
+        return
+    setter(bool(locked))
+
+
+# ---------------------------------------------------------------------------
+# 命令类
+# ---------------------------------------------------------------------------
+
+
+class _AssetCommand(CommandBase):
+    """以「子图资产快照」为 before/after 的命令（增 / 删 / 行序 / 占位替换）。
+
+    这几类动作改的都是同一批资产（曲线字典及其键序、占位、色索引、图例
+    选中、X 轴锁态、表格选中），故共用同一套快照与同一套恢复链。
+    """
+
+    def __init__(self, label: str, before: PlotAssets, after: PlotAssets, pw) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._before = before
+        self._after = after
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return restore_plot_assets(pw, self._before)
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return restore_plot_assets(pw, self._after)
+
+
+class CurveAddCommand(_AssetCommand):
+    """新增曲线（撤销＝把曲线撤掉，重做＝放回来）。"""
+
+
+class CurveRemoveCommand(_AssetCommand):
+    """删除曲线（撤销＝放回来，重做＝再删一次）。"""
+
+
+class CurveOrderCommand(_AssetCommand):
+    """行序调整（撤销＝还原键序）。"""
+
+
+class InvalidReplaceCommand(_AssetCommand):
+    """占位「替换变量…」（新增 + 删占位的复合命令）。"""
+
+
+class InvalidRemoveCommand(CommandBase):
+    """删除失效占位。
+
+    占位删除**绕过**删除链（直接 ``del invalid[name]`` + header + 一次
+    emit），故单独成命令：撤销只把占位放回字典原位并刷一次图例。
+    """
+
+    def __init__(self, label: str, pw, var_name: str, ref, position: int) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._var_name = var_name
+        self._ref = ref
+        self._position = position
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def _place(self) -> None:
+        pw = self.pw
+        if pw is None:
+            return
+        invalid = getattr(pw, "invalid_curves", None)
+        if invalid is None:
+            return
+        invalid.pop(self._var_name, None)
+        # 放回原位：占位恒在字典尾部，但删除前的相对顺序要还原
+        items = list(invalid.items())
+        position = max(0, min(self._position, len(items)))
+        items.insert(position, (self._var_name, self._ref))
+        invalid.clear()
+        invalid.update(items)
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        self._place()
+        pw._update_header_for_curves()
+        pw.curves_changed.emit()
+        _refresh_mark_stats(pw)
+        return True
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        invalid = getattr(pw, "invalid_curves", None)
+        if invalid is None or self._var_name not in invalid:
+            return False
+        del invalid[self._var_name]
+        pw._update_header_for_curves()
+        pw.curves_changed.emit()
+        _refresh_mark_stats(pw)
+        return True
+
+
+def _apply_visibility_state(pw, states: dict) -> bool:
+    """把一批曲线的显隐写回（撤销 / 重做回放专用）。
+
+    与 ``_apply_visibility`` 的差别有两点：回放**不得扩张 Y 视野**
+    （``allow_y_expand=False``），且一次 emit 收口。
+    """
+    from src.core.data_types import resolve_symbol_show
+
+    changed: dict[str, bool] = {}
+    for name, want in states.items():
+        ci = pw.curves.get(name)
+        if ci is not None:
+            if ci.visible != want:
+                changed[name] = want
+            continue
+        invalid = getattr(pw, "invalid_curves", None) or {}
+        ref = invalid.get(name)
+        if ref is not None:
+            ref.visible_preference = bool(want)
+    if not changed:
+        return True
+
+    for name, visible in changed.items():
+        ci = pw.curves[name]
+        ci.visible = visible
+        curve = ci.curve
+        if curve is not None and curve.scene() is not None:
+            curve.setVisible(visible)
+
+    x_width = _view_x_width(pw)
+    for name in changed:
+        ci = pw.curves.get(name)
+        if ci is not None:
+            pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
+    pw.update_legend()
+    pw._update_axes_for_multi_curve(allow_y_expand=False)
+    if pw.vline.isVisible():
+        pw.update_cursor_label()
+    pw._recalc_max_point_density()
+    _sync_min_xrange(pw)
+    pw.curves_changed.emit()
+    _refresh_mark_stats(pw)
+    return True
+
+
+class CurveVisibleCommand(CommandBase):
+    """单条曲线显隐（标量类：失败必须零改动）。"""
+
+    def __init__(self, label: str, pw, var_name: str, before: bool, after: bool) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._var_name = var_name
+        self._before = before
+        self._after = after
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_visibility_state(pw, {self._var_name: self._before})
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_visibility_state(pw, {self._var_name: self._after})
+
+
+class CurveVisibleBatchCommand(CommandBase):
+    """批量显隐（标量类：失败必须零改动）。"""
+
+    def __init__(self, label: str, pw, before: dict, after: dict) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._before = dict(before)
+        self._after = dict(after)
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_visibility_state(pw, self._before)
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_visibility_state(pw, self._after)
+
+
+# ---------------------------------------------------------------------------
+# 推栈出口
+# ---------------------------------------------------------------------------
+
+
+def push_undo_command(main_window, command) -> bool:
+    """把命令推进主窗口的撤销栈。
+
+    回放期直接返回：回放触发的副作用不得再入栈（双保险——命令自身的
+    undo/redo 里已用 ``undo_replay_guard`` 包住）。
+    """
+    if in_undo_replay():
+        return False
+    stack = getattr(main_window, "undo_stack", None)
+    if stack is None:
+        return False
+    stack.push(command)
+    return True
+
+
+def push_asset_command(main_window, pw, before: PlotAssets, command_cls, label: str) -> bool:
+    """以「资产快照」为 before/after 的命令入栈（增 / 删 / 行序 / 占位替换）。
+
+    ``before`` 由调用方在**动作发生前**抓取；after 在动作后即时抓取。
+    """
+    after = snapshot_plot_assets(pw)
+    return push_undo_command(main_window, command_cls(label, before, after, pw))
+
+
+def push_visibility_command(main_window, pw, label: str, before: dict, after: dict) -> bool:
+    """批量显隐命令入栈。"""
+    return push_undo_command(
+        main_window, CurveVisibleBatchCommand(label, pw, before, after)
+    )
+

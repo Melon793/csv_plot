@@ -179,7 +179,10 @@ class _DataManagerStub:
 
 def _finalizer(pw) -> MultiCurveManager:
     manager = MultiCurveManager(_DataManagerStub(pw))
-    manager._update_axes_for_multi_curve = lambda: None
+    manager.axes_calls = []
+    manager._update_axes_for_multi_curve = lambda **kwargs: manager.axes_calls.append(
+        kwargs
+    )
     return manager
 
 
@@ -206,6 +209,24 @@ def test_finalize_batch_add_scene_true_keeps_old_behaviour():
     assert pw.cursor_updates == [(10.0, 20.0)]
     assert pw.label_updates == 1
     assert pw.dirty_calls == 0
+
+
+def test_finalize_batch_add_allow_y_expand_defaults_to_true():
+    """默认仍允许扩张 Y 视野（既有调用者行为不变）。"""
+    pw = _FinalizePW()
+    manager = _finalizer(pw)
+    manager._finalize_batch_add(update_header=False, sync_min_xrange=False)
+    assert manager.axes_calls == [{"allow_y_expand": True}]
+
+
+def test_finalize_batch_add_allow_y_expand_false_blocks_expansion():
+    """撤销 / 重做回放传 allow_y_expand=False：只重算 limits，不拉远视野。"""
+    pw = _FinalizePW()
+    manager = _finalizer(pw)
+    manager._finalize_batch_add(
+        update_header=False, sync_min_xrange=False, allow_y_expand=False
+    )
+    assert manager.axes_calls == [{"allow_y_expand": False}]
 
 
 class _CursorPW:

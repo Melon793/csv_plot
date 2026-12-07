@@ -1356,9 +1356,42 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                     return
             # 普通拖入 = 添加（统一路径：plot_variable 内部自动判断首绘/追加）
             elif len(var_names) > 1:
+                from src.ui.undo_commands import (
+                    CurveAddCommand,
+                    push_asset_command,
+                    snapshot_plot_assets,
+                )
+
+                before = snapshot_plot_assets(self)
+                count_before = len(self.curves)
                 self.add_variables_to_plot(var_names)
+                added = len(self.curves) - count_before
+                if added:
+                    push_asset_command(
+                        self.window(),
+                        self,
+                        before,
+                        CurveAddCommand,
+                        f"新增 {added} 条曲线",
+                    )
             elif len(var_names) == 1:
+                from src.ui.undo_commands import (
+                    CurveAddCommand,
+                    push_asset_command,
+                    snapshot_plot_assets,
+                )
+
+                before = snapshot_plot_assets(self)
+                existed = var_names[0] in self.curves
                 self.plot_variable(var_names[0])
+                if not existed and var_names[0] in self.curves:
+                    push_asset_command(
+                        self.window(),
+                        self,
+                        before,
+                        CurveAddCommand,
+                        f"新增曲线 {var_names[0]}",
+                    )
             # var_names 为空时无操作
 
         event.acceptProposedAction()
@@ -1941,7 +1974,9 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                 if hidden:
                     target._is_updating_data = True
                 try:
-                    target._multi_curve_manager.toggle_curve_visibility_by_name(var)
+                    target._multi_curve_manager.toggle_curve_visibility_by_name(
+                        var, is_user=False
+                    )
                 finally:
                     if hidden:
                         target._is_updating_data = prev
