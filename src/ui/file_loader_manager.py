@@ -1786,6 +1786,10 @@ class FileLoaderManager(MainWindowBaseManager):
             self.mw.cursor_btn.setEnabled(status)
             self.mw.mark_region_btn.setEnabled(status)
             self.mw.grid_layout_btn.setEnabled(status)
+            # 「重排」与「行列」同闸门（替身宿主可能没有这枚按钮）
+            arrange_btn = getattr(self.mw, "arrange_btn", None)
+            if arrange_btn is not None:
+                arrange_btn.setEnabled(status)
             # 暂存区浮窗按钮同走加载闸门（FakeMainWindow 等替身无此按钮）
             shelf_btn = getattr(self.mw, "curve_shelf_btn", None)
             if shelf_btn is not None:

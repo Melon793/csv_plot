@@ -35,6 +35,22 @@ def test_icon_buttons_exist_with_labels(main_window):
         assert isinstance(button, RibbonButton)
 
 
+def test_arrange_button_follows_data_availability(main_window):
+    """「重排」与「行列」同闸门：没数据时禁用，数据可用后放行。"""
+
+    arrange = main_window.arrange_btn
+    grid = main_window.grid_layout_btn
+    assert arrange.isEnabled() == grid.isEnabled(), "起态应与「行列」一致"
+
+    main_window.set_action_availability(False)
+    assert arrange.isEnabled() is False, "无数据时「重排」不得可点"
+    assert grid.isEnabled() is False
+
+    main_window.set_action_availability(True)
+    assert arrange.isEnabled() is True, "数据可用后「重排」应放行"
+    assert grid.isEnabled() is True
+
+
 def test_arrange_button_opens_arrange_dialog(main_window, monkeypatch):
     """「重排」按钮与右键菜单同源：点它走 open_plot_arrange_dialog。"""
 
@@ -44,6 +60,7 @@ def test_arrange_button_opens_arrange_dialog(main_window, monkeypatch):
         "open_plot_arrange_dialog",
         lambda plot_widget=None: calls.append(plot_widget),
     )
+    main_window.set_action_availability(True)
     main_window.arrange_btn.click()
     assert calls == [main_window.plot_widget]
 

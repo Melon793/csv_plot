@@ -375,6 +375,7 @@ class MainWindow(QMainWindow):
         "cursor": "cursor_btn",
         "mark_region": "mark_region_btn",
         "grid_layout": "grid_layout_btn",
+        "arrange": "arrange_btn",
         "curve_shelf": "curve_shelf_btn",
     }
     _ASSET_ACTIONS = frozenset({"clear_plots", "curve_shelf"})
