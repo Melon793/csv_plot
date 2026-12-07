@@ -378,6 +378,11 @@ class MainWindow(QMainWindow):
         "curve_shelf": "curve_shelf_btn",
     }
     _ASSET_ACTIONS = frozenset({"clear_plots", "curve_shelf"})
+    #: 动作闸门的返回码 → 面向用户的中文原因（tooltip 直接给用户看，不能暴露机器码）
+    _ACTION_BLOCK_REASON_TEXT = {
+        "loading": "正在加载数据，请稍候",
+        "no_data": "没有数据，无法清空",
+    }
     # 加载期间右区文案的秒表步进，只用于"还在干活吗"，不表示百分比
     LOAD_ELAPSED_TICK_MS = 1000
 
@@ -1223,7 +1228,9 @@ class MainWindow(QMainWindow):
         )
         if callable(set_clear_page_enabled):
             reason = self._action_block_reason("clear_plots")
-            set_clear_page_enabled(reason is None, reason or "")
+            set_clear_page_enabled(
+                reason is None, self._ACTION_BLOCK_REASON_TEXT.get(reason, "")
+            )
 
     def set_action_availability(
         self, analysis: bool, *, asset_actions: bool | None = None
@@ -1852,16 +1859,25 @@ class MainWindow(QMainWindow):
     def _top_bar_expanded_width(self) -> int:
         """顶部条展开态所需宽度（含 32px 余量）：窄窗折叠的判据。
 
-        口径与计划 §5 第 2 笔一致：6 枚按钮的展开宽 + 2 枚占位槽宽 +
-        按钮间距 + 32px 余量。
+        口径与计划 §5 第 2 笔一致：全部控件的展开宽 + 按钮间距 + margins，
+        再加 32px 余量。发丝线与右 margin 也要算进去，否则阈值会偏乐观
+        几个像素，窄窗下顶栏会被挤压。
         """
 
         layout = self._top_bar_layout
         total = 0
-        for button in self._top_bar_buttons:
-            total += button.expanded_width()
-        total += 2 * 30  # undo / redo 占位槽
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            widget = item.widget()
+            if widget is None:
+                continue  # 弹性占位（stretch）不占展开宽
+            if isinstance(widget, RibbonButton):
+                total += widget.expanded_width()
+            else:
+                total += widget.sizeHint().width()
         total += layout.spacing() * max(0, layout.count() - 1)
+        margins = layout.contentsMargins()
+        total += margins.left() + margins.right()
         return total + 32
 
     def _sync_top_bar_compact(self) -> None:
