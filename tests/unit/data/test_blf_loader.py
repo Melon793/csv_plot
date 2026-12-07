@@ -633,6 +633,26 @@ def test_prescan_counts_match_the_real_scan(tmp_path):
         loader.close()
 
 
+def test_id_frame_counts_agree_with_the_scan_buckets(tmp_path):
+    """``id_frame_counts`` 与桶逐键相等：选库框的精确模式靠它复用命中链路。"""
+    blf, dbc = write_blf_pair(
+        tmp_path, n=24, buses=(0, 1), with_error=True, with_remote=True
+    )
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        scanned = {
+            (b.channel, b.can_id, b.extended): b.count
+            for b in loader._buckets
+        }
+        assert loader.id_frame_counts == scanned
+        assert sum(loader.id_frame_counts.values()) == loader.total_messages
+        assert loader.id_frame_counts == dict(
+            blf_module.prescan_blf_frames(str(blf))
+        ), "与预扫口径必须逐键一致"
+    finally:
+        loader.close()
+
+
 def test_prescan_honours_cancellation(tmp_path):
     """取消谓词在分块边界生效：选库框关闭后预扫不能继续白跑。"""
     blf, _dbc = write_blf_pair(tmp_path, n=24, buses=(0,))

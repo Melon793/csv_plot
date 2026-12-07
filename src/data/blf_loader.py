@@ -691,6 +691,24 @@ class BLFLazyLoader:
             return sorted(counts.items())
 
     @property
+    def id_frame_counts(self) -> dict[tuple[int, int, bool], int]:
+        """``(通道, CAN ID, 扩展位) → 帧数``，与 :meth:`_scan` 同口径。
+
+        桶就是按这三元键分桶的，故直接聚合即可 —— 无需重扫文件。桶里的
+        ``count`` 只含参与解码的帧（错误帧 / 远程帧不进桶），与预扫计数
+        可逐键对齐。
+
+        **只在 :attr:`truncated` 为假时代表全文**；被截断时它只是「已扫描
+        前缀」的分布，UI 必须带「≈」并注明样本口径。
+        """
+        with self._access_lock:
+            counts: dict[tuple[int, int, bool], int] = {}
+            for bucket in self._buckets:
+                key = (bucket.channel, bucket.can_id, bucket.extended)
+                counts[key] = counts.get(key, 0) + bucket.count
+            return counts
+
+    @property
     def channel_match_stats(self) -> list[ChannelMatchStats]:
         """按通道汇总当前绑定下的实际匹配结果，不读取 BLF。
 
