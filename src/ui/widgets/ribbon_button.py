@@ -27,7 +27,10 @@ from src.ui.glyphs import GLYPH_MIN_STROKE_WIDTH, draw_glyph
 #: bar 变体的图标边长（像素）
 BAR_ICON_SIZE = 20
 #: bar 变体的按钮高（像素）
-BAR_BUTTON_HEIGHT = 32
+#: 顶栏行高固定 32px，这 28px ＋ 顶栏 layout 的上下各 2px 留白＝32px：
+#: 按钮既不贴窗口上沿，也不压到页签栏顶边的「当前页强调线」（那条线画在
+#: 页签顶边，间距为 0 时会被读成按钮边框的一部分）。
+BAR_BUTTON_HEIGHT = 28
 #: bar 变体的描边保底宽度（像素）：20px 图标等比缩放只有 1.42px，
 #: 1.5px 在 1x 屏（Windows 现场机）才不发虚；比图标小比字大才对得上汉字。
 BAR_MIN_STROKE_WIDTH = 1.5
@@ -35,8 +38,8 @@ BAR_MIN_STROKE_WIDTH = 1.5
 STATUS_ICON_SIZE = 22
 #: 折叠（紧凑）态的按钮宽（像素）
 COMPACT_WIDTH = 30
-#: placeholder 变体的边长（像素）
-PLACEHOLDER_SIZE = 30
+#: placeholder 变体的边长（像素）：与 bar 按钮同高，否则它会顶高顶栏行
+PLACEHOLDER_SIZE = 28
 #: placeholder 字形的不透明度（设计稿 iconslot 为 .55）
 PLACEHOLDER_ALPHA = 140
 #: 标签左右内边距（像素）

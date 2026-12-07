@@ -17,6 +17,7 @@ from src.ui.widgets.ribbon_button import (
     BAR_MIN_STROKE_WIDTH,
     BAR_PADDING_X,
     COMPACT_WIDTH,
+    PLACEHOLDER_SIZE,
     RibbonButton,
 )
 
@@ -167,7 +168,7 @@ def test_placeholder_is_disabled_and_not_focusable(qtbot):
     qtbot.addWidget(button)
     assert button.focusPolicy() == Qt.FocusPolicy.NoFocus
     assert button.isEnabled() is False
-    assert button.width() == 30 and button.height() == 30
+    assert button.width() == PLACEHOLDER_SIZE and button.height() == PLACEHOLDER_SIZE
 
     clicks = []
     button.clicked.connect(lambda: clicks.append(True))
@@ -192,18 +193,19 @@ def test_placeholder_has_dashed_border_and_dim_glyph(qtbot):
     image = _render(button)
 
     muted = QColor(TEXT_MUTED)
+    edge = PLACEHOLDER_SIZE - 1
     border_hits = sum(
         1
-        for y in range(30)
-        for x in range(30)
-        if (x in (0, 29) or y in (0, 29))
+        for y in range(PLACEHOLDER_SIZE)
+        for x in range(PLACEHOLDER_SIZE)
+        if (x in (0, edge) or y in (0, edge))
         and image.pixelColor(x, y).name() == muted.name()
     )
     assert border_hits > 0, "占位槽缺虚线描边（边框应为 muted 实色）"
 
     glyph_hits = 0
-    for y in range(6, 24):
-        for x in range(6, 24):
+    for y in range(4, PLACEHOLDER_SIZE - 4):
+        for x in range(4, PLACEHOLDER_SIZE - 4):
             color = image.pixelColor(x, y)
             if color.name() == muted.name():
                 continue

@@ -1915,8 +1915,13 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 5, 0)
-        top_bar.setSpacing(4)
+        # 上下各留 2px：按钮既不贴窗口上沿，也不压到页签栏顶边的「当前页
+        # 强调线」（该线画在页签顶边，间距 0 时会被读成按钮边框的一部分）。
+        # 按钮高 28px ＋ 上下留白，行高仍是 32px，绘图区一像素不少。
+        top_bar.setContentsMargins(0, 2, 5, 2)
+        # 按钮间距 2px：自绘壳还内缩 2px（给焦点环留外圈），layout 的 2px
+        # 在视觉上就是 6px 白；原 4px 间距看起来有 8px，7 枚排一排偏松。
+        top_bar.setSpacing(2)
 
         # 「时间修正」按钮已撤（作者定）：它与状态栏中段的 x 轴抽屉共用
         # layout_manager.apply_time_correction，对绘图的作用完全同源，而抽屉还

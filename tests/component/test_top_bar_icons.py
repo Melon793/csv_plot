@@ -147,6 +147,27 @@ def test_narrow_window_folds_labels_to_icons(main_window):
     assert [b.width() for b in buttons] == expanded
 
 
+def test_top_bar_keeps_32px_row_with_clearance(main_window):
+    """顶栏行高保持 32px：按钮缩到 28px ＋ 上下各 2px 留白，绘图区不缩水。
+
+    留白是为页签「当前页强调线」让路——那条线画在页签顶边，间距为 0 时
+    会被读成按钮边框的一部分。
+    """
+
+    layout = main_window._top_bar_layout
+    margins = layout.contentsMargins()
+    assert margins.top() == 2 and margins.bottom() == 2, "顶栏上下应各留 2px"
+    assert all(b.height() == 28 for b in _buttons(main_window))
+    assert main_window._undo_placeholder_btn.height() == 28, "占位槽会顶高顶栏行"
+    assert layout.sizeHint().height() == 32, "顶栏行高必须仍是 32px"
+
+
+def test_top_bar_button_gap_is_tight(main_window):
+    """顶栏按钮间距 2px：自绘壳内缩 2px，视觉白就是 6px（原 4px 间距看着有 8px）。"""
+
+    assert main_window._top_bar_layout.spacing() == 2
+
+
 def test_template_button_carries_no_auto_restore_badge(main_window):
     """模板按钮不再挂「自动恢复」小勾（作者 2026-12-07 定）。
 
