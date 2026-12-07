@@ -2730,7 +2730,7 @@ class MainWindow(QMainWindow):
             self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
         )
         self._template_menu_act_auto_restore.triggered.connect(self._on_auto_restore_toggled)
-        self._refresh_auto_restore_indicator()
+        self._refresh_auto_restore_state()
 
         self._template_settings = AppSettings()
         self._last_template_id = self._template_settings.get_last_template_id()
@@ -2980,11 +2980,11 @@ class MainWindow(QMainWindow):
 
     def _on_auto_restore_toggled(self, checked):
         self.plot_config_manager.auto_save_manager.set_auto_save_enabled(checked)
-        # 开关状态只体现在模板菜单按钮上：标题按 P0-2 的决定只剩
-        # 「文件名 - 软件名 版本」，不再挂自动保存状态
-        self._refresh_auto_restore_indicator()
-        # 那个 ✓ 只在按钮文字上，勾完就收起菜单的人看不见；这里补一句它会
-        # 对**下一次加载**做什么，而不是只重复开关名
+        # 标题按 P0-2 的决定只剩「文件名 - 软件名 版本」，不挂自动保存状态；
+        # 开关状态由模板菜单里的勾选项承担
+        self._refresh_auto_restore_state()
+        # 勾完就收起菜单的人看不见勾；这里补一句它会对**下一次加载**做什么，
+        # 而不是只重复开关名
         if checked:
             self._broadcast("自动恢复已开启：下次加载数据会沿用当前布局")
         else:
@@ -3005,11 +3005,16 @@ class MainWindow(QMainWindow):
             else "图例来源标签已关闭"
         )
 
-    def _refresh_auto_restore_indicator(self):
+    def _refresh_auto_restore_state(self):
+        """把「自动恢复」的开关状态同步到模板菜单的勾选项与按钮提示。
+
+        状态原先用模板按钮右下角的小勾表达，但它与下拉三角挤在同一条右缘窄带里
+        打架（作者 2026-12-07 反馈），且下拉三角已按作者要求撤掉；故状态只由
+        菜单里的可勾选项承担 —— 开关就在它所属的菜单里，不另加视觉标记。
+        """
+
         enabled = self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
-        # 「自动恢复已开」改用模板按钮右下角的角标（小勾）表达，不再改按钮文案：
-        # 改文案会让图标条宽度随状态跳动。
-        self._template_menu_btn.set_indicator(enabled)
+        self._template_menu_act_auto_restore.setChecked(enabled)
         self._template_menu_btn.setToolTip(
             "保存为模板 / 模板管理器；自动恢复已开启（下次加载沿用当前布局）"
             if enabled

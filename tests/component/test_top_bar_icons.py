@@ -145,3 +145,34 @@ def test_narrow_window_folds_labels_to_icons(main_window):
     main_window._sync_top_bar_compact()
     assert not any(b.is_compact() for b in buttons)
     assert [b.width() for b in buttons] == expanded
+
+
+def test_template_button_carries_no_auto_restore_badge(main_window):
+    """模板按钮不再挂「自动恢复」小勾（作者 2026-12-07 定）。
+
+    那个小勾与下拉三角挤在同一条右缘窄带里打架；状态改由模板菜单里的
+    可勾选项承担，故按钮上不再有任何角标。
+    """
+
+    assert main_window._template_menu_btn.indicator is False
+
+
+def test_auto_restore_state_lives_in_template_menu(main_window):
+    """「自动恢复」菜单项可勾选，且勾选状态 = 设置里的开关状态。"""
+
+    action = main_window._template_menu_act_auto_restore
+    assert action.isCheckable() is True
+    manager = main_window.plot_config_manager.auto_save_manager
+    original = manager.is_auto_save_enabled()
+    try:
+        manager.set_auto_save_enabled(True)
+        main_window._refresh_auto_restore_state()
+        assert action.isChecked() is True
+        assert "自动恢复已开启" in main_window._template_menu_btn.toolTip()
+
+        manager.set_auto_save_enabled(False)
+        main_window._refresh_auto_restore_state()
+        assert action.isChecked() is False
+        assert "自动恢复已关闭" in main_window._template_menu_btn.toolTip()
+    finally:
+        manager.set_auto_save_enabled(original)

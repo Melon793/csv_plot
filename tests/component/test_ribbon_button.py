@@ -1,4 +1,4 @@
-"""共享 RibbonButton：宽度公式 / 紧凑折叠 / 菜单弹出 / 占位槽不可用 / 焦点环。"""
+"""共享 RibbonButton：宽度公式 / 紧凑折叠 / 菜单弹出 / 占位槽不可用 / 描边外壳 / 焦点环。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage
 from PySide6.QtWidgets import QApplication, QMenu, QToolButton, QWidget
 
+from src.ui import theme
 from src.ui.widgets.ribbon_button import (
     BAR_ICON_GAP,
     BAR_ICON_SIZE,
@@ -34,6 +35,41 @@ def _expected_width(button: RibbonButton, label: str) -> int:
 
 def _render(widget) -> QImage:
     return widget.grab().toImage()
+
+
+def _count_close(image: QImage, color: str, tol: int = 24) -> int:
+    """数与目标色足够接近的像素数。
+
+    1px 描边经抗锯齿后不是精确色值，只能按「足够接近」判定。
+    """
+
+    target = QColor(color)
+    hits = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            pixel = image.pixelColor(x, y)
+            if (
+                abs(pixel.red() - target.red()) <= tol
+                and abs(pixel.green() - target.green()) <= tol
+                and abs(pixel.blue() - target.blue()) <= tol
+            ):
+                hits += 1
+    return hits
+
+
+def _accent_ink(image: QImage) -> int:
+    """数「明显偏蓝」的像素：焦点环 / 蓝边 / 蓝字。
+
+    灰边（含抗锯齿混合）蓝红差 ≤ 4，不会被计入；品牌蓝 #2F6FB4 蓝红差 133。
+    """
+
+    hits = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            pixel = image.pixelColor(x, y)
+            if pixel.blue() - pixel.red() >= 50 and pixel.blue() >= 120:
+                hits += 1
+    return hits
 
 
 def _show_host(qtbot, *widgets):
@@ -174,28 +210,93 @@ def test_placeholder_has_dashed_border_and_dim_glyph(qtbot):
     assert glyph_hits > 0, "占位槽缺字形"
 
 
-def test_focus_ring_is_drawn(qtbot):
-    """有焦点时自绘 1.5px ACCENT 焦点环。
+def test_bar_shell_draws_gray_border(qtbot):
+    """常态＝白底 + 1px 灰边（作者定的 D3「描边浅蓝」外壳）。"""
 
-    离屏 QPA 不给窗口真实焦点，故用子类覆写 hasFocus 走焦点环绘制分支。
-    """
-
-    class _FocusedButton(RibbonButton):
-        def hasFocus(self) -> bool:  # noqa: N802 - Qt 命名
-            return True
-
-    button = _FocusedButton("游标", "cursor", "切换游标显示 (Ctrl+R)")
+    button = RibbonButton("游标", "cursor", "切换游标显示 (Ctrl+R)")
     host = _show_host(qtbot, button)
     assert host is not None
-    assert button.focusPolicy() == Qt.FocusPolicy.StrongFocus
-
     image = _render(button)
-    border_ink = sum(
-        1
-        for x in range(button.width())
-        if image.pixelColor(x, 1).alpha() > 0
-    )
-    assert border_ink > 0, "未画出焦点环"
+    # 壳内缩 2px：x=3 落在填充上，x=2 落在描边上
+    assert image.pixelColor(3, 15).name().upper() == theme.BG.upper(), "常态填充应是白底"
+    assert image.pixelColor(2, 15).name() != image.pixelColor(4, 15).name(), "常态缺 1px 灰边"
+    assert _accent_ink(image) == 0, "常态不该出现蓝色元素"
+
+
+def test_checked_bar_uses_tint_fill_and_accent(qtbot):
+    """勾选态＝浅蓝底 + 蓝边 + 蓝字/蓝图标。"""
+
+    button = RibbonButton("游标", "cursor", "切换游标显示 (Ctrl+R)")
+    button.setCheckable(True)
+    button.setChecked(True)
+    host = _show_host(qtbot, button)
+    assert host is not None
+    image = _render(button)
+    assert (
+        image.pixelColor(3, 15).name().upper() == theme.TINT_SOFT.upper()
+    ), "勾选态填充应是浅蓝底"
+    assert _accent_ink(image) > 0, "勾选态缺蓝色边框/图标"
+
+
+def test_disabled_bar_draws_no_shell(qtbot):
+    """禁用态不画壳：顶栏未加载数据时保持干净字面，不摆一排空框。"""
+
+    button = RibbonButton("游标", "cursor", "切换游标显示 (Ctrl+R)")
+    button.setEnabled(False)
+    host = _show_host(qtbot, button)
+    assert host is not None
+    image = _render(button)
+    fill = image.pixelColor(3, 15).name().upper()
+    assert fill != theme.BG.upper(), "禁用态不该画白底"
+    assert fill != theme.TINT_SOFT.upper(), "禁用态不该画浅蓝底"
+    assert _accent_ink(image) == 0, "禁用态不该出现蓝色元素"
+
+
+def test_menu_button_draws_no_chevron(qtbot):
+    """带菜单的按钮不画下拉三角（作者 2026-12-07 定：三角与角标在右缘打架）。
+
+    菜单能力本身不变：点按钮体照样弹菜单（见 test_clicking_button_body_opens_menu）。
+    """
+
+    button = RibbonButton("模板", "template", "保存为模板 / 模板管理器")
+    menu = QMenu(button)
+    button.setMenu(menu)
+    host = _show_host(qtbot, button)
+    assert host is not None
+    image = _render(button)
+    # 三角原画在 x ∈ [width-8.5, width-2.5]、y 居中；该区现在应只剩白底
+    ink = 0
+    for y in range(8, 22):
+        for x in range(button.width() - 9, button.width() - 4):
+            pixel = image.pixelColor(x, y)
+            if pixel.red() < 200 and pixel.green() < 200 and pixel.blue() < 200:
+                ink += 1
+    assert ink == 0, "模板按钮不该再画下拉三角"
+
+
+def test_focus_ring_only_appears_for_keyboard_focus(qtbot):
+    """焦点环只在键盘导航时出现：鼠标点过不留圈。
+
+    鼠标点击给焦点是 MouseFocusReason（不画圈），Tab 导航是
+    TabFocusReason（画圈）。未勾选的按钮上蓝像素只可能来自焦点环。
+    """
+
+    first = RibbonButton("游标", "cursor", "切换游标显示 (Ctrl+R)")
+    second = RibbonButton("标记", "mark", "切换标记区域 (Ctrl+T)")
+    host = _show_host(qtbot, first, second)
+    assert host is not None
+    assert first.focusPolicy() == Qt.FocusPolicy.StrongFocus
+
+    qtbot.mouseClick(first, Qt.MouseButton.LeftButton)
+    assert first.hasFocus() is True
+    assert first._focus_visible is False, "鼠标点击不应触发焦点环"
+    assert _accent_ink(_render(first)) == 0, "鼠标点击后仍留焦点环"
+
+    qtbot.keyClick(first, Qt.Key.Key_Tab)
+    focused = QApplication.focusWidget()
+    assert focused is not None and focused is not first
+    assert focused._focus_visible is True, "键盘导航应触发焦点环"
+    assert _accent_ink(_render(focused)) > 0, "键盘焦点缺焦点环"
 
 
 def test_accessible_name_tracks_text_and_tooltip(qtbot):
