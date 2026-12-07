@@ -57,11 +57,14 @@ from src.core.config import (
     BLF_TEXT_APPLY_RECOMMEND_ORDER,
     BLF_TEXT_BIND_RECOMMEND,
     BLF_TEXT_PROBE_ESTIMATE,
+    BLF_TEXT_HINT_GAP,
+    BLF_TEXT_HINT_RISKY,
     BLF_TEXT_PROBE_EXACT,
     BLF_TEXT_PROBE_LIMIT,
     BLF_TEXT_PROBE_SAMPLING,
     BLF_TEXT_RECOMMEND_BOUND,
     BLF_TEXT_RECOMMEND_CHANNEL,
+    BLF_TEXT_RECOMMEND_HINT,
     BLF_TEXT_RECOMMEND_POOL,
     BLF_TEXT_RECOMMEND_POOL_MULTI,
     BLF_TEXT_RECOMMEND_TOUCHED,
@@ -785,6 +788,10 @@ class CanDatabaseSelectorDialog(QDialog):
         self.recommend_channel.setWordWrap(True)
         self.recommend_channel.setTextFormat(Qt.TextFormat.RichText)
         recommend_layout.addWidget(self.recommend_channel)
+        self.recommend_hint = QLabel("")
+        self.recommend_hint.setWordWrap(True)
+        self.recommend_hint.setTextFormat(Qt.TextFormat.RichText)
+        recommend_layout.addWidget(self.recommend_hint)
 
         recommend_buttons = QHBoxLayout()
         recommend_buttons.setSpacing(8)
@@ -1448,7 +1455,9 @@ class CanDatabaseSelectorDialog(QDialog):
         pool = self._pool_ids()
         if not pool:
             return None
-        return recommend_pool(self._prescan_counts, pool)
+        return recommend_pool(
+            self._prescan_counts, pool, bindings=self._bindings,
+        )
 
     def _refresh_recommendation(self) -> None:
         self._recommendation = self._compute_recommendation()
@@ -1462,6 +1471,9 @@ class CanDatabaseSelectorDialog(QDialog):
         channel_text = self._recommend_channel_text(rec) if rec else ""
         self.recommend_channel.setText(channel_text)
         self.recommend_channel.setVisible(bool(channel_text))
+        hint_text = self._recommend_hint_text(rec) if rec else ""
+        self.recommend_hint.setText(hint_text)
+        self.recommend_hint.setVisible(bool(hint_text))
         # 预扫还没结果时整块收起：没有数据可推荐就别占版面
         self.recommend_box.setVisible(self._prescan_state == "done")
         self._refresh_recommend_buttons()
@@ -1610,6 +1622,27 @@ class CanDatabaseSelectorDialog(QDialog):
         if not items:
             return ""
         return BLF_TEXT_RECOMMEND_CHANNEL.format(items=" · ".join(items))
+
+    def _recommend_hint_text(self, rec: PoolRecommendation) -> str:
+        """小通道提示行：被阈值挡下的通道单独说一句它该绑哪个库。
+
+        占比低的通道拿不到按通道推荐，但"占比小"不等于"不重要" —— 两个库
+        定义了同一个 ID 时，按池顺序解可能解错其中一路。
+        """
+        if not rec.hints:
+            return ""
+        items: list[str] = []
+        for channel, hint in sorted(rec.hints.items()):
+            name = format_bus_channel(channel, self._aliases.get(channel))
+            lib = os.path.basename(hint.library)
+            if hint.risky:
+                reason = BLF_TEXT_HINT_RISKY
+            else:
+                reason = BLF_TEXT_HINT_GAP.format(
+                    frames=hint.gap_frames, gain=hint.gain_frames,
+                )
+            items.append(f"{name} → {lib}（{reason}）")
+        return BLF_TEXT_RECOMMEND_HINT.format(items=" · ".join(items))
 
     def _summary_text(self, rollup=None) -> str:
         if not self._channel_numbers():

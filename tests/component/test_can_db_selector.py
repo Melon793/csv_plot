@@ -59,7 +59,9 @@ from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 from src.ui.file_loader_manager import FileLoaderManager
 from tests.fixtures.data_factory import (
     CAN_FRAMES,
+    make_blf_messages,
     write_arxml,
+    write_blf,
     write_blf_pair,
     write_dbc,
 )
@@ -2075,6 +2077,39 @@ def test_load_config_duplicate_pool_paths_keep_first_index(can_dialog_factory, q
         )
         dlg._on_load_config()
         assert [r.path for r in dlg._rows] == [b, a]
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_a_small_channel_gets_a_hint_even_though_it_is_below_the_threshold(
+        can_dialog_factory, qapp, tmp_path):
+    """占比低的通道拿不到按通道推荐，但仍要单独提示它该绑哪个库。
+
+    小通道同样可能是跨通道串库的高风险通道：两个库定义了同一个 ID 时，按
+    池顺序解会解错其中一路。静默掉等于把风险藏起来。
+    """
+    t0 = 1_700_000_000.0
+    rows = make_blf_messages(t0, n=1000, buses=(0,), with_unmatched=False)
+    rows += make_blf_messages(t0, n=2, buses=(1,), with_unmatched=False)
+    blf = write_blf(tmp_path / "small_channel.blf", rows)
+    # 两个库都定义了同一批报文 → 未绑定的小通道按池顺序解可能解错
+    dbc_a = write_dbc(tmp_path / "a.dbc", CAN_FRAMES)
+    dbc_b = write_dbc(tmp_path / "b.dbc", CAN_FRAMES)
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_a), str(dbc_b)]
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done"
+        rec = dlg._recommendation
+        assert rec is not None
+        assert 1 not in rec.per_channel, "小通道仍不进按通道推荐"
+        assert 1 in rec.hints, "但必须有补充提示"
+        hint_text = dlg.recommend_hint.text()
+        assert "小通道提示" in hint_text
+        assert "CAN2" in hint_text
+        assert "可能解错" in hint_text
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()

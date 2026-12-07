@@ -18,11 +18,35 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Iterable, Mapping, Optional
 
 #: 一个库能解出的报文键：(CAN ID, 扩展位)。**不含通道** —— 库的报文定义与
 #: 通道无关，通道只通过绑定（允许用哪些库）参与匹配。
 FrameKey = tuple[int, bool]
+
+
+@dataclass(frozen=True)
+class ChannelHint:
+    """小通道的补充建议（贪心因阈值给不出推荐时用）。
+
+    阈值用的是**全局**总帧数，所以帧数占比低于 ``min_gain`` 的通道拿不到按
+    通道推荐。但占比小不等于不重要：这类通道同样可能是跨通道串库的高风险
+    通道（两个库定义了同一个 ID，按池顺序决定用哪个 → 可能解错其中一路）。
+    所以对被阈值挡下的通道单独看一眼，给一句「这个通道该绑哪个库」。
+    """
+
+    channel: int
+    #: 建议绑定到哪个库
+    library: str
+    #: 该通道的总帧数
+    total_frames: int
+    #: 当前绑定解不出的帧数（未绑定时为 0）
+    gap_frames: int
+    #: 绑定该库后可多解的帧数
+    gain_frames: int
+    #: 当前绑定不覆盖该通道的报文（未绑定 → 按池顺序可能解错）
+    risky: bool
 
 
 @dataclass(frozen=True)
@@ -63,6 +87,8 @@ class PoolRecommendation:
     per_library: dict[str, float]
     #: 逐通道推荐（只含拿到推荐的通道；没有建议的通道不出现在这里）
     per_channel: dict[int, ChannelRecommendation]
+    #: 小通道补充建议（贪心因阈值给不出推荐、但仍有可执行动作的通道）
+    hints: dict[int, ChannelHint] = field(default_factory=dict)
 
     @property
     def coverage(self) -> float:
@@ -103,16 +129,61 @@ def _greedy(weights: dict[FrameKey, int],
     return tuple(chosen), covered
 
 
+def _channel_hint(channel: int,
+                  weights: dict[FrameKey, int],
+                  libs: dict[str, set[FrameKey]],
+                  bindings: Optional[Mapping[int, Iterable[str]]],
+                  ) -> Optional[ChannelHint]:
+    """贪心给不出推荐时的补充建议：指出这个通道该绑哪个库。
+
+    只在**有可执行动作**时给出：绑定的库解不全（加一个库能多解几帧），
+    或压根没绑定而多个库都定义了该通道的报文（按池顺序可能解错）。
+    """
+    keys = set(weights)
+    defining = [p for p, ids in libs.items() if ids & keys]
+    if not defining:
+        return None
+
+    def cover(path: str) -> int:
+        return sum(weights[k] for k in libs[path] & keys)
+
+    # 同分时取池顺序靠前的（libs 的字典序即池优先级）
+    best = max(defining, key=cover)
+    total = sum(weights.values())
+    bound = set(bindings.get(channel) or ()) if bindings else set()
+
+    if bound:
+        cur: set[FrameKey] = set()
+        for path in bound:
+            cur |= libs.get(path, set())
+        gap = total - sum(weights[k] for k in cur & keys)
+        gain = sum(weights[k] for k in (libs[best] & keys) - cur)
+        if gap <= 0 or gain <= 0:
+            return None  # 当前绑定已解全，或建议库也补不上缺口
+        return ChannelHint(channel, best, total, gap, gain, False)
+
+    # 未绑定：池顺序决定用哪个库。只有一个库定义该通道的报文时没有歧义，
+    # 不必提示。
+    if len(defining) < 2:
+        return None
+    return ChannelHint(channel, best, total, 0, cover(best), True)
+
+
 def recommend_pool(counts: dict[tuple[int, int, bool], int],
                    db_ids: dict[str, set[FrameKey]],
-                   *, top_k: int = 4, min_gain: float = 0.005,
+                   *,
+                   bindings: Optional[Mapping[int, Iterable[str]]] = None,
+                   top_k: int = 4, min_gain: float = 0.005,
                    ) -> PoolRecommendation:
     """贪心集合覆盖：全局推荐组合 + 逐通道推荐。
 
     Args:
         counts: ``(通道, CAN ID, 扩展位) → 帧数``。预扫采样与 loader 全量
             分桶都能直接喂进来 —— 采样时结果是估计值，UI 自行标注。
-        db_ids: 库路径 → 该库定义的 ``(CAN ID, 扩展位)`` 集合。
+        db_ids: 库路径 → 该库定义的 ``(CAN ID, 扩展位)`` 集合。字典顺序即
+            池优先级（同 ID 多库时靠前的库生效）。
+        bindings: 0 基通道 → 该通道当前绑定的库路径。用于给**小通道**判断
+            当前绑定有没有缺口；``None`` = 全部通道按全局池处理。
         top_k: 最多推荐几个库。
         min_gain: 边际增益下限，占**全局总帧数**的比例。全局与按通道两套
             算法统一用它，否则两边的结果不可比。
@@ -145,6 +216,7 @@ def recommend_pool(counts: dict[tuple[int, int, bool], int],
     }
 
     per_channel: dict[int, ChannelRecommendation] = {}
+    hints: dict[int, ChannelHint] = {}
     for channel, weights in channel_weights.items():
         chosen, ch_covered = _greedy(weights, libs, threshold, top_k)
         if not chosen:
@@ -152,8 +224,12 @@ def recommend_pool(counts: dict[tuple[int, int, bool], int],
             # 这里不报「0%」—— 那会把「无需调整」说成「一个都解不出」。
             #
             # 已知取舍：阈值用的是**全局**总帧数，所以帧数占比低于 min_gain 的
-            # 通道拿不到推荐（哪怕只有它需要某个库）。统一分母是为了让全局与
-            # 按通道两套结果可比（计划 §4.2 已拍板，评审 N-3）。
+            # 通道拿不到按通道推荐（哪怕只有它需要某个库）。统一分母是为了让
+            # 全局与按通道两套结果可比（计划 §4.2 已拍板，评审 N-3）。
+            # 占比低的通道仍可能有串库风险，故补一句可执行的提示。
+            hint = _channel_hint(channel, weights, libs, bindings)
+            if hint is not None:
+                hints[channel] = hint
             continue
         per_channel[channel] = ChannelRecommendation(
             channel=channel,
@@ -168,4 +244,5 @@ def recommend_pool(counts: dict[tuple[int, int, bool], int],
         total_frames=total,
         per_library=per_library,
         per_channel=per_channel,
+        hints=hints,
     )

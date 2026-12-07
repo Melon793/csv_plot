@@ -207,3 +207,97 @@ def test_a_channel_bound_to_a_subset_never_falls_back_to_the_global_pool(tmp_pat
     assert db_set.find_frame(0, 0x100, False) is not None
     assert db_set.find_frame(0, 0x200, False) is not None
     assert chan_rec.covered_frames == 1000
+
+
+# ---------------------------------------------------------------------------
+# 小通道提示：占比低于全局阈值的通道拿不到按通道推荐，但仍可能需要绑定
+# ---------------------------------------------------------------------------
+
+
+def test_a_small_unbound_channel_with_ambiguous_ids_gets_a_risky_hint():
+    """小通道 + 未绑定 + 多个库都定义了该通道的报文 → 提示按池顺序可能解错。
+
+    占比低不等于不重要：两个库定义了同一个 ID 时，按池顺序解会解错其中一路，
+    静默掉等于把风险藏起来。
+    """
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False), (0x900, False)},
+        "b.dbc": {(0x100, False), (0x900, False)},
+    }
+    rec = recommend_pool(counts, db_ids)
+    assert 1 not in rec.per_channel, "小通道仍不进按通道推荐（阈值未变）"
+    hint = rec.hints[1]
+    assert hint.library == "a.dbc", "同分时取池顺序靠前的库"
+    assert hint.risky is True
+    assert hint.gap_frames == 0, "未绑定 → 没有「解不出」的帧，是「可能解错」"
+    assert hint.gain_frames == 2_000
+
+
+def test_a_small_channel_bound_to_a_subset_gets_a_gap_hint():
+    """小通道已绑定、但绑的库解不全 → 提示补哪个库、能多解多少帧。"""
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False)},
+        "b.dbc": {(0x900, False)},
+    }
+    rec = recommend_pool(counts, db_ids, bindings={1: ("a.dbc",)})
+    hint = rec.hints[1]
+    assert hint.library == "b.dbc"
+    assert hint.risky is False
+    assert hint.gap_frames == 2_000
+    assert hint.gain_frames == 2_000
+
+
+def test_a_small_channel_that_is_already_covered_gets_no_hint():
+    """已绑定且解得全 → 没有可执行动作，不提示。"""
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False)},
+        "b.dbc": {(0x900, False)},
+    }
+    rec = recommend_pool(counts, db_ids, bindings={1: ("b.dbc",)})
+    assert 1 not in rec.hints
+
+
+def test_a_small_unbound_channel_with_one_defining_library_gets_no_hint():
+    """只有一个库定义该通道的报文 → 池顺序没得选，不会解错，不提示。"""
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False)},
+        "b.dbc": {(0x900, False)},
+    }
+    rec = recommend_pool(counts, db_ids)
+    assert 1 not in rec.hints
+
+
+def test_a_channel_no_library_defines_gets_no_hint():
+    """没有任何库定义该通道的报文 → 补库也补不上，不提示。"""
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    rec = recommend_pool(counts, {"a.dbc": {(0x100, False)}})
+    assert 1 not in rec.hints
+    assert not rec.hints
+
+
+def test_a_channel_with_a_normal_recommendation_never_gets_a_hint():
+    """拿到按通道推荐的通道不再提示 —— 提示只补被阈值挡下的那些。"""
+    counts = {(0, 0x100, False): 1_000}
+    db_ids = {"a.dbc": {(0x100, False)}, "b.dbc": {(0x100, False)}}
+    rec = recommend_pool(counts, db_ids)
+    assert 0 in rec.per_channel
+    assert not rec.hints

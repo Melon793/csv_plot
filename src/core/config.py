@@ -419,6 +419,14 @@ BLF_TEXT_RECOMMEND_POOL_MULTI = (
 BLF_TEXT_RECOMMEND_CHANNEL = "按通道：{items}"
 BLF_TEXT_RECOMMEND_BOUND = "你已绑 {libs}（可解 {pct}）"
 BLF_TEXT_RECOMMEND_TOUCHED = "（你手动改过绑定，未动）"
+# 小通道提示：贪心的边际增益阈值按**全局**总帧数算，所以帧数占比低的通道
+# 拿不到按通道推荐。但占比小不等于不重要 —— 这类通道同样可能是跨通道串库
+# 的高风险通道，故单独补一句「该绑哪个库」。
+BLF_TEXT_RECOMMEND_HINT = "小通道提示（帧数占比低，未纳入按通道推荐）：{items}"
+BLF_TEXT_HINT_RISKY = "多个库都定义了该通道的报文，按全局池顺序可能解错"
+BLF_TEXT_HINT_GAP = (
+    "当前绑定解不出 {frames:,} 帧，加入该库可多解 {gain:,} 帧"
+)
 BLF_TEXT_APPLY_RECOMMEND = (
     "已把推荐库置顶 —— 池顺序即同 ID 多库时的优先级，解码结果可能随之改变"
 )
