@@ -517,6 +517,9 @@ class CanDatabaseSelectorDialog(QDialog):
         #: （initial_cfg / 载入配置）不算 —— 它们是配置来源，F 路径正是靠
         #: 换配置来修正；「按此绑定」不得覆盖这些通道。
         self._bindings_touched: set[int] = set()
+        #: ``(CAN ID, 扩展位) → 定义它的库`` 索引，随库池变化重建
+        self._id_index_cache: dict[tuple[int, bool], tuple[str, ...]] | None = None
+        self._id_index_signature: tuple = ()
 
         self._build_ui()
         if initial_paths:
@@ -606,8 +609,10 @@ class CanDatabaseSelectorDialog(QDialog):
     def _hit_frames_of(self, row: _Row) -> int:
         """该库能解出的帧数：预扫计数按 (can_id, extended) 归并后查库内帧定义。
 
-        ``find_frame`` 当前不区分通道（can_database.py），所以跨通道的同一 ID
-        都算命中；预解析失败的行没有帧集合，返回 -1（未知）。
+        这里算的是**池级**命中（同 ID 跨通道都算），与
+        :meth:`CanDatabaseSet.has_frame` 同口径；按通道的实际解码结果要看
+        绑定（``find_frame`` 通道敏感且不回落），见 :meth:`_channel_hit`。
+        预解析失败的行没有帧集合，返回 -1（未知）。
         """
         if self._prescan_state != "done" or not row.ok:
             return -1
@@ -829,8 +834,10 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         bind_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.bind_table.setColumnWidth(0, 92)
-        self.bind_table.setColumnWidth(1, 150)
-        self.bind_table.setColumnWidth(3, 140)
+        # 别名列让给命中列：命中列要放得下「100,001 / 100,001 帧（≈13.0%）」，
+        # 少 12 px 就会截断成「100,001 / 100,001 帧…」。
+        self.bind_table.setColumnWidth(1, 124)
+        self.bind_table.setColumnWidth(3, 196)
         self.bind_table.setColumnWidth(4, 44)
         self.bind_table.on_bind = self._on_drag_bind
         self.bind_table.on_external_accept = self._accept_external_drag
@@ -1209,6 +1216,9 @@ class CanDatabaseSelectorDialog(QDialog):
                 self._set_channel_binding(
                     ch, [p for p in self._bindings.get(ch, ()) if p != row.path],
                     rebuild=False,
+                    # 移除库导致的收敛是副作用，不是用户手动改绑这条通道：
+                    # 「按此绑定」仍应能把这条通道改回推荐值。
+                    touched=False,
                 )
             kept = [format_bus_channel(ch) for ch in dropped
                     if ch in self._bindings]
@@ -1322,31 +1332,59 @@ class CanDatabaseSelectorDialog(QDialog):
             r.path: r.db_ids for r in self._rows if r.ok and r.frame_count > 0
         }
 
-    def _channel_binding_rollup(self, channel: int) -> tuple[int, int, set[str], set[str]]:
-        """某通道按当前绑定的命中统计（**不回落**全局池，与 find_frame 同语义）。"""
+    def _id_index(self) -> dict[tuple[int, bool], tuple[str, ...]]:
+        """``(CAN ID, 扩展位) → 定义它的库``（按池顺序）。
+
+        预扫条目可达十万级，每次都去库里逐个查“这个 ID 谁定义过”是 O(条目数 ×
+        库数)。索引只跟库池有关（库的报文定义解析后不再变），故缓存起来复用。
+        """
         pool = self._pool_ids()
-        allowed = self._binding_allowed(channel, pool)
-        ok = total = 0
-        missing: set[str] = set()
-        pool_only: set[str] = set()
+        signature = tuple(pool)
+        if self._id_index_cache is None or self._id_index_signature != signature:
+            index: dict[tuple[int, bool], list[str]] = {}
+            for path, ids in pool.items():
+                for key in ids:
+                    index.setdefault(key, []).append(path)
+            self._id_index_cache = {
+                key: tuple(paths) for key, paths in index.items()
+            }
+            self._id_index_signature = signature
+        return self._id_index_cache
+
+    def _channel_rollups(self) -> dict[int, tuple[int, int, set[str], set[str]]]:
+        """一趟算出每个通道按当前绑定的（可解帧数, 总帧数, 未定义 ID, 被排除 ID）。
+
+        预扫条目可达十万级，逐通道各扫一遍就是 O(通道数 × 条目数)；绑定每变
+        一次就要重算，必须一趟算完 —— 否则大日志上每勾一次勾选框都要卡一下。
+        """
+        pool = self._pool_ids()
+        index = self._id_index()
+        allowed = {
+            ch: self._binding_allowed(ch, pool)
+            for ch in self._channel_numbers()
+        }
+        out: dict[int, tuple[int, int, set[str], set[str]]] = {}
         for (ch, aid, ext), n in (self._prescan_counts or {}).items():
-            if ch != channel:
-                continue
+            ok, total, missing, pool_only = out.get(ch, (0, 0, set(), set()))
             total += n
-            hex_id = f"0x{aid:X}" + ("E" if ext else "")
-            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
-            if any(p in allowed for p in defined):
+            defined = index.get((aid, bool(ext)), ())
+            if any(p in allowed.get(ch, ()) for p in defined):
                 ok += n
             else:
+                hex_id = f"0x{aid:X}" + ("E" if ext else "")
                 missing.add(hex_id)
-                if any(p not in allowed for p in defined):
+                if any(p not in allowed.get(ch, ()) for p in defined):
                     pool_only.add(hex_id)
-        return ok, total, missing, pool_only
+            out[ch] = (ok, total, missing, pool_only)
+        return out
 
-    def _channel_hit(self, channel: int) -> tuple[str, str]:
+    def _channel_hit(self, channel: int,
+                     rollups: dict | None = None) -> tuple[str, str]:
         if self._prescan_state != "done" or not self._prescan_counts:
             return "—（导入后可知）", "预扫不可用；导入后按绑定解码，未匹配 ID 会列在状态栏"
-        ok, total, missing, pool_only = self._channel_binding_rollup(channel)
+        if rollups is None:
+            rollups = self._channel_rollups()
+        ok, total, missing, pool_only = rollups.get(channel, (0, 0, set(), set()))
         pct = ok / total * 100 if total else 0.0
         tip = [f"按当前绑定可解出 {ok:,} / {total:,} 帧"]
         scope = self._prescan_scope()
@@ -1359,7 +1397,10 @@ class CanDatabaseSelectorDialog(QDialog):
                 "仅全局池有定义（按「不回落」不自动使用）："
                 + "、".join(sorted(pool_only)[:8])
             )
-        return f"{ok:,} / {total:,} 帧（{self._pct_text(pct)}）", "\n".join(tip)
+        # 单元格里只放「可解出的帧数 + 百分比」：分母也放进去的话，
+        # 「29,999,999 / 29,999,999 帧」这一串在窄列里必然被截断。
+        # 分母与未匹配 ID 明细都在 tooltip 里。
+        return f"{ok:,} 帧（{self._pct_text(pct)}）", "\n".join(tip)
 
     def _duplicate_cross_channel_ids(self) -> list[str]:
         if not self._prescan_counts:
@@ -1374,26 +1415,26 @@ class CanDatabaseSelectorDialog(QDialog):
         ]
 
     def _compute_binding_rollup(self) -> tuple[int, int, set[str], set[str]]:
-        """一次扫描算出全局命中口径：命中帧 / 总帧 / 未定义 ID / 被绑定排除的 ID。
+        """全局命中口径：命中帧 / 总帧 / 未定义 ID / 被绑定排除的 ID。
 
         预扫条目可达十万级，而标题摘要与正文摘要各扫一遍就是双倍开销；
         两处共用这一份结果。
         """
-        pool = self._pool_ids()
+        return self._global_rollup(self._channel_rollups())
+
+    @staticmethod
+    def _global_rollup(
+        rollups: dict[int, tuple[int, int, set[str], set[str]]],
+    ) -> tuple[int, int, set[str], set[str]]:
+        """把逐通道的命中统计合成全局口径。"""
         ok = total = 0
         missing: set[str] = set()
         pool_only: set[str] = set()
-        for (ch, aid, ext), n in (self._prescan_counts or {}).items():
-            total += n
-            hex_id = f"0x{aid:X}" + ("E" if ext else "")
-            allowed = self._binding_allowed(ch, pool)
-            defined = [p for p, ids in pool.items() if (aid, ext) in ids]
-            if any(p in allowed for p in defined):
-                ok += n
-            else:
-                missing.add(hex_id)
-                if any(p not in allowed for p in defined):
-                    pool_only.add(hex_id)
+        for ch_ok, ch_total, ch_missing, ch_pool_only in rollups.values():
+            ok += ch_ok
+            total += ch_total
+            missing |= ch_missing
+            pool_only |= ch_pool_only
         return ok, total, missing, pool_only
 
     # ------------------------------------------------------------------
@@ -1489,6 +1530,9 @@ class CanDatabaseSelectorDialog(QDialog):
         if self._user_edited:
             text += "；" + BLF_TEXT_APPLY_RECOMMEND_ORDER
         self._append_notice(text)
+        # 顺序现在是推荐给的，不再是用户手工排的：清掉标记，下一次置顶不该
+        # 再提「会改写你手动调整过的顺序」。
+        self._user_edited = False
         self._refresh_recommend_buttons()
 
     def _on_bind_recommendation(self) -> None:
@@ -1539,14 +1583,13 @@ class CanDatabaseSelectorDialog(QDialog):
     def _recommend_channel_text(self, rec: PoolRecommendation) -> str:
         """按通道推荐行：每个通道该用哪些库（已绑定、不回落口径）。"""
         items: list[str] = []
+        rollups = self._channel_rollups()
         for channel in sorted(set(rec.per_channel) | set(self._bindings)):
             name = format_bus_channel(channel, self._aliases.get(channel))
             parts: list[str] = []
             bound = self._bindings.get(channel)
             if bound:
-                ok, total, _missing, _pool_only = self._channel_binding_rollup(
-                    channel
-                )
+                ok, total = rollups.get(channel, (0, 0, set(), set()))[:2]
                 cur = ok / total * 100 if total else 0.0
                 parts.append(BLF_TEXT_RECOMMEND_BOUND.format(
                     libs=" + ".join(os.path.basename(p) for p in bound),
@@ -1832,6 +1875,9 @@ class CanDatabaseSelectorDialog(QDialog):
             return
         self._sync_manual_channels()
         channels = self._channel_numbers()
+        # 一趟算出所有通道的命中统计：逐通道各扫一遍预扫表是 O(通道数 × 条目数)，
+        # 大日志上重建一次表就要几百毫秒。
+        rollups = self._channel_rollups()
         deletable = set(self._manual_channels)
         self._clear_binding_cell_widgets()
         self.bind_table.blockSignals(True)
@@ -1860,7 +1906,7 @@ class CanDatabaseSelectorDialog(QDialog):
 
             self.bind_table.setCellWidget(row, 2, self._binding_button(channel))
 
-            hit_text, hit_tip = self._channel_hit(channel)
+            hit_text, hit_tip = self._channel_hit(channel, rollups)
             hit_item = QTableWidgetItem(hit_text)
             hit_item.setToolTip(hit_tip)
             self.bind_table.setItem(row, 3, hit_item)
@@ -1881,7 +1927,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self.bind_table.setColumnHidden(4, False)
 
         self.bind_table.setVisible(bool(channels))
-        rollup = self._compute_binding_rollup()
+        rollup = self._global_rollup(rollups)
         self._binding_rollup = rollup
         self.bind_summary.setText(self._summary_text(rollup))
         self.bind_hint.setText(
@@ -1959,8 +2005,8 @@ class CanDatabaseSelectorDialog(QDialog):
                 order.setdefault(normalize_input_path(str(p)), i)
             self._rows.sort(key=lambda r: order.get(r.path, len(order)))
             self._rebuild_table()
-            # 显式载入 = 用户意图：YAML 的有序池就是他要的优先级，后续任何
-            # 自动置顶都不得覆盖它。
+            # 显式载入 = 用户意图：YAML 的有序池就是他要的优先级，后续的
+            # 「应用推荐组合」会改写它，所以提示条会写明这一点。
             self._user_edited = True
         pool = set(self._pool_paths())
         self._bindings = {
@@ -1970,6 +2016,9 @@ class CanDatabaseSelectorDialog(QDialog):
         self._bindings = {
             ch: files for ch, files in self._bindings.items() if files
         }
+        # 载入配置带来的绑定不是「用户手动改的」：此刻的绑定全部来自配置，
+        # 先前的手动标记必须清掉，否则「按此绑定」会永远跳过这些通道。
+        self._bindings_touched.clear()
         self._aliases = dict(cfg.alias)
         self._rebuild_channel_table()
         self._update_recommend_text()

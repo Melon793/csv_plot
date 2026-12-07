@@ -1921,6 +1921,73 @@ def test_the_recommendation_buttons_are_disabled_without_a_recommendation(
         dlg.deleteLater()
 
 
+def test_loading_a_config_clears_the_manual_binding_marks(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """载入配置带来的绑定不算「手动改过」：此前的手动标记必须清掉。
+
+    否则「按此绑定」会永远跳过这些通道 —— 用户在 F 路径就再也改不回推荐值。
+    """
+    import yaml
+
+    import src.ui.dialogs.can_db_selector as cds
+    from src.data.can_bindings import CanBindings
+
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    target = tmp_path / "shared.canview.yaml"
+    shared = CanBindings.from_paths(
+        [str(dbc_full), str(dbc_extra)], {1: (str(dbc_full),)}, {}
+    )
+    target.write_text(
+        yaml.safe_dump(shared.to_yaml_dict(), allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        dlg._set_channel_binding(0, [str(dbc_extra)])
+        assert dlg._bindings_touched == {0}, "手动改绑要留下标记"
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a_, **k_: (str(target), "")),
+        )
+        dlg._on_load_config()
+        assert dlg._bindings_touched == set(), \
+            "配置带进来的绑定不是手动改的，标记必须清掉"
+        assert dlg._bindings.get(1) == (str(dbc_full),)
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_removing_a_bound_library_does_not_mark_the_channel_as_manual(
+        can_dialog_factory, qapp, tmp_path):
+    """移除库导致的绑定收敛是副作用，不是「用户手动改绑这条通道」。
+
+    标成手动的话，「按此绑定」就再也管不到这条通道了。
+    """
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        dlg._set_channel_binding(0, [str(dbc_full), str(dbc_extra)])
+        assert dlg._bindings_touched == {0}
+        dlg._bindings_touched.clear()
+        # 移除 extra.dbc → CAN1 的绑定被动收敛
+        dlg.table.selectRow(1)
+        dlg.remove_btn.click()
+        assert dlg._bindings.get(0) == (str(dbc_full),)
+        assert dlg._bindings_touched == set(), "移除库的副作用不算手动改绑"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
 def test_load_config_reorders_existing_pool_to_yaml_priority(can_dialog_factory, qapp, tmp_path, monkeypatch):
     """P1-3（第 5 轮）：载入配置必须把已有池重排成 YAML 顺序。
 

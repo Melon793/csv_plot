@@ -129,6 +129,31 @@ def test_a_channel_with_no_worthwhile_library_gets_no_recommendation():
     assert 0 in rec.per_channel
 
 
+def test_a_channel_below_the_global_gain_threshold_gets_no_recommendation():
+    """帧数占比低于 min_gain 的通道拿不到推荐 —— 这是已拍板的保守取舍。
+
+    ``min_gain`` 的分母统一用**全局总帧数**（计划 §4.2，评审 N-3）：两套算法
+    用同一个分母，全局与按通道的结果才可比。代价就是小通道拿不到推荐 ——
+    这里把它钉住，要改必须先改计划。
+    """
+    counts = {
+        (0, 0x100, False): 998_000,
+        (1, 0x900, False): 2_000,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False)},
+        "b.dbc": {(0x900, False)},
+    }
+    rec = recommend_pool(counts, db_ids)
+    assert 0 in rec.per_channel, "大通道照常推荐"
+    assert 1 not in rec.per_channel, (
+        "通道 1 只占全局 0.2%，低于 min_gain=0.5% 的全局阈值 → 不推荐"
+    )
+    # 全局推荐同样止步于阈值：b.dbc 的边际增益也只有 0.2%
+    assert rec.libraries == ("a.dbc",)
+    assert rec.coverage == pytest.approx(0.998)
+
+
 def test_the_per_channel_coverage_agrees_with_find_frame(tmp_path):
     """按通道推荐的百分比必须与 ``find_frame`` 的实际解码结果逐帧一致。
 

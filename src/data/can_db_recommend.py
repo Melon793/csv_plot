@@ -150,6 +150,10 @@ def recommend_pool(counts: dict[tuple[int, int, bool], int],
         if not chosen:
             # 没有任何一个库值得为这个通道单独绑：保持全局池，不给建议。
             # 这里不报「0%」—— 那会把「无需调整」说成「一个都解不出」。
+            #
+            # 已知取舍：阈值用的是**全局**总帧数，所以帧数占比低于 min_gain 的
+            # 通道拿不到推荐（哪怕只有它需要某个库）。统一分母是为了让全局与
+            # 按通道两套结果可比（计划 §4.2 已拍板，评审 N-3）。
             continue
         per_channel[channel] = ChannelRecommendation(
             channel=channel,
