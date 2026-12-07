@@ -422,6 +422,8 @@ BLF_TEXT_RECOMMEND_TOUCHED = "（你手动改过绑定，未动）"
 BLF_TEXT_APPLY_RECOMMEND = (
     "已把推荐库置顶 —— 池顺序即同 ID 多库时的优先级，解码结果可能随之改变"
 )
+BLF_TEXT_APPLY_RECOMMEND_ORDER = "你手动调整过的顺序会被这次置顶改写"
+BLF_TEXT_BIND_RECOMMEND = "已按推荐更新 {channels} 的通道绑定"
 BLF_TEXT_HELP = (
     "BLF 为 Vector 总线日志格式，只存原始报文，必须搭配 DBC 或 ARXML "
     "数据库才能解码出信号。"

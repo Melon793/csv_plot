@@ -1806,6 +1806,121 @@ def test_the_sampled_recommendation_marks_its_percentages_as_estimates(
         dlg.deleteLater()
 
 
+# ---------------------------------------------------------------------------
+# 「应用推荐组合」「按此绑定」：只增不减 + 不覆盖用户手动改过的绑定
+# ---------------------------------------------------------------------------
+
+def _three_library_pool(tmp_path):
+    """三个库的池：full 覆盖日志主体，extra 补 0x7FF，unused 什么都不覆盖。
+
+    unused 让「推荐组合」是池的真子集 —— 否则「按此绑定」无事可做，测不出
+    「只改该改的通道」这条语义。
+    """
+    blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
+    dbc_extra = write_dbc(
+        tmp_path / "extra.dbc", [_frame(can_id=0x7FF, name="Extra")]
+    )
+    dbc_unused = write_dbc(
+        tmp_path / "unused.dbc", [_frame(can_id=0x321, name="Unused")]
+    )
+    return blf, dbc_full, dbc_extra, dbc_unused
+
+
+def test_applying_the_recommendation_only_moves_rows_up(
+        can_dialog_factory, qapp, tmp_path):
+    """「应用推荐组合」只增不减：不删库、不新增库、不改通道绑定。
+
+    但它**会**改优先级 —— 池顺序即同 ID 多库时的 first-match 优先级，
+    所以提示条必须写明「解码结果可能随之改变」。
+    """
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_unused), str(dbc_extra), str(dbc_full)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        before = [r.path for r in dlg.rows]
+        assert dlg.apply_recommend_btn.isEnabled()
+        dlg.apply_recommend_btn.click()
+        after = [r.path for r in dlg.rows]
+        assert set(after) == set(before), "库集合不得改变"
+        assert len(after) == len(before), "不得新增用户没加过的库"
+        assert dlg._bindings == {}, "不得改通道绑定"
+        rec = dlg._recommendation
+        assert after[:len(rec.libraries)] == list(rec.libraries), \
+            "推荐库必须被置顶且保持推荐顺序"
+        assert "解码结果可能随之改变" in dlg.notice.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_binding_by_recommendation_never_overwrites_a_manual_binding(
+        can_dialog_factory, qapp, tmp_path):
+    """用户本次会话手动改过的绑定不被「按此绑定」覆盖。"""
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        dlg._set_channel_binding(0, [str(dbc_extra)])
+        assert dlg._bindings[0] == (str(dbc_extra),)
+        assert dlg.bind_recommend_btn.isEnabled(), "还有别的通道待改"
+        dlg.bind_recommend_btn.click()
+        assert dlg._bindings[0] == (str(dbc_extra),), \
+            "手动改过的绑定不得被推荐覆盖"
+        assert "你手动改过绑定，未动" in dlg.recommend_channel.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_binding_by_recommendation_can_fix_a_config_supplied_binding(
+        can_dialog_factory, qapp, tmp_path):
+    """配置带进来的绑定不算「手动改过」：F 路径正是靠换配置来修正绑定。"""
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    # CAN2 的推荐是「full + extra」，与配置里只绑 full 不同 → 能被改写
+    cfg = CanBindings.from_paths(
+        [str(dbc_full), str(dbc_extra), str(dbc_unused)],
+        by_channel={1: (str(dbc_full),)},
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+        initial_cfg=cfg,
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._bindings[1] == (str(dbc_full),)
+        dlg.bind_recommend_btn.click()
+        assert dlg._bindings.get(1) == (str(dbc_full), str(dbc_extra)), \
+            "配置带进来的绑定必须能被推荐改写"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_the_recommendation_buttons_are_disabled_without_a_recommendation(
+        can_dialog_factory, qapp, tmp_path):
+    """没有推荐时两个按钮置灰 —— 别让用户点一个必然无动作的按钮。"""
+    blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
+    dlg = can_dialog_factory(data_file=str(blf), initial_paths=[str(dbc_full)])
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        rec = dlg._recommendation
+        assert rec is not None and rec.libraries
+        assert dlg.apply_recommend_btn.isEnabled() is False, \
+            "推荐库已在池首且顺序一致时，点了也不会变"
+        assert dlg.bind_recommend_btn.isEnabled() is False
+        assert dlg.bind_recommend_btn.text() == "按此绑定"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
 def test_load_config_reorders_existing_pool_to_yaml_priority(can_dialog_factory, qapp, tmp_path, monkeypatch):
     """P1-3（第 5 轮）：载入配置必须把已有池重排成 YAML 顺序。
 
