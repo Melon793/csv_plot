@@ -8,10 +8,13 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage
 from PySide6.QtWidgets import QApplication, QMenu, QToolButton, QWidget
 
 from src.ui import theme
+from src.ui.glyphs import device_stroke_width
 from src.ui.widgets.ribbon_button import (
+    BAR_BUTTON_HEIGHT,
     BAR_ICON_GAP,
     BAR_ICON_SIZE,
     BAR_LABEL_POINT_SIZE,
+    BAR_MIN_STROKE_WIDTH,
     BAR_PADDING_X,
     COMPACT_WIDTH,
     RibbonButton,
@@ -92,12 +95,12 @@ def _show_host(qtbot, *widgets):
 
 
 def test_bar_width_follows_formula(qtbot):
-    """宽度 = 10 + 16 + 6 + 字宽 + 10。"""
+    """宽度 = 10 + 20 + 6 + 字宽 + 10。"""
 
     button = RibbonButton("行列", "grid", "设置本页可见行列 (Ctrl+L)")
     qtbot.addWidget(button)
     assert button.width() == pytest.approx(_expected_width(button, "行列"), abs=1)
-    assert button.height() == 30
+    assert button.height() == BAR_BUTTON_HEIGHT
 
 
 def test_set_label_recomputes_width(qtbot):
@@ -314,3 +317,31 @@ def test_status_variant_is_icon_only(qtbot):
     qtbot.addWidget(button)
     assert button.width() == 30 and button.height() == 30
     assert button.text() == ""
+
+
+def test_bar_glyph_ink_is_taller_than_before(qtbot):
+    """S1：图标实际墨迹不能还是 16px 时代的矮个子。
+
+    字形画在 24 栅格里且四周留边，名义 20px 落到墨迹上只有约 12px；
+    若墨迹退到 10px 以下，整条顶栏又会读成「字大图小」。
+    """
+
+    button = RibbonButton("行列", "grid", "设置本页可见行列 (Ctrl+L)")
+    host = _show_host(qtbot, button)
+    assert host is not None
+    image = _render(button)
+
+    rows = []
+    for y in range(image.height()):
+        for x in range(BAR_PADDING_X, BAR_PADDING_X + BAR_ICON_SIZE):
+            if image.pixelColor(x, y).lightness() < 200:
+                rows.append(y)
+                break
+    assert rows, "图标区没有墨迹"
+    assert max(rows) - min(rows) + 1 >= 12, "图标墨迹过矮，与 13pt 汉字不成比例"
+
+
+def test_bar_stroke_keeps_floor_on_low_dpi(qtbot):
+    """S1：描边有 1.5px 保底，1x 屏（Windows 现场机）不发虚。"""
+
+    assert device_stroke_width(BAR_ICON_SIZE, BAR_MIN_STROKE_WIDTH) >= 1.5

@@ -6,7 +6,10 @@ import pytest
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 
+from src.ui import glyphs
 from src.ui.glyphs import (
+    ARRANGE_ARROW_ALPHA,
+    FIT_CORNER_BOLD,
     GLYPH_GRID,
     GLYPH_KINDS,
     GLYPH_MIN_STROKE_WIDTH,
@@ -43,6 +46,18 @@ def _ink_bbox(image: QImage) -> QRectF | None:
     if max_x < 0:
         return None
     return QRectF(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+
+def _solid_ink(kind: str, size: int) -> int:
+    """近乎不透明的像素数（描边主干，不含抗锯齿边缘）。"""
+
+    image = _render(kind, size)
+    return sum(
+        1
+        for y in range(size)
+        for x in range(size)
+        if image.pixelColor(x, y).alpha() >= 200
+    )
 
 
 @pytest.mark.parametrize("kind", GLYPH_KINDS)
@@ -231,3 +246,26 @@ def test_mark_has_vertical_shadow_band():
     px = int((rect.left() + 1) * scale)
     py = int((rect.top() + 1) * scale)
     assert image.pixelColor(px, py).alpha() > 0
+
+
+def test_arrange_arrow_is_dimmed_but_not_invisible(monkeypatch):
+    """arrange 的端点箭头是装饰：比实心方块淡，但不能淡到看不见。"""
+
+    assert ARRANGE_ARROW_ALPHA < 255, "装饰箭头应减淡"
+    assert ARRANGE_ARROW_ALPHA >= 100, "减淡过头箭头会看不清"
+
+    dimmed = _solid_ink("arrange", 48)
+    monkeypatch.setattr(glyphs, "ARRANGE_ARROW_ALPHA", 255)
+    full = _solid_ink("arrange", 48)
+    assert dimmed < full, "箭头减淡未落到像素上"
+
+
+def test_fit_corners_are_bolded(monkeypatch):
+    """fit 是纯细线字形：四角加粗一档，重量才追得上同栏的实心字形。"""
+
+    assert FIT_CORNER_BOLD > 1.0, "fit 四角应比通用描边粗"
+
+    bolded = _solid_ink("fit", 48)
+    monkeypatch.setattr(glyphs, "FIT_CORNER_BOLD", 1.0)
+    thin = _solid_ink("fit", 48)
+    assert bolded > thin, "四角加粗未落到像素上"

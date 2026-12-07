@@ -1,8 +1,10 @@
 """共享字形库：24×24 逻辑栅格上的矢量字形。
 
 描边统一 1.7 栅格单位（RoundCap / RoundJoin）；绘制时按目标尺寸等比缩放，
-16px 下有效描边约 1.13px（偏细时可用 min_stroke 抬到 1.2px 保底）。
-唯一的例外是 yaxis 的箭头杆（见 YAXIS_SHAFT_WIDTH）。
+20px 下有效描边约 1.42px（偏细时可用 min_stroke 抬到 1.5px 保底）。
+重量口径：语义主体保持满不透明度，装饰件单独调重——yaxis 的箭头杆加粗、
+arrange 的端点箭头减淡（ARRANGE_ARROW_ALPHA）、fit 的四角加粗
+（FIT_CORNER_BOLD）。这样同一栏里 7 枚字形的黑度才拉得平。
 
 字形来源：
 - fit / undo / redo：导出工作台 ribbon.py 的 _paint_icon（只搬不改）；
@@ -46,6 +48,12 @@ ARRANGE_ARROW_HALF = 2.0
 ARRANGE_MARK_SIZE = 5.4
 #: arrange 右下空心方块中心（= 左上实心方块绕中心旋转 180°）
 ARRANGE_HOLLOW_CENTER = (19.0, 19.0)
+#: arrange 装饰箭头的额外衰减（0-255）：箭头只是方向提示，实心方块才是
+#: 语义主体；箭头不衰减时「重排」字形比同栏其它字形明显更黑。
+ARRANGE_ARROW_ALPHA = 115
+#: fit 四角（纯细线字形）相对通用描边的加粗倍率：四角不加粗时「缩放」
+#: 比同栏的实心字形明显更淡。
+FIT_CORNER_BOLD = 1.35
 
 #: 各字形在 24 栅格里的实心块：(矩形, 不透明度 0-255)
 SOLID_BLOCKS: dict[str, tuple[QRectF, int]] = {
@@ -83,17 +91,25 @@ def _solid_arrow_head(
     tip: QPointF,
     dx: float,
     dy: float,
+    alpha: int = 255,
 ) -> None:
-    """实心三角箭头尖（沿给定方向）。"""
+    """实心三角箭头尖（沿给定方向）。
+
+    ``alpha`` 小于 255 时按比例衰减不透明度：用于把装饰性箭头压到
+    语义主体之下，避免同一字形里两种重量打架。
+    """
 
     angle = math.atan2(dy, dx)
     base_x = tip.x() - ARRANGE_ARROW_LENGTH * math.cos(angle)
     base_y = tip.y() - ARRANGE_ARROW_LENGTH * math.sin(angle)
     nx = -math.sin(angle)
     ny = math.cos(angle)
+    fill = QColor(color)
+    if alpha < 255:
+        fill.setAlpha(int(fill.alpha() * alpha / 255))
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(color))
+    painter.setBrush(fill)
     painter.drawPolygon(
         QPolygonF(
             [
@@ -133,6 +149,7 @@ def _draw_arrange(painter: QPainter, color: QColor, pen: QPen) -> None:
             path_points[3],
             dx / norm,
             dy / norm,
+            alpha=ARRANGE_ARROW_ALPHA,
         )
 
     cx, cy = ARRANGE_HOLLOW_CENTER
@@ -244,6 +261,10 @@ def draw_glyph(
     elif kind == "arrange":
         _draw_arrange(painter, color, pen)
     elif kind == "fit":
+        # 四角是纯细线字形：加粗一档才追得上同栏的实心字形。
+        bold = QPen(pen)
+        bold.setWidthF(local_stroke * FIT_CORNER_BOLD)
+        painter.setPen(bold)
         for points in (
             [QPointF(3.0, 9.0), QPointF(3.0, 3.0), QPointF(9.0, 3.0)],
             [QPointF(15.0, 3.0), QPointF(21.0, 3.0), QPointF(21.0, 9.0)],
@@ -251,6 +272,7 @@ def draw_glyph(
             [QPointF(9.0, 21.0), QPointF(3.0, 21.0), QPointF(3.0, 15.0)],
         ):
             painter.drawPolyline(points)
+        painter.setPen(pen)
     elif kind == "undo":
         painter.drawPolyline(
             [QPointF(9.0, 14.0), QPointF(4.0, 9.0), QPointF(9.0, 4.0)]

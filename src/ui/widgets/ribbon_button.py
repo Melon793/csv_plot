@@ -6,6 +6,9 @@
 要点：
 - 内容全部自绘（系统箭头不画）；禁用时不画角标。
 - 颜色只走 src.ui.theme 的 token。
+- bar 变体的图标 20px / 描边 1.5px / 按钮高 32px：图标名义 20px 落在
+  24 栅格里时实际墨迹只有约 14px，小于 13pt 汉字的高度，整条顶栏会
+  「字大图小」；32px 则与左侧原生按钮同高。
 - bar 变体外壳走「描边浅蓝」（D3）：白底 + 1px 灰边；勾选态＝浅蓝底 + 蓝边 + 蓝字；
   禁用态不画壳（顶栏未加载数据时保持干净字面）。
 - 焦点环 2px ACCENT 画在壳外圈，且**只在键盘导航时出现**（鼠标点击不留圈）；
@@ -22,9 +25,12 @@ from src.ui import theme
 from src.ui.glyphs import GLYPH_MIN_STROKE_WIDTH, draw_glyph
 
 #: bar 变体的图标边长（像素）
-BAR_ICON_SIZE = 16
+BAR_ICON_SIZE = 20
 #: bar 变体的按钮高（像素）
-BAR_BUTTON_HEIGHT = 30
+BAR_BUTTON_HEIGHT = 32
+#: bar 变体的描边保底宽度（像素）：20px 图标等比缩放只有 1.42px，
+#: 1.5px 在 1x 屏（Windows 现场机）才不发虚；比图标小比字大才对得上汉字。
+BAR_MIN_STROKE_WIDTH = 1.5
 #: status 变体的图标边长（像素）
 STATUS_ICON_SIZE = 22
 #: 折叠（紧凑）态的按钮宽（像素）
@@ -305,7 +311,7 @@ class RibbonButton(QToolButton):
             self.icon_kind,
             glyph_color,
             self.icon_size,
-            min_stroke=GLYPH_MIN_STROKE_WIDTH,
+            min_stroke=BAR_MIN_STROKE_WIDTH,
         )
         painter.restore()
         if self.with_text and not self._compact:
