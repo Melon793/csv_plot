@@ -2211,6 +2211,7 @@ class FileLoaderManager(MainWindowBaseManager):
             return self._ask_can_databases(
                 file_path, initial_cfg=current, missing=bad,
                 known_channels=getattr(self.mw.loader, "channel_stats", None),
+                known_scan=self._known_scan(getattr(self.mw, "loader", None)),
                 notice=BLF_TEXT_DB_MISSING.format(
                     paths=escape("\n".join(bad) or "（无）")
                 ),
@@ -2221,7 +2222,12 @@ class FileLoaderManager(MainWindowBaseManager):
             self._blf_force_dialog = False
             preset = getattr(self, "_blf_preset_cfg", None) or remembered
             self._blf_preset_cfg = None
-            cfg = self._ask_can_databases(file_path, initial_cfg=preset)
+            cfg = self._ask_can_databases(
+                file_path, initial_cfg=preset,
+                known_scan=self._known_scan(
+                    getattr(self, "_blf_pending_loader", None)
+                ),
+            )
             if cfg is None:
                 # 用户在重开的框里按了取消/没留下任何可用库：本轮导入到此为止，
                 # 上一轮暂存的报文桶（可能几百 MB）没有下一轮可复用，立刻释放
@@ -2323,18 +2329,41 @@ class FileLoaderManager(MainWindowBaseManager):
             or abs(float(entry.get("mtime", 0.0)) - float(stat.st_mtime)) > 1e-6
         )
 
+    @staticmethod
+    def _known_scan(loader) -> tuple:
+        """把 loader 已扫出的分桶结果交给选库框（精确模式）。
+
+        文件已经扫过的时候，命中列应当显示**全文**的精确分布，而不是让
+        选库框再预扫一段前缀、把估计值当精确值用。返回
+        ``(id_counts, error_frames, truncated_reason)``；没有可用分桶时
+        三项全空，选库框退回采样模式。
+        """
+        if loader is None:
+            return {}, {}, None
+        counts = getattr(loader, "id_frame_counts", None) or {}
+        if not counts:
+            return {}, {}, None
+        errors = dict(getattr(loader, "error_frames", None) or {})
+        reason = None
+        if getattr(loader, "truncated", False):
+            reason = getattr(loader, "truncated_reason", None) or "messages"
+        return dict(counts), errors, reason
+
     def _ask_can_databases(self, file_path: str, initial_cfg: CanBindings | None = None,
                            missing=None, notice: str = "",
-                           known_channels=None):
+                           known_channels=None, known_scan: tuple | None = None):
         """弹 §5.2 的选择对话框。取消/未选中任何可用库 → ``None``。
 
         绑定与别名由对话框直接编辑并随 ``get_result_config()`` 返回；
-        ``known_channels`` 供「预扫被跳过 / 重选」场景列出通道（loader 已扫桶）。
+        ``known_channels`` 供「预扫不可用 / 重选」场景列出通道（loader 已扫桶）。
+        ``known_scan`` 是 ``(id_counts, error_frames, truncated_reason)``，
+        非空时选库框进入精确模式（命中列不带「≈」）。
         """
         from src.core.settings import AppSettings
         from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 
         base = initial_cfg or CanBindings.empty()
+        id_counts, error_frames, truncated_reason = known_scan or ({}, {}, None)
         dialog = CanDatabaseSelectorDialog(
             self.mw,
             data_file=file_path,
@@ -2342,6 +2371,9 @@ class FileLoaderManager(MainWindowBaseManager):
             missing_paths=list(missing or []),
             initial_cfg=base,
             known_channels=list(known_channels or []),
+            known_id_counts=id_counts,
+            known_error_frames=error_frames,
+            known_truncated_reason=truncated_reason,
         )
         try:
             if notice:
@@ -2875,6 +2907,7 @@ class FileLoaderManager(MainWindowBaseManager):
             loader.path,
             initial_cfg=current,
             known_channels=getattr(loader, "channel_stats", None),
+            known_scan=self._known_scan(loader),
         )
         if cfg is None:
             return

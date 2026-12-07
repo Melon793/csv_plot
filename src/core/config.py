@@ -327,9 +327,11 @@ BLF_MAX_PAYLOAD_BYTES = 512 * 1024 * 1024
 BLF_PENDING_ROWS_BUDGET = 1_000_000
 # 未匹配 ID 详情表最多展示的行数，其余只进日志（完整列表可达数万条）。
 BLF_UNMATCHED_REPORT_LIMIT = 30
-# 选库对话框的命中率预扫要完整再读一遍 BLF（第二次 I/O）。大文件上这一步
-# 会让「选库」看起来卡死，超过该体积直接跳过，命中列显示「—」。
-BLF_PRESCAN_MAX_BYTES = 128 * 1024 * 1024
+# 选库对话框的命中率预扫：只读 BLF 开头的一段（有上限的头部采样）。
+# 预扫不再读完整份文件 —— 有上限的采样对大文件同样快（秒级以内），
+# 于是「命中」列对大文件不再是空白。
+# 采样结论只是全文的一个前缀，UI 必须带「≈」并注明样本量，不得当精确值用。
+BLF_PRESCAN_SAMPLE_FRAMES = 100_000
 # 左侧常驻 banner 的高度与其中文件名的省略阈值（超过则 elide）。
 BLF_BANNER_HEIGHT = 44
 BLF_BANNER_NAME_ELLIDE_AT = 46
@@ -393,12 +395,19 @@ BLF_TEXT_BINDING_EXCLUDED = (
     "通道绑定排除了全部报文：池里有这些 ID 的定义，但当前通道绑定的库都不包含它们。\n"
     "这不是「库里没有信号」——可在选库框点「全部使用全局库」，或修正各通道的绑定。"
 )
-BLF_TEXT_PRESCAN_SKIPPED = (
-    f"BLF 文件超过 {BLF_PRESCAN_MAX_BYTES // (1024 * 1024)} MB，"
-    "已跳过匹配度预扫（「命中」列不显示）；不影响导入，数据库仍会完整解码。"
-)
 BLF_TEXT_DB_MISSING = (
     "上次使用的数据库文件不存在或无法读取：\n{paths}\n请重新选择。"
+)
+# 命中列的「精确 / 估计」口径。命中列本身只放短值（带不带「≈」），
+# 口径说明一律放 tooltip —— 该列只有 76px，塞不下说明文字。
+BLF_TEXT_PROBE_SAMPLING = "采样中…"
+BLF_TEXT_PROBE_ESTIMATE = (
+    "≈{pct}（采样 {sampled:,} 帧，日志开头，可解出 {hit:,} 帧）"
+)
+BLF_TEXT_PROBE_EXACT = "{pct}（可解出 {hit:,} / {total:,} 帧）"
+BLF_TEXT_PROBE_LIMIT = (
+    "≈{pct}（已达{what}上限，仅统计已扫描的 {sampled:,} 帧，"
+    "可解出 {hit:,} 帧）"
 )
 BLF_TEXT_HELP = (
     "BLF 为 Vector 总线日志格式，只存原始报文，必须搭配 DBC 或 ARXML "

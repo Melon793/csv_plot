@@ -789,48 +789,84 @@ def test_hit_column_degrades_gracefully_without_a_blf(can_dialog_factory, qapp, 
     assert _cell(dlg, 0, 4) == "—"
 
 
-def test_a_blf_at_the_prescan_cap_skips_it_without_hiding_other_notices(
+def test_a_large_blf_is_sampled_instead_of_being_skipped(
         can_dialog_factory, qapp, tmp_path, monkeypatch, dbc_a):
-    """大文件不预扫（第二次完整 I/O）：命中列退化为「—」，且黄条叠加不覆盖。"""
+    """大文件不再被体积门槛跳过：预扫改成有上限的采样，命中列照常有值。
+
+    旧的「超过 128 MB 就不预扫」会让大文件的命中列整列是「—」，用户导入前
+    什么也看不到。采样把预扫代价与文件大小解耦，于是这条分支整个删掉。
+    """
     blf, _ = write_blf_pair(tmp_path, n=8, buses=(0,))
+    # 分块与采样上限都调小，才能在测试样本上真的触到采样边界
+    monkeypatch.setattr("src.data.blf_loader.BLF_SCAN_CHUNK_MESSAGES", 4)
     monkeypatch.setattr(
-        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_MAX_BYTES",
-        os.path.getsize(blf),  # 恰好触到上限：>= 即跳过
+        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_SAMPLE_FRAMES", 4
     )
     missing = tmp_path / "gone.dbc"
     dlg = can_dialog_factory(
         data_file=str(blf), initial_paths=[str(missing), str(dbc_a)]
     )
     try:
-        assert dlg._prescan_state == "off"
-        assert dlg._prescan_thread is None, "跳过时不许留下后台线程"
-        assert dlg._prescan_timer is None
-        for r in range(dlg.table.rowCount()):
-            assert _cell(dlg, r, 4) == "—", "没有预扫就不许显示假命中率"
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done", "大文件也要照常预扫"
+        assert dlg._prescan_truncation.get("reason") == "max_frames"
+        assert _cell(dlg, 1, 4).endswith("%"), "命中列照常有值"
+        assert _cell(dlg, 1, 4).startswith("≈"), "采样值必须标成估计值"
         text = dlg.notice.text()
-        assert "不存在" in text, "缺文件的告警不能被跳过说明顶掉"
-        assert "跳过" in text and "128 MB" in text
+        assert "不存在" in text, "缺文件的告警不能被顶掉"
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
 
 
-def test_a_blf_below_the_prescan_cap_still_prescans(
-        can_dialog_factory, qapp, tmp_path, monkeypatch, dbc_a):
-    """阈值只用体积判定：差 1 字节就照常预扫。"""
+def test_the_sampled_hit_column_marks_the_estimate_and_its_scope(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """采样模式的命中列带「≈」，tooltip 写明样本量与口径（不得冒充精确值）。"""
     blf, dbc_full = write_blf_pair(tmp_path, n=8, buses=(0,))
+    monkeypatch.setattr("src.data.blf_loader.BLF_SCAN_CHUNK_MESSAGES", 4)
     monkeypatch.setattr(
-        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_MAX_BYTES",
-        os.path.getsize(blf) + 1,
+        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_SAMPLE_FRAMES", 4
     )
-    dlg = can_dialog_factory(
-        data_file=str(blf), initial_paths=[str(dbc_a), str(dbc_full)]
-    )
+    dlg = can_dialog_factory(data_file=str(blf), initial_paths=[str(dbc_full)])
     try:
-        assert dlg._prescan_state == "running"
         _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
         assert dlg._prescan_state == "done"
-        assert "跳过" not in dlg.notice.text()
+        cell = dlg.table.item(0, 4)
+        assert cell.text().startswith("≈")
+        tip = cell.toolTip()
+        assert "采样" in tip and "帧" in tip
+        assert "日志开头" in tip, "tooltip 必须写明样本来自日志开头"
+        assert "估计值" in dlg.prescan_label.text(), "副标题行要写明口径"
+        assert "采样" in dlg.prescan_label.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_an_exact_scan_shows_the_hit_column_without_the_estimate_mark(
+        can_dialog_factory, qapp, tmp_path):
+    """精确模式（文件已经扫过）：命中列**不带**「≈」，tooltip 给全文口径。"""
+    from src.data.blf_loader import BLFLazyLoader
+
+    blf, dbc_full = write_blf_pair(tmp_path, n=8, buses=(0,))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc_full)])
+    try:
+        counts = loader.id_frame_counts
+        errors = dict(loader.error_frames)
+    finally:
+        loader.close()
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_full)],
+        known_id_counts=counts, known_error_frames=errors,
+    )
+    try:
+        assert dlg._prescan_state == "done"
+        assert dlg._prescan_thread is None, "精确模式不该再起预扫线程"
+        cell = dlg.table.item(0, 4)
+        assert not cell.text().startswith("≈"), "精确值不带 ≈"
+        assert cell.text().endswith("%")
+        assert "可解出" in cell.toolTip()
+        assert "精确值" in dlg.prescan_label.text()
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()

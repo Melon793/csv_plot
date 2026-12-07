@@ -52,8 +52,11 @@ from src.core.config import (
     BLF_DB_COLOR_WARN,
     BLF_DB_DIALOG_MIN_SIZE,
     BLF_DB_DIALOG_SIZE,
-    BLF_PRESCAN_MAX_BYTES,
-    BLF_TEXT_PRESCAN_SKIPPED,
+    BLF_PRESCAN_SAMPLE_FRAMES,
+    BLF_TEXT_PROBE_ESTIMATE,
+    BLF_TEXT_PROBE_EXACT,
+    BLF_TEXT_PROBE_LIMIT,
+    BLF_TEXT_PROBE_SAMPLING,
 )
 from src.core.settings import AppSettings
 from src.data.can_bindings import (
@@ -435,6 +438,9 @@ class CanDatabaseSelectorDialog(QDialog):
         estimated_messages: int | None = None,
         initial_cfg: CanBindings | None = None,
         known_channels: list[tuple[int, int]] | None = None,
+        known_id_counts: dict[tuple[int, int, bool], int] | None = None,
+        known_error_frames: dict[int, int] | None = None,
+        known_truncated_reason: str | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("指定 CAN 数据库（DBC / ARXML）")
@@ -451,9 +457,9 @@ class CanDatabaseSelectorDialog(QDialog):
         cfg = initial_cfg or CanBindings.empty()
         self._bindings: dict[int, tuple[str, ...]] = dict(cfg.by_channel)
         self._aliases: dict[int, str] = dict(cfg.alias)
-        #: 重选/抽屉场景由 loader 已扫桶给出（预扫被跳过时也能列通道）
+        #: 重选/抽屉场景由 loader 已扫桶给出（预扫不可用时也能列通道）
         self._known_channels: dict[int, int] = dict(known_channels or [])
-        #: 首次导入 >128MB（预扫跳过）时用户手工补的通道号
+        #: 预扫不可用时用户手工补的通道号
         self._manual_channels: list[int] = []
         #: 预扫阶段的错误帧计数（0 基通道 → 帧数），用于通道行提示
         self._prescan_errors: dict[int, int] = {}
@@ -466,10 +472,23 @@ class CanDatabaseSelectorDialog(QDialog):
         self._prescan_state = "off"     # off / running / done / failed
         self._prescan_counts = None     # Counter[(channel, can_id, extended)]
         self._prescan_total = 0
+        #: 截断信息（空 = 读到 EOF = 精确值）。非空则命中列是估计值（带「≈」）
+        self._prescan_truncation: dict = {}
         self._prescan_box: list = []    # 线程 → UI 的单槽交接（[Counter|None]）
         self._prescan_cancel = False
         self._prescan_thread: threading.Thread | None = None
         self._prescan_timer: QTimer | None = None
+        # 精确模式：文件已经扫过（重选数据库 / reload），loader 的分桶结果
+        # 就是全文口径，直接拿来填命中列，不必再预扫一遍前缀把估计值当精确值。
+        if known_id_counts:
+            self._prescan_state = "done"
+            self._prescan_counts = dict(known_id_counts)
+            self._prescan_total = sum(known_id_counts.values())
+            self._prescan_errors = dict(known_error_frames or {})
+            self._prescan_truncation = (
+                {"reason": known_truncated_reason, "sampled": self._prescan_total}
+                if known_truncated_reason else {}
+            )
         # 用户动过行（增删/排序）就不许再自动排序，尊重用户的手工顺序
         self._user_edited = False
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
@@ -496,21 +515,13 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _start_prescan(self) -> None:
         """data_file 是存在的 .blf 时启动后台预扫；其余情况命中列保持「—」。"""
+        if self._prescan_state == "done":
+            # 精确模式：计数已由 loader 提供，不必再扫一遍
+            self._update_prescan_label()
+            return
         if (not self._data_file
                 or os.path.splitext(self._data_file)[1].lower() != ".blf"
                 or not os.path.isfile(self._data_file)):
-            return
-        try:
-            size = os.path.getsize(self._data_file)
-        except OSError:
-            size = 0
-        if size >= BLF_PRESCAN_MAX_BYTES:
-            # 预扫是第二次完整 I/O，大文件上会让「选库」空转几十秒。宁可
-            # 不显示命中率，也不能让这一步看起来像卡死（评审 M4）。
-            logger.info("BLF 体积 %d MB 达到预扫上限，跳过命中列: %s",
-                        size // (1024 * 1024), self._data_file)
-            self._prescan_state = "off"
-            self._append_notice(BLF_TEXT_PRESCAN_SKIPPED)
             return
         self._prescan_state = "running"
         self._update_prescan_label()
@@ -533,17 +544,21 @@ class CanDatabaseSelectorDialog(QDialog):
         # 且关窗只置取消位，窗口若漏，分配会跨用例继续。
         with no_autogc():
             errors: dict[int, int] = {}
+            truncation: dict = {}
             try:
                 counts = prescan_blf_frames(
                     self._data_file,
                     should_cancel=lambda: self._prescan_cancel,
                     error_counts=errors,
+                    max_frames=BLF_PRESCAN_SAMPLE_FRAMES,
+                    truncation=truncation,
                 )
             except Exception as e:  # 文件坏 / 无报文 / python-can 缺失：命中列退化为「—」
                 logger.info("BLF 预扫未完成，命中列不可用: %s", e)
                 self._prescan_box.append(None)
             else:
                 self._prescan_errors = errors
+                self._prescan_truncation = truncation
                 self._prescan_box.append(counts)
 
     def _poll_prescan(self) -> None:
@@ -581,6 +596,27 @@ class CanDatabaseSelectorDialog(QDialog):
         ids = row.db_ids
         return sum(n for (_ch, aid, ext), n in self._prescan_counts.items()
                    if (aid, ext) in ids)
+
+    def _prescan_is_exact(self) -> bool:
+        """预扫计数是否代表全文（读到 EOF / loader 已扫完全文）。"""
+        return self._prescan_state == "done" and not self._prescan_truncation
+
+    def _pct_text(self, pct: float) -> str:
+        """百分比文案：估计值一律带「≈」，精确值不带。"""
+        text = "100%" if pct >= 99.95 else f"{pct:.1f}%"
+        return text if self._prescan_is_exact() else "≈" + text
+
+    def _prescan_scope(self) -> str:
+        """预扫口径说明（估计值专用）：样本量与它代表什么。"""
+        trunc = self._prescan_truncation
+        if not trunc:
+            return ""
+        sampled = int(trunc.get("sampled") or self._prescan_total)
+        reason = trunc.get("reason")
+        if reason == "max_frames":
+            return f"采样 {sampled:,} 帧（日志开头）"
+        what = "报文数" if reason == "messages" else "数据量"
+        return f"已达{what}上限，仅统计已扫描的 {sampled:,} 帧"
 
     def _apply_prescan_results(self) -> None:
         for row in self._rows:
@@ -861,11 +897,26 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _update_prescan_label(self) -> None:
         if self._prescan_state == "running":
-            self.prescan_label.setText("预扫中…")
-            self.prescan_label.setToolTip("正在后台读取 BLF 报文 ID，完成后更新命中率")
+            self.prescan_label.setText(BLF_TEXT_PROBE_SAMPLING)
+            self.prescan_label.setToolTip(
+                "正在后台读取 BLF 开头的一段报文 ID，完成后更新命中率"
+            )
         elif self._prescan_state == "done":
-            self.prescan_label.setText(f"预扫完成 · {self._prescan_total:,} 帧")
-            self.prescan_label.setToolTip("")
+            if self._prescan_is_exact():
+                self.prescan_label.setText(
+                    f"全文 {self._prescan_total:,} 帧 · 命中率为精确值"
+                )
+                self.prescan_label.setToolTip(
+                    "报文已完整扫描，命中率就是解码后的真实覆盖率"
+                )
+            else:
+                self.prescan_label.setText(
+                    f"{self._prescan_scope()} · 命中率为估计值"
+                )
+                self.prescan_label.setToolTip(
+                    "只统计了日志开头的一段，稀疏的事件型报文可能没被采到；"
+                    "导入后的状态栏给出全文的真实统计"
+                )
         else:
             self.prescan_label.clear()
             self.prescan_label.setToolTip("")
@@ -936,15 +987,37 @@ class CanDatabaseSelectorDialog(QDialog):
         )
 
     def _hit_cell(self, row: _Row) -> tuple[str, str]:
-        """命中列的 (文字, tooltip)。预扫进行中显示「…」，不可用显示「—」。"""
+        """命中列的 (文字, tooltip)。预扫进行中显示「…」，不可用显示「—」。
+
+        精确值不带「≈」，估计值一律带 —— 估计值绝不能看起来像精确值，
+        否则用户会把「日志开头这一段」当成整份日志的覆盖率。
+        """
         if self._prescan_state == "running":
             return "…", "正在后台预扫 BLF 报文 ID，完成后显示各库命中率"
         if row.hit_frames >= 0 and self._prescan_total:
             pct = row.hit_frames / self._prescan_total * 100
-            text = "100%" if pct >= 99.95 else f"{pct:.1f}%"
-            return (text,
-                    f"命中 {row.hit_frames:,} / {self._prescan_total:,} 帧"
-                    f"（该库能解出的报文占比）")
+            pct_text = "100%" if pct >= 99.95 else f"{pct:.1f}%"
+            if self._prescan_is_exact():
+                return (
+                    pct_text,
+                    BLF_TEXT_PROBE_EXACT.format(
+                        pct=pct_text, hit=row.hit_frames,
+                        total=self._prescan_total,
+                    ),
+                )
+            trunc = self._prescan_truncation
+            sampled = int(trunc.get("sampled") or self._prescan_total)
+            if trunc.get("reason") == "max_frames":
+                tip = BLF_TEXT_PROBE_ESTIMATE.format(
+                    pct=pct_text, sampled=sampled, hit=row.hit_frames,
+                )
+            else:
+                what = "报文数" if trunc.get("reason") == "messages" else "数据量"
+                tip = BLF_TEXT_PROBE_LIMIT.format(
+                    pct=pct_text, what=what, sampled=sampled,
+                    hit=row.hit_frames,
+                )
+            return "≈" + pct_text, tip
         return "—", "预扫不可用，无法估算匹配度"
 
     def _rebuild_table(self) -> None:
@@ -1212,6 +1285,9 @@ class CanDatabaseSelectorDialog(QDialog):
                     pool_only.append(hex_id)
         pct = ok / total * 100 if total else 0.0
         tip = [f"按当前绑定可解出 {ok:,} / {total:,} 帧"]
+        scope = self._prescan_scope()
+        if scope:
+            tip.insert(0, f"{scope}（估计值）")
         if missing:
             tip.append("未定义：" + "、".join(sorted(set(missing))[:8]))
         if pool_only:
@@ -1219,7 +1295,7 @@ class CanDatabaseSelectorDialog(QDialog):
                 "仅全局池有定义（按「不回落」不自动使用）："
                 + "、".join(sorted(set(pool_only))[:8])
             )
-        return f"{ok:,} / {total:,} 帧（{pct:.1f}%）", "\n".join(tip)
+        return f"{ok:,} / {total:,} 帧（{self._pct_text(pct)}）", "\n".join(tip)
 
     def _duplicate_cross_channel_ids(self) -> list[str]:
         if not self._prescan_counts:
@@ -1261,7 +1337,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _summary_text(self, rollup=None) -> str:
         if not self._channel_numbers():
             return (
-                "尚无通道信息（大文件未预扫）。可手动添加通道行，"
+                "尚无通道信息。可手动添加通道行，"
                 "或先导入后从「重选数据库」补绑定。"
             )
         if self._prescan_state == "running":
@@ -1272,9 +1348,18 @@ class CanDatabaseSelectorDialog(QDialog):
             )
         ok, total, missing, pool_only = rollup or self._compute_binding_rollup()
         pct = ok / total * 100 if total else 0.0
-        text = f"按当前绑定可解出 <b>{ok:,} / {total:,}</b> 帧（{pct:.1f}%）"
+        scope = self._prescan_scope()
+        text = (
+            f"按当前绑定可解出 <b>{ok:,} / {total:,}</b> 帧"
+            f"（{self._pct_text(pct)}"
+            + (f" · {scope}" if scope else "")
+            + "）"
+        )
         if missing:
             text += f" · 未定义 ID {len(missing)} 个"
+            if not self._prescan_is_exact():
+                # 采样抓不全稀疏事件型报文，这个数在采样下必然偏低
+                text += "（估计）"
         if pool_only:
             text += (
                 '<br><span style="color:#9a6b00">ⓘ '
@@ -1299,7 +1384,10 @@ class CanDatabaseSelectorDialog(QDialog):
             parts.append(f"{bound} 个已单独绑定")
         if self._prescan_state == "done" and self._prescan_total:
             ok, total = (rollup or self._compute_binding_rollup())[:2]
-            parts.append(f"{ok / total * 100:.1f}% 可解出" if total else "0.0% 可解出")
+            parts.append(
+                f"{self._pct_text(ok / total * 100)} 可解出"
+                if total else "0.0% 可解出"
+            )
         return " · ".join(parts)
 
     def _binding_button(self, channel: int) -> QPushButton:
@@ -1513,10 +1601,12 @@ class CanDatabaseSelectorDialog(QDialog):
                 text += f"  ⚠{errors}"
             item = QTableWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, channel)
-            item.setToolTip(
-                f"内部通道号 {channel}（0 基）"
-                + (f" · 可识别错误帧 {errors:,}（不产生采样点）" if errors else "")
-            )
+            err_note = ""
+            if errors:
+                err_note = f" · 可识别错误帧 {errors:,}（不产生采样点）"
+                if not self._prescan_is_exact():
+                    err_note += "（采样内计数，全文见导入后状态栏）"
+            item.setToolTip(f"内部通道号 {channel}（0 基）" + err_note)
             self.bind_table.setItem(row, 0, item)
 
             edit = QLineEdit(self._aliases.get(channel, ""))
