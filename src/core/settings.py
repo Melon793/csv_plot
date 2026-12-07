@@ -71,6 +71,8 @@ class ConfigKey(StrEnum):
     ARRANGE_SHOW_HIDDEN = "arrange/show_hidden"
     # R7：图例是否对同名曲线追加来源短标签（默认关，仅影响显示层）
     LEGEND_APPEND_SOURCE = "legend/append_source"
+    # 导出工作台只保存标量 JSON；不记忆真实数据路径或最近输出目录。
+    EXPORT_WORKBENCH_PREFERENCES = "export/workbench_preferences"
 
 
 class AppSettings:
@@ -185,8 +187,9 @@ class AppSettings:
     def set_value(self, key: str | ConfigKey, value: Any) -> None:
         self._settings.setValue(key, value)
 
-    def sync(self) -> None:
+    def sync(self) -> bool:
         self._settings.sync()
+        return self._settings.status() == QSettings.Status.NoError
 
     def get_font_cache_version(self) -> int:
         return self._settings.value(ConfigKey.FONT_CACHE_VERSION, 0, type=int)
