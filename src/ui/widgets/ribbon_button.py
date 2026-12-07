@@ -1,0 +1,337 @@
+"""共享图标按钮：bar（图标左 + 文字右）/ status（纯图标）/ placeholder（虚线占位槽）。
+
+与导出工作台 ribbon.py 的 RibbonButton 同源，但只保留 bar/status 两种实心变体
+与本轮新增的 placeholder 占位槽（tool/swatch 及其依赖留在导出分支）。
+
+要点：
+- 内容全部自绘（系统箭头不画），菜单下拉角标画在按钮右侧 10px 内边距内，
+  不额外加宽；禁用时不画角标。
+- 颜色只走 src.ui.theme 的 token。
+- 焦点环自绘 1.5px ACCENT，focusPolicy=StrongFocus（Tab 可达）。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QToolButton, QWidget
+
+from src.ui import theme
+from src.ui.glyphs import GLYPH_MIN_STROKE_WIDTH, draw_glyph
+
+#: bar 变体的图标边长（像素）
+BAR_ICON_SIZE = 16
+#: bar 变体的按钮高（像素）
+BAR_BUTTON_HEIGHT = 30
+#: status 变体的图标边长（像素）
+STATUS_ICON_SIZE = 22
+#: 折叠（紧凑）态的按钮宽（像素）
+COMPACT_WIDTH = 30
+#: placeholder 变体的边长（像素）
+PLACEHOLDER_SIZE = 30
+#: placeholder 字形的不透明度（设计稿 iconslot 为 .55）
+PLACEHOLDER_ALPHA = 140
+#: 标签左右内边距（像素）
+BAR_PADDING_X = 10
+#: 图标与文字之间的间隙（像素）
+BAR_ICON_GAP = 6
+#: 标签字号（点）
+BAR_LABEL_POINT_SIZE = 13.0
+
+
+class RibbonButton(QToolButton):
+    """矢量图标按钮：图标与文字由本类自绘，按钮壳仍走当前平台 QStyle。
+
+    variant:
+    - ``bar``：顶栏按钮，图标左、文字右；
+    - ``status``：状态栏紧凑按钮，只有图标；
+    - ``placeholder``：虚线描边的占位槽（预留入口），不可聚焦、不可用。
+
+    ``indicator`` 为右下角角标（ACCENT 小勾），供「自动恢复已开」这类状态提示；
+    它与 ``set_compact`` 互不影响。
+    """
+
+    def __init__(
+        self,
+        text: str,
+        icon_kind: str,
+        tooltip: str,
+        *,
+        variant: str = "bar",
+        with_text: bool = True,
+        indicator: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.icon_kind = icon_kind
+        self.variant = variant
+        self.with_text = with_text
+        self.indicator = indicator
+        self._compact = False
+        if variant == "bar":
+            self.icon_size = BAR_ICON_SIZE
+        elif variant == "status":
+            self.icon_size = STATUS_ICON_SIZE
+        else:
+            self.icon_size = BAR_ICON_SIZE
+        self.setText(text)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.setAutoRaise(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if variant == "bar":
+            self.setFixedHeight(BAR_BUTTON_HEIGHT)
+            self._apply_bar_width()
+        elif variant == "status":
+            self.setFixedSize(COMPACT_WIDTH, COMPACT_WIDTH)
+        else:
+            self.setFixedSize(PLACEHOLDER_SIZE, PLACEHOLDER_SIZE)
+            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.setEnabled(False)
+        self.setToolTip(tooltip)
+
+    # -- 尺寸与紧凑态 ---------------------------------------------------
+    def is_compact(self) -> bool:
+        """折叠态标记（与导出工作台的同名属性语义一致）。"""
+
+        return self._compact
+
+    def set_compact(self, compact: bool) -> None:
+        if self.variant != "bar" or not self.with_text or self._compact == compact:
+            return
+        self._compact = compact
+        self._apply_bar_width()
+        self.update()
+
+    def set_label(self, text: str) -> None:
+        """更新按钮文字；顶栏按钮同步重算宽度。"""
+
+        self.setText(text)
+        if self.variant == "bar":
+            self._apply_bar_width()
+        self.update()
+
+    def expanded_width(self) -> int:
+        """展开态（带文字）的宽度：窄窗折叠阈值用它算「顶栏展开所需宽」。"""
+
+        return self._bar_width(QFontMetrics(self._label_font()))
+
+    def _apply_bar_width(self) -> None:
+        if not self.with_text or self._compact:
+            self.setFixedWidth(COMPACT_WIDTH)
+            return
+        self.setFixedWidth(self._bar_width(QFontMetrics(self._label_font())))
+
+    def _bar_width(self, metrics: QFontMetrics) -> int:
+        return (
+            BAR_PADDING_X
+            + self.icon_size
+            + BAR_ICON_GAP
+            + metrics.horizontalAdvance(self.text())
+            + BAR_PADDING_X
+        )
+
+    def _label_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(BAR_LABEL_POINT_SIZE)
+        return font
+
+    # -- 菜单与提示 -----------------------------------------------------
+    def setMenu(self, menu) -> None:  # noqa: N802 - Qt 命名
+        super().setMenu(menu)
+        # QToolButton 默认 MenuButtonPopup：点按钮体不弹菜单，只有箭头区弹。
+        # 顶栏按钮的菜单入口必须整体可点，故钉死 InstantPopup。
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+
+    def setToolTip(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        super().setToolTip(text)
+        self._sync_accessible_name()
+
+    def _sync_accessible_name(self) -> None:
+        label = self.text()
+        tooltip = self.toolTip()
+        self.setAccessibleName(f"{label}。{tooltip}" if label else tooltip)
+
+    def set_indicator(self, enabled: bool) -> None:
+        """右下角角标（ACCENT 小勾）：用于「自动恢复已开」这类状态提示。"""
+
+        if self.indicator == enabled:
+            return
+        self.indicator = enabled
+        self.update()
+
+    # -- 绘制 -----------------------------------------------------------
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            if self.variant == "placeholder":
+                self._paint_placeholder(painter)
+            elif self.variant == "status":
+                self._paint_status(painter)
+            else:
+                self._paint_bar(painter)
+        finally:
+            painter.end()
+
+    def _paint_chrome(self, painter: QPainter) -> None:
+        """hover / checked 底色与焦点环（各变体共用）。"""
+
+        enabled = self.isEnabled()
+        checked = enabled and self.isChecked()
+        hovered = enabled and self.underMouse()
+        if checked or hovered or self.isDown():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.TINT_SOFT if checked else theme.CHIP_OFF_BG))
+            painter.drawRoundedRect(
+                QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
+            )
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            painter.drawRoundedRect(
+                QRectF(self.rect()).adjusted(1.25, 1.25, -1.25, -1.25), 5.5, 5.5
+            )
+
+    def _glyph_color(self) -> QColor:
+        enabled = self.isEnabled()
+        checked = enabled and self.isChecked()
+        return QColor(
+            theme.ACCENT
+            if checked
+            else (theme.TEXT_PRIMARY if enabled else theme.TEXT_MUTED)
+        )
+
+    def _paint_bar(self, painter: QPainter) -> None:
+        self._paint_chrome(painter)
+        glyph_color = self._glyph_color()
+        icon_x = (
+            float(BAR_PADDING_X)
+            if self.with_text and not self._compact
+            else (self.width() - self.icon_size) / 2.0
+        )
+        icon_y = (self.height() - self.icon_size) / 2.0
+        painter.save()
+        painter.translate(icon_x, icon_y)
+        draw_glyph(
+            painter,
+            self.icon_kind,
+            glyph_color,
+            self.icon_size,
+            min_stroke=GLYPH_MIN_STROKE_WIDTH,
+        )
+        if self.with_text and not self._compact:
+            self._paint_bar_label(painter, glyph_color)
+        painter.restore()
+        if self.menu() is not None and self.isEnabled():
+            self._paint_chevron(painter, glyph_color)
+        if self.indicator:
+            self._paint_indicator(painter)
+
+    def _paint_status(self, painter: QPainter) -> None:
+        self._paint_chrome(painter)
+        glyph_color = self._glyph_color()
+        painter.save()
+        painter.translate(
+            (self.width() - self.icon_size) / 2.0,
+            (self.height() - self.icon_size) / 2.0,
+        )
+        draw_glyph(
+            painter,
+            self.icon_kind,
+            glyph_color,
+            self.icon_size,
+            min_stroke=GLYPH_MIN_STROKE_WIDTH,
+        )
+        painter.restore()
+
+    def _paint_placeholder(self, painter: QPainter) -> None:
+        """虚线描边圆角槽 + 55% 不透明的字形（预留入口，无任何行为）。"""
+
+        painter.setPen(
+            QPen(
+                QColor(theme.TEXT_MUTED),
+                1.0,
+                Qt.PenStyle.DashLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(
+            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
+        )
+        color = QColor(theme.TEXT_MUTED)
+        color.setAlpha(PLACEHOLDER_ALPHA)
+        painter.save()
+        painter.translate(
+            (self.width() - self.icon_size) / 2.0,
+            (self.height() - self.icon_size) / 2.0,
+        )
+        draw_glyph(painter, self.icon_kind, color, self.icon_size)
+        painter.restore()
+
+    def _paint_bar_label(self, painter: QPainter, color: QColor) -> None:
+        font = self._label_font()
+        painter.setFont(font)
+        painter.setPen(color)
+        x = float(self.icon_size) + BAR_ICON_GAP
+        rect = QRectF(
+            x,
+            0.0,
+            self.width() - x - BAR_PADDING_X,
+            float(self.height()),
+        )
+        painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.text(),
+        )
+
+    def _paint_chevron(self, painter: QPainter, color: QColor) -> None:
+        """下拉角标：画在按钮右侧 10px 内边距内，不额外增加宽度。"""
+
+        painter.save()
+        painter.setPen(
+            QPen(
+                color,
+                1.6,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        cx = self.width() - 5.5
+        cy = self.height() / 2.0
+        painter.drawPolyline(
+            [
+                QPointF(cx - 3.0, cy - 1.5),
+                QPointF(cx, cy + 1.5),
+                QPointF(cx + 3.0, cy - 1.5),
+            ]
+        )
+        painter.restore()
+
+    def _paint_indicator(self, painter: QPainter) -> None:
+        """右下角角标：ACCENT 色小勾。"""
+
+        painter.save()
+        painter.setPen(
+            QPen(
+                QColor(theme.ACCENT),
+                1.6,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        left = self.width() - 9.0
+        bottom = self.height() - 4.0
+        painter.drawPolyline(
+            [
+                QPointF(left, bottom - 3.0),
+                QPointF(left + 2.0, bottom),
+                QPointF(left + 5.0, bottom - 5.0),
+            ]
+        )
+        painter.restore()
