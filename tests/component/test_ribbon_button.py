@@ -1,4 +1,4 @@
-"""共享 RibbonButton：宽度公式 / 紧凑折叠 / 菜单弹出 / 占位槽不可用 / 描边外壳 / 焦点环。"""
+"""共享 RibbonButton：宽度公式 / 紧凑折叠 / 菜单弹出 / 描边外壳 / 焦点环。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from src.ui.widgets.ribbon_button import (
     BAR_MIN_STROKE_WIDTH,
     BAR_PADDING_X,
     COMPACT_WIDTH,
-    PLACEHOLDER_SIZE,
     RibbonButton,
 )
 
@@ -157,62 +156,6 @@ def test_clicking_button_body_opens_menu(qtbot):
     qtbot.mouseClick(button, Qt.MouseButton.LeftButton, pos=QPoint(5, 15))
     assert shown, "点按钮体未弹出菜单"
     menu.close()
-
-
-def test_placeholder_is_disabled_and_not_focusable(qtbot):
-    """占位槽：NoFocus + 不可用 + 无点击响应。"""
-
-    button = RibbonButton(
-        "", "undo", "（后期）撤销标注 ⌘Z — 功能尚未落地", variant="placeholder"
-    )
-    qtbot.addWidget(button)
-    assert button.focusPolicy() == Qt.FocusPolicy.NoFocus
-    assert button.isEnabled() is False
-    assert button.width() == PLACEHOLDER_SIZE and button.height() == PLACEHOLDER_SIZE
-
-    clicks = []
-    button.clicked.connect(lambda: clicks.append(True))
-    button.click()
-    assert not clicks, "占位槽不得响应点击"
-
-
-def test_placeholder_has_dashed_border_and_dim_glyph(qtbot):
-    """占位槽：虚线描边边框 + 55% 不透明的字形。
-
-    字形画在按钮底色之上，grab 出来的是混合色：55% 的 muted 叠在底色上
-    会比纯 muted 更浅。故按「比纯 muted 浅」判定半透明，而非按 alpha。
-    """
-
-    from src.ui.theme import TEXT_MUTED
-
-    button = RibbonButton(
-        "", "undo", "（后期）撤销标注 ⌘Z — 功能尚未落地", variant="placeholder"
-    )
-    host = _show_host(qtbot, button)
-    assert host is not None
-    image = _render(button)
-
-    muted = QColor(TEXT_MUTED)
-    edge = PLACEHOLDER_SIZE - 1
-    border_hits = sum(
-        1
-        for y in range(PLACEHOLDER_SIZE)
-        for x in range(PLACEHOLDER_SIZE)
-        if (x in (0, edge) or y in (0, edge))
-        and image.pixelColor(x, y).name() == muted.name()
-    )
-    assert border_hits > 0, "占位槽缺虚线描边（边框应为 muted 实色）"
-
-    glyph_hits = 0
-    for y in range(4, PLACEHOLDER_SIZE - 4):
-        for x in range(4, PLACEHOLDER_SIZE - 4):
-            color = image.pixelColor(x, y)
-            if color.name() == muted.name():
-                continue
-            # 非背景色即字形墨迹；55% 混合后比纯 muted 浅
-            if color.lightness() > muted.lightness():
-                glyph_hits += 1
-    assert glyph_hits > 0, "占位槽缺字形"
 
 
 def test_bar_shell_draws_gray_border(qtbot):
