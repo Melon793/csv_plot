@@ -728,8 +728,14 @@ def _pump_until(dialog, cond, timeout_ms: int = 5000) -> None:
     pytest.fail("预扫没有在超时时间内完成")
 
 
-def test_prescan_fills_the_hit_column_and_sorts_by_match(can_dialog_factory, qapp, tmp_path):
-    """预扫完成后命中列回填、未编辑的列表自动把最匹配的库顶上去。"""
+def test_prescan_fills_the_hit_column_without_reordering_preset(
+        can_dialog_factory, qapp, tmp_path):
+    """预扫完成后命中列回填；**预选行的顺序不被算法改写**。
+
+    行序即优先级（同一 ID 多库时靠前的库生效），自动按命中降序重排等于
+    替用户改写了他记住 / 保存下来的优先级 —— 用户没动过列表时，这个
+    「唯一生效场景」恰好就是「池里全是外部预选行」。
+    """
     blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0,))
     partial_dbc = write_dbc(tmp_path / "partial.dbc", CAN_FRAMES[:1])
     dlg = can_dialog_factory(
@@ -739,13 +745,14 @@ def test_prescan_fills_the_hit_column_and_sorts_by_match(can_dialog_factory, qap
         assert dlg._prescan_state == "running"
         _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
         assert dlg._prescan_state == "done"
-        assert [r.path for r in dlg.rows] == [str(dbc_full), str(partial_dbc)]
+        assert [r.path for r in dlg.rows] == [str(partial_dbc), str(dbc_full)], \
+            "预选行的顺序不能被命中帧数改写"
         hits = [r.hit_frames for r in dlg.rows]
-        assert hits[0] > hits[1] >= 0, "全量库的命中帧数必须高于只含单帧的库"
+        assert hits[0] < hits[1], "全量库的命中帧数必须高于只含单帧的库"
         assert _cell(dlg, 0, 4).endswith("%")
         assert _cell(dlg, 1, 4).endswith("%")
-        assert "已按命中帧数" in dlg.notice.text()
-        assert dlg.get_selected_paths() == [str(dbc_full), str(partial_dbc)]
+        assert "已按命中帧数" not in dlg.notice.text(), "不排序就不该出排序提示"
+        assert dlg.get_selected_paths() == [str(partial_dbc), str(dbc_full)]
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()

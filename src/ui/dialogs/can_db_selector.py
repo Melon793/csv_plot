@@ -8,7 +8,8 @@ BLF 只有原始报文，必须搭配数据库才能还原出信号，所以「�
 2. 逐文件预解析并把结果直接摊在状态列里（✔ / ⚠ / ✖），避免「导入了才发现
    一个库都没读进去」；
 3. data_file 是 BLF 时，后台线程预扫报文 ID 并在「命中」列回填每个库能解出
-   的帧占比；用户没动过行序时自动按命中降序排序，把最匹配的库顶上去；
+   的帧占比；**行序是用户的意图，算法不得改写**（推荐组合只由用户显式点击
+   「应用推荐组合」才置顶）；
 4. 记忆选择（勾选后由调用方写入 QSettings），使连续分析多份 BLF 不必重选。
 
 单个文件解析失败**不阻断**其余行：真实的整车数据库工程里总有几个 canmatrix
@@ -585,11 +586,6 @@ class CanDatabaseSelectorDialog(QDialog):
         for row in self._rows:
             row.hit_frames = self._hit_frames_of(row)
         self._rebuild_table()
-        if (self._prescan_state == "done" and not self._user_edited
-                and len(self._rows) > 1):
-            self._rows.sort(key=lambda r: r.hit_frames, reverse=True)
-            self._rebuild_table()
-            self._show_sort_notice()
 
     def _append_notice(self, text: str) -> None:
         """提示条已有内容（如缺文件黄条）时追加，不覆盖更重要的告警。"""
@@ -598,11 +594,6 @@ class CanDatabaseSelectorDialog(QDialog):
         else:
             self.set_notice(text)
         self._post_fit_height()
-
-    def _show_sort_notice(self) -> None:
-        self._append_notice(
-            "已按命中帧数对列表降序排序（「命中」= 该库能解出的帧占比）。"
-        )
 
     def _shutdown_prescan(self) -> None:
         """关窗 / 点「导入」时收口：置取消位，让后台线程在下个分块边界退出。"""
