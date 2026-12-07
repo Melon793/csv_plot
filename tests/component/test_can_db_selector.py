@@ -1735,18 +1735,18 @@ def test_a_manual_expand_survives_channel_table_rebuilds(can_dialog_factory, qap
 
 
 # ---------------------------------------------------------------------------
-# 库组合推荐：两个口径必须分别标注，推荐范围只在用户已添加的库里
+# 库组合推荐：推荐区只报「每条 CAN 推荐什么」，不复述用户当前绑定；
+# 推荐范围只在用户已添加的库里
 # ---------------------------------------------------------------------------
 
-def test_the_recommendation_states_both_coverage_scopes(
+def test_the_recommendation_lists_each_can_and_its_library(
         can_dialog_factory, qapp, tmp_path):
-    """推荐区给出「用哪几个库」，并把两个口径分别标出来。
+    """推荐区只给建议：逐条 CAN 列出推荐库，不混入「你已绑了什么」。
 
-    「仅用这几个库」（未绑定语义）是完整池覆盖率的下界，「按通道」（已绑定、
-    不回落）是真实覆盖率 —— 两者可以不同，混着说就会误导。
+    现状（当前绑定能解多少）由通道绑定表与小结点明。推荐区混进现状会让
+    「建议」和「事实」分不清，用户也看不出哪部分需要自己动手。
     """
     blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
-    # 0x7FF 只在日志里、不在 dbc_full 里 —— 两个库互补，推荐才会给出组合
     dbc_extra = write_dbc(
         tmp_path / "extra.dbc", [_frame(can_id=0x7FF, name="Extra")]
     )
@@ -1756,13 +1756,13 @@ def test_the_recommendation_states_both_coverage_scopes(
     try:
         _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
         assert dlg._prescan_state == "done"
-        pool_text = dlg.recommend_pool.text()
-        assert "推荐组合" in pool_text
-        assert "仅用这几个" in pool_text, "全局推荐必须写明是「仅用所选库」的口径"
-        assert "单用" in pool_text, "推荐多个库时还要给出单库独占占比"
         channel_text = dlg.recommend_channel.text()
-        assert "按通道" in channel_text
+        assert "预扫推荐" in channel_text
         assert "CAN1" in channel_text and "CAN2" in channel_text
+        assert channel_text.count("→") == 2, "每条 CAN 一行「→ 推荐库」"
+        assert "你已绑" not in channel_text, "推荐区不复述当前绑定"
+        assert dlg.recommend_pool.isHidden(), \
+            "有按通道推荐时不再另起一行全局组合 —— 两套口径同屏会让人对不上号"
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
@@ -1801,7 +1801,6 @@ def test_the_sampled_recommendation_marks_its_percentages_as_estimates(
         _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
         assert dlg._prescan_state == "done"
         assert dlg._prescan_truncation.get("reason") == "max_frames"
-        assert "≈" in dlg.recommend_pool.text()
         assert "≈" in dlg.recommend_channel.text()
     finally:
         dlg._shutdown_prescan()
@@ -1809,14 +1808,14 @@ def test_the_sampled_recommendation_marks_its_percentages_as_estimates(
 
 
 # ---------------------------------------------------------------------------
-# 「应用推荐组合」「按此绑定」：只增不减 + 不覆盖用户手动改过的绑定
+# 「推荐库置顶」「按推荐绑定」：只增不减 + 不覆盖用户手动改过的绑定
 # ---------------------------------------------------------------------------
 
 def _three_library_pool(tmp_path):
     """三个库的池：full 覆盖日志主体，extra 补 0x7FF，unused 什么都不覆盖。
 
-    unused 让「推荐组合」是池的真子集 —— 否则「按此绑定」无事可做，测不出
-    「只改该改的通道」这条语义。
+    unused 让「推荐库置顶」有活可干（推荐库是池的真子集），否则「按推荐绑定」
+    也无事可做，测不出「只改该改的通道」这条语义。
     """
     blf, dbc_full = write_blf_pair(tmp_path, n=24, buses=(0, 1))
     dbc_extra = write_dbc(
@@ -1830,7 +1829,7 @@ def _three_library_pool(tmp_path):
 
 def test_applying_the_recommendation_only_moves_rows_up(
         can_dialog_factory, qapp, tmp_path):
-    """「应用推荐组合」只增不减：不删库、不新增库、不改通道绑定。
+    """「推荐库置顶」只增不减：不删库、不新增库、不改通道绑定。
 
     但它**会**改优先级 —— 池顺序即同 ID 多库时的 first-match 优先级，
     所以提示条必须写明「解码结果可能随之改变」。
@@ -1860,7 +1859,7 @@ def test_applying_the_recommendation_only_moves_rows_up(
 
 def test_binding_by_recommendation_never_overwrites_a_manual_binding(
         can_dialog_factory, qapp, tmp_path):
-    """用户本次会话手动改过的绑定不被「按此绑定」覆盖。"""
+    """用户本次会话手动改过的绑定不被「按推荐绑定」覆盖。"""
     blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
     dlg = can_dialog_factory(
         data_file=str(blf),
@@ -1871,10 +1870,13 @@ def test_binding_by_recommendation_never_overwrites_a_manual_binding(
         dlg._set_channel_binding(0, [str(dbc_extra)])
         assert dlg._bindings[0] == (str(dbc_extra),)
         assert dlg.bind_recommend_btn.isEnabled(), "还有别的通道待改"
+        # 待改列表必须把手动改过的 CAN1 排除在外 —— 界面上的「未动」承诺
+        # 现在由按钮文案承担。
+        assert "CAN1" not in dlg.bind_recommend_btn.text()
+        assert "CAN2" in dlg.bind_recommend_btn.text()
         dlg.bind_recommend_btn.click()
         assert dlg._bindings[0] == (str(dbc_extra),), \
             "手动改过的绑定不得被推荐覆盖"
-        assert "你手动改过绑定，未动" in dlg.recommend_channel.text()
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
@@ -1917,7 +1919,7 @@ def test_the_recommendation_buttons_are_disabled_without_a_recommendation(
         assert dlg.apply_recommend_btn.isEnabled() is False, \
             "推荐库已在池首且顺序一致时，点了也不会变"
         assert dlg.bind_recommend_btn.isEnabled() is False
-        assert dlg.bind_recommend_btn.text() == "按此绑定"
+        assert dlg.bind_recommend_btn.text() == "按推荐绑定"
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
@@ -1927,7 +1929,7 @@ def test_loading_a_config_clears_the_manual_binding_marks(
         can_dialog_factory, qapp, tmp_path, monkeypatch):
     """载入配置带来的绑定不算「手动改过」：此前的手动标记必须清掉。
 
-    否则「按此绑定」会永远跳过这些通道 —— 用户在 F 路径就再也改不回推荐值。
+    否则「按推荐绑定」会永远跳过这些通道 —— 用户在 F 路径就再也改不回推荐值。
     """
     import yaml
 
@@ -1968,7 +1970,7 @@ def test_removing_a_bound_library_does_not_mark_the_channel_as_manual(
         can_dialog_factory, qapp, tmp_path):
     """移除库导致的绑定收敛是副作用，不是「用户手动改绑这条通道」。
 
-    标成手动的话，「按此绑定」就再也管不到这条通道了。
+    标成手动的话，「按推荐绑定」就再也管不到这条通道了。
     """
     blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
     dlg = can_dialog_factory(

@@ -409,16 +409,12 @@ BLF_TEXT_PROBE_LIMIT = (
     "≈{pct}（已达{what}上限，仅统计已扫描的 {sampled:,} 帧，"
     "可解出 {hit:,} 帧）"
 )
-# 推荐区文案。**两个百分比口径不同，不能混着说**：
-# 「推荐组合」是「仅用这几个库」（未绑定语义，完整池覆盖率的下界），
-# 「按通道」是「按该通道绑定解码」（已绑定、不回落语义）的真实覆盖率。
-BLF_TEXT_RECOMMEND_POOL = "推荐组合：{libs}（仅用这几个 {pct}）"
-BLF_TEXT_RECOMMEND_POOL_MULTI = (
-    "推荐组合：{libs}（仅用这几个 {pct}；单用 {best} 仅 {best_pct}）"
-)
-BLF_TEXT_RECOMMEND_CHANNEL = "按通道：{items}"
-BLF_TEXT_RECOMMEND_BOUND = "你已绑 {libs}（可解 {pct}）"
-BLF_TEXT_RECOMMEND_TOUCHED = "（你手动改过绑定，未动）"
+# 推荐区文案。只讲「这条日志有几条 CAN、每条推荐用什么库」，不复述用户当前
+# 绑了什么 —— 现状由下方通道绑定表与小结点明，推荐区只给建议。百分比一律是
+# 「按该通道绑定」口径（已绑定、不回落）。
+BLF_TEXT_RECOMMEND_CHANNEL = "预扫推荐：{items}"
+# 兜底：没有任何通道拿到推荐（帧数占比全部低于阈值）时才用全局口径说话
+BLF_TEXT_RECOMMEND_POOL = "预扫推荐：{libs}（可解 {pct}）"
 # 小通道提示：贪心的边际增益阈值按**全局**总帧数算，所以帧数占比低的通道
 # 拿不到按通道推荐。但占比小不等于不重要 —— 这类通道同样可能是跨通道串库
 # 的高风险通道，故单独补一句「该绑哪个库」。
@@ -432,6 +428,19 @@ BLF_TEXT_APPLY_RECOMMEND = (
 )
 BLF_TEXT_APPLY_RECOMMEND_ORDER = "你手动调整过的顺序会被这次置顶改写"
 BLF_TEXT_BIND_RECOMMEND = "已按推荐更新 {channels} 的通道绑定"
+# 两个按钮作用对象不同，名字必须把差别说出来：「置顶」只改库池顺序、
+# 不写绑定；「按推荐绑定」才写通道绑定。
+BLF_TEXT_BTN_PIN_RECOMMEND = "推荐库置顶"
+BLF_TEXT_TIP_PIN_RECOMMEND = (
+    "只把推荐库按推荐顺序排到列表最前，不改通道绑定；"
+    "池顺序决定同一条报文被多个库定义时用哪个库，解码结果可能随之改变"
+)
+BLF_TEXT_BTN_BIND_RECOMMEND = "按推荐绑定"
+BLF_TEXT_BTN_BIND_RECOMMEND_PENDING = "按推荐绑定（{channels}）"
+BLF_TEXT_TIP_BIND_RECOMMEND = (
+    "给每条通道写入推荐库，之后该通道只从绑定的库里找定义；"
+    "本次会话手动改过绑定的通道不动"
+)
 BLF_TEXT_HELP = (
     "BLF 为 Vector 总线日志格式，只存原始报文，必须搭配 DBC 或 ARXML "
     "数据库才能解码出信号。"

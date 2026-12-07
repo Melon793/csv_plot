@@ -9,7 +9,7 @@ BLF 只有原始报文，必须搭配数据库才能还原出信号，所以「�
    一个库都没读进去」；
 3. data_file 是 BLF 时，后台线程预扫报文 ID 并在「命中」列回填每个库能解出
    的帧占比；**行序是用户的意图，算法不得改写**（推荐组合只由用户显式点击
-   「应用推荐组合」才置顶）；
+   「推荐库置顶」才置顶）；
 4. 记忆选择（勾选后由调用方写入 QSettings），使连续分析多份 BLF 不必重选。
 
 单个文件解析失败**不阻断**其余行：真实的整车数据库工程里总有几个 canmatrix
@@ -56,18 +56,20 @@ from src.core.config import (
     BLF_TEXT_APPLY_RECOMMEND,
     BLF_TEXT_APPLY_RECOMMEND_ORDER,
     BLF_TEXT_BIND_RECOMMEND,
+    BLF_TEXT_BTN_BIND_RECOMMEND,
+    BLF_TEXT_BTN_BIND_RECOMMEND_PENDING,
+    BLF_TEXT_BTN_PIN_RECOMMEND,
     BLF_TEXT_PROBE_ESTIMATE,
     BLF_TEXT_HINT_GAP,
     BLF_TEXT_HINT_RISKY,
     BLF_TEXT_PROBE_EXACT,
     BLF_TEXT_PROBE_LIMIT,
     BLF_TEXT_PROBE_SAMPLING,
-    BLF_TEXT_RECOMMEND_BOUND,
     BLF_TEXT_RECOMMEND_CHANNEL,
     BLF_TEXT_RECOMMEND_HINT,
     BLF_TEXT_RECOMMEND_POOL,
-    BLF_TEXT_RECOMMEND_POOL_MULTI,
-    BLF_TEXT_RECOMMEND_TOUCHED,
+    BLF_TEXT_TIP_BIND_RECOMMEND,
+    BLF_TEXT_TIP_PIN_RECOMMEND,
 )
 from src.core.settings import AppSettings
 from src.data.can_bindings import (
@@ -271,7 +273,7 @@ class _PoolTable(QTableWidget):
         super().__init__(parent)
         self._drag_path = ""
         #: (path, dst_row) -> None，由对话框注入；按路径而不是行号定位，
-        #: 避免「应用推荐组合」的置顶在拖拽期间改变行号（评审 P2 的竞态）
+        #: 避免「推荐库置顶」的置顶在拖拽期间改变行号（评审 P2 的竞态）
         self.on_move = None
         #: (event) -> bool，外部文件拖入的接受/落盘委托给对话框
         self.on_external_accept = None
@@ -501,7 +503,7 @@ class CanDatabaseSelectorDialog(QDialog):
                 {"reason": known_truncated_reason, "sampled": self._prescan_total}
                 if known_truncated_reason else {}
             )
-        # 用户动过**行序**（手动调序 / 载入带优先级的配置）。「应用推荐组合」
+        # 用户动过**行序**（手动调序 / 载入带优先级的配置）。「推荐库置顶」
         # 会改写行序，故用它判断要不要提示「会重排你手动调整过的顺序」。
         self._user_edited = False
         #: 用户手动折叠过通道绑定分组时，重建不再覆盖其选择（D1）
@@ -518,7 +520,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self._recommendation: PoolRecommendation | None = None
         #: 本次会话内用户**手动**改过通道绑定的通道。配置带进来的绑定
         #: （initial_cfg / 载入配置）不算 —— 它们是配置来源，F 路径正是靠
-        #: 换配置来修正；「按此绑定」不得覆盖这些通道。
+        #: 换配置来修正；「按推荐绑定」不得覆盖这些通道。
         self._bindings_touched: set[int] = set()
         #: ``(CAN ID, 扩展位) → 定义它的库`` 索引，随库池变化重建
         self._id_index_cache: dict[tuple[int, bool], tuple[str, ...]] | None = None
@@ -795,10 +797,12 @@ class CanDatabaseSelectorDialog(QDialog):
 
         recommend_buttons = QHBoxLayout()
         recommend_buttons.setSpacing(8)
-        self.apply_recommend_btn = QPushButton("应用推荐组合")
+        self.apply_recommend_btn = QPushButton(BLF_TEXT_BTN_PIN_RECOMMEND)
+        self.apply_recommend_btn.setToolTip(BLF_TEXT_TIP_PIN_RECOMMEND)
         self.apply_recommend_btn.clicked.connect(self._on_apply_recommendation)
         recommend_buttons.addWidget(self.apply_recommend_btn)
-        self.bind_recommend_btn = QPushButton("按此绑定")
+        self.bind_recommend_btn = QPushButton(BLF_TEXT_BTN_BIND_RECOMMEND)
+        self.bind_recommend_btn.setToolTip(BLF_TEXT_TIP_BIND_RECOMMEND)
         self.bind_recommend_btn.clicked.connect(self._on_bind_recommendation)
         recommend_buttons.addWidget(self.bind_recommend_btn)
         recommend_buttons.addStretch(1)
@@ -1224,7 +1228,7 @@ class CanDatabaseSelectorDialog(QDialog):
                     ch, [p for p in self._bindings.get(ch, ()) if p != row.path],
                     rebuild=False,
                     # 移除库导致的收敛是副作用，不是用户手动改绑这条通道：
-                    # 「按此绑定」仍应能把这条通道改回推荐值。
+                    # 「按推荐绑定」仍应能把这条通道改回推荐值。
                     touched=False,
                 )
             kept = [format_bus_channel(ch) for ch in dropped
@@ -1465,12 +1469,14 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _update_recommend_text(self) -> None:
         rec = self._recommendation
-        pool_text = self._recommend_pool_text(rec) if rec else ""
-        self.recommend_pool.setText(pool_text)
-        self.recommend_pool.setVisible(bool(pool_text))
         channel_text = self._recommend_channel_text(rec) if rec else ""
         self.recommend_channel.setText(channel_text)
         self.recommend_channel.setVisible(bool(channel_text))
+        # 全局组合只在「没有任何通道拿到推荐」时兜底露一行。两套百分比口径
+        # 不同，同屏摆两行只会让人对不上号 —— 有按通道推荐就只报通道。
+        pool_text = self._recommend_pool_text(rec) if rec and not channel_text else ""
+        self.recommend_pool.setText(pool_text)
+        self.recommend_pool.setVisible(bool(pool_text))
         hint_text = self._recommend_hint_text(rec) if rec else ""
         self.recommend_hint.setText(hint_text)
         self.recommend_hint.setVisible(bool(hint_text))
@@ -1479,7 +1485,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self._refresh_recommend_buttons()
 
     def _pending_bind_channels(self) -> list[int]:
-        """「按此绑定」会改动的通道（排除本次会话手动改过的）。"""
+        """「按推荐绑定」会改动的通道（排除本次会话手动改过的）。"""
         rec = self._recommendation
         if rec is None:
             return []
@@ -1497,7 +1503,7 @@ class CanDatabaseSelectorDialog(QDialog):
         return pending
 
     def _refresh_recommend_buttons(self) -> None:
-        """两个按钮：无推荐时置灰；「按此绑定」要写明它将改哪些通道。"""
+        """两个按钮：无推荐时置灰；「按推荐绑定」要写明它将改哪些通道。"""
         rec = self._recommendation
         movable = False
         if rec is not None and rec.libraries:
@@ -1514,9 +1520,9 @@ class CanDatabaseSelectorDialog(QDialog):
         pending = self._pending_bind_channels()
         self.bind_recommend_btn.setEnabled(bool(pending))
         self.bind_recommend_btn.setText(
-            "按此绑定（{}）".format("、".join(
-                format_bus_channel(c) for c in pending
-            )) if pending else "按此绑定"
+            BLF_TEXT_BTN_BIND_RECOMMEND_PENDING.format(
+                channels="、".join(format_bus_channel(c) for c in pending)
+            ) if pending else BLF_TEXT_BTN_BIND_RECOMMEND
         )
 
     def _on_apply_recommendation(self) -> None:
@@ -1563,7 +1569,7 @@ class CanDatabaseSelectorDialog(QDialog):
                 continue
             before = self._bindings.get(channel)
             # touched=False：这条绑定是推荐写的，不算「用户手动改过」，
-            # 否则下一次「按此绑定」会把自己写的绑定当成用户的意图而跳过。
+            # 否则下一次「按推荐绑定」会把自己写的绑定当成用户的意图而跳过。
             self._set_channel_binding(channel, wanted, rebuild=False,
                                       touched=False)
             if self._bindings.get(channel) != before:
@@ -1576,49 +1582,29 @@ class CanDatabaseSelectorDialog(QDialog):
         self._update_recommend_text()
 
     def _recommend_pool_text(self, rec: PoolRecommendation) -> str:
-        """全局推荐行：说明「仅用这几个库」能覆盖多少（未绑定口径）。"""
+        """兜底行：没有任何通道拿到推荐时，用全局口径说「用哪几个库」。"""
         if not rec.libraries:
             return ""
         libs = " + ".join(os.path.basename(p) for p in rec.libraries)
-        pct = self._pct_text(rec.coverage * 100)
-        if len(rec.libraries) == 1:
-            # 只推一个库时，「单用 X 仅 Y」与前半句是同一件事，不重复
-            return BLF_TEXT_RECOMMEND_POOL.format(libs=libs, pct=pct)
-        best = max(rec.libraries, key=lambda p: rec.per_library.get(p, 0.0))
-        return BLF_TEXT_RECOMMEND_POOL_MULTI.format(
-            libs=libs,
-            pct=pct,
-            best=os.path.basename(best),
-            best_pct=self._pct_text(rec.per_library.get(best, 0.0) * 100),
+        return BLF_TEXT_RECOMMEND_POOL.format(
+            libs=libs, pct=self._pct_text(rec.coverage * 100),
         )
 
     def _recommend_channel_text(self, rec: PoolRecommendation) -> str:
-        """按通道推荐行：每个通道该用哪些库（已绑定、不回落口径）。"""
+        """按通道推荐行：这条日志有几条 CAN、每条推荐用哪些库。
+
+        只讲建议，**不复述用户当前绑了什么** —— 现状由下方通道绑定表与
+        小结行负责，推荐区混进现状会让「建议」和「事实」分不清。
+        """
         items: list[str] = []
-        rollups = self._channel_rollups()
-        for channel in sorted(set(rec.per_channel) | set(self._bindings)):
+        for channel, chan_rec in sorted(rec.per_channel.items()):
             name = format_bus_channel(channel, self._aliases.get(channel))
-            parts: list[str] = []
-            bound = self._bindings.get(channel)
-            if bound:
-                ok, total = rollups.get(channel, (0, 0, set(), set()))[:2]
-                cur = ok / total * 100 if total else 0.0
-                parts.append(BLF_TEXT_RECOMMEND_BOUND.format(
-                    libs=" + ".join(os.path.basename(p) for p in bound),
-                    pct=self._pct_text(cur),
-                ))
-            chan_rec = rec.per_channel.get(channel)
-            if chan_rec:
-                libs = " + ".join(
-                    os.path.basename(p) for p in chan_rec.libraries
-                )
-                parts.append(
-                    f"→ {libs}（{self._pct_text(chan_rec.coverage * 100)}）"
-                )
-                if channel in self._bindings_touched:
-                    parts.append(BLF_TEXT_RECOMMEND_TOUCHED)
-            if parts:
-                items.append(f"{name} " + " ".join(parts))
+            libs = " + ".join(
+                os.path.basename(p) for p in chan_rec.libraries
+            )
+            items.append(
+                f"{name} → {libs}（{self._pct_text(chan_rec.coverage * 100)}）"
+            )
         if not items:
             return ""
         return BLF_TEXT_RECOMMEND_CHANNEL.format(items=" · ".join(items))
@@ -2039,7 +2025,7 @@ class CanDatabaseSelectorDialog(QDialog):
             self._rows.sort(key=lambda r: order.get(r.path, len(order)))
             self._rebuild_table()
             # 显式载入 = 用户意图：YAML 的有序池就是他要的优先级，后续的
-            # 「应用推荐组合」会改写它，所以提示条会写明这一点。
+            # 「推荐库置顶」会改写它，所以提示条会写明这一点。
             self._user_edited = True
         pool = set(self._pool_paths())
         self._bindings = {
@@ -2050,7 +2036,7 @@ class CanDatabaseSelectorDialog(QDialog):
             ch: files for ch, files in self._bindings.items() if files
         }
         # 载入配置带来的绑定不是「用户手动改的」：此刻的绑定全部来自配置，
-        # 先前的手动标记必须清掉，否则「按此绑定」会永远跳过这些通道。
+        # 先前的手动标记必须清掉，否则「按推荐绑定」会永远跳过这些通道。
         self._bindings_touched.clear()
         self._aliases = dict(cfg.alias)
         self._rebuild_channel_table()
