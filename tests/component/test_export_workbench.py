@@ -480,6 +480,39 @@ def test_open_without_page_falls_back_to_current_plot(qapp, capture_spy):
     assert "不属于页面" in wb.status_bar.currentMessage()
 
 
+def test_open_uses_first_visible_container(qapp, monkeypatch):
+    from src.ui.main_window import MainWindow
+
+    expected = QWidget()
+    hidden = QWidget()
+    page = SimpleNamespace(
+        visible_containers=lambda: [SimpleNamespace(plot_widget=expected)]
+    )
+    fake_window = SimpleNamespace(current_page=page)
+    fake_window._first_visible_export_source = lambda: (
+        fake_window.current_page.visible_containers()[0].plot_widget
+        if fake_window.current_page.visible_containers()
+        else None
+    )
+    opened = []
+    service = SimpleNamespace(
+        open=lambda source, *, main_window: opened.append((source, main_window))
+    )
+    monkeypatch.setattr(
+        ExportWorkbenchService, "get_instance", classmethod(lambda cls: service)
+    )
+
+    MainWindow.open_export_workbench(fake_window)
+    assert opened == [(expected, fake_window)]
+    assert hidden is not expected
+    fake_window.current_page = SimpleNamespace(visible_containers=lambda: [])
+    messages = []
+    fake_window._show_status_message = messages.append
+    MainWindow.open_export_workbench(fake_window)
+    assert len(messages) == 1
+    assert "没有可导出" in messages[0]
+
+
 def test_stale_badge_turns_amber(qapp, capture_spy):
     wb = ExportWorkbenchService.get_instance().open(QWidget())
     wb.set_stale(("X 范围",))

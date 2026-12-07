@@ -30,7 +30,7 @@ ZH_VAR_EDITOR = "绘图变量编辑器"
 ZH_ADJUST_HEIGHT = "调整高度"
 ZH_ARRANGE_LAYOUT = "重排子图"
 ZH_RESET_ALL_HEIGHT = "全部重置为 100%"
-ZH_EXPORT = "导出图片…"
+ZH_EXPORT = "导出工作台…"
 ZH_CLEAR_PLOT = "清除当前子图"
 
 # 点击 / 扫选的判定线：取平台「开始拖动」距离（QStyleHints.startDragDistance，
@@ -71,6 +71,7 @@ class CustomViewBoxSignals(QObject):
     request_copy_name = Signal(object)  # plot_widget
     request_variable_editor = Signal(object)  # plot_widget
     request_arrange_layout = Signal(object)  # plot_widget
+    request_export_workbench = Signal(object)  # plot_widget
 
 
 class CustomViewBox(pg.ViewBox):
@@ -92,6 +93,7 @@ class CustomViewBox(pg.ViewBox):
         self.context_x: float | None = None
         self.plot_widget = None
         self._context_menu: QMenu | None = None
+        self._workbench_export_action: QAction | None = None
         # 右键扫选会话：_scan_active 在 Esc 取消后仍要吞掉剩余拖拽事件，
         # 所以不能只靠 _scan_band 判活
         self._scan_active = False
@@ -530,10 +532,11 @@ class CustomViewBox(pg.ViewBox):
         menu.addAction(arrange_act)
 
         menu.addSeparator()
-        export_act = self._export_action()
-        if export_act is not None:
-            menu.addAction(export_act)
-            menu.addSeparator()
+        # 原生 Scene 导出动作只负责摘离自动菜单，不再作为可见入口重复出现。
+        self._export_action()
+        export_act = self._export_workbench_action()
+        menu.addAction(export_act)
+        menu.addSeparator()
 
         clear_act = QAction(ZH_CLEAR_PLOT, menu)
         clear_act.triggered.connect(
@@ -586,8 +589,19 @@ class CustomViewBox(pg.ViewBox):
         except (AttributeError, RuntimeError):
             pass
 
+    def _export_workbench_action(self) -> QAction:
+        """可见的导出工作台入口；动作由 ViewBox 持有，缓存菜单 clear 不误删。"""
+        act = self._workbench_export_action
+        if act is None:
+            act = QAction(ZH_EXPORT, self)
+            act.triggered.connect(
+                lambda: self.signals.request_export_workbench.emit(self.plot_widget)
+            )
+            self._workbench_export_action = act
+        return act
+
     def _export_action(self):
-        """取 Scene 原生的导出动作，把它从自动追加列表里摘出来自用。
+        """摘走 Scene 原生导出动作，保留底层 showExportDialog 能力但不展示。
 
         首次调用后清空 ``scene.contextMenu``，之后每次右键复用同一个动作；
         导出实现仍是 ``scene.showExportDialog``（入口换了，能力不动）。
@@ -600,6 +614,11 @@ class CustomViewBox(pg.ViewBox):
             acts = list(getattr(scene, "contextMenu", None) or [])
             # 只认 Scene 自建的那个动作；列表被第三方改写时不误改别人的项
             if not acts or acts[0].parent() is not scene:
+                # 早退也必须摘掉 Scene 原生导出项，否则它会作为父级菜单追加
+                # 进来，与工作台入口形成双入口；第三方项保持原样。
+                scene.contextMenu = [
+                    action for action in acts if action.parent() is not scene
+                ]
                 return None
             act = acts[0]
             scene.contextMenu = []

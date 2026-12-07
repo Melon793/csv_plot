@@ -1,4 +1,4 @@
-"""主窗口顶部条：7 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
+"""主窗口顶部条：8 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
 
 from __future__ import annotations
 
@@ -27,10 +27,10 @@ def _buttons(main_window) -> list:
 
 
 def test_icon_buttons_exist_with_labels(main_window):
-    """7 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调y / 缩放。"""
+    """8 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调y / 缩放 / 导出。"""
 
     labels = [b.text() for b in _buttons(main_window)]
-    assert labels == ["行列", "重排", "模板", "游标", "标记", "调y", "缩放"]
+    assert labels == ["行列", "重排", "模板", "游标", "标记", "调y", "缩放", "导出"]
     for button in _buttons(main_window):
         assert isinstance(button, RibbonButton)
 

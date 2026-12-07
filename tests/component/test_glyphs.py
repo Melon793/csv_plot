@@ -269,3 +269,26 @@ def test_fit_corners_are_bolded(monkeypatch):
     monkeypatch.setattr(glyphs, "FIT_CORNER_BOLD", 1.0)
     thin = _solid_ink("fit", 48)
     assert bolded > thin, "四角加粗未落到像素上"
+
+
+def test_export_glyph_is_upward_share_arrow():
+    """export：开口向上的托盘 + 竖杆 + 箭头两翼（分享式向上箭头）。"""
+
+    assert "export" in GLYPH_KINDS
+    image = _render("export", 48)
+    bbox = _ink_bbox(image)
+    assert bbox is not None, "export 字形渲染为空"
+    scale = 48 / GLYPH_GRID
+
+    def alpha(x_grid: float, y_grid: float) -> int:
+        return image.pixelColor(int(x_grid * scale), int(y_grid * scale)).alpha()
+
+    # 竖杆顶到箭头尖端（最高墨迹行 ≈ 栅格 y=4），托盘底边是整体最低点。
+    assert bbox.top() / scale <= 4.5, "箭头尖端缺失"
+    assert bbox.bottom() / scale >= 19.5, "托盘底边缺失"
+    assert alpha(12.0, 6.0) > 0, "竖杆缺失"
+    assert alpha(6.0, 16.0) > 0, "托盘左边缺失"
+    assert alpha(18.0, 16.0) > 0, "托盘右边缺失"
+    # 盒口敞开：托盘两侧顶端之间没有横梁（区别于向下箭头托盘字形）。
+    assert alpha(9.0, 12.0) == 0, "托盘口应为开口"
+    assert alpha(15.0, 12.0) == 0, "托盘口应为开口"

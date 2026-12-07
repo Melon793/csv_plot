@@ -3,7 +3,7 @@
 菜单完全自建（不再继承 pyqtgraph 的 ViewBoxMenu）：
 - 顶层顺序固定：按 X 调节 Y / 游标 → 数据三项 → 布局两项 → 导出 → 清除；
 - pyqtgraph 的 View All / X/Y axis / Plot Options / Mouse Mode 不再出现；
-- 导出改为复用 Scene 原生动作（scene.showExportDialog 能力保留）；
+- 导出入口改为请求非模态工作台，Scene 原生 showExportDialog 能力保留但不重复展示；
 - 缓存同一个 QMenu、每次右键清空重排，反复右键不累积对象。
 
 游标选项的显示文案改为中文后，`request_set_cursor_mode` 仍必须发英文
@@ -16,6 +16,7 @@
 import pytest
 
 from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QAction
 
 from tests.fixtures.waits import flush_deferred_deletes
 from src.ui.widgets.custom_viewbox import (
@@ -163,7 +164,7 @@ def test_menu_uses_chinese_labels(view_box):
 
 
 def test_pyqtgraph_default_items_removed(view_box):
-    """原生项全部退出菜单；导出保留为 Scene 动作并汉化"""
+    """原生项全部退出菜单；可见导出项改发工作台请求。"""
     menu = view_box.getMenu(_FakeMenuEvent())
     actions = {a.text(): a for a in menu.actions() if not a.isSeparator()}
 
@@ -174,7 +175,9 @@ def test_pyqtgraph_default_items_removed(view_box):
 
     scene = view_box.scene()
     assert scene.contextMenu == [], "原生导出项仍会被 Scene 自动追加"
-    assert scene._csv_plot_export_action is actions[ZH_EXPORT]
+    native_action = scene._csv_plot_export_action
+    assert native_action is not None
+    assert native_action is not actions[ZH_EXPORT]
 
     # 停用的只是 PlotItem 菜单入口，ctrlMenu 本身原样保留
     plot_item = view_box.plot_widget.plot_item
@@ -182,12 +185,29 @@ def test_pyqtgraph_default_items_removed(view_box):
     assert plot_item.ctrlMenu is not None
 
 
-def test_export_action_keeps_native_chain(view_box):
-    """导出项仍走 Scene.showExportDialog；真实追加链路不会重复塞原生项"""
+def test_export_action_early_return_clears_native_menu(view_box):
+    """早退分支也要清空 contextMenu，否则原生 Export 会被追加成双入口。"""
+
+    scene = view_box.scene()
+    if hasattr(scene, "_csv_plot_export_action"):
+        del scene._csv_plot_export_action
+    native = QAction("原生导出", scene)
+    third_party = QAction("第三方项")
+    scene.contextMenu = [third_party, native]
+
+    assert view_box._export_action() is None
+    # 只摘除 Scene 自建的原生项，第三方项保持原样。
+    assert scene.contextMenu == [third_party]
+
+
+def test_export_action_requests_workbench_and_keeps_native_chain(view_box):
+    """可见入口请求工作台；底层 Scene 导出动作仍可单独触发。"""
     vb = view_box
     ev = _FakeMenuEvent(accepted_item=vb)
     menu = vb.getMenu(ev)
     scene = vb.scene()
+    requests = []
+    vb.signals.request_export_workbench.connect(requests.append)
 
     class _FakeDialog:
         def __init__(self):
@@ -206,6 +226,10 @@ def test_export_action_keeps_native_chain(view_box):
         assert "Plot Options" not in texts
 
         next(a for a in menu.actions() if a.text() == ZH_EXPORT).trigger()
+        assert requests == [vb.plot_widget]
+        assert fake.shown == []
+
+        scene._csv_plot_export_action.trigger()
         assert fake.shown == [vb]
     finally:
         scene.exportDialog = None

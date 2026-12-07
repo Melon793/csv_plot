@@ -377,12 +377,14 @@ class MainWindow(QMainWindow):
         "grid_layout": "grid_layout_btn",
         "arrange": "arrange_btn",
         "curve_shelf": "curve_shelf_btn",
+        "export": "export_btn",
     }
     _ASSET_ACTIONS = frozenset({"clear_plots", "curve_shelf"})
     #: 动作闸门的返回码 → 面向用户的中文原因（tooltip 直接给用户看，不能暴露机器码）
     _ACTION_BLOCK_REASON_TEXT = {
         "loading": "正在加载数据，请稍候",
-        "no_data": "没有数据，无法清空",
+        "no_data": "没有数据",
+        "no_visible_plot": "当前页没有可导出的可见子图",
     }
     # 加载期间右区文案的秒表步进，只用于"还在干活吗"，不表示百分比
     LOAD_ELAPSED_TICK_MS = 1000
@@ -777,6 +779,9 @@ class MainWindow(QMainWindow):
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()
+
+        # 页面矩阵已就绪：同步导出按钮等依赖「可见容器」的启用态。
+        self.sync_action_buttons()
 
     def _align_restored_page_range(self, page: PlotPage) -> None:
         """消费模板恢复遗留的 _range_dirty：视图对齐恢复后的数据域。
@@ -1196,6 +1201,10 @@ class MainWindow(QMainWindow):
         )
         if not available:
             return "no_data"
+        if action == "export":
+            page = getattr(self, "_current_page", None)
+            if page is None or not page.visible_containers():
+                return "no_visible_plot"
         if action == "auto_range" and self._x_axis_locked:
             return "x_locked"
         return None
@@ -1216,6 +1225,13 @@ class MainWindow(QMainWindow):
                 "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
                 if self._x_axis_locked
                 else "自动缩放XY轴 (Ctrl+Shift+Y)"
+            )
+        # 导出按钮：禁用时 tooltip 直接给中文原因（与「清空当前页」菜单同口径）。
+        export_btn = getattr(self, "export_btn", None)
+        if export_btn is not None:
+            reason = self._action_block_reason("export")
+            export_btn.setToolTip(
+                self._ACTION_BLOCK_REASON_TEXT.get(reason, "") or self._export_btn_tooltip
             )
         set_shelf_enabled = getattr(
             getattr(self, "plot_tabs", None), "set_shelf_enabled", None
@@ -2047,7 +2063,22 @@ class MainWindow(QMainWindow):
         )
         top_bar.addWidget(self._redo_placeholder_btn)
 
-        # 窄窗折叠用：只收这 7 枚的标签，占位槽不参与折叠。
+        # 输出组：导出独立成簇，与预留槽用 1px 发丝线隔开。
+        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
+        self._export_btn_tooltip = (
+            "打开导出工作台：设定画布尺寸、版式与文字大小，导出 PNG / SVG"
+            f"（{self._shortcut_text('Ctrl+Shift+E')}）"
+        )
+        self.export_btn = RibbonButton(
+            "导出",
+            "export",
+            self._export_btn_tooltip,
+            parent=self.plot_widget,
+        )
+        self.export_btn.clicked.connect(lambda: self.open_export_workbench())
+        top_bar.addWidget(self.export_btn)
+
+        # 窄窗折叠用：只收这 8 枚的标签，占位槽不参与折叠。
         self._top_bar_buttons = (
             self.grid_layout_btn,
             self.arrange_btn,
@@ -2056,6 +2087,7 @@ class MainWindow(QMainWindow):
             self.mark_region_btn,
             self.auto_y_btn,
             self.auto_range_btn,
+            self.export_btn,
         )
         self._top_bar_layout = top_bar
 
@@ -2150,6 +2182,11 @@ class MainWindow(QMainWindow):
 
         self._mark_region_shortcut = QShortcut(QKeySequence("Ctrl+T"), self.plot_widget)
         self._mark_region_shortcut.activated.connect(self._on_mark_region_shortcut)
+
+        self._export_workbench_shortcut = QShortcut(QKeySequence("Ctrl+Shift+E"), self)
+        self._export_workbench_shortcut.activated.connect(
+            self._on_export_workbench_shortcut
+        )
 
         self._open_file_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
         self._open_file_shortcut.activated.connect(self._on_open_file_shortcut)
@@ -3356,7 +3393,56 @@ class MainWindow(QMainWindow):
     def _show_status_message(self, message: str):
         """一次性动作的全局反馈（状态栏右区播报，按级别自动回收）。"""
         self._broadcast(message)
-    
+
+    # ------------------------------------------------------------------
+    # 导出工作台入口
+    # ------------------------------------------------------------------
+    def _first_visible_export_source(self):
+        """当前页第一个仍存活的可见子图；无可用子图时返回 None。"""
+
+        page = self.current_page
+        if page is None:
+            return None
+        for container in page.visible_containers():
+            source = getattr(container, "plot_widget", None)
+            if source is not None and widget_alive(source):
+                return source
+        return None
+
+    def open_export_workbench(self, source=None):
+        """打开指定子图；省略 source 时取当前页第一个可见子图。"""
+        if source is None:
+            source = self._first_visible_export_source()
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+        if getattr(source, "plot_widget", None) is None:
+            layout_manager = getattr(self, "layout_manager", None)
+            locator = getattr(layout_manager, "_get_plot_container", None)
+            source = locator(source) if locator is not None else source
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+
+        from src.ui.export.export_workbench_service import ExportWorkbenchService
+
+        service = ExportWorkbenchService.get_instance()
+        self._export_workbench_service = service
+        return service.open(source, main_window=self)
+
+    def _on_export_workbench_shortcut(self):
+        """Ctrl+Shift+E：与按钮共用动作闸门。"""
+        if not self.can_execute("export"):
+            return
+        self.open_export_workbench()
+
+    def _shortcut_text(self, sequence: str) -> str:
+        """按平台原生写法展示快捷键（macOS 为 ⌘⇧E，Windows 为 Ctrl+Shift+E）。"""
+
+        return QKeySequence(sequence).toString(
+            QKeySequence.SequenceFormat.NativeText
+        )
+
     def filter_variables(self):
         """防抖过滤：用户停止输入 180ms 后才真正执行"""
         self._filter_debounce_timer.stop()

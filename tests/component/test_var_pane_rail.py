@@ -833,8 +833,9 @@ class TestFilterEntry:
 
         assert with_chip - without_chip < 28
         # 顶栏按钮按展开态计入窗口最小宽：「重排」按钮（76px + 4px 间距）落地后
-        # 由 733 抬到 813，故上界从 800 放宽到 880；delta 仍是主守卫。
-        assert with_chip <= 880
+        # 由 733 抬到 813，上界从 800 放宽到 880；导出按钮（发丝线 + 「导出」）
+        # 落地后 813 → 904，上界随之放宽到 970；delta 仍是主守卫。
+        assert with_chip <= 970
 
     def test_filter_entry_active_tint(self, rail_env):
         from src.ui import theme

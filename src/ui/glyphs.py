@@ -76,6 +76,7 @@ GLYPH_KINDS = (
     "fit",
     "undo",
     "redo",
+    "export",
 )
 
 
@@ -291,6 +292,20 @@ def draw_glyph(
         path.quadTo(4.0, 9.0, 4.0, 14.0)
         path.lineTo(4.0, 17.0)
         painter.drawPath(path)
+    elif kind == "export":
+        # 分享式向上箭头：开口盒（产物离开应用）+ 竖杆 + 上指箭头两翼。
+        painter.drawPolyline(
+            [
+                QPointF(6.0, 12.0),
+                QPointF(6.0, 20.0),
+                QPointF(18.0, 20.0),
+                QPointF(18.0, 12.0),
+            ]
+        )
+        painter.drawLine(QPointF(12.0, 16.0), QPointF(12.0, 4.0))
+        painter.drawPolyline(
+            [QPointF(7.5, 9.0), QPointF(12.0, 4.0), QPointF(16.5, 9.0)]
+        )
 
     block = SOLID_BLOCKS.get(kind)
     if block is not None:
