@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QToolButton, QWidget
 
@@ -121,6 +121,11 @@ class RibbonButton(QToolButton):
         """展开态（带文字）的宽度：窄窗折叠阈值用它算「顶栏展开所需宽」。"""
 
         return self._bar_width(QFontMetrics(self._label_font()))
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        """报实际固定尺寸：否则布局与「ΣsizeHint」口径都按 QToolButton 默认值算偏小。"""
+
+        return QSize(self.width(), self.height())
 
     def _apply_bar_width(self) -> None:
         if not self.with_text or self._compact:
@@ -232,7 +237,7 @@ class RibbonButton(QToolButton):
         # 折叠态只剩 30px 图标位，角标无处安放（会压住字形），故不画。
         if self.menu() is not None and self.isEnabled() and not self._compact:
             self._paint_chevron(painter, glyph_color)
-        if self.indicator:
+        if self.indicator and not self._compact:
             self._paint_indicator(painter)
 
     def _paint_status(self, painter: QPainter) -> None:

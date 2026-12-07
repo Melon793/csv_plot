@@ -1870,9 +1870,16 @@ class MainWindow(QMainWindow):
         buttons = getattr(self, "_top_bar_buttons", None)
         if not buttons:
             return
-        compact = self.plot_widget.width() < self._top_bar_expanded_width()
+        plot_widget = getattr(self, "plot_widget", None)
+        if plot_widget is None or not widget_alive(plot_widget):
+            return
+        compact = plot_widget.width() < self._top_bar_expanded_width()
         for button in buttons:
             button.set_compact(compact)
+        # 改完宽度要立刻重排父布局，否则这一帧按钮还占着旧槽位、互相叠压。
+        layout = getattr(self, "_top_bar_layout", None)
+        if layout is not None:
+            layout.activate()
 
     def _schedule_top_bar_compact(self) -> None:
         """折叠判定的宽度依赖绘图区，而绘图区是分隔条子控件：
@@ -2908,6 +2915,9 @@ class MainWindow(QMainWindow):
         
     def _on_splitter_moved(self, pos, index):
         self.layout_manager._on_splitter_moved(pos, index)
+        # 拖分隔条也会改绘图区宽度，而窗口本身没变（不触发 resizeEvent）：
+        # 不跟着判定，窄窗就永远停在展开态。
+        self._schedule_top_bar_compact()
 
     def _ensure_splitter_ready(self):
         if self._startup_constructing or not hasattr(self, "layout_manager"):

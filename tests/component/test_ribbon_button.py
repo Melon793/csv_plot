@@ -209,7 +209,7 @@ def test_accessible_name_tracks_text_and_tooltip(qtbot):
 
 
 def test_status_variant_is_icon_only(qtbot):
-    button = RibbonButton("", "zoom", "缩放预览", variant="status")
+    button = RibbonButton("", "fit", "缩放预览", variant="status")
     qtbot.addWidget(button)
     assert button.width() == 30 and button.height() == 30
     assert button.text() == ""
