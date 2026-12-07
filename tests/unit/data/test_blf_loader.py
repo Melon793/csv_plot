@@ -649,6 +649,93 @@ def test_prescan_rejects_a_file_without_can_frames(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# prescan_blf_frames：采样上限与截断信号（选库框「命中」列的精确/估计判据）
+# ---------------------------------------------------------------------------
+
+def test_prescan_sampling_stops_at_the_limit_and_marks_truncation(
+        tmp_path, monkeypatch):
+    """采样触顶必须显式报出：调用方据此把命中率标成「≈估计值」。
+
+    触顶判定在分块结算之后，故实际采样数会超出上限（最多再多一块）。
+    ``truncation["sampled"]`` 报的是**实际**帧数（含前瞻那一帧），不是上限值。
+    """
+    monkeypatch.setattr(blf_module, "BLF_SCAN_CHUNK_MESSAGES", 10)
+    blf, _dbc = write_blf_pair(tmp_path, n=40, buses=(0,))
+    truncation: dict = {}
+    counts = blf_module.prescan_blf_frames(
+        str(blf), max_frames=20, truncation=truncation
+    )
+    sampled = sum(counts.values())
+    assert truncation["reason"] == "max_frames"
+    assert truncation["limit"] == 20
+    assert truncation["sampled"] == sampled, "sampled 必须报实际帧数而非上限"
+    assert 20 <= sampled <= 20 + 10, "超出上限的部分最多再多一个分块"
+    assert sampled < 40, "采样必须真的停下来，不能把全文读完"
+
+
+def test_prescan_sampling_never_exceeds_the_full_counts(tmp_path, monkeypatch):
+    """采样结果是全文的子集：任一键的采样帧数不得超过全文帧数。"""
+    monkeypatch.setattr(blf_module, "BLF_SCAN_CHUNK_MESSAGES", 10)
+    blf, _dbc = write_blf_pair(tmp_path, n=40, buses=(0, 1))
+    full = blf_module.prescan_blf_frames(str(blf))
+    sampled = blf_module.prescan_blf_frames(str(blf), max_frames=15)
+    assert set(sampled) <= set(full)
+    for key, n in sampled.items():
+        assert n <= full[key]
+
+
+def test_prescan_sampling_on_a_shorter_file_is_exact(tmp_path):
+    """文件比上限短 → 读到 EOF → 不是截断，``truncation`` 保持空（= 精确值）。"""
+    blf, _dbc = write_blf_pair(tmp_path, n=8, buses=(0,))
+    total = sum(blf_module.prescan_blf_frames(str(blf)).values())
+    truncation: dict = {}
+    counts = blf_module.prescan_blf_frames(
+        str(blf), max_frames=total + 100, truncation=truncation
+    )
+    assert truncation == {}, "读到 EOF 就不该写任何截断信息"
+    assert sum(counts.values()) == total
+
+
+def test_prescan_sampling_on_a_file_of_exactly_the_limit_is_exact(
+        tmp_path, monkeypatch):
+    """文件恰好 N 帧 → 同样读到 EOF → 判为精确（不是「≈」）。"""
+    monkeypatch.setattr(blf_module, "BLF_SCAN_CHUNK_MESSAGES", 10)
+    blf, _dbc = write_blf_pair(tmp_path, n=20, buses=(0,))
+    full = blf_module.prescan_blf_frames(str(blf))
+    total = sum(full.values())
+    truncation: dict = {}
+    counts = blf_module.prescan_blf_frames(
+        str(blf), max_frames=total, truncation=truncation
+    )
+    assert truncation == {}, "恰好 N 帧与短于 N 帧同样算精确"
+    assert dict(counts) == dict(full)
+
+
+def test_prescan_marks_the_global_message_cap_as_truncation(tmp_path, monkeypatch):
+    """全局帧数上限的静默截断必须显式化，否则调用方会把前缀当成全文。"""
+    monkeypatch.setattr(blf_module, "BLF_MAX_MESSAGES", 10)
+    blf, _dbc = write_blf_pair(tmp_path, n=40, buses=(0,))
+    truncation: dict = {}
+    counts = blf_module.prescan_blf_frames(str(blf), truncation=truncation)
+    assert truncation["reason"] == "messages"
+    assert truncation["limit"] == 10
+    assert truncation["sampled"] == sum(counts.values())
+
+
+def test_prescan_sampling_still_counts_error_frames(tmp_path, monkeypatch):
+    """采样模式的错误帧徽标继续可用：落在采样前缀里的错误帧照样计数。"""
+    monkeypatch.setattr(blf_module, "BLF_SCAN_CHUNK_MESSAGES", 10)
+    blf, _dbc = write_blf_pair(
+        tmp_path, n=40, buses=(0,), with_unmatched=False, with_error=True
+    )
+    errors: dict = {}
+    blf_module.prescan_blf_frames(
+        str(blf), error_counts=errors, max_frames=25
+    )
+    assert sum(errors.values()) == 1, "采样前缀里的错误帧也要计数"
+
+
+# ---------------------------------------------------------------------------
 # 解码结果
 # ---------------------------------------------------------------------------
 

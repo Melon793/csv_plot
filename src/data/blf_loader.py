@@ -72,7 +72,9 @@ def _safe_tell(handle, fallback: int) -> int:
 
 
 def prescan_blf_frames(path: str, *, should_cancel=None,
-                       error_counts: Optional[dict] = None):
+                       error_counts: Optional[dict] = None,
+                       max_frames: Optional[int] = None,
+                       truncation: Optional[dict] = None):
     """快速预扫 BLF：只统计 ``(通道, CAN ID, 扩展位)`` 的帧数，不存任何 payload。
 
     供选库对话框在后台估算「每个数据库能解出多少帧」（命中列）：BLF 没有索引，
@@ -86,6 +88,11 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
         error_counts: 可选出参：累计 ``{0 基通道: 可识别错误帧数}``。
             口径只覆盖 python-can 会 yield 的 ``CAN_ERROR_EXT``（普通 CAN_ERROR
             直接不 yield），是「可识别错误帧」的下界。
+        max_frames: 只统计前 N 帧就停（采样模式）。``None`` = 全量（历史行为）。
+        truncation: **出参**，可选字典。被截断时写入
+            ``{"reason": "max_frames"|"messages"|"payload",
+               "sampled": <已统计帧数>, "limit": <触发的上限>}``；
+            未被截断（读到 EOF）时**不写入任何键**（调用方以"字典为空"判定精确）。
 
     Returns:
         ``Counter[(channel, can_id, extended), 帧数]``；帧数总和即参与解码的
@@ -102,6 +109,30 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
     total = 0
     total_bytes = 0
     handle = open(path, "rb")
+
+    def _tally(msg) -> bool:
+        """按既有过滤口径累加一帧；返回它是否计入帧数（跳过则 False）。"""
+        nonlocal total_bytes
+        channel = int(msg.channel) if msg.channel is not None else 0
+        if channel < 0:
+            channel = 0
+        if msg.is_error_frame:
+            # 与 _scan 同口径：只计数，不产生采样点
+            if error_counts is not None:
+                error_counts[channel] = error_counts.get(channel, 0) + 1
+            return False
+        if msg.is_remote_frame:
+            return False  # 远程帧只有 ID 没有 payload，不产生采样点
+        counts[(channel, int(msg.arbitration_id),
+                bool(msg.is_extended_id))] += 1
+        total_bytes += len(msg.data) if msg.data else 0
+        return True
+
+    def _mark(reason: str, limit: int) -> None:
+        if truncation is not None:
+            truncation.update(reason=reason, sampled=sum(counts.values()),
+                              limit=limit)
+
     try:
         reader = BLFReader(handle)
         iterator = iter(reader)
@@ -110,27 +141,35 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
             if not chunk:
                 break
             for msg in chunk:
-                channel = int(msg.channel) if msg.channel is not None else 0
-                if channel < 0:
-                    channel = 0
-                if msg.is_error_frame:
-                    # 与 _scan 同口径：只计数，不产生采样点
-                    if error_counts is not None:
-                        error_counts[channel] = error_counts.get(channel, 0) + 1
-                    continue
-                if msg.is_remote_frame:
-                    continue  # 远程帧只有 ID 没有 payload，不产生采样点
-                counts[(channel, int(msg.arbitration_id),
-                        bool(msg.is_extended_id))] += 1
-                total_bytes += len(msg.data) if msg.data else 0
+                _tally(msg)
             total = sum(counts.values())
+            if max_frames is not None and total >= max_frames:
+                # 前瞻一帧才能区分「采样触顶」与「文件恰好 N 帧」：只有越过
+                # 上限后面**真的还有**可计数报文才算截断；读到 EOF 仍是精确值。
+                # 错误帧 / 远程帧不计入帧数，要继续往后看，不能一 next 就下结论。
+                while True:
+                    nxt = next(iterator, None)
+                    if nxt is None:
+                        break  # 已到 EOF → 不是截断（精确）
+                    if _tally(nxt):
+                        _mark("max_frames", max_frames)
+                        break
+                break
             if total >= BLF_MAX_MESSAGES or total_bytes >= BLF_MAX_PAYLOAD_BYTES:
                 # 与 _scan 的截断一致：超限部分不会生成信号，命中率按会解码的部分算
-                logger.warning(
-                    "BLF 预扫达到上限（%s 帧 / %s MB），其余报文不计入命中率",
-                    f"{BLF_MAX_MESSAGES:,}",
-                    f"{BLF_MAX_PAYLOAD_BYTES // (1024 * 1024)}",
-                )
+                if total >= BLF_MAX_MESSAGES:
+                    reason, limit = "messages", BLF_MAX_MESSAGES
+                    logger.warning(
+                        "BLF 预扫达到上限（%s 帧），其余报文不计入命中率",
+                        f"{BLF_MAX_MESSAGES:,}",
+                    )
+                else:
+                    reason, limit = "payload", BLF_MAX_PAYLOAD_BYTES
+                    logger.warning(
+                        "BLF 预扫达到上限（%s MB），其余报文不计入命中率",
+                        BLF_MAX_PAYLOAD_BYTES // (1024 * 1024),
+                    )
+                _mark(reason, limit)
                 break
             if should_cancel is not None and should_cancel():
                 raise InterruptedError("预扫已取消")
