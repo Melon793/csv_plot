@@ -1095,7 +1095,12 @@ class LayoutManager(MainWindowBaseManager):
 
             # 行列变更入撤销栈（页级结构命令，需求 v0.7 §5.1 #7）
             before = snapshot_page_layout(target)
-            self.set_plots_visible(r, c, page=target)
+            try:
+                self.set_plots_visible(r, c, page=target)
+            except Exception:
+                logger.exception("[LAYOUT] 调整可见行列失败")
+                self.mw._broadcast("调整可见行列失败，详见日志", level="warn")
+                return
             after = snapshot_page_layout(target)
             if before is not None and after is not None and after != before:
                 push_undo_command(

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import count
 
 from src.app.plot_context import PlotContext
 from src.core.config import widget_alive
@@ -472,6 +473,27 @@ def apply_arrangement(snapshot: ArrangeSnapshot, state: ArrangeState) -> dict:
 # ---------------------------------------------------------------------------
 
 
+#: 容器 → 置换表键（自增 token）。
+#:
+#: 不用 ``id(container)``：容器被 ``deleteLater`` 后 Python 包装体回收，
+#: id 会被复用，理论上会与别的容器串键。token 挂在容器对象上，
+#: 同一个容器在 before / after 两次抓取里拿到同一个键。
+_ARRANGE_TOKEN_ATTR = "_arrange_perm_token"
+_TOKEN_COUNTER = count(1)
+
+
+def _container_token(container) -> int:
+    """容器在置换表里的稳定键（挂在容器上，跨抓取保持不变）。"""
+    token = getattr(container, _ARRANGE_TOKEN_ATTR, None)
+    if token is None:
+        token = next(_TOKEN_COUNTER)
+        try:
+            setattr(container, _ARRANGE_TOKEN_ATTR, token)
+        except AttributeError:  # pragma: no cover - 非 Python 包装体
+            pass
+    return token
+
+
 @dataclass
 class ArrangePermutation:
     """重排撤销用的置换表（页与容器都是弱引用）。
@@ -523,7 +545,7 @@ def capture_arrangement_permutation(pages: list) -> ArrangePermutation:
             continue
         dims.append((metrics["rows"], metrics["cols"]))
         for row, col, container in metrics["positions"]:
-            cid = id(container)
+            cid = _container_token(container)
             seats[cid] = (page_index, row, col)
             containers[cid] = weakref.ref(container)
             if not _container_names(container):
@@ -531,6 +553,18 @@ def capture_arrangement_permutation(pages: list) -> ArrangePermutation:
     return ArrangePermutation(
         page_refs, dims, vis, built, factors, rows_max, cols_max,
         seats, containers, empty_cells,
+    )
+
+
+def arrangement_equivalent(left: ArrangePermutation, right: ArrangePermutation) -> bool:
+    """两份置换表描述的排列是否一致（重排没改东西时不该入栈）。"""
+    return (
+        left.dims == right.dims
+        and left.vis == right.vis
+        and left.built == right.built
+        and left.row_height_factors == right.row_height_factors
+        and left.seats == right.seats
+        and left.empty_cells == right.empty_cells
     )
 
 
@@ -562,10 +596,15 @@ def restore_arrangement(permutation: ArrangePermutation) -> bool:
         if container is not None and widget_alive(container):
             containers[cid] = container
 
-    # 预备：被重排销毁的空容器补新的（失败 → 页面零改动）
+    # 预备：容器已被销毁的格位补新的空容器（失败 → 页面零改动）
+    #
+    # 补的必须是**空容器**：格位不能缺 —— page.plot_widgets 是行优先密表，
+    # 全仓都用 divmod(index, grid_cols) 反算格位（cell_visible /
+    # sync_xlink / adjust_stretch_and_range），缺一格其后所有容器的
+    # row/col 都会静默错位。
     created: list = []
     try:
-        for page_index, _row, _col, cid in permutation.empty_cells:
+        for cid, (page_index, _row, _col) in permutation.seats.items():
             if cid in containers:
                 continue
             page = pages[page_index]
@@ -605,6 +644,9 @@ def restore_arrangement(permutation: ArrangePermutation) -> bool:
             logger.debug("[ARRANGE-UNDO] unlink 失败", exc_info=True)
 
     # ③ + ④ + ⑤ 逐页按置换表复位
+    seat_index = {
+        (owner, row, col): cid for cid, (owner, row, col) in permutation.seats.items()
+    }
     for page_index, page in enumerate(pages):
         rows, cols = permutation.dims[page_index]
         vis_rows, vis_cols = permutation.vis[page_index]
@@ -612,8 +654,8 @@ def restore_arrangement(permutation: ArrangePermutation) -> bool:
         new_list: list = []
         for row in range(int(rows)):
             for col in range(int(cols)):
-                cid = _container_id_at(permutation, page_index, row, col)
-                container = containers.get(cid)
+                cid = seat_index.get((page_index, row, col))
+                container = containers.get(cid) if cid is not None else None
                 if container is None:
                     continue
                 plot_widget = getattr(container, "plot_widget", None)
@@ -696,13 +738,3 @@ def restore_arrangement(permutation: ArrangePermutation) -> bool:
         break
 
     return True
-
-
-def _container_id_at(
-    permutation: ArrangePermutation, page_index: int, row: int, col: int
-) -> int | None:
-    """查某页某格原本放的是哪个容器（容器 id）。"""
-    for cid, (owner, seat_row, seat_col) in permutation.seats.items():
-        if owner == page_index and seat_row == row and seat_col == col:
-            return cid
-    return None

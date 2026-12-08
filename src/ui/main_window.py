@@ -2598,9 +2598,14 @@ class MainWindow(QMainWindow):
         from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
         from src.ui.widgets.plot_arrange_commit import (
             apply_arrangement,
+            arrangement_equivalent,
             capture_arrangement_permutation,
         )
-        from src.ui.undo_commands import PageArrangeCommand, push_undo_command
+        from src.ui.undo_commands import (
+            PageArrangeCommand,
+            clear_undo_stack,
+            push_undo_command,
+        )
 
         dialog = PlotArrangeDialog(pages, current_page=page, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -2615,17 +2620,22 @@ class MainWindow(QMainWindow):
             return
         except Exception:
             _widget_logger.exception("[ARRANGE] 应用排列失败")
+            # 落地阶段失败时页面已是半改状态，栈里的旧命令（页布局 / 行高 /
+            # 行列）随之失效 → 清栈（需求 FR8）
+            clear_undo_stack(self, "重排子图失败")
             self._broadcast("重排子图失败，详见日志", level="warn")
             return
         if not widget_alive(self):
             return
         after_permutation = capture_arrangement_permutation(pages)
-        push_undo_command(
-            self,
-            PageArrangeCommand(
-                "重排子图", before_permutation, after_permutation, pages=pages
-            ),
-        )
+        # 没改任何东西就不入栈：撤销它会白拆装一次全页
+        if not arrangement_equivalent(before_permutation, after_permutation):
+            push_undo_command(
+                self,
+                PageArrangeCommand(
+                    "重排子图", before_permutation, after_permutation, pages=pages
+                ),
+            )
         cross = summary.get("cross_page", 0)
         hidden = summary.get("hidden", 0)
         self._broadcast(
