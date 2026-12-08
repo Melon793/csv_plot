@@ -1859,42 +1859,6 @@ class PlotVariableEditorDialog(QDialog):
             )
         return ""
 
-    def _on_draw_mode_changed(self, var_name: str, draw_mode, label: str):
-        """绘制方式下拉变更：委托 MultiCurveManager 应用到曲线。"""
-        if draw_mode is None or var_name not in self.plot_widget.curves:
-            return
-        applied = self.plot_widget._multi_curve_manager.apply_curve_draw_mode(
-            var_name, draw_mode
-        )
-        if applied:
-            logger.debug(
-                "[EDITOR] 绘制方式变更: var=%s, mode=%s", var_name, draw_mode
-            )
-            self._notify_style_change(var_name, f"绘制方式（{label}）")
-
-    def _on_symbol_policy_changed(self, var_name: str, policy, label: str):
-        """数据点下拉变更：委托 MultiCurveManager 应用到曲线。"""
-        if policy is None or var_name not in self.plot_widget.curves:
-            return
-        applied = self.plot_widget._multi_curve_manager.apply_curve_symbol_policy(
-            var_name, policy
-        )
-        if applied:
-            logger.debug(
-                "[EDITOR] symbol 策略变更: var=%s, policy=%s", var_name, policy
-            )
-            self._notify_style_change(var_name, f"数据点显示（{label}）")
-
-    def _notify_style_change(self, var_name: str, what: str):
-        """样式类变更的状态栏回执（编辑器是顶层 Tool 窗，经 pw 取宿主）。"""
-        pw = self.plot_widget
-        if pw is None:
-            return
-        main_window = pw.window()
-        show = getattr(main_window, "_show_status_message", None)
-        if callable(show):
-            show(f"已更新 {var_name} 的{what}")
-
     def _add_invalid_to_table(self, var_name, ref):
         """添加失效占位行到表格（§6.3）
 
