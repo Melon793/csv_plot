@@ -495,6 +495,192 @@ class CurveVisibleBatchCommand(CommandBase):
 
 
 # ---------------------------------------------------------------------------
+# 样式 / 显示名 / 换算
+# ---------------------------------------------------------------------------
+
+#: 样式命令写回的字段集合：显隐归显隐命令、显示名与换算归显示命令，
+#: 各命令只写自己那几项，避免撤销顺序交错时互相覆盖。
+_STYLE_FIELDS = (
+    "color",
+    "draw_mode",
+    "symbol_policy",
+    "draw_mode_source",
+    "line_preset",
+)
+
+
+def style_state(ci) -> dict:
+    """抓一条曲线的样式字段（不取显隐 / 显示名 / 换算）。"""
+    return {name: getattr(ci, name) for name in _STYLE_FIELDS}
+
+
+def _apply_style_state(pw, var_name: str, state: dict) -> bool:
+    """把一条曲线的样式字段写回并重刷样式（标量类：失败零改动）。"""
+    from src.core.data_types import resolve_symbol_show, step_mode_for
+
+    ci = pw.curves.get(var_name)
+    if ci is None:
+        return False
+    for name, value in state.items():
+        setattr(ci, name, value)
+    if ci.curve is not None:
+        try:
+            ci.curve.setData(
+                ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
+            )
+        except Exception:
+            return False
+    # symbol 判定必须按当前视野宽度现算：show_symbols 不缓存
+    pw._apply_curve_style(var_name, resolve_symbol_show(ci, _view_x_width(pw)))
+    return True
+
+
+class CurveStyleCommand(CommandBase):
+    """曲线样式：色 / 绘制方式 / 数据点 / 样式预设（标量类）。
+
+    ``before`` / ``after`` 都是 {变量名: 样式字段字典}，单条与批量同构。
+    """
+
+    def __init__(self, label: str, pw, before: dict, after: dict) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._before = {name: dict(state) for name, state in before.items()}
+        self._after = {name: dict(state) for name, state in after.items()}
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def _apply(self, states: dict) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        try:
+            for name, state in states.items():
+                if not _apply_style_state(pw, name, state):
+                    return False
+        except Exception:
+            return False
+        pw.update_legend()
+        pw.curves_changed.emit()
+        _refresh_mark_stats(pw)
+        return True
+
+    def undo(self) -> bool:
+        return self._apply(self._before)
+
+    def redo(self) -> bool:
+        return self._apply(self._after)
+
+
+def _apply_display_state(pw, var_name: str, fields: dict) -> bool:
+    """写回显示名 / 换算（真曲线与失效占位两分支，标量类）。
+
+    真曲线：换算变更要重投影并重设数据；占位只存字段（无曲线可投影）。
+    """
+    from src.core.curve_transform import reproject
+    from src.core.data_types import step_mode_for
+
+    ci = pw.curves.get(var_name)
+    if ci is not None:
+        for key, value in fields.items():
+            setattr(ci, key, value)
+        if "factor" in fields or "offset" in fields:
+            reproject(ci)
+            if ci.curve is not None:
+                try:
+                    ci.curve.setData(
+                        ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
+                    )
+                except Exception:
+                    return False
+            pw._update_axes_for_multi_curve(allow_y_expand=False)
+    else:
+        invalid = getattr(pw, "invalid_curves", None) or {}
+        ref = invalid.get(var_name)
+        if ref is None:
+            return False
+        for key, value in fields.items():
+            setattr(ref, key, value)
+    pw.update_legend()
+    pw.curves_changed.emit()
+    return True
+
+
+class CurveDisplayCommand(CommandBase):
+    """显示名 / 换算（标量类）。
+
+    ``before`` / ``after`` 是 {字段名: 值}，只含本次改动的那几项
+    （显示名与换算互不覆盖）。
+    """
+
+    def __init__(self, label: str, pw, var_name: str, before: dict, after: dict) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._var_name = var_name
+        self._before = dict(before)
+        self._after = dict(after)
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_display_state(pw, self._var_name, self._before)
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_display_state(pw, self._var_name, self._after)
+
+
+def _apply_color_state(pw, states: dict) -> bool:
+    """批量写回曲线颜色（标量类）。"""
+    mcm = pw._multi_curve_manager
+    previous_batch = getattr(pw, "_batch_adding", False)
+    pw._batch_adding = True
+    try:
+        for name, color in states.items():
+            if name not in pw.curves:
+                continue
+            mcm.apply_curve_color(name, color)
+    finally:
+        pw._batch_adding = previous_batch
+    pw.curves_changed.emit()
+    return True
+
+
+class CurveColorResetCommand(CommandBase):
+    """批量重排曲线颜色（标量类）。"""
+
+    def __init__(self, label: str, pw, before: dict, after: dict) -> None:
+        super().__init__(label, widgets=[pw])
+        self._pw_ref = weakref.ref(pw)
+        self._before = dict(before)
+        self._after = dict(after)
+
+    @property
+    def pw(self):
+        return self._pw_ref()
+
+    def undo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_color_state(pw, self._before)
+
+    def redo(self) -> bool:
+        pw = self.pw
+        if pw is None:
+            return False
+        return _apply_color_state(pw, self._after)
+
+
+# ---------------------------------------------------------------------------
 # 推栈出口
 # ---------------------------------------------------------------------------
 

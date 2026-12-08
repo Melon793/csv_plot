@@ -1686,8 +1686,26 @@ class PlotVariableEditorDialog(QDialog):
 
     def _on_legend_name_changed(self, var_name: str, edit: QLineEdit):
         """Legend 名提交：空串=恢复默认（共享入口，播报 parity）。"""
-        self.plot_widget._multi_curve_manager.apply_curve_display_name(
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        target = pw.curves.get(var_name)
+        if target is None:
+            target = (getattr(pw, "invalid_curves", {}) or {}).get(var_name)
+        if target is None:
+            return
+        before = {"display_name": getattr(target, "display_name", "")}
+        changed = self.plot_widget._multi_curve_manager.apply_curve_display_name(
             var_name, edit.text().strip()
+        )
+        if not changed:
+            return
+        after = {"display_name": getattr(target, "display_name", "")}
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"修改 {var_name} 显示名", pw, var_name, before, after
+            ),
         )
 
     def _on_transform_changed(self, var_name: str):
@@ -1699,10 +1717,31 @@ class PlotVariableEditorDialog(QDialog):
         o_edit = self.var_table.cellWidget(row, 5)
         if f_edit is None or o_edit is None:
             return
-        self.plot_widget._multi_curve_manager.apply_curve_transform(
+        pw = self.plot_widget
+        ci = pw.curves.get(var_name)
+        if ci is None:
+            return
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        before = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        changed = self.plot_widget._multi_curve_manager.apply_curve_transform(
             var_name, f_edit.value(), o_edit.value()
         )
-        ci = self.plot_widget.curves.get(var_name)
+        if not changed:
+            return
+        after = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"修改 {var_name} 换算", pw, var_name, before, after
+            ),
+        )
         if ci is not None:
             # 统一回写规范文本（去尾零/夹紧）；聚焦中的框由 set_value 自行跳过
             f_edit.set_value(getattr(ci, "factor", 1.0))
@@ -1747,16 +1786,61 @@ class PlotVariableEditorDialog(QDialog):
         menu.deleteLater()
         if var_name is None:
             return
-        mcm = self.plot_widget._multi_curve_manager
         if chosen is act_name:
-            mcm.apply_curve_display_name(var_name, "")
+            self._reset_display_name(var_name)
         elif chosen is act_xf:
-            mcm.apply_curve_transform(var_name, 1.0, 0.0)
+            self._reset_transform(var_name)
         elif chosen is act_all:
-            mcm.apply_curve_display_name(var_name, "")
-            mcm.apply_curve_transform(var_name, 1.0, 0.0)
+            self._reset_display_name(var_name)
+            self._reset_transform(var_name)
         elif chosen is act_copy:
             QApplication.clipboard().setText(var_name)
+
+    def _reset_display_name(self, var_name: str) -> None:
+        """右键「重置显示名」：清空自定义名并入撤销栈。"""
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        target = pw.curves.get(var_name)
+        if target is None:
+            target = (getattr(pw, "invalid_curves", {}) or {}).get(var_name)
+        if target is None:
+            return
+        before = {"display_name": getattr(target, "display_name", "")}
+        if not pw._multi_curve_manager.apply_curve_display_name(var_name, ""):
+            return
+        after = {"display_name": getattr(target, "display_name", "")}
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"重置 {var_name} 显示名", pw, var_name, before, after
+            ),
+        )
+
+    def _reset_transform(self, var_name: str) -> None:
+        """右键「重置变换」：factor=1 / offset=0 并入撤销栈。"""
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        ci = pw.curves.get(var_name)
+        if ci is None:
+            return
+        before = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        if not pw._multi_curve_manager.apply_curve_transform(var_name, 1.0, 0.0):
+            return
+        after = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"重置 {var_name} 换算", pw, var_name, before, after
+            ),
+        )
 
     @staticmethod
     def _draw_mode_tooltip(curve_info) -> str:
@@ -2190,6 +2274,12 @@ class PlotVariableEditorDialog(QDialog):
 
         pw = self.plot_widget
         changed = 0
+        from src.ui.undo_commands import (
+            CurveColorResetCommand,
+            push_undo_command,
+        )
+
+        before = {name: ci.color for name, ci in pw.curves.items()}
         # 批量窗口：逐条改色只刷自身，收尾 emit 一次（评审 P1-10）
         previous_batch = getattr(pw, "_batch_adding", False)
         pw._batch_adding = True
@@ -2203,6 +2293,14 @@ class PlotVariableEditorDialog(QDialog):
             pw._batch_adding = previous_batch
         if changed:
             pw.curves_changed.emit()
+            after = {name: ci.color for name, ci in pw.curves.items()}
+            if after != before:
+                push_undo_command(
+                    pw.window(),
+                    CurveColorResetCommand(
+                        f"重排 {changed} 条曲线颜色", pw, before, after
+                    ),
+                )
 
         # 重新加载表格以更新颜色显示
         selected_row = self._get_selected_row()
@@ -2258,13 +2356,32 @@ class PlotVariableEditorDialog(QDialog):
         )
 
         if color.isValid():
+            from src.ui.undo_commands import (
+                CurveStyleCommand,
+                push_undo_command,
+                style_state,
+            )
+
+            pw = self.plot_widget
+            ci = pw.curves.get(var_name)
+            before = {}
+            if ci is not None:
+                before = {var_name: style_state(ci)}
             updated = self._apply_color_to_curve(var_name, color.name())
             # 更新表格样式格色块（仅当颜色实际应用时；变量已删则不刷）
             if updated:
                 style_cell = self.var_table.cellWidget(row, 3)
-                ci = self.plot_widget.curves.get(var_name)
+                ci = pw.curves.get(var_name)
                 if style_cell is not None and ci is not None:
                     style_cell.set_state(color.name(), _style_summary(ci))
+                after = {var_name: style_state(ci)}
+                if after != before:
+                    push_undo_command(
+                        pw.window(),
+                        CurveStyleCommand(
+                            f"修改 {var_name} 颜色", pw, before, after
+                        ),
+                    )
 
     def dragEnterEvent(self, event):
         """拖拽进入事件"""

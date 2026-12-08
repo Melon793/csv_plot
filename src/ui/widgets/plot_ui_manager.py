@@ -1006,6 +1006,13 @@ class LegendTextBrowser(QTextBrowser):
         mcm = pw._multi_curve_manager
         key, value = next(iter(picked.items()))
         changed = 0
+        from src.ui.undo_commands import CurveStyleCommand, push_undo_command, style_state
+
+        before = {
+            name: style_state(pw.curves[name])
+            for name in names
+            if name in pw.curves
+        }
         previous_batch = getattr(pw, "_batch_adding", False)
         pw._batch_adding = True
         try:
@@ -1038,6 +1045,18 @@ class LegendTextBrowser(QTextBrowser):
             pw._batch_adding = previous_batch
         if changed:
             pw.curves_changed.emit()
+            after = {
+                name: style_state(pw.curves[name])
+                for name in before
+                if name in pw.curves
+            }
+            if after != before:
+                push_undo_command(
+                    pw.window(),
+                    CurveStyleCommand(
+                        f"修改 {changed} 个变量样式", pw, before, after
+                    ),
+                )
             main_window = pw.window()
             show = getattr(main_window, "_show_status_message", None)
             if key == "color":

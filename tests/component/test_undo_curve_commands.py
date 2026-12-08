@@ -279,3 +279,141 @@ def test_undo_stack_cleared_on_structural_action(curve_env):
     pw.window()._clear_undo_stack("清空当前页")
     assert stack.undo_depth() == 0
     assert stack.can_undo is False
+
+
+# ---------------------------------------------------------------------------
+# 样式 / 显示名 / 换算
+# ---------------------------------------------------------------------------
+
+
+def test_style_change_then_undo_restores(curve_env):
+    """改色后撤销：颜色回到原值，pen 同步刷回。"""
+    from src.ui.undo_commands import CurveStyleCommand, push_undo_command, style_state
+
+    _, pw = curve_env
+    stack = _stack(pw)
+    name = NAMES[0]
+    original = pw.curves[name].color
+
+    before = {name: style_state(pw.curves[name])}
+    assert pw._multi_curve_manager.apply_curve_color(name, "red")
+    after = {name: style_state(pw.curves[name])}
+    assert after != before
+    push_undo_command(
+        pw.window(), CurveStyleCommand(f"修改 {name} 颜色", pw, before, after)
+    )
+
+    assert stack.undo() is not None
+    assert pw.curves[name].color == original
+
+
+def test_display_name_change_then_undo_restores(curve_env):
+    """改显示名后撤销：图例文字回到原值。"""
+    dlg, pw = curve_env
+    stack = _stack(pw)
+    name = NAMES[0]
+    before = {"display_name": pw.curves[name].display_name}
+
+    edit = dlg.var_table.cellWidget(dlg._row_of_var(name), 2)
+    edit.setText("自定义名")
+    dlg._on_legend_name_changed(name, edit)
+    assert pw.curves[name].display_name == "自定义名"
+    assert stack.undo_depth() == 1
+
+    stack.undo()
+    assert pw.curves[name].display_name == before["display_name"]
+
+
+def test_transform_change_then_undo_restores(curve_env):
+    """改换算后撤销：factor / offset 回到原值，曲线数据重投影回原值。"""
+    from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+    dlg, pw = curve_env
+    stack = _stack(pw)
+    name = NAMES[0]
+    before = {
+        "factor": pw.curves[name].factor,
+        "offset": pw.curves[name].offset,
+    }
+    y_before = pw.curves[name].y_data.copy()
+
+    assert pw._multi_curve_manager.apply_curve_transform(name, 2.0, 1.0)
+    after = {
+        "factor": pw.curves[name].factor,
+        "offset": pw.curves[name].offset,
+    }
+    push_undo_command(
+        pw.window(), CurveDisplayCommand(f"修改 {name} 换算", pw, name, before, after)
+    )
+    assert stack.undo_depth() == 1
+
+    stack.undo()
+    assert pw.curves[name].factor == before["factor"]
+    assert pw.curves[name].offset == before["offset"]
+    assert pw.curves[name].y_data == pytest.approx(y_before)
+
+
+def test_batch_color_reset_then_undo_restores(curve_env):
+    """批量重排颜色后撤销：每条曲线颜色回到原值。"""
+    from src.ui.undo_commands import (
+        CurveColorResetCommand,
+        push_undo_command,
+    )
+
+    dlg, pw = curve_env
+    stack = _stack(pw)
+
+    # 先统一改成红色，让「重排默认色」真的产生改动
+    for name in list(pw.curves):
+        pw._multi_curve_manager.apply_curve_color(name, "red")
+    before = {name: ci.color for name, ci in pw.curves.items()}
+
+    dlg.reset_curve_colors()
+    after = {name: ci.color for name, ci in pw.curves.items()}
+    assert after != before
+    push_undo_command(
+        pw.window(),
+        CurveColorResetCommand("重排曲线颜色", pw, before, after),
+    )
+
+    stack.undo()
+    assert {name: ci.color for name, ci in pw.curves.items()} == before
+
+
+def test_style_and_display_commands_do_not_clobber_each_other(curve_env):
+    """样式命令与显示命令各写各的字段：撤销顺序交错也不互相覆盖。"""
+    from src.ui.undo_commands import (
+        CurveDisplayCommand,
+        CurveStyleCommand,
+        push_undo_command,
+        style_state,
+    )
+
+    _, pw = curve_env
+    stack = _stack(pw)
+    name = NAMES[0]
+
+    # 先改样式，再改显示名
+    style_before = {name: style_state(pw.curves[name])}
+    pw._multi_curve_manager.apply_curve_color(name, "red")
+    style_after = {name: style_state(pw.curves[name])}
+    push_undo_command(
+        pw.window(), CurveStyleCommand("改色", pw, style_before, style_after)
+    )
+    display_before = {"display_name": pw.curves[name].display_name}
+    pw._multi_curve_manager.apply_curve_display_name(name, "新名")
+    display_after = {"display_name": pw.curves[name].display_name}
+    push_undo_command(
+        pw.window(),
+        CurveDisplayCommand("改名", pw, name, display_before, display_after),
+    )
+
+    stack.undo()  # 撤销改名
+    assert pw.curves[name].display_name == display_before["display_name"]
+    assert pw.curves[name].color == style_after[name]["color"], "撤销改名不得回退颜色"
+
+    stack.undo()  # 撤销改色
+    assert pw.curves[name].color == style_before[name]["color"]
+    assert pw.curves[name].display_name == display_before["display_name"], (
+        "撤销改色不得回退显示名"
+    )
