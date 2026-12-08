@@ -84,8 +84,27 @@ _NOISE_SOURCE_NAMES = frozenset({"channel inserted by python script"})
 # 正则
 # ---------------------------------------------------------------------------
 
-#: v4 的 CN/HD 注释是 XML，正文包在 <TX> 内；实测真实文件为单行、合成文件带换行
-_TX_RE = re.compile(r"<TX>(.*?)</TX>", re.S)
+#: v4 的 CN/HD 注释是 XML，正文包在 <TX> 内；实测真实文件为单行、合成文件带换行。
+#: 容许 <TX > 这类带空格的写法：CANape 写出的标签形态会变，只认死 "<TX>"
+#: 会在一种真实文件上漏判（漏判的后果见下方 _TX_EMPTY_RE 的注释）。
+_TX_RE = re.compile(r"<TX\s*>(.*?)</TX\s*>", re.S)
+
+#: 自闭合空正文标签 <TX/>：实测 CANape 对「该通道没有人工注释」写的就是它
+#: （真实 mf4 里 9176/13690 个通道命中，占 67%）。
+#:
+#: 它**不是成对标签**，<TX>…</TX> 的正则永远匹配不到 —— 一旦漏判，
+#: extract_tx 会走"没匹配到 TX"的兜底分支，把整段 <CNcomment> XML
+#: 当成"可读正文"直出到界面（实测现象：变量信息窗口的「通道注释」行
+#: 显示一整串 <CNcomment xmlns=…><TX/>…</CNcomment>）。
+#:
+#: 故必须单独识别：命中即表示正文为空，返回空串而不是原文。
+_TX_EMPTY_RE = re.compile(r"<TX\s*/>")
+
+#: 已知 XML 根标签：抽完正文后若结果仍以这些开头，说明它是**没解析开的
+#: XML**，不能当"可读正文"直出（否则又是一整串标签漏到界面上）。
+#: 只认这两个已知根标签，不认裸 "<"：正文本来就可能是 "< 5 degC margin"
+#: 这类以尖括号开头的正常文本（由 tests/unit/data/test_mdf_attribution.py 钉住）。
+_XML_ROOTS = ("<CNcomment", "<HDcomment")
 
 #: 通道名内嵌设备：'WaterTemp\XCP:1' / 'x\XCP:1#RAMCal'
 _DEVICE_IN_NAME_RE = re.compile(r"^(?P<base>[^\\]+)\\(?P<dev>[^\\]*[:#][^\\]*)$")
@@ -198,6 +217,9 @@ def extract_tx(text) -> str:
       （单行）；
     - v4 合成文件 / HD 注释：带换行的 ``<TX>`` 段；
     - v3：不是 XML，原样返回。
+    - **空正文**：`<TX/>` 自闭合标签（实测真实 mf4 里 67% 的通道是它）——
+      不是成对标签，成对正则匹配不到，必须显式识别后返回空串。否则会走
+      "没匹配到 TX"的兜底，把整段 `<CNcomment>` XML 当正文直出到界面。
 
     可重入：asammdf 写 MDF3 的 header 注释时会对正文**再包一层并转义**（实测
     合成 v3 文件读回为 ``<HDcomment><TX>&lt;HDcomment&gt;&lt;TX&gt;Database: …``），
@@ -214,12 +236,20 @@ def extract_tx(text) -> str:
         body = html.unescape(match.group(1))
         unescaped = True
     if not unescaped:
+        # 自闭合空正文：这一段注释本来就没有人工内容，返回空串。
+        # 不走这个分支就会把整段 <CNcomment> XML 当正文直出（实测 67% 的通道）
+        if _TX_EMPTY_RE.search(body):
+            return ""
         body = html.unescape(body)
     lines = [ln.strip() for ln in body.splitlines()]
     # 去掉尾部噪声行（实测 CANape 在 HD 正文末尾写了一行孤立的 '§@'）
     while lines and lines[-1] in _HD_NOISE_LINES:
         lines.pop()
-    return "\n".join(lines).strip()
+    out = "\n".join(lines).strip()
+    # 兜底：结果仍以已知 XML 根标签开头 = 没解析开，丢弃而不是直出整串标签
+    if out.startswith(_XML_ROOTS):
+        return ""
+    return out
 
 
 def channel_aux_text(channel: dict) -> str:
