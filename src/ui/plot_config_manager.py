@@ -338,6 +338,10 @@ class PlotConfigManager(QObject):
         self, main_window, config: PlotSessionConfig, *, identity_snapshot=None
     ) -> bool:
         """将配置应用到 MainWindow（模板 v2：逐页应用）。"""
+        # 模板套用改了曲线集与页布局，旧命令一律作废（需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(main_window, "套用模板")
         try:
             from src.core.template_identity import resolve_identity_snapshot
 

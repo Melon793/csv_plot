@@ -1490,7 +1490,11 @@ class PlotVariableEditorDialog(QDialog):
         for name, info in self.plot_widget.curves.items():
             if name not in reordered:
                 reordered[name] = info
-        self.plot_widget.curves = reordered
+        # 原地重排：换掉 dict 对象会让持有旧引用的订阅者永久失效
+        # （撤销回放也依赖同一 dict 对象，见 undo_commands.restore_plot_assets）
+        curves = self.plot_widget.curves
+        curves.clear()
+        curves.update(reordered)
         self.plot_widget.update_legend()
         # 立即刷新光标显示顺序
         self.plot_widget._clear_cursor_items()

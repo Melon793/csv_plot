@@ -1087,7 +1087,23 @@ class LayoutManager(MainWindowBaseManager):
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             r, c = dlg.values()
+            from src.ui.undo_commands import (
+                PageVisibilityCommand,
+                push_undo_command,
+                snapshot_page_layout,
+            )
+
+            # 行列变更入撤销栈（页级结构命令，需求 v0.7 §5.1 #7）
+            before = snapshot_page_layout(target)
             self.set_plots_visible(r, c, page=target)
+            after = snapshot_page_layout(target)
+            if before is not None and after is not None and after != before:
+                push_undo_command(
+                    self.mw,
+                    PageVisibilityCommand(
+                        f"调整可见行列 {r}×{c}", target, before, after
+                    ),
+                )
             if hasattr(self.mw, 'plot_config_manager'):
                 self.mw.plot_config_manager.save_auto_save(self.mw)
         dlg.deleteLater()
@@ -1137,6 +1153,10 @@ class LayoutManager(MainWindowBaseManager):
             unlock = getattr(self.mw, "set_x_axis_locked", None)
             if unlock is not None:
                 unlock(False, reason="时间基准已改变")
+            # 时间基准变了，曲线数据域全变：旧命令一律作废（需求 §2.2 / FR8）
+            from src.ui.undo_commands import clear_undo_stack
+
+            clear_undo_stack(self.mw, "时间修正")
         self.mw.factor = new_factor
         self.mw.offset = new_offset
         self.mw._is_time_correction_active = True
@@ -1368,6 +1388,10 @@ class LayoutManager(MainWindowBaseManager):
         if page is None or not hasattr(page, "build_matrix"):
             logger.warning("[LAYOUT] create_subplots_matrix: 当前没有可用页，忽略")
             return
+        from src.ui.undo_commands import clear_undo_stack
+
+        # 建矩阵改了页级结构：旧命令一律作废（需求 §2.2 / FR8）
+        clear_undo_stack(self.mw, "建立子图矩阵")
         page.build_matrix(m, n, deps=getattr(page, "services", None))
 
     def set_row_height(self, row: int, percentage: int) -> None:

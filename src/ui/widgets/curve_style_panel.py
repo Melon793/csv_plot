@@ -660,14 +660,16 @@ def apply_curve_panel_picks(pw, var_name: str, picked: dict[str, str]) -> None:
             if callable(show):
                 show(f"已切换 {var_name} 样式：{LINE_PRESET_LABELS[value]}")
 
-    after = {var_name: style_state(pw.curves[var_name])}
-    if after != before:
-        push_undo_command(
-            main_window,
-            CurveStyleCommand(
-                f"修改 {var_name} 样式", pw, before, after
-            ),
-        )
+    after_ci = pw.curves.get(var_name)
+    if after_ci is not None:
+        after = {var_name: style_state(after_ci)}
+        if after != before:
+            push_undo_command(
+                main_window,
+                CurveStyleCommand(
+                    f"修改 {var_name} 样式", pw, before, after
+                ),
+            )
 
 
 def exec_curve_panel(pw, var_name: str, global_pos: QPoint) -> None:
@@ -721,10 +723,20 @@ def exec_curve_panel(pw, var_name: str, global_pos: QPoint) -> None:
     color_name = color.name()
 
     # 对话框关闭后二次复查 + 同色 no-op
-    if var_name not in pw.curves or pw.curves[var_name].color == color_name:
+    ci_now = pw.curves.get(var_name)
+    if ci_now is None or ci_now.color == color_name:
         return
+    from src.ui.undo_commands import CurveStyleCommand, push_undo_command, style_state
+
+    before = {var_name: style_state(ci_now)}
     if pw._multi_curve_manager.apply_curve_color(var_name, color_name):
         main_window = pw.window()
+        after = {var_name: style_state(pw.curves[var_name])}
+        if after != before:
+            push_undo_command(
+                main_window,
+                CurveStyleCommand(f"修改 {var_name} 颜色", pw, before, after),
+            )
         show = getattr(main_window, "_show_status_message", None)
         if callable(show):
             show(f"已修改 {var_name} 颜色")

@@ -137,3 +137,30 @@ def test_undo_on_empty_stack_returns_none():
     assert stack.redo() is None
     assert stack.peek_undo_label() is None
     assert stack.peek_redo_label() is None
+
+
+def test_replay_guard_covers_the_whole_replay():
+    """回放期抑制必须覆盖整段回放：命令执行期间 in_undo_replay() 为真。
+
+    否则回放触发的副作用（如页签拖动引发 tabMoved → 同步 pages 顺序）
+    会被当成用户操作再推一条命令。
+    """
+    from src.core.undo_stack import in_undo_replay
+
+    stack = UndoStack()
+    observed: list[bool] = []
+
+    class GuardCommand(FakeCommand):
+        def undo(self) -> bool:
+            observed.append(in_undo_replay())
+            return super().undo()
+
+        def redo(self) -> bool:
+            observed.append(in_undo_replay())
+            return super().redo()
+
+    stack.push(GuardCommand("受守卫的命令"))
+    stack.undo()
+    stack.redo()
+    assert observed == [True, True]
+    assert in_undo_replay() is False

@@ -15,7 +15,7 @@ UI 状态栏播报——播报出口在主窗口（需求 v0.7 §5.5）。
 from __future__ import annotations
 
 import weakref
-from contextlib import contextmanager
+
 from dataclasses import dataclass, field
 
 from PySide6.QtWidgets import (
@@ -27,30 +27,34 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
-from src.core.config import widget_alive
+from src.core.config import safe_qt_op, widget_alive
+from src.core.undo_stack import in_undo_replay, undo_replay_guard
 
-#: 回放深度计数（> 0 表示正在回放）
-_REPLAY_DEPTH = 0
-
-
-@contextmanager
-def undo_replay_guard():
-    """回放期抑制守卫：期间所有 push 入口直接 return。
-
-    回放全在主线程，故用模块级计数判定，不看线程——跨线程的 push 在本仓
-    不存在（命令都只碰主线程上的页与子图）。
-    """
-    global _REPLAY_DEPTH
-    _REPLAY_DEPTH += 1
-    try:
-        yield
-    finally:
-        _REPLAY_DEPTH -= 1
-
-
-def in_undo_replay() -> bool:
-    """当前是否处于回放期。"""
-    return _REPLAY_DEPTH > 0
+#: 回放守卫住在 ``src/core/undo_stack.py``（栈在执行命令时用它包住整段回放，
+#: 期间所有 push 入口一律 return）；此处转出以保持 UI 侧单一入口。
+__all__ = [
+    "CommandBase",
+    "CurveAddCommand",
+    "CurveColorResetCommand",
+    "CurveDisplayCommand",
+    "CurveOrderCommand",
+    "CurveRemoveCommand",
+    "CurveStyleCommand",
+    "CurveVisibleBatchCommand",
+    "CurveVisibleCommand",
+    "InvalidRemoveCommand",
+    "InvalidReplaceCommand",
+    "PlotAssets",
+    "focus_in_text_editor",
+    "in_undo_replay",
+    "push_asset_command",
+    "push_undo_command",
+    "push_visibility_command",
+    "restore_plot_assets",
+    "snapshot_plot_assets",
+    "style_state",
+    "undo_replay_guard",
+]
 
 
 def focus_in_text_editor() -> bool:
@@ -247,6 +251,11 @@ def restore_plot_assets(pw, assets: PlotAssets) -> bool:
         x_width = _view_x_width(pw)
         for name, ci in assets.curves.items():
             pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
+        if not assets.curves:
+            # 子图被清空（撤销「新增」的最后一条）：与删除链同口径重置
+            # limits 与 vline bounds，否则 Y 视野残留上一条曲线的范围
+            pw._reset_plot_limits()
+            pw._update_vline_bounds_from_data()
         previous_batch = getattr(pw, "_batch_adding", False)
         pw._batch_adding = True
         try:
@@ -260,6 +269,9 @@ def restore_plot_assets(pw, assets: PlotAssets) -> bool:
         return False
 
     pw.curves_changed.emit()
+    notify = getattr(pw, "notify_source_candidate", None)
+    if callable(notify):
+        safe_qt_op(notify, "曲线")
     _refresh_mark_stats(pw)
     _restore_table_selection(pw, assets.table_selection)
     _restore_x_axis_lock(pw, assets.x_axis_locked)
@@ -405,6 +417,7 @@ def _apply_visibility_state(pw, states: dict) -> bool:
     from src.core.data_types import resolve_symbol_show
 
     changed: dict[str, bool] = {}
+    invalid_changed = False
     for name, want in states.items():
         ci = pw.curves.get(name)
         if ci is not None:
@@ -414,8 +427,10 @@ def _apply_visibility_state(pw, states: dict) -> bool:
         invalid = getattr(pw, "invalid_curves", None) or {}
         ref = invalid.get(name)
         if ref is not None:
-            ref.visible_preference = bool(want)
-    if not changed:
+            if ref.visible_preference != want:
+                ref.visible_preference = bool(want)
+                invalid_changed = True
+    if not changed and not invalid_changed:
         return True
 
     for name, visible in changed.items():
@@ -521,6 +536,7 @@ def _apply_style_state(pw, var_name: str, state: dict) -> bool:
     ci = pw.curves.get(var_name)
     if ci is None:
         return False
+    old = {name: getattr(ci, name) for name in state}
     for name, value in state.items():
         setattr(ci, name, value)
     if ci.curve is not None:
@@ -529,6 +545,9 @@ def _apply_style_state(pw, var_name: str, state: dict) -> bool:
                 ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
             )
         except Exception:
+            # 回滚字段：标量类失败必须零改动
+            for name, value in old.items():
+                setattr(ci, name, value)
             return False
     # symbol 判定必须按当前视野宽度现算：show_symbols 不缓存
     pw._apply_curve_style(var_name, resolve_symbol_show(ci, _view_x_width(pw)))
@@ -583,6 +602,7 @@ def _apply_display_state(pw, var_name: str, fields: dict) -> bool:
 
     ci = pw.curves.get(var_name)
     if ci is not None:
+        old = {key: getattr(ci, key) for key in fields}
         for key, value in fields.items():
             setattr(ci, key, value)
         if "factor" in fields or "offset" in fields:
@@ -593,6 +613,10 @@ def _apply_display_state(pw, var_name: str, fields: dict) -> bool:
                         ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
                     )
                 except Exception:
+                    # 回滚字段与重投影：标量类失败必须零改动
+                    for key, value in old.items():
+                        setattr(ci, key, value)
+                    reproject(ci)
                     return False
             pw._update_axes_for_multi_curve(allow_y_expand=False)
     else:
@@ -715,3 +739,106 @@ def push_visibility_command(main_window, pw, label: str, before: dict, after: di
         main_window, CurveVisibleBatchCommand(label, pw, before, after)
     )
 
+
+def clear_undo_stack(main_window, reason: str) -> None:
+    """清空主窗口的撤销栈（结构性动作之后，幂等）。
+
+    结构性动作改了「命令快照依赖的状态」，栈里的旧命令一律作废
+    （需求 FR8：禁止「既不入栈也不清栈」）。
+    宿主替身没有撤销栈时静默跳过。
+    """
+    clear = getattr(main_window, "_clear_undo_stack", None)
+    if callable(clear):
+        clear(reason)
+
+
+
+# ---------------------------------------------------------------------------
+# 页级可见性 / 行列 / 行高
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PageLayoutState:
+    """页级布局快照：可见行列 + 逐行行高。
+
+    **不含 ``saved_mark_range``**：那是 mw 级全局量，页级命令写它会波及
+    他页 region，且 ``restore_mark_regions`` 会回读覆盖（需求 F36 / Q11）。
+    """
+
+    rows_current: int = 1
+    cols_current: int = 1
+    row_height_factors: dict = field(default_factory=dict)
+
+
+def snapshot_page_layout(page) -> PageLayoutState | None:
+    """抓一页的可见行列与逐行行高。"""
+    if page is None:
+        return None
+    try:
+        return PageLayoutState(
+            rows_current=int(getattr(page, "rows_current", 1) or 1),
+            cols_current=int(getattr(page, "cols_current", 1) or 1),
+            row_height_factors=dict(getattr(page, "row_height_factors", {}) or {}),
+        )
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _refresh_mark_stats_for_page(page) -> None:
+    services = getattr(page, "services", None)
+    request = getattr(
+        getattr(services, "layout_manager", None),
+        "request_mark_stats_refresh",
+        None,
+    )
+    if callable(request):
+        request(immediate=True)
+
+
+def restore_page_layout(page, state: PageLayoutState) -> bool:
+    """把一页的可见行列与行高恢复成快照状态。
+
+    顺序：**先写回逐行行高**，再 ``apply_visibility`` —— 后者内部的
+    ``adjust_stretch_and_range`` 会按 ``row_height_factors`` 重算 rowStretch，
+    顺序反了行高会被覆盖（需求 F23）。
+
+    已建矩阵只增不减，故 ``_built_rows`` / ``_built_cols`` 不还原：还原后
+    可见区与行高与执行前一致，多出来的隐藏格不可见也不影响渲染。
+    """
+    if page is None:
+        return False
+    try:
+        factors = dict(state.row_height_factors or {})
+        page.row_height_factors.clear()
+        page.row_height_factors.update(factors)
+        # set_row_height 内部按整份 row_height_factors 重算各行 stretch：
+        # 调一次即可让所有行归位（它会把触发行补进 dict，之后再还原精确内容）
+        page.set_row_height(0, int(factors.get(0, 100)))
+        page.row_height_factors.clear()
+        page.row_height_factors.update(factors)
+        page.apply_visibility(int(state.rows_current), int(state.cols_current))
+    except Exception:
+        return False
+    _refresh_mark_stats_for_page(page)
+    return True
+
+
+class PageVisibilityCommand(CommandBase):
+    """可见性 / 行列 / 行高（结构类）。"""
+
+    def __init__(self, label: str, page, before: PageLayoutState, after: PageLayoutState) -> None:
+        super().__init__(label, pages=[page])
+        self._page_ref = weakref.ref(page)
+        self._before = before
+        self._after = after
+
+    @property
+    def page(self):
+        return self._page_ref()
+
+    def undo(self) -> bool:
+        return restore_page_layout(self.page, self._before)
+
+    def redo(self) -> bool:
+        return restore_page_layout(self.page, self._after)

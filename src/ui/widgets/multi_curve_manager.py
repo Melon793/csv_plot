@@ -1775,6 +1775,11 @@ class MultiCurveManager:
         空载荷或全部失败时不清空、不重置坐标，也不发出成功播报。清空或提交
         异常时恢复替换前资产并返回 False，不把半成品当作成功替换。
         """
+        from src.ui.undo_commands import clear_undo_stack
+
+        # Shift 替换自带快照回滚，但栈里的旧命令仍引用被替换掉的曲线：
+        # 不清栈则撤销会把旧曲线搬回来（需求 §2.2 / FR8）
+        clear_undo_stack(self.pw.window(), "Shift 拖入替换")
         names = list(dict.fromkeys(
             name.strip()
             for name in (var_names or [])

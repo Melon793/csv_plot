@@ -3473,6 +3473,7 @@ class MainWindow(QMainWindow):
             return
         if self.reject_when_loading(verb):
             return
+        depth_before = stack.undo_depth() if is_undo else stack.redo_depth()
         try:
             command = stack.undo() if is_undo else stack.redo()
         except Exception:
@@ -3482,7 +3483,13 @@ class MainWindow(QMainWindow):
             self._show_status_message(f"{verb}失败，操作未完成")
             return
         if command is None:
-            self._show_status_message(f"{verb}失败，操作未完成")
+            # 目标失效（页被关 / 子图被销毁）时命令被整条丢弃（栈深变小），
+            # 与「命令执行失败」分开播报：前者不是用户的操作出错。
+            depth_after = stack.undo_depth() if is_undo else stack.redo_depth()
+            if depth_after < depth_before:
+                self._show_status_message(f"{verb}失败：该操作已失效")
+            else:
+                self._show_status_message(f"{verb}失败，操作未完成")
             return
         self._show_status_message(f"已{verb}：{command.label}")
 

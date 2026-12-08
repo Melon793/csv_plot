@@ -490,10 +490,12 @@ class LegendTextBrowser(QTextBrowser):
             )
 
             before = snapshot_plot_assets(pw)
-            pw.remove_variable_from_plot(var_name)
-            push_asset_command(
-                main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
-            )
+            # 删除失败（变量已不在）不得入栈：否则栈里多一条空命令，
+            # 撤销它会白跑一遍完整刷新链
+            if pw.remove_variable_from_plot(var_name):
+                push_asset_command(
+                    main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
+                )
             if main_window is not None and hasattr(main_window, "layout_manager"):
                 main_window.layout_manager.request_mark_stats_refresh()
         elif chosen is act_solo:
@@ -686,10 +688,12 @@ class LegendTextBrowser(QTextBrowser):
             )
 
             before = snapshot_plot_assets(pw)
-            pw.remove_variable_from_plot(var_name)
-            push_asset_command(
-                main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
-            )
+            # 删除失败（变量已不在）不得入栈：否则栈里多一条空命令，
+            # 撤销它会白跑一遍完整刷新链
+            if pw.remove_variable_from_plot(var_name):
+                push_asset_command(
+                    main_window, pw, before, CurveRemoveCommand, f"删除曲线 {var_name}"
+                )
             if main_window is not None and hasattr(main_window, "layout_manager"):
                 main_window.layout_manager.request_mark_stats_refresh()
             if callable(show):
@@ -1124,6 +1128,11 @@ class LegendTextBrowser(QTextBrowser):
         get_shelf = getattr(main_window, "get_curve_shelf", None)
         if not callable(get_shelf):
             return
+        # 暂存区条目集改动不可逆（同名覆盖 / 剪切延迟删源）：统一清栈
+        # （需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(main_window, "曲线入暂存区")
         from src.ui.widgets.curve_shelf import ShelfEntry
 
         dialog = get_shelf()

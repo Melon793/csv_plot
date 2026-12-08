@@ -15,10 +15,34 @@ redo 链清理与变更通知，不碰任何绘图状态。
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Callable, Protocol
 
 #: 栈深度上限（需求 D2：50 步）
 DEFAULT_UNDO_LIMIT = 50
+
+#: 回放深度计数（> 0 表示正在回放）
+_REPLAY_DEPTH = 0
+
+
+@contextmanager
+def undo_replay_guard():
+    """回放期抑制守卫：期间所有 push 入口直接 return。
+
+    回放全在主线程，故用模块级计数判定，不看线程——跨线程的 push 在本仓
+    不存在（命令都只碰主线程上的页与子图）。
+    """
+    global _REPLAY_DEPTH
+    _REPLAY_DEPTH += 1
+    try:
+        yield
+    finally:
+        _REPLAY_DEPTH -= 1
+
+
+def in_undo_replay() -> bool:
+    """当前是否处于回放期。"""
+    return _REPLAY_DEPTH > 0
 
 
 class Command(Protocol):
@@ -108,8 +132,9 @@ class UndoStack:
             self._undo.pop()
             self._notify()
             return None
-        if not command.undo():
-            return None
+        with undo_replay_guard():
+            if not command.undo():
+                return None
         self._undo.pop()
         self._redo.append(command)
         self._notify()
@@ -127,8 +152,9 @@ class UndoStack:
             self._redo.pop()
             self._notify()
             return None
-        if not command.redo():
-            return None
+        with undo_replay_guard():
+            if not command.redo():
+                return None
         self._redo.pop()
         self._undo.append(command)
         self._notify()
