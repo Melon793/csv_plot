@@ -1,7 +1,7 @@
-"""共享图标按钮：bar（图标左 + 文字右）/ status（纯图标）/ placeholder（虚线占位槽）。
+"""共享图标按钮：bar（图标左 + 文字右）/ status（纯图标）。
 
 与导出工作台 ribbon.py 的 RibbonButton 同源，但只保留 bar/status 两种实心变体
-与本轮新增的 placeholder 占位槽（tool/swatch 及其依赖留在导出分支）。
+（tool/swatch 及其依赖留在导出分支）。
 
 要点：
 - 内容全部自绘（系统箭头不画）；禁用时不画角标。
@@ -38,10 +38,6 @@ BAR_MIN_STROKE_WIDTH = 1.5
 STATUS_ICON_SIZE = 22
 #: 折叠（紧凑）态的按钮宽（像素）
 COMPACT_WIDTH = 30
-#: placeholder 变体的边长（像素）：与 bar 按钮同高，否则它会顶高顶栏行
-PLACEHOLDER_SIZE = 28
-#: placeholder 字形的不透明度（设计稿 iconslot 为 .55）
-PLACEHOLDER_ALPHA = 140
 #: 标签左右内边距（像素）
 BAR_PADDING_X = 10
 #: 图标与文字之间的间隙（像素）
@@ -61,8 +57,7 @@ class RibbonButton(QToolButton):
 
     variant:
     - ``bar``：顶栏按钮，图标左、文字右；
-    - ``status``：状态栏紧凑按钮，只有图标；
-    - ``placeholder``：虚线描边的占位槽（预留入口），不可聚焦、不可用。
+    - ``status``：纯图标按钮（状态栏紧凑按钮、顶栏右端的撤销 / 重做）。
 
     ``indicator`` 为右下角角标（ACCENT 小勾），供「自动恢复已开」这类状态提示；
     它与 ``set_compact`` 互不影响。
@@ -98,12 +93,9 @@ class RibbonButton(QToolButton):
         self.setCursor(Qt.CursorShape.ArrowCursor)
         if variant == "bar":
             self.setFixedHeight(BAR_BUTTON_HEIGHT)
-        elif variant == "status":
-            self.setFixedSize(COMPACT_WIDTH, COMPACT_WIDTH)
         else:
-            self.setFixedSize(PLACEHOLDER_SIZE, PLACEHOLDER_SIZE)
-            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.setEnabled(False)
+            # status：纯图标按钮，固定 30×30（顶栏右端那两枚另按顶栏行高压高度）
+            self.setFixedSize(COMPACT_WIDTH, COMPACT_WIDTH)
         self.setText(text)
         self.setToolTip(tooltip)
         #: 焦点是否来自键盘导航（Tab/Backtab/快捷键）：只有这种焦点才画焦点环
@@ -217,9 +209,7 @@ class RibbonButton(QToolButton):
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            if self.variant == "placeholder":
-                self._paint_placeholder(painter)
-            elif self.variant == "status":
+            if self.variant == "status":
                 self._paint_status(painter)
             else:
                 self._paint_bar(painter)
@@ -338,31 +328,6 @@ class RibbonButton(QToolButton):
             self.icon_size,
             min_stroke=GLYPH_MIN_STROKE_WIDTH,
         )
-        painter.restore()
-
-    def _paint_placeholder(self, painter: QPainter) -> None:
-        """虚线描边圆角槽 + 55% 不透明的字形（预留入口，无任何行为）。"""
-
-        painter.setPen(
-            QPen(
-                QColor(theme.TEXT_MUTED),
-                1.0,
-                Qt.PenStyle.DashLine,
-                Qt.PenCapStyle.RoundCap,
-            )
-        )
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(
-            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0
-        )
-        color = QColor(theme.TEXT_MUTED)
-        color.setAlpha(PLACEHOLDER_ALPHA)
-        painter.save()
-        painter.translate(
-            (self.width() - self.icon_size) / 2.0,
-            (self.height() - self.icon_size) / 2.0,
-        )
-        draw_glyph(painter, self.icon_kind, color, self.icon_size)
         painter.restore()
 
     def _paint_bar_label(self, painter: QPainter, color: QColor) -> None:

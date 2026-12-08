@@ -1,9 +1,8 @@
-"""主窗口顶部条：8 枚图标按钮 / 撤销重做占位槽 / 清空当前页撤出 / 窄窗折叠。"""
+"""主窗口顶部条：8 枚图标按钮 / 撤销重做按钮 / 清空当前页撤出 / 窄窗折叠。"""
 
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
 from src.ui.widgets.ribbon_button import COMPACT_WIDTH, RibbonButton
@@ -81,20 +80,18 @@ def test_each_button_tooltip_mentions_shortcut(main_window):
     assert by_label["模板"].toolTip(), "模板按钮必须有 tooltip"
 
 
-def test_undo_redo_placeholders_are_inert(main_window):
-    """撤销/重做占位槽：不可聚焦、不可用、无点击响应、tooltip 写明未落地。"""
+def test_undo_redo_buttons_are_real_and_disabled_when_stack_empty(main_window):
+    """撤销 / 重做按钮：真实可用入口；栈空时禁用但保持可见。"""
 
-    for button in (
-        main_window._undo_placeholder_btn,
-        main_window._redo_placeholder_btn,
-    ):
-        assert button.focusPolicy() == Qt.FocusPolicy.NoFocus
-        assert button.isEnabled() is False
-        assert "尚未落地" in button.toolTip()
-        clicks = []
-        button.clicked.connect(lambda: clicks.append(True))
-        button.click()
-        assert not clicks, "占位槽不得响应点击"
+    for button in (main_window._undo_btn, main_window._redo_btn):
+        assert isinstance(button, RibbonButton)
+        assert button.text() == "", "无文字：走固定宽，不参与标签折叠"
+        assert button.width() == COMPACT_WIDTH
+        assert button.isEnabled() is False, "栈空时两枚按钮都应禁用"
+        assert button.isVisible() is True, "禁用不等于隐藏"
+        assert button.toolTip() in ("没有可撤销的操作", "没有可重做的操作")
+        # 不参与窄窗标签折叠（_top_bar_buttons 只收带文字的 8 枚）
+        assert button not in main_window._top_bar_buttons
 
 
 def test_clear_current_page_button_is_hidden_but_kept(main_window):
@@ -158,7 +155,8 @@ def test_top_bar_keeps_32px_row_with_clearance(main_window):
     margins = layout.contentsMargins()
     assert margins.top() == 2 and margins.bottom() == 2, "顶栏上下应各留 2px"
     assert all(b.height() == 28 for b in _buttons(main_window))
-    assert main_window._undo_placeholder_btn.height() == 28, "占位槽会顶高顶栏行"
+    assert main_window._undo_btn.height() == 28, "撤销按钮会顶高顶栏行"
+    assert main_window._redo_btn.height() == 28, "重做按钮会顶高顶栏行"
     assert layout.sizeHint().height() == 32, "顶栏行高必须仍是 32px"
 
 

@@ -34,6 +34,7 @@ from src.core.export_models import (
     CanvasSpec,
     CommitStatus,
     CursorSnapshot,
+    ExportAction,
     LengthUnit,
     OutputFormat,
     PlotFrame,
@@ -44,9 +45,12 @@ from src.core.export_models import (
 from src.core.export_png import parse_png
 from src.core.export_settings import parse_export_preferences
 from src.core.export_svg import parse_svg
-from src.core.settings import ConfigKey
+from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.canvas_panel import CanvasPanel
-from src.ui.export.export_workbench_service import ExportWorkbenchService
+from src.ui.export.export_workbench_service import (
+    CANCEL_AFFORDANCE_DELAY_MS,
+    ExportWorkbenchService,
+)
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import (
     BAR_BUTTON_HEIGHT,
@@ -1254,13 +1258,15 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
         else "PNG 正在编码和写入"
     )
     assert expected_progress in wb.status_bar.currentMessage()
-    button = service._cancel_export_button
-    assert button is not None and not button.isHidden()
-    button.click()
+    # 取消入口在顶栏主按钮原位，不再进状态栏。
+    assert wb.ribbon.copy_button.text() == "取消导出"
+    assert wb.ribbon.copy_button.isEnabled()
+    wb.ribbon.copy_button.click()
     qtbot.waitUntil(lambda: bool(finished), timeout=1000)
     assert finished[0][0].status == CommitStatus.CANCELLED
     assert not controller.busy
     assert wb.ribbon.export_button.isEnabled()
+    assert wb.ribbon.copy_button.text() == "复制"
     release.set()
     qtbot.waitUntil(lambda: bool(cleaned), timeout=5000)
     assert not target.exists()
@@ -1306,15 +1312,14 @@ def test_slow_render_shows_real_timer_progress_and_can_cancel_before_worker(
     deadline = time.monotonic() + 3.0
 
     def cancel_when_progress_visible():
-        button = service._cancel_export_button
-        if button is None:
+        if wb.ribbon.copy_button.text() != "取消导出":
             if time.monotonic() < deadline:
                 QTimer.singleShot(5, cancel_when_progress_visible)
             else:
                 observed["missed"] = True
             return
         observed["clicked"] = True
-        button.click()
+        wb.ribbon.copy_button.click()
 
     QTimer.singleShot(0, cancel_when_progress_visible)
     wb.ribbon.export_button.click()
@@ -1326,6 +1331,99 @@ def test_slow_render_shows_real_timer_progress_and_can_cancel_before_worker(
     assert not service.controller.busy
     assert not target.exists()
     assert wb.ribbon.export_button.isEnabled()
+
+
+def test_cancel_action_stays_in_top_bar_without_resizing_status_bar_or_canvas(
+    qapp, capture_spy
+) -> None:
+    """回归：取消入口只能在顶栏主按钮，不得撑高状态栏、不得让画布缩放。
+
+    旧实现把「取消复制」QPushButton 塞进状态栏：QStatusBar 跟着最高控件
+    变高（macOS 上 21→49px），中心画布被挤掉 28px，fit 模式重算缩放，
+    绘图先缩后涨。
+    """
+
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(QWidget())
+    wb.resize(1200, 800)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    def geometry():
+        top = wb.ribbon.top_bar
+        return (
+            wb.status_bar.height(),
+            wb.canvas_host.height(),
+            top.height(),
+            wb.ribbon.copy_button.width(),
+            wb.ribbon.export_button.mapTo(top, QPoint(0, 0)).x(),
+        )
+
+    before = geometry()
+    controller = service.controller
+    cancel_calls = []
+    stub = SimpleNamespace(
+        busy=True,
+        cancel=lambda: cancel_calls.append("cancel"),
+    )
+    try:
+        service._controller = stub
+        service._active_export_action = ExportAction.CLIPBOARD
+        service._show_export_progress()
+        for _ in range(4):
+            qapp.processEvents()
+
+        assert wb.ribbon.copy_button.text() == "取消复制"
+        assert wb.ribbon.copy_button.isEnabled()
+        assert geometry() == before, "取消入口不得改变任何一行的高度或顶栏横移"
+        assert not wb.status_bar.findChildren(QPushButton), (
+            "状态栏不得再挂取消按钮"
+        )
+
+        cancels = []
+        wb.export_cancel_requested.connect(lambda: cancels.append(True))
+        wb.ribbon.copy_button.click()
+        assert cancels == [True], "取消态下主按钮必须走取消通道"
+        assert cancel_calls == ["cancel"], "取消必须落到 controller.cancel()"
+    finally:
+        service._controller = controller
+        service._workbench.set_cancel_action(None)
+
+
+def test_cancel_affordance_delay_threshold_is_tunable(qapp) -> None:
+    """取消入口的延迟阈值是常量 + 构造参数，可按需调整。"""
+
+    service = ExportWorkbenchService.get_instance()
+    assert service._export_progress_timer.interval() == CANCEL_AFFORDANCE_DELAY_MS
+    assert service._export_progress_timer.isSingleShot()
+
+    tuned = ExportWorkbenchService(cancel_affordance_delay_ms=250)
+    try:
+        assert tuned._export_progress_timer.interval() == 250
+    finally:
+        tuned.shutdown()
+        tuned._workbench.deleteLater()
+        tuned.deleteLater()
+
+
+def test_cancel_affordance_delay_can_come_from_settings(qapp) -> None:
+    """阈值也能写在设置项里，不改代码即可调。"""
+
+    settings = AppSettings()
+    settings.set_value(ConfigKey.EXPORT_CANCEL_DELAY_MS, 300)
+    try:
+        tuned = ExportWorkbenchService()
+        try:
+            assert tuned._export_progress_timer.interval() == 300
+        finally:
+            tuned.shutdown()
+            tuned._workbench.deleteLater()
+            tuned.deleteLater()
+    finally:
+        settings.set_value(
+            ConfigKey.EXPORT_CANCEL_DELAY_MS, CANCEL_AFFORDANCE_DELAY_MS
+        )
 
 
 def test_loading_preferences_without_snapshot_does_not_overwrite_saved_canvas(

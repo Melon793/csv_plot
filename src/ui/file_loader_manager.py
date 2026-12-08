@@ -237,6 +237,15 @@ class FileLoaderManager(MainWindowBaseManager):
 
     _last_replot_result = "empty"
 
+    def _clear_undo_stack(self, reason: str) -> None:
+        """清空主窗口的撤销栈（导入 / 重载之后，幂等）。
+
+        组件测试用的宿主替身没有撤销栈，故按 hasattr 兜底。
+        """
+        clear = getattr(self.mw, "_clear_undo_stack", None)
+        if callable(clear):
+            clear(reason)
+
     @property
     def _has_valid_loader(self) -> bool:
         return hasattr(self.mw, "loader") and self.mw.loader is not None
@@ -1823,6 +1832,10 @@ class FileLoaderManager(MainWindowBaseManager):
             QMessageBox.critical(self.mw, "错误", "文件不存在，无法重新加载")
             return
 
+        # 重载会替换 curves / invalid_curves 字典对象（需求 §2.2）：
+        # 栈里的旧命令全部作废，必须清栈。
+        self._clear_undo_stack("重新加载数据")
+
         self._reload_in_progress = True
         self.mw.reload_btn.setEnabled(False)
 
@@ -1881,6 +1894,9 @@ class FileLoaderManager(MainWindowBaseManager):
             )
             self.mw.load_btn.setEnabled(True)
             return
+        # 导入会替换 curves / invalid_curves 字典对象（需求 §2.2）：
+        # 栈里的旧命令全部作废，必须清栈。
+        self._clear_undo_stack("导入数据")
         is_mdf_file = file_ext in (".mf4", ".mdf", ".dat")
         is_blf_file = file_ext == ".blf"
         is_excel_file = file_ext in (".xlsx", ".xlsm")

@@ -458,7 +458,7 @@ class MultiCurveManager:
         if callable(schedule):
             schedule(context=True)
 
-    def toggle_curve_visibility_by_name(self, var_name: str):
+    def toggle_curve_visibility_by_name(self, var_name: str, *, is_user: bool = True):
         """通过变量名切换曲线可见性（图例名称点击/拖拽恢复共用入口）。
 
         统一走 ``_apply_visibility``：差量更新 + 单次刷新 + 一次
@@ -466,11 +466,18 @@ class MultiCurveManager:
 
         Args:
             var_name: 要切换可见性的变量名
+            is_user: True=用户点击图例名称；False=程序化调用（图例拖拽
+                落位后恢复可见性），程序化路径不入撤销栈。
+
+        Returns:
+            用户路径返回「切换前的可见性」，供调用方入栈；程序化路径返回 None。
         """
         pw = self.pw
         if var_name not in pw.curves:
-            return
-        self._apply_visibility({var_name: not pw.curves[var_name].visible})
+            return None
+        before = pw.curves[var_name].visible
+        self._apply_visibility({var_name: not before})
+        return before if is_user else None
 
     def apply_curve_visibility(self, var_name: str, visible: bool) -> bool:
         """设置单曲线显隐的显式值入口（编辑器复选框等显式动作，F5）。
@@ -570,6 +577,7 @@ class MultiCurveManager:
         vline_fallback: tuple[float, float] | None = None,
         sync_min_xrange: bool = True,
         scene: bool = True,
+        allow_y_expand: bool = True,
     ) -> None:
         """批量添加收尾：补偿 _batch_adding 模式跳过的副作用（唯一权威实现）。
 
@@ -584,12 +592,14 @@ class MultiCurveManager:
                 所有 plot 重建后统一触发一次，传 False）
             scene: 是否允许写场景（游标 item / 标签）。非活动页传 False，
                 保持默认 True 以兼容既有单页调用。
+            allow_y_expand: 是否允许按窗口内数据扩张 Y 视野。撤销 / 重做
+                回放传 False：回放只还原状态，不得把用户放大的视野拉远。
         """
         pw = self.pw
         if update_header:
             self._update_header_for_curves()
 
-        self._update_axes_for_multi_curve()
+        self._update_axes_for_multi_curve(allow_y_expand=allow_y_expand)
 
         x_arrays = pw._collect_visible_curve_arrays('x_data')
         if x_arrays:
@@ -1365,7 +1375,19 @@ class MultiCurveManager:
                 )
             return
         if var_name in pw.curves:
-            self.toggle_curve_visibility_by_name(var_name)
+            before = self.toggle_curve_visibility_by_name(var_name)
+            if before is not None:
+                from src.ui.undo_commands import (
+                    CurveVisibleCommand,
+                    push_undo_command,
+                )
+
+                push_undo_command(
+                    pw.window(),
+                    CurveVisibleCommand(
+                        f"切换 {var_name} 显隐", pw, var_name, before, not before
+                    ),
+                )
         elif var_name in (getattr(pw, "invalid_curves", {}) or {}):
             main_window = pw.window()
             show = getattr(main_window, "_show_status_message", None)
@@ -1753,6 +1775,11 @@ class MultiCurveManager:
         空载荷或全部失败时不清空、不重置坐标，也不发出成功播报。清空或提交
         异常时恢复替换前资产并返回 False，不把半成品当作成功替换。
         """
+        from src.ui.undo_commands import clear_undo_stack
+
+        # Shift 替换自带快照回滚，但栈里的旧命令仍引用被替换掉的曲线：
+        # 不清栈则撤销会把旧曲线搬回来（需求 §2.2 / FR8）
+        clear_undo_stack(self.pw.window(), "Shift 拖入替换")
         names = list(dict.fromkeys(
             name.strip()
             for name in (var_names or [])

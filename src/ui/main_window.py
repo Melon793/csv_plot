@@ -17,8 +17,10 @@ from src.core.config import (  # noqa: E402
     widget_alive,
 )
 from src.core.settings import AppSettings  # noqa: E402
+from src.core.undo_stack import DEFAULT_UNDO_LIMIT, UndoStack  # noqa: E402
 from src.ui import theme  # noqa: E402
 from src.ui.drop_overlay import DropOverlay  # noqa: E402
+from src.ui.undo_commands import focus_in_text_editor  # noqa: E402
 from src.ui.variable_list import MyTableWidget  # noqa: E402
 from src.ui.variable_list import selection_summary  # noqa: E402
 from src.ui.widgets.source_filter_popup import (  # noqa: E402
@@ -837,6 +839,8 @@ class MainWindow(QMainWindow):
         finally:
             self.plot_tabs.blockSignals(False)
         self.activate_page(page)
+        # 新建页是结构性动作（需求 D11 / FR8）：不入栈，但旧命令作废。
+        self._clear_undo_stack("新建绘图页")
         self._broadcast(f"已新建「{page.title}」", "info")
         return page
 
@@ -967,6 +971,9 @@ class MainWindow(QMainWindow):
         if total_failed:
             detail_parts.append(f"{total_failed} 条失败")
         detail = "，".join(detail_parts) if detail_parts else "空白布局"
+        # 复制页是结构性动作（需求 D11 / FR8）：页级结构命令不入栈，
+        # 但旧命令依赖的页状态已变，栈一并清掉。
+        self._clear_undo_stack("复制绘图页")
         self._broadcast(
             f"已复制「{src_title}」→「{new_page.title}」（{detail}）", "info"
         )
@@ -1059,6 +1066,9 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        # 批量关页是结构性动作（需求 D3 / FR8）：确认后即清栈。
+        # 下面的逐页 close_page 也会各清一次——清栈幂等，无副作用。
+        self._clear_undo_stack("批量关闭绘图页")
         closed = 0
         for page in targets:
             if self.close_page(page, confirm=False):
@@ -1103,6 +1113,10 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
+
+        # 关页是结构性动作（需求 D3 / FR8）：页内的曲线与占位都没了，
+        # 栈里的旧命令一律作废。末页分支走 clear_all_plots，那里也会清。
+        self._clear_undo_stack("关闭绘图页")
 
         is_current = page is self._current_page
         index = self.plot_tabs.indexOf(page.widget)
@@ -1155,10 +1169,19 @@ class MainWindow(QMainWindow):
                 self, "重命名绘图页", f"已存在名为「{title}」的绘图页，请换一个名称"
             )
             return
+        old_title = page.title
         page.title = title
         tab_index = self.plot_tabs.indexOf(page.widget)
         if tab_index >= 0:
             self.plot_tabs.setTabText(tab_index, title)
+        from src.ui.undo_commands import PageRenameCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageRenameCommand(
+                f"重命名为「{title}」", self, page, old_title, title
+            ),
+        )
 
     def _on_tab_moved(self, from_index: int, to_index: int) -> None:
         """拖动标签后同步 pages 顺序（按页对象搬运，不重排容器）。"""
@@ -1166,8 +1189,15 @@ class MainWindow(QMainWindow):
             return
         if not (0 <= from_index < len(self.pages) and 0 <= to_index < len(self.pages)):
             return
+        before = list(self.pages)
         page = self.pages.pop(from_index)
         self.pages.insert(to_index, page)
+        from src.ui.undo_commands import PageReorderCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageReorderCommand("移动绘图页", self, before, list(self.pages)),
+        )
 
     def page_index(self, page: PlotPage | None) -> int:
         if page is None:
@@ -1248,6 +1278,9 @@ class MainWindow(QMainWindow):
             set_clear_page_enabled(
                 reason is None, self._ACTION_BLOCK_REASON_TEXT.get(reason, "")
             )
+        # 加载态变化也走这里（begin/end_load_feedback）：不刷新的话，栈空时
+        # 两枚撤销 / 重做按钮的 tooltip 会永远停在「正在加载数据，请稍候」。
+        self._refresh_undo_buttons()
 
     def set_action_availability(
         self, analysis: bool, *, asset_actions: bool | None = None
@@ -1528,6 +1561,8 @@ class MainWindow(QMainWindow):
         # 构造期兜底（C4）：页创建前对这些字段的读写都落在 _bootstrap_state
         self._startup_constructing = True
         self._bootstrap_state: dict = {}
+        #: 撤销 / 重做栈（需求 D2：深度 50）。必须早于顶栏按钮与快捷键注册。
+        self.undo_stack = UndoStack(limit=DEFAULT_UNDO_LIMIT)
         self.pages: list[PlotPage] = []
         self._current_page: PlotPage | None = None
         #: MRU 上一激活页（T3 Ctrl+Tab 对比翻切）；关页时若命中则清空
@@ -2045,25 +2080,41 @@ class MainWindow(QMainWindow):
 
         top_bar.addStretch(1)
 
-        # 右端两枚预留槽：undo / redo 功能尚未落地，只留入口不实现。
-        self._undo_placeholder_btn = RibbonButton(
+        # 右端两枚撤销 / 重做按钮（需求 v0.7 §5.5）：**bar 变体 + 无文字**。
+        #
+        # 变体口径 2026-12-08 由作者拍板（对比图 tmp/2026-12-08/demo_shell_variants.png）：
+        # 原先用 status 变体（裸图标、无壳），与右邻「导出」不是一族；改 bar 变体
+        # 后两枚带上与顶栏其余按钮同款的「白底 + 1px 灰边圆角壳」。
+        #
+        # with_text=False：bar 变体走 _apply_bar_width 的固定宽分支 → 宽仍是
+        # COMPACT_WIDTH(30)，顶栏不因标签多占位置，窄窗折叠阈值不受影响。
+        # 变体本身已带 icon_size = BAR_ICON_SIZE(20) 与
+        # setFixedHeight(BAR_BUTTON_HEIGHT(28))，无需手写覆盖。
+        #
+        # 禁用态仍是裸灰字形、无壳：bar 变体的 disabled 分支不画壳（顶栏既有
+        # 规则：未加载数据时不摆一排空框）。
+        self._undo_btn = RibbonButton(
             "",
             "undo",
-            "（后期）撤销标注 ⌘Z — 功能尚未落地",
-            variant="placeholder",
+            "没有可撤销的操作",
+            variant="bar",
+            with_text=False,
             parent=self.plot_widget,
         )
-        top_bar.addWidget(self._undo_placeholder_btn)
-        self._redo_placeholder_btn = RibbonButton(
+        self._undo_btn.clicked.connect(self.undo_last_action)
+        top_bar.addWidget(self._undo_btn)
+        self._redo_btn = RibbonButton(
             "",
             "redo",
-            "（后期）重做标注 ⇧⌘Z — 功能尚未落地",
-            variant="placeholder",
+            "没有可重做的操作",
+            variant="bar",
+            with_text=False,
             parent=self.plot_widget,
         )
-        top_bar.addWidget(self._redo_placeholder_btn)
+        self._redo_btn.clicked.connect(self.redo_last_action)
+        top_bar.addWidget(self._redo_btn)
 
-        # 输出组：导出独立成簇，与预留槽用 1px 发丝线隔开。
+        # 输出组：导出独立成簇，与撤销 / 重做两枚用 1px 发丝线隔开。
         top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
         self._export_btn_tooltip = (
             "打开导出工作台：设定画布尺寸、版式与文字大小，导出 PNG / SVG"
@@ -2220,6 +2271,22 @@ class MainWindow(QMainWindow):
         self._var_pane_shortcut.activated.connect(self._on_var_pane_shortcut)
         self._var_search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
         self._var_search_shortcut.activated.connect(self._on_var_search_shortcut)
+
+        # 撤销 / 重做快捷键（需求 v0.7 §5.5）。
+        #
+        # 键位：字面量 "Ctrl+Z" / "Ctrl+Shift+Z"。Qt 在 macOS 上把 Ctrl 映射为
+        # ⌘，故实际触发键是 ⌘Z / ⇧⌘Z，与需求写的 tooltip「（⌘Z）」一致；
+        # 不用 Qt.MetaModifier（那是物理 ⌃ 键），仓库只在 MRU 那处用它 ——
+        # 原因是 ⌘Tab 被系统截走，⌘Z 不存在这种拦截。
+        #
+        # 上下文用 ApplicationShortcut：变量编辑器是非模态独立 Tool 窗口，
+        # 窗口级快捷键在它聚焦时不触发。文本控件聚焦时由 handler 白名单让位。
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._undo_shortcut.activated.connect(self._on_undo_shortcut)
+        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._redo_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._redo_shortcut.activated.connect(self._on_redo_shortcut)
 
     # ------------------------------------------------------------------
     # 状态栏：常驻四块 —— 文件段 / x 轴段（可点开抽屉）/ 消息区 / 日志入口
@@ -2532,11 +2599,22 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
 
         from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
-        from src.ui.widgets.plot_arrange_commit import apply_arrangement
+        from src.ui.widgets.plot_arrange_commit import (
+            apply_arrangement,
+            arrangement_equivalent,
+            capture_arrangement_permutation,
+        )
+        from src.ui.undo_commands import (
+            PageArrangeCommand,
+            clear_undo_stack,
+            push_undo_command,
+        )
 
         dialog = PlotArrangeDialog(pages, current_page=page, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        # 重排前的排列先落成置换表：撤销按表复位（需求 D13）
+        before_permutation = capture_arrangement_permutation(pages)
         try:
             summary = apply_arrangement(dialog.snapshot, dialog.result_state())
         except ValueError:
@@ -2545,10 +2623,22 @@ class MainWindow(QMainWindow):
             return
         except Exception:
             _widget_logger.exception("[ARRANGE] 应用排列失败")
+            # 落地阶段失败时页面已是半改状态，栈里的旧命令（页布局 / 行高 /
+            # 行列）随之失效 → 清栈（需求 FR8）
+            clear_undo_stack(self, "重排子图失败")
             self._broadcast("重排子图失败，详见日志", level="warn")
             return
         if not widget_alive(self):
             return
+        after_permutation = capture_arrangement_permutation(pages)
+        # 没改任何东西就不入栈：撤销它会白拆装一次全页
+        if not arrangement_equivalent(before_permutation, after_permutation):
+            push_undo_command(
+                self,
+                PageArrangeCommand(
+                    "重排子图", before_permutation, after_permutation, pages=pages
+                ),
+            )
         cross = summary.get("cross_page", 0)
         hidden = summary.get("hidden", 0)
         self._broadcast(
@@ -2853,6 +2943,11 @@ class MainWindow(QMainWindow):
 
         # D12：启动恢复变量区宽度/折叠态（须在 manager 接线完成后）
         self.layout_manager.restore_var_pane_state()
+
+        # 撤销栈监听器：栈一变就刷两枚按钮的启用态与 tooltip。
+        # 放在 managers 末尾——此时 _logger 与状态栏都在位。
+        self.undo_stack.add_listener(self._refresh_undo_buttons)
+        self._refresh_undo_buttons()
 
     def _handle_cli_args(self):
         if "--clone-window" in sys.argv:
@@ -3393,6 +3488,112 @@ class MainWindow(QMainWindow):
     def _show_status_message(self, message: str):
         """一次性动作的全局反馈（状态栏右区播报，按级别自动回收）。"""
         self._broadcast(message)
+
+    # ------------------------------------------------------------------
+    # 撤销 / 重做（需求 v0.7 §5.2 / §5.5）
+    # ------------------------------------------------------------------
+    def undo_last_action(self) -> None:
+        """撤销栈顶命令（顶栏按钮入口）。"""
+        self._apply_undo_redo("undo")
+
+    def redo_last_action(self) -> None:
+        """重做栈顶命令（顶栏按钮入口）。"""
+        self._apply_undo_redo("redo")
+
+    def _apply_undo_redo(self, action: str) -> None:
+        """撤销 / 重做的统一执行口：按钮与快捷键共用，播报文案收在这里。"""
+        stack = getattr(self, "undo_stack", None)
+        if stack is None:
+            return
+        is_undo = action == "undo"
+        verb = "撤销" if is_undo else "重做"
+        if is_undo and not stack.can_undo:
+            self._show_status_message("没有可撤销的操作")
+            return
+        if not is_undo and not stack.can_redo:
+            self._show_status_message("没有可重做的操作")
+            return
+        if self.reject_when_loading(verb):
+            return
+        depth_before = stack.undo_depth() if is_undo else stack.redo_depth()
+        try:
+            command = stack.undo() if is_undo else stack.redo()
+        except Exception:
+            # 结构类命令失败时现场可能已部分变更（需求 FR1 分级）；
+            # 标量类命令失败则现场未变。两类都在状态栏说明，不静默。
+            self._logger.exception("%s执行失败", verb)
+            self._show_status_message(f"{verb}失败，操作未完成")
+            return
+        if command is None:
+            # 目标失效（页被关 / 子图被销毁）时命令被整条丢弃（栈深变小），
+            # 与「命令执行失败」分开播报：前者不是用户的操作出错。
+            depth_after = stack.undo_depth() if is_undo else stack.redo_depth()
+            if depth_after < depth_before:
+                self._show_status_message(f"{verb}失败：该操作已失效")
+            else:
+                self._show_status_message(f"{verb}失败，操作未完成")
+            return
+        self._show_status_message(f"已{verb}：{command.label}")
+
+    def _clear_undo_stack(self, reason: str = "") -> None:
+        """清空撤销栈（结构性动作之后，幂等）。
+
+        关页 / 清页 / 导入 / 模板套用等动作改了「命令快照依赖的状态」，
+        栈里的旧命令一律作废（需求 FR8：禁止「既不入栈也不清栈」）。
+        """
+        stack = getattr(self, "undo_stack", None)
+        if stack is None:
+            return
+        stack.clear(reason)
+
+    def _undo_shortcut_text(self) -> str:
+        """撤销快捷键的平台写法（macOS ⌘Z，其余 Ctrl+Z）。"""
+        return self._shortcut_text("Ctrl+Z")
+
+    def _redo_shortcut_text(self) -> str:
+        """重做快捷键的平台写法（macOS ⇧⌘Z，其余 Ctrl+Shift+Z）。"""
+        return self._shortcut_text("Ctrl+Shift+Z")
+
+    def _refresh_undo_buttons(self) -> None:
+        """同步两枚撤销 / 重做按钮的启用态与 tooltip。
+
+        栈变化后由栈监听器调用（回放已结束才调，不会中途刷 UI）。
+        """
+        stack = getattr(self, "undo_stack", None)
+        undo_btn = getattr(self, "_undo_btn", None)
+        redo_btn = getattr(self, "_redo_btn", None)
+        if stack is None or undo_btn is None or redo_btn is None:
+            return
+        loading = bool(getattr(self, "_status_busy", False)) or self.is_data_loading()
+        undo_label = stack.peek_undo_label()
+        redo_label = stack.peek_redo_label()
+        undo_btn.setEnabled(bool(undo_label) and not loading)
+        redo_btn.setEnabled(bool(redo_label) and not loading)
+        if loading:
+            undo_btn.setToolTip("正在加载数据，请稍候")
+            redo_btn.setToolTip("正在加载数据，请稍候")
+        elif undo_label:
+            undo_btn.setToolTip(f"撤销：{undo_label}（{self._undo_shortcut_text()}）")
+        else:
+            undo_btn.setToolTip("没有可撤销的操作")
+        if loading:
+            redo_btn.setToolTip("正在加载数据，请稍候")
+        elif redo_label:
+            redo_btn.setToolTip(f"重做：{redo_label}（{self._redo_shortcut_text()}）")
+        else:
+            redo_btn.setToolTip("没有可重做的操作")
+
+    def _on_undo_shortcut(self) -> None:
+        """⌘Z / Ctrl+Z：撤销栈顶命令。"""
+        if focus_in_text_editor():
+            return
+        self.undo_last_action()
+
+    def _on_redo_shortcut(self) -> None:
+        """⇧⌘Z / Ctrl+Shift+Z：重做栈顶命令。"""
+        if focus_in_text_editor():
+            return
+        self.redo_last_action()
 
     # ------------------------------------------------------------------
     # 导出工作台入口

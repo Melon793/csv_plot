@@ -276,13 +276,40 @@ class EventHandler:
                     ctx = pw.plot_context
                     ncols = getattr(ctx, "grid_cols", 0) or ctx._plot_col_max_default
                     row, _ = divmod(idx, ncols)
-                    pw.plot_context.set_row_height(row, pct)
+                    self._push_row_height_command(
+                        pw, lambda: ctx.set_row_height(row, pct)
+                    )
                     break
 
     def _on_vb_set_all_row_height(self, pct):
         """ViewBox 信号：设置所有行高"""
         if self.pw.plot_context and hasattr(self.pw.plot_context, "set_all_row_height"):
-            self.pw.plot_context.set_all_row_height(pct)
+            self._push_row_height_command(
+                self.pw, lambda: self.pw.plot_context.set_all_row_height(pct)
+            )
+
+    def _push_row_height_command(self, pw, action) -> None:
+        """行高改动入撤销栈（页级结构命令，需求 v0.7 §5.1 #7）。
+
+        行高真正落在当前页上（``layout_manager.set_row_height`` 取
+        ``mw.current_page``），故快照也取当前页。
+        """
+        from src.ui.undo_commands import (
+            PageVisibilityCommand,
+            push_undo_command,
+            snapshot_page_layout,
+        )
+
+        mw = pw.window() if pw is not None else None
+        page = getattr(mw, "current_page", None)
+        before = snapshot_page_layout(page)
+        action()
+        after = snapshot_page_layout(page)
+        if before is None or after is None or after == before:
+            return
+        push_undo_command(
+            mw, PageVisibilityCommand("调整行高", page, before, after)
+        )
 
     def _on_vb_copy_name(self, pw):
         """ViewBox 信号：复制变量名"""

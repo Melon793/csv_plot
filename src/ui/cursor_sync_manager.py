@@ -612,11 +612,22 @@ class CursorSyncManager(MainWindowBaseManager):
             if self._defers_scene_write(widget):
                 self._mark_dirty(widget)
         self.mw.layout_manager.request_mark_stats_refresh(immediate=True)
+        # 清页是结构性动作（需求 D3 / FR8）：不入栈，但旧命令一律作废。
+        self._clear_undo_stack("清空当前页")
         if curves:
             self.mw._announce_cleared_plots("已清空当前页", curves)
         else:
             self.mw._broadcast(f"已清空当前页 · {invalid} 个失效占位")
         return True
+
+    def _clear_undo_stack(self, reason: str) -> None:
+        """清空主窗口的撤销栈（结构性动作之后，幂等）。
+
+        组件测试用的宿主替身没有撤销栈，故按 hasattr 兜底。
+        """
+        clear = getattr(self.mw, "_clear_undo_stack", None)
+        if callable(clear):
+            clear(reason)
 
     def clear_all_plots(self):
         """程序化全局清空，不弹确认框（重选库/关末页/测试等路径）。"""
@@ -639,6 +650,8 @@ class CursorSyncManager(MainWindowBaseManager):
         self.mw._enum_text_maps = {}
         self.mw.saved_mark_range = None
         self.mw.layout_manager.request_mark_stats_refresh(immediate=True)
+        # 全局清空是结构性动作（需求 D3 / FR8）：不入栈，但旧命令一律作废。
+        self._clear_undo_stack("清空全部页")
         self.mw._announce_cleared_plots("已清除全部页", cleared)
 
     def collect_global_x_range(
