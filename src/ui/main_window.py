@@ -1173,10 +1173,19 @@ class MainWindow(QMainWindow):
                 self, "重命名绘图页", f"已存在名为「{title}」的绘图页，请换一个名称"
             )
             return
+        old_title = page.title
         page.title = title
         tab_index = self.plot_tabs.indexOf(page.widget)
         if tab_index >= 0:
             self.plot_tabs.setTabText(tab_index, title)
+        from src.ui.undo_commands import PageRenameCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageRenameCommand(
+                f"重命名为「{title}」", self, page, old_title, title
+            ),
+        )
 
     def _on_tab_moved(self, from_index: int, to_index: int) -> None:
         """拖动标签后同步 pages 顺序（按页对象搬运，不重排容器）。"""
@@ -1184,8 +1193,15 @@ class MainWindow(QMainWindow):
             return
         if not (0 <= from_index < len(self.pages) and 0 <= to_index < len(self.pages)):
             return
+        before = list(self.pages)
         page = self.pages.pop(from_index)
         self.pages.insert(to_index, page)
+        from src.ui.undo_commands import PageReorderCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageReorderCommand("移动绘图页", self, before, list(self.pages)),
+        )
 
     def page_index(self, page: PlotPage | None) -> int:
         if page is None:

@@ -873,3 +873,88 @@ class PageArrangeCommand(CommandBase):
         from src.ui.widgets.plot_arrange_commit import restore_arrangement
 
         return restore_arrangement(self._after)
+
+
+# ---------------------------------------------------------------------------
+# 页签改名 / 页签拖动
+# ---------------------------------------------------------------------------
+
+
+class PageRenameCommand(CommandBase):
+    """页签改名（标量类）。"""
+
+    def __init__(self, label: str, mw, page, before: str, after: str) -> None:
+        super().__init__(label, pages=[page])
+        self._mw_ref = weakref.ref(mw)
+        self._page_ref = weakref.ref(page)
+        self._before = before
+        self._after = after
+
+    def _apply(self, title: str) -> bool:
+        page = self._page_ref()
+        mw = self._mw_ref()
+        if page is None or mw is None:
+            return False
+        page.title = title
+        tabs = getattr(mw, "plot_tabs", None)
+        if tabs is not None:
+            index = tabs.indexOf(getattr(page, "widget", None))
+            if index >= 0:
+                tabs.setTabText(index, title)
+        return True
+
+    def undo(self) -> bool:
+        return self._apply(self._before)
+
+    def redo(self) -> bool:
+        return self._apply(self._after)
+
+
+class PageReorderCommand(CommandBase):
+    """页签拖动（页序，标量类）。
+
+    页序用**弱引用列表**记：页被关掉后命令由栈按「目标失效」丢弃，
+    不让已 dispose 的页被强引用住。
+
+    撤销通过 ``tabBar().moveTab`` 搬运：``moveTab`` 会触发 ``tabMoved``
+    → ``_on_tab_moved`` → ``pages`` 顺序自动同步，两边始终一致。
+    回放期有 ``undo_replay_guard``，搬运引发的同步不会再推一条命令。
+    """
+
+    def __init__(self, label: str, mw, before: list, after: list) -> None:
+        super().__init__(label, pages=list(before) + list(after))
+        self._mw_ref = weakref.ref(mw)
+        self._before = [weakref.ref(page) for page in before]
+        self._after = [weakref.ref(page) for page in after]
+
+    def _apply(self, refs: list) -> bool:
+        mw = self._mw_ref()
+        if mw is None:
+            return False
+        order = [ref() for ref in refs]
+        if any(page is None for page in order):
+            return False
+        tabs = getattr(mw, "plot_tabs", None)
+        if tabs is None:
+            return False
+        bar = tabs.tabBar()
+        for target_index, page in enumerate(order):
+            widget = getattr(page, "widget", None)
+            if widget is None:
+                continue
+            current = tabs.indexOf(widget)
+            if current < 0 or current == target_index:
+                continue
+            bar.moveTab(current, target_index)
+        # 页序直接还原：moveTab 只在真搬动时才发 tabMoved，
+        # 页签本就在目标位时不会触发，pages 会留在旧序。
+        pages = getattr(mw, "pages", None)
+        if isinstance(pages, list):
+            pages[:] = order
+        return True
+
+    def undo(self) -> bool:
+        return self._apply(self._before)
+
+    def redo(self) -> bool:
+        return self._apply(self._after)
