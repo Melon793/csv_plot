@@ -15,9 +15,9 @@ UI 状态栏播报——播报出口在主窗口（需求 v0.7 §5.5）。
 from __future__ import annotations
 
 import weakref
-
 from dataclasses import dataclass, field
 
+import numpy as np
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -198,6 +198,38 @@ def _is_current_page(pw) -> bool:
     return page is current
 
 
+def _refit_y_if_view_blind(pw) -> None:
+    """回放后兜底：Y 视野与全量可见数据毫无交集时按数据重新贴合。
+
+    撤销 / 重做按 FR3 不还原 Y 视野，但回放前后的数据范围可能量级错位
+    （删空后 limits 被重置成 (0, 1)、换算撤销后投影变回原始量纲）。此时
+    「还原用户视野」物理上做不到，pyqtgraph 会按新 limits 把请求压宽并
+    平移贴边，恢复出来的曲线完全不可见。
+
+    只在视野与可见数据**毫无交集**时贴合数据；相交（哪怕只重叠一部分）
+    一律不动 —— 恢复的曲线落在视野外属预期（需求 B8）。Y autoRange 开着
+    时跳过：跟随会自行适配，setYRange 反而会静默关掉它。
+    """
+    try:
+        vb = pw.view_box
+        if vb.state["autoRange"][1]:
+            return
+        y_arrays = pw._collect_visible_curve_arrays("y_data")
+        if not y_arrays:
+            return
+        combined = np.concatenate(y_arrays)
+        finite = combined[np.isfinite(combined)]
+        if finite.size == 0:
+            return
+        dmin = float(np.min(finite))
+        dmax = float(np.max(finite))
+        y0, y1 = (float(v) for v in vb.viewRange()[1])
+        if y1 < dmin or y0 > dmax:
+            pw._set_safe_y_range(dmin, dmax, set_limits=False)
+    except Exception:
+        return
+
+
 def restore_plot_assets(pw, assets: PlotAssets) -> bool:
     """把子图资产恢复成快照状态，并跑完刷新链。
 
@@ -283,6 +315,7 @@ def restore_plot_assets(pw, assets: PlotAssets) -> bool:
     _refresh_mark_stats(pw)
     _restore_table_selection(pw, assets.table_selection)
     _restore_x_axis_lock(pw, assets.x_axis_locked)
+    _refit_y_if_view_blind(pw)
     return True
 
 
@@ -455,6 +488,7 @@ def _apply_visibility_state(pw, states: dict) -> bool:
             pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
     pw.update_legend()
     pw._update_axes_for_multi_curve(allow_y_expand=False)
+    _refit_y_if_view_blind(pw)
     if pw.vline.isVisible():
         pw.update_cursor_label()
     pw._recalc_max_point_density()
@@ -627,6 +661,7 @@ def _apply_display_state(pw, var_name: str, fields: dict) -> bool:
                     reproject(ci)
                     return False
             pw._update_axes_for_multi_curve(allow_y_expand=False)
+            _refit_y_if_view_blind(pw)
     else:
         invalid = getattr(pw, "invalid_curves", None) or {}
         ref = invalid.get(var_name)
