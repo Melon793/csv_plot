@@ -34,6 +34,20 @@ def reset_workbench_service(qapp):
     ExportWorkbenchService._reset_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def clean_export_preferences(app_settings):
+    """每例清空导出偏好。
+
+    工作台开箱会从偏好还原画布参数（含字号倍率）。同一 worker 里上一条
+    用例留下的倍率会串进来：组件用例留下 1.1 时，本文件点一次「文字更大」
+    就是 1.2 而不是 1.1。与组件文件同口径。
+    """
+
+    app_settings.set_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
+    app_settings.sync()
+    yield
+
+
 @pytest.fixture
 def plotted_window(loaded_window, qapp, qtbot):
     qtbot.waitUntil(lambda: not loaded_window._is_loading_new_data, timeout=5000)
