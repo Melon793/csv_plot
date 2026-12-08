@@ -102,6 +102,7 @@ def test_undo_after_emptying_refits_to_restored_data(make_plot):
     settle()
 
     assert _view_y(pw) == pytest.approx([96.0, 144.0], abs=1e-6)
+    assert bool(pw.view_box.state["autoRange"][1]) is False, "未开跟随场景不得被打开"
 
 
 def test_undo_transform_refits_to_restored_data(make_plot):
@@ -190,6 +191,69 @@ def test_auto_range_follow_survives_transform_undo(make_plot):
     settle()
 
     assert vb.state["autoRange"][1], "回放兜底把用户显式开启的 Y 跟随关掉了"
+
+
+def test_auto_range_follow_survives_delete_empty_undo(make_plot):
+    """删空 → undo：删空阶段的 _reset_plot_limits 不得废除 Ctrl+Y 跟随标记。"""
+    from src.ui.undo_commands import (
+        CurveRemoveCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+    from src.ui.widgets.axis_manager import set_y_autorange
+
+    pw, host = make_plot(["high"])
+    vb = pw.view_box
+    set_y_autorange(vb)
+    settle()
+    assert bool(vb.state["autoRange"][1]) is True
+
+    before = snapshot_plot_assets(pw)
+    pw.remove_variable_from_plot("high")
+    push_asset_command(host, pw, before, CurveRemoveCommand, "删除曲线 high")
+    settle()
+    assert bool(vb.state["autoRange"][1]) is True, "删空阶段把 Y 跟随标记关掉了"
+
+    assert host.undo_stack.undo() is not None
+    settle()
+
+    assert bool(vb.state["autoRange"][1]) is True, "撤销后 Y 跟随标记未恢复"
+    vb.updateAutoRange()  # 离屏无真实 paint：手动消费排队的 auto-range
+    y0, y1 = _view_y(pw)
+    assert y0 < 100.0 and y1 > 140.0, f"Y 跟随未贴合恢复的数据: {y0}~{y1}"
+
+
+def test_auto_range_follow_survives_delete_undo_redo_undo(make_plot):
+    """回放回空（redo）同样经 _reset_plot_limits，标记不得在循环中丢失。"""
+    from src.ui.undo_commands import (
+        CurveRemoveCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+    from src.ui.widgets.axis_manager import set_y_autorange
+
+    pw, host = make_plot(["high"])
+    vb = pw.view_box
+    set_y_autorange(vb)
+    settle()
+
+    before = snapshot_plot_assets(pw)
+    pw.remove_variable_from_plot("high")
+    push_asset_command(host, pw, before, CurveRemoveCommand, "删除曲线 high")
+    settle()
+
+    assert host.undo_stack.undo() is not None
+    settle()
+    assert host.undo_stack.redo() is not None
+    settle()
+    assert bool(vb.state["autoRange"][1]) is True, "redo 回空把 Y 跟随标记关掉了"
+
+    assert host.undo_stack.undo() is not None
+    settle()
+    assert bool(vb.state["autoRange"][1]) is True
+    vb.updateAutoRange()
+    y0, y1 = _view_y(pw)
+    assert y0 < 100.0 and y1 > 140.0, f"Y 跟随未贴合恢复的数据: {y0}~{y1}"
 
 
 def test_remove_path_still_clamps_to_remaining_limits(make_plot):

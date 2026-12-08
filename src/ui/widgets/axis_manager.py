@@ -550,11 +550,17 @@ class AxisManager:
         pw.view_box.setYRange(y_min_view, y_max_view, padding=DEFAULT_PADDING_VAL_Y)
 
     def _reset_plot_limits(self) -> None:
-        """重置绘图限制"""
+        """重置绘图限制。
+
+        程序化清空数据不是用户改范围：setYRange 按 pyqtgraph 默认语义会关掉
+        Y autoRange，删空/回放回空后用户 Ctrl+Y 跟随的标记就再也读不回来
+        （撤销时 y_autorange_preserved 读到的 was_on 已是 False）。
+        """
         pw = self.pw
         try:
             pw.plot_item.setLimits(yMin=None, yMax=None)
-            pw.view_box.setYRange(0, 1, padding=DEFAULT_PADDING_VAL_Y)
+            with y_autorange_preserved(pw.view_box):
+                pw.view_box.setYRange(0, 1, padding=DEFAULT_PADDING_VAL_Y)
             # 游标域回到全局数据域（而非无界）；无权威源时内部回退 [None, None]
             self.apply_cursor_x_domain()
         except Exception:
