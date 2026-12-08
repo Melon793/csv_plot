@@ -164,7 +164,12 @@ class _TaskLifetime(QObject):
         self.controller_ref = None
         self.thread.requestInterruption()
         self.thread.quit()
-        self.thread.wait()
+        # 有界等待：worker 只在步骤间检查 requestInterruption，fsync / SVG
+        # 校验 / PNG 重编码不可中断；文件系统卡住时无超时等待会让 GUI 线程
+        # 无限期挂死，用户只能强杀。超时后放弃等待——_forward_prepared 的
+        # controller 为 None 分支会清理迟到的临时文件。
+        if not self.thread.wait(2000):
+            logger.warning("导出工作线程未在 2 秒内退出，放弃等待")
         # 只投递给本生命周期，避免 processEvents 执行其他延迟任务。
         QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
 

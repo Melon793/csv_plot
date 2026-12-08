@@ -1685,3 +1685,47 @@ def test_export_icon_branch_exists(qapp):
     assert any(
         image.pixelColor(x, y).alpha() > 0 for x in range(24) for y in range(24)
     )
+
+
+def test_switching_source_drops_the_old_manual_frame(qapp, qtbot, capture_spy):
+    """换源后不得沿用旧会话的手工版框。
+
+    换源只清了快照与范围，旧会话的手工版框（mode=manual）留在画布上：新页
+    内容会被压进旧页的框里，导出版式与预期不符。
+    """
+    service = ExportWorkbenchService.get_instance()
+    first = QWidget()
+    qtbot.addWidget(first)
+    wb = service.open(first)
+    panel = wb.canvas_panel
+    panel.set_frame(PlotFrame(x_mm=3.0, y_mm=4.0, width_mm=200.0, height_mm=120.0))
+    assert panel._mode == "manual", "前置条件：已拖出手工版框"
+
+    second = QWidget()
+    qtbot.addWidget(second)
+    service.open(second)
+
+    assert panel._mode != "manual", "换源必须丢掉旧会话的手工版框"
+
+def test_layout_mode_radio_follows_the_manual_frame(qapp, qtbot, capture_spy):
+    """单选钮档位必须跟着实际版框走（拖出手工框 → 保持比例；复位 → 拉伸填满）。
+
+    档位只改内部 _mode 而不同步控件时，用户看到的档位与实际版式对不上：
+    拖出手工框后控件仍显示「拉伸填满」，换源复位后控件仍停在旧的手工档位。
+    """
+    service = ExportWorkbenchService.get_instance()
+    first = QWidget()
+    qtbot.addWidget(first)
+    wb = service.open(first)
+    panel = wb.canvas_panel
+
+    panel.set_frame(PlotFrame(x_mm=3.0, y_mm=4.0, width_mm=200.0, height_mm=120.0))
+    assert panel._mode == "manual", "前置条件：已拖出手工版框"
+    assert panel.keep_radio.isChecked(), "手工版框对应「保持比例」档位"
+    assert not panel.stretch_radio.isChecked()
+
+    panel.reset_frame()
+
+    assert panel._mode == "stretch"
+    assert panel.stretch_radio.isChecked(), "复位后单选钮必须显示「拉伸填满」"
+    assert not panel.keep_radio.isChecked()

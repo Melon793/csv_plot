@@ -653,6 +653,10 @@ class ExportWorkbench(QWidget):
         self._on_dark_preview_changed(self.canvas_panel.preview_dark.isChecked())
         self._refresh_export_availability()
 
+    def reset_canvas_frame(self) -> None:
+        """换源时丢掉旧会话的手工版框（工作台对外入口）。"""
+        self.canvas_panel.reset_frame()
+
     def _clear_canvas(self) -> None:
         view = self.canvas_view
         self.canvas_view = None

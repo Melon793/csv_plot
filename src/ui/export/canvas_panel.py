@@ -592,6 +592,21 @@ class CanvasPanel(QWidget):
         self._refresh_scope_label()
         self.setEnabled(False)
 
+    def reset_frame(self) -> None:
+        """复位手工版框（换源时调用）。
+
+        换源必须丢掉旧会话的手工版框：新页内容会被压进旧页的框里，导出版式
+        与预期不符。画布预设与尺寸保留（用户选的预设是当前设置，不是旧会话
+        的残留）。「同源刷新」不经过这里——用户手工调好的版框要保留。
+        """
+        self._mode = "stretch"
+        # 控件与摘要要同步：否则「保持比例 / 拉伸填满」单选钮还停在旧档位，
+        # 用户看到的是「换源前」的手工档位，直到下一次 sync_snapshot 才被纠正。
+        # spec 里的 plot_frame / layout_mode 由 sync_snapshot 按新 _mode 重算，
+        # 这里不动（避免在无快照时写出半成品 spec）。
+        self._sync_controls()
+        self._update_summary()
+
     def set_scope(self, scope: ExportScope) -> None:
         """只读范围标签；以快照实际范围为准，避免标签与预览不一致。"""
 
@@ -665,6 +680,9 @@ class CanvasPanel(QWidget):
         self._spec = replace(
             self._spec, plot_frame=frame, layout_mode=CanvasLayoutMode.CONTAIN
         )
+        # 同步单选钮：拖出手工版框后档位已不是「拉伸填满」，控件还停在旧档位
+        # 会让用户以为画布仍是拉伸填满（界面显示与实际版式对不上）。
+        self._sync_controls()
         self._update_summary()
 
     def set_snapshot_enabled(self, enabled: bool) -> None:

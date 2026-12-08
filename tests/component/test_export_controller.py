@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import gc
 import threading
+import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -1448,3 +1449,37 @@ def test_task_started_reentry_cancel_finishes_once(
     assert not controller.busy
     assert target.read_bytes() == b"old-target"
     _assert_no_temp(target)
+
+
+def test_shutdown_returns_within_a_bounded_time(
+    tmp_path, monkeypatch, make_controller
+) -> None:
+    """退出时不得无界等待卡住的 worker。
+
+    worker 只在步骤间检查 requestInterruption，fsync / SVG 校验 / PNG 重编码
+    都不可中断：文件系统卡住时无超时等待会让 GUI 线程无限期挂死，用户只能
+    强杀。停止必须带超时兜底。
+    """
+    _install_capture(monkeypatch)
+    controller = make_controller()
+    controller.capture(QWidget())
+    target = tmp_path / "Demo.png"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_write(_path, _data):
+        entered.set()
+        release.wait(15.0)
+
+    monkeypatch.setattr(export_worker, "write_temp_bytes", blocked_write)
+    controller.start_export(_canvas(), _output(target))
+    assert entered.wait(2.0)
+
+    started = time.monotonic()
+    try:
+        controller.shutdown()
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 6.0, f"退出等待不应无界（实际 {elapsed:.1f}s）"
