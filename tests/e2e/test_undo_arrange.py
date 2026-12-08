@@ -118,6 +118,11 @@ def test_arrange_undo_recreates_destroyed_empty_containers(loaded_window, qtbot)
     assert _curve_owner(page_a, "rpm") == 3
     assert _curve_owner(page_b, "speed") == 0
 
+    # 重做侧也要有断言：跨页重排的 redo 走的是另一条落地路径
+    assert command.redo() is True
+    assert len(page_a.plot_widgets) == 4, "重做后 A 页四个格位都应有容器"
+    assert len(page_b.plot_widgets) == 4, "重做后 B 页四个格位都应有容器"
+
 
 def test_arrange_undo_restores_row_height_factors(loaded_window, qtbot):
     """重排撤销要还原逐行行高（行高跟行走、不随图迁移）。"""

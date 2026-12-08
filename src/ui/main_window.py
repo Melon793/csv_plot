@@ -2571,6 +2571,24 @@ class MainWindow(QMainWindow):
         self._broadcast(f"正在加载数据，请稍候再{action}", level="warn")
         return True
 
+    def _reject_undo_while_loading(self, verb: str) -> bool:
+        """撤销 / 重做专用的加载闸门。
+
+        口径比 :meth:`reject_when_loading` 更严：顶栏按钮的禁用看的是
+        「后台线程在跑」**或**「_status_busy 反馈期」，而同步加载（小 CSV 走
+        同步分支）根本不启后台线程 —— 只看线程会漏放闸门，顶栏按钮灰着、
+        提示「请稍候」，⌘Z 却照样回放指向**旧数据**的快照。
+
+        这里刻意不复用 reject_when_loading：那个闸门还守着拖变量 / 看文件
+        信息等只读或无关紧要的入口，把它们一并拦掉属用户可见语义变更。
+        """
+        if not (
+            self.is_data_loading() or bool(getattr(self, "_status_busy", False))
+        ):
+            return False
+        self._broadcast(f"正在加载数据，请稍候再{verb}", level="warn")
+        return True
+
     def open_plot_arrange_dialog(self, plot_widget=None) -> None:
         """打开「重排子图」对话框；确认后把排列置换应用到各页。
 
@@ -3507,13 +3525,15 @@ class MainWindow(QMainWindow):
             return
         is_undo = action == "undo"
         verb = "撤销" if is_undo else "重做"
+        # 加载闸门必须先于空栈判断：加载期被拦下时播报的应是「正在加载数据」，
+        # 而不是「没有可撤销的操作」（栈其实非空，只是此刻不允许回放）。
+        if self._reject_undo_while_loading(verb):
+            return
         if is_undo and not stack.can_undo:
             self._show_status_message("没有可撤销的操作")
             return
         if not is_undo and not stack.can_redo:
             self._show_status_message("没有可重做的操作")
-            return
-        if self.reject_when_loading(verb):
             return
         depth_before = stack.undo_depth() if is_undo else stack.redo_depth()
         try:

@@ -60,7 +60,7 @@ from src.ui.drag_drop import (
     parse_legend_anchor,
 )
 from src.ui.identity_labels import bare_name, source_short_label
-from src.ui.widgets.axis_manager import y_autorange_preserved
+from src.ui.widgets.axis_manager import y_autorange_preserved, y_follow_explicit
 
 logger = get_logger("widget.multi_curve")
 
@@ -1955,9 +1955,11 @@ class MultiCurveManager:
                 # 曲线（图内没有别的曲线）时 autoRange 标志多半还是建图
                 # 默认的「开」而非用户意图，无条件保留会让首绘后 Y 轴
                 # 滞留 autoRange（X 缩放联动拉 Y 视野），故不加守卫。
+                # 但用户**显式**按过 Ctrl+Y 时（set_y_autorange 打了标记），
+                # 那就是用户意图而非建图默认，必须保住跟随。
                 y_guard = (
                     y_autorange_preserved(pw.view_box)
-                    if len(pw.curves) > 1
+                    if len(pw.curves) > 1 or y_follow_explicit(pw.view_box)
                     else contextlib.nullcontext()
                 )
                 with y_guard:

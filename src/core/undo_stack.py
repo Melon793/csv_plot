@@ -9,6 +9,9 @@ redo 链清理与变更通知，不碰任何绘图状态。
 - ``push`` 一律清空 redo 链：撤销之后若又做了新操作，重做链即作废。
 - ``undo()`` / ``redo()`` 失败（命令返回 False）时命令留在原位，
   栈深度与顺序都不动。
+- 命令可实现可选钩子 ``can_replay()``：回放**之前**自检目标是否还有效。
+  返回 False 时命令按「目标失效」整条丢弃（不进 redo 栈），栈深变小——
+  否则一条已经失效的命令会永久堵在栈顶，撤销对该会话彻底失效。
 - 监听器在命令回放**结束之后**才被调用（回放中途不刷按钮态）。
 - ``clear()`` 幂等。
 """
@@ -50,6 +53,10 @@ class Command(Protocol):
 
     ``label`` 是给人看的动作名（状态栏播报与按钮 tooltip 都用它）。
     ``undo`` / ``redo`` 返回 False 表示执行失败：栈不得改动。
+
+    可选钩子 ``can_replay() -> bool`` 在回放**之前**自检目标是否还有效：
+    返回 False 时命令被整条丢弃（见模块口径）。不实现该钩子时一律视为
+    可回放（纯标量命令没有目标）。
     """
 
     label: str
@@ -68,6 +75,17 @@ def _targets_alive(command) -> bool:
     一律视为存活（纯标量命令没有目标）。
     """
     check = getattr(command, "targets_alive", None)
+    if callable(check):
+        return bool(check())
+    return True
+
+
+def _can_replay(command) -> bool:
+    """命令是否仍可回放（可选钩子 ``can_replay``）。
+
+    与 ``_targets_alive`` 同款语义：钩子不存在时一律视为可回放。
+    """
+    check = getattr(command, "can_replay", None)
     if callable(check):
         return bool(check())
     return True
@@ -111,6 +129,10 @@ class UndoStack:
     # -- 写 ------------------------------------------------------------
     def push(self, command: Command) -> None:
         """入栈：清空 redo 链，超限丢最旧。"""
+        if in_undo_replay():
+            # 兜底守卫：正常入口 push_undo_command 已挡过回放期，这里再挡
+            # 一次，防止绕过它直接 push 的调用点在回放中把命令重新入栈。
+            return
         self._redo.clear()
         self._undo.append(command)
         while len(self._undo) > self._limit:
@@ -124,11 +146,17 @@ class UndoStack:
         用户可以再试一次或改用别的操作。
 
         目标已失效（页被关、子图被销毁）时整条命令丢弃：回放会摸到死控件。
+        命令自检 ``can_replay()`` 为假（变量已被删、曲线已被换）时同样整条
+        丢弃：否则它会永久堵在栈顶，撤销对该会话彻底失效。
         """
         if not self._undo:
             return None
         command = self._undo[-1]
         if not _targets_alive(command):
+            self._undo.pop()
+            self._notify()
+            return None
+        if not _can_replay(command):
             self._undo.pop()
             self._notify()
             return None
@@ -149,6 +177,10 @@ class UndoStack:
             return None
         command = self._redo[-1]
         if not _targets_alive(command):
+            self._redo.pop()
+            self._notify()
+            return None
+        if not _can_replay(command):
             self._redo.pop()
             self._notify()
             return None

@@ -96,15 +96,20 @@ def test_rename_and_move_are_separate_commands(three_pages, monkeypatch):
     from PySide6.QtWidgets import QInputDialog
 
     mw = three_pages
+    # 改名施加在页签 0 上，断言就必须查页签 0 那一页：查 current_page（第 3 页，
+    # 从未被改名）会得到恒真断言。
+    renamed = mw.pages[0]
+    original_title = renamed.title
     monkeypatch.setattr(
         QInputDialog, "getText", staticmethod(lambda *a, **k: ("新标题", True))
     )
     mw._on_tab_rename_requested(0)
+    assert renamed.title == "新标题", "改名必须真的落在被改名的页上"
     mw._on_tab_moved(0, 1)
     assert mw.undo_stack.undo_depth() == 2
 
     mw.undo_stack.undo()
     assert mw.undo_stack.undo_depth() == 1
-    assert mw.current_page.title != "新标题" or True
     mw.undo_stack.undo()
     assert mw.undo_stack.undo_depth() == 0
+    assert renamed.title == original_title, "两次撤销后页签名必须回到原值"

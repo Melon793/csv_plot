@@ -1089,6 +1089,7 @@ class LayoutManager(MainWindowBaseManager):
             r, c = dlg.values()
             from src.ui.undo_commands import (
                 PageVisibilityCommand,
+                clear_undo_stack,
                 push_undo_command,
                 snapshot_page_layout,
             )
@@ -1100,6 +1101,10 @@ class LayoutManager(MainWindowBaseManager):
             except Exception:
                 logger.exception("[LAYOUT] 调整可见行列失败")
                 self.mw._broadcast("调整可见行列失败，详见日志", level="warn")
+                # 落地中途失败：页面的行列/容器已被改了一部分，栈里的旧快照
+                # 与现场已对不上 → 必须清栈（需求 FR8：禁止「既不入栈也不清
+                # 栈」），否则后续撤销会恢复到与现场不符的旧状态。
+                clear_undo_stack(self.mw, "调整可见行列失败")
                 return
             after = snapshot_page_layout(target)
             if before is not None and after is not None and after != before:

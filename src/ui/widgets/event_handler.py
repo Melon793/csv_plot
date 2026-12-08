@@ -296,6 +296,7 @@ class EventHandler:
         """
         from src.ui.undo_commands import (
             PageVisibilityCommand,
+            clear_undo_stack,
             push_undo_command,
             snapshot_page_layout,
         )
@@ -303,7 +304,13 @@ class EventHandler:
         mw = pw.window() if pw is not None else None
         page = getattr(mw, "current_page", None)
         before = snapshot_page_layout(page)
-        action()
+        try:
+            action()
+        except Exception:
+            # 行高已改但不入栈：现场与栈内快照对不上 → 清栈（需求 FR8：
+            # 禁止「既不入栈也不清栈」）。异常继续上抛，保持原有可见行为。
+            clear_undo_stack(mw, "调整行高失败")
+            raise
         after = snapshot_page_layout(page)
         if before is None or after is None or after == before:
             return

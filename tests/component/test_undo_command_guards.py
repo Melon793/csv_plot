@@ -1,0 +1,192 @@
+"""资产命令的失败语义与 X 轴锁态守卫回归。
+
+覆盖本轮审查的 5 条缺失断言：
+
+- A-1    命令与撤销之间用户自己改过 X 轴锁态 → 撤销不得回改用户的锁态
+- A-2    批量样式命令里一条变量失效 → 失败必须零改动
+- A-P2-2 颜色命令的曲线全被删 → 不得「假装成功」
+- T-4    样式命令的 redo 侧断言（只断言 undo 抓不住 redo 写反）
+- T-5    色索引进退（重做后取色游标必须继续前进）
+"""
+
+from __future__ import annotations
+
+import types
+
+import pandas as pd
+import pytest
+
+NAMES = ["speed", "load", "rpm"]
+#: 数据里有、但初始未画进图的变量（用于「新增」用例）
+EXTRA = "extra"
+
+
+@pytest.fixture()
+def curve_env(plot_factory):
+    """一台已画好 3 条曲线的子图 + 撤销栈。"""
+    all_names = NAMES + [EXTRA]
+    df = pd.DataFrame(
+        {name: [float(i), float(i + 1)] for i, name in enumerate(all_names)}
+    )
+    pw = plot_factory(df)
+    host = pw.window()
+    host.loader = types.SimpleNamespace(var_names=list(all_names), units={})
+    host.data_validity = {}
+    for name in NAMES:
+        assert pw.add_variable_to_plot(name)
+    return pw
+
+
+def test_undo_does_not_overwrite_the_user_x_axis_lock(curve_env):
+    """命令之后用户自己按了 Ctrl+Shift+X：撤销不得把用户的锁态改回去。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import (
+        CurveAddCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+
+    before = snapshot_plot_assets(pw)
+    assert pw.add_variable_to_plot(EXTRA)
+    push_asset_command(host, pw, before, CurveAddCommand, f"新增曲线 {EXTRA}")
+
+    host.set_x_axis_locked(True)
+    assert host._x_axis_locked is True
+
+    assert host.undo_stack.undo() is not None
+
+    assert host._x_axis_locked is True, "撤销不得回改用户自己改的锁态"
+
+
+def test_remove_still_restores_the_x_axis_lock(curve_env):
+    """删空子图会自动解锁：撤销仍要把锁态还原（正向路径不得回归）。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import (
+        CurveRemoveCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+
+    host.set_x_axis_locked(True)
+    before = snapshot_plot_assets(pw)
+    assert before.x_axis_locked is True
+
+    for name in list(pw.curves):
+        del pw.curves[name]
+    host.set_x_axis_locked(False)
+    push_asset_command(host, pw, before, CurveRemoveCommand, "删除曲线")
+
+    assert host.undo_stack.undo() is not None
+    assert host._x_axis_locked is True, "删空撤销后必须还原锁态"
+
+
+def test_batch_style_command_failure_leaves_no_partial_change(curve_env):
+    """批量样式命令里一条变量失效：失败必须零改动（不得改了一半）。"""
+    pw = curve_env
+    from src.ui.undo_commands import CurveStyleCommand
+
+    first, second = NAMES[0], NAMES[1]
+    before = {first: {"color": "#1658DB"}, second: {"color": "#1658DB"}}
+    after = {first: {"color": "#C62828"}, second: {"color": "#C62828"}}
+    command = CurveStyleCommand("修改 2 个变量样式", pw, before, after)
+
+    assert command.redo() is True
+    assert pw.curves[first].color == "#C62828"
+    assert pw.curves[second].color == "#C62828"
+
+    # 第二条变量在命令与撤销之间消失 → 整条命令失效
+    del pw.curves[second]
+
+    assert command.undo() is False
+    assert pw.curves[first].color == "#C62828", "失败必须零改动"
+
+
+def test_batch_style_failure_rolls_back_the_applied_entry(curve_env, monkeypatch):
+    """批量样式第 2 条失败时，第 1 条必须被回滚（零改动）。
+
+    与上一条用例互补：上一条是「整条命令失效」（前置校验拦下，一条都没写），
+    本条走的是**已经写了一半**的路径——第 1 条已生效，第 2 条中途失败，
+    必须由 _rollback 把第 1 条按旧值写回。
+    """
+    pw = curve_env
+    from src.ui.undo_commands import CurveStyleCommand
+
+    first, second = NAMES[0], NAMES[1]
+    # 旧值必须取曲线的**真实**初始色（自动配色），不能编一个期望值。
+    orig_first = pw.curves[first].color
+    orig_second = pw.curves[second].color
+    before = {first: {"color": orig_first}, second: {"color": orig_second}}
+    after = {first: {"color": "#C62828"}, second: {"color": "#C62828"}}
+    command = CurveStyleCommand("修改 2 个变量样式", pw, before, after)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("setData 失败")
+
+    monkeypatch.setattr(
+        pw.curves[second].curve, "setData", boom, raising=False
+    )
+
+    assert command.redo() is False, "第 2 条失败 → 整条命令必须失败"
+    assert pw.curves[first].color == orig_first, "第 1 条已生效，必须被回滚"
+    assert pw.curves[second].color == orig_second, "第 2 条自身也必须零改动"
+
+
+def test_color_reset_command_fails_when_all_curves_are_gone(curve_env):
+    """曲线全被删时颜色命令不得「假装成功」。"""
+    pw = curve_env
+    from src.ui.undo_commands import CurveColorResetCommand
+
+    command = CurveColorResetCommand(
+        "重排 1 条曲线颜色", pw, {NAMES[0]: "#1658DB"}, {NAMES[0]: "#C62828"}
+    )
+    for name in list(pw.curves):
+        del pw.curves[name]
+
+    assert command.undo() is False
+
+
+def test_style_command_redo_restores_the_after_state(curve_env):
+    """redo 必须回到 after 态（只断言 undo 抓不住 redo 写反）。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import CurveStyleCommand, push_undo_command
+
+    name = NAMES[0]
+    before = {name: {"color": "#1658DB"}}
+    after = {name: {"color": "#C62828"}}
+    command = CurveStyleCommand("修改 1 个变量样式", pw, before, after)
+    push_undo_command(host, command)
+
+    assert command.redo() is True
+    assert pw.curves[name].color == "#C62828"
+
+    assert host.undo_stack.undo() is not None
+    assert pw.curves[name].color == "#1658DB"
+
+    assert host.undo_stack.redo() is not None
+    assert pw.curves[name].color == "#C62828"
+
+
+def test_redo_advances_the_color_index_again(curve_env):
+    """重做后取色游标必须继续前进（after 快照要带 color_index）。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import (
+        CurveAddCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+
+    before = snapshot_plot_assets(pw)
+    color_before = pw.current_color_index
+    assert pw.add_variable_to_plot(EXTRA)
+    push_asset_command(host, pw, before, CurveAddCommand, f"新增曲线 {EXTRA}")
+    assert pw.current_color_index != color_before
+
+    assert host.undo_stack.undo() is not None
+    assert pw.current_color_index == color_before
+
+    assert host.undo_stack.redo() is not None
+    assert pw.current_color_index != color_before, "重做后取色游标必须继续前进"

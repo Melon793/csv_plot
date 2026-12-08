@@ -125,7 +125,10 @@ class PlotAssets:
     ``curves`` 的键序即行序；``invalid`` 是失效占位。``color_index`` 是
     取色游标，删空子图时会被归零，撤销要还原。``legend_selection`` 与
     ``legend_sel_anchor`` 是图例选中态，``table_selection`` 是编辑器表格
-    选中名，``x_axis_locked`` 是 X 轴锁态（删空子图会自动解锁）。
+    选中名，``x_axis_locked`` 是 X 轴锁态（删空子图会自动解锁），
+    ``y_follow`` 是用户**显式**开启「Y 跟随可见段」（Ctrl+Y）的意图标记（只置
+    True 从不清 False）；``y_follow_active`` 是快照时刻跟随**当前是否开着**
+    （``autoRange[1]``）。回放时前者决定「要不要恢复」，后者决定「能不能恢复」。
     """
 
     curves: dict = field(default_factory=dict)
@@ -135,6 +138,8 @@ class PlotAssets:
     legend_sel_anchor: object = None
     x_axis_locked: bool = False
     table_selection: list = field(default_factory=list)
+    y_follow: bool = False
+    y_follow_active: bool = False
 
 
 def _editors_for(pw) -> list:
@@ -162,7 +167,40 @@ def snapshot_plot_assets(pw) -> PlotAssets:
         legend_sel_anchor=getattr(pw, "_legend_sel_anchor", None),
         x_axis_locked=bool(getattr(main_window, "_x_axis_locked", False)),
         table_selection=table_selection,
+        y_follow=_y_follow_explicit(pw),
+        y_follow_active=_y_follow_active(pw),
     )
+
+
+def _y_follow_explicit(pw) -> bool:
+    """用户是否显式开启过「Y 跟随可见段」（Ctrl+Y）。
+
+    pyqtgraph 建图默认 autoRange[1] 就是「开」，与用户按 Ctrl+Y 打开的
+    状态无法从标志本身区分；只有 set_y_autorange（Ctrl+Y 的唯一入口）
+    会打标，故以该标记为准。
+    """
+    try:
+        from src.ui.widgets.axis_manager import y_follow_explicit
+
+        return y_follow_explicit(pw.view_box)
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        return False
+
+
+def _y_follow_active(pw) -> bool:
+    """Y 轴当前是否处于「跟随可见段」状态（``autoRange[1]`` 为开）。
+
+    与 ``_y_follow_explicit``（用户是否**显式**按过 Ctrl+Y 的意图标记）不同：
+    这里读的是跟随**当前是否开着**。回放时要用它判断「用户有没有在命令之后
+    自己把跟随关掉」——意图标记只置 True 从不清 False，分辨不出。
+    """
+    vb = getattr(pw, "view_box", None)
+    if vb is None:
+        return False
+    try:
+        return bool(vb.state["autoRange"][1])
+    except (AttributeError, KeyError, IndexError, TypeError, RuntimeError):
+        return False
 
 
 def _view_x_width(pw) -> float:
@@ -230,11 +268,20 @@ def _refit_y_if_view_blind(pw) -> None:
         return
 
 
-def restore_plot_assets(pw, assets: PlotAssets) -> bool:
+def restore_plot_assets(
+    pw,
+    assets: PlotAssets,
+    *,
+    x_lock_expect: bool | None = None,
+    y_follow_expect: bool | None = None,
+) -> bool:
     """把子图资产恢复成快照状态，并跑完刷新链。
 
     结构类命令的恢复入口：曲线 / 占位字典、色索引、图例选中、X 轴锁态
     一并还原；Y 视野不还原（需求 FR3），只重算 limits。
+
+    ``x_lock_expect`` 是「本命令执行后留下的锁态」：只有当前锁态仍等于它
+    才写回锁态——用户自己在命令与撤销之间改过的锁态不得被回放改回去。
 
     Returns:
         True 表示恢复完成；False 表示刷新链中断（现场可能部分变更，
@@ -314,7 +361,10 @@ def restore_plot_assets(pw, assets: PlotAssets) -> bool:
         safe_qt_op(notify, "曲线")
     _refresh_mark_stats(pw)
     _restore_table_selection(pw, assets.table_selection)
-    _restore_x_axis_lock(pw, assets.x_axis_locked)
+    _restore_x_axis_lock(
+        pw, assets.x_axis_locked, expected_current=x_lock_expect
+    )
+    _restore_y_follow(pw, assets.y_follow, expected_current=y_follow_expect)
     _refit_y_if_view_blind(pw)
     return True
 
@@ -330,15 +380,54 @@ def _restore_table_selection(pw, names) -> None:
             continue
 
 
-def _restore_x_axis_lock(pw, locked: bool) -> None:
-    """还原 X 轴锁态（删空子图会自动解锁，撤销要还原）。"""
+def _restore_x_axis_lock(
+    pw, locked: bool, *, expected_current: bool | None = None
+) -> None:
+    """还原 X 轴锁态（删空子图会自动解锁，撤销要还原）。
+
+    ``expected_current`` 是「本命令执行后留下的锁态」：只有当前锁态仍等于
+    它才写回。用户在命令与撤销之间自己按过 Ctrl+Shift+X（改锁态不清撤销
+    栈）时，撤销不得把用户的锁态改回去——那不是本命令造成的变化。
+    ``None`` 表示不比较（直接还原）。
+    """
     main_window = pw.window()
     setter = getattr(main_window, "set_x_axis_locked", None)
     if not callable(setter):
         return
-    if bool(getattr(main_window, "_x_axis_locked", False)) == bool(locked):
+    current = bool(getattr(main_window, "_x_axis_locked", False))
+    if expected_current is not None and current != bool(expected_current):
+        return
+    if current == bool(locked):
         return
     setter(bool(locked))
+
+
+def _restore_y_follow(
+    pw, enabled: bool, *, expected_current: bool | None = None
+) -> None:
+    """恢复用户显式开启的「Y 跟随可见段」（Ctrl+Y）。
+
+    e2daeeb 闭合了「删空 / 回放回空废除跟随标记」，但「空子图首绘」路径
+    仍会关掉标记；快照带上显式意图，回放时按 Ctrl+Y 的同一入口整体恢复
+    （setAutoVisible 配对 + enableAutoRange + queueUpdateAutoRange）。
+
+    ``expected_current`` 是「本命令执行后留下的跟随状态」：只有当前状态仍等于
+    它才恢复——用户自己在命令与撤销之间手动缩放 Y（关掉跟随）后，撤销不得
+    把用户的 Y 视野改回去（同 A-1 的 X 轴锁态守卫）。``None`` 表示不比较。
+    """
+    if not enabled:
+        return
+    if expected_current is not None and _y_follow_active(pw) != bool(expected_current):
+        return
+    vb = getattr(pw, "view_box", None)
+    if vb is None:
+        return
+    try:
+        from src.ui.widgets.axis_manager import set_y_autorange
+
+        set_y_autorange(vb)
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        return
 
 
 # ---------------------------------------------------------------------------
@@ -367,13 +456,23 @@ class _AssetCommand(CommandBase):
         pw = self.pw
         if pw is None:
             return False
-        return restore_plot_assets(pw, self._before)
+        return restore_plot_assets(
+            pw,
+            self._before,
+            x_lock_expect=self._after.x_axis_locked,
+            y_follow_expect=self._after.y_follow_active,
+        )
 
     def redo(self) -> bool:
         pw = self.pw
         if pw is None:
             return False
-        return restore_plot_assets(pw, self._after)
+        return restore_plot_assets(
+            pw,
+            self._after,
+            x_lock_expect=self._before.x_axis_locked,
+            y_follow_expect=self._before.y_follow_active,
+        )
 
 
 class CurveAddCommand(_AssetCommand):
@@ -616,16 +715,44 @@ class CurveStyleCommand(CommandBase):
         pw = self.pw
         if pw is None:
             return False
+        # 标量类契约「失败必须零改动」：先全量前置校验并留底旧值，任一条
+        # 失败即按旧值整体回滚已生效条目，绝不留下改了一半的现场。
+        before_states: dict[str, dict] = {}
+        for name, state in states.items():
+            ci = pw.curves.get(name)
+            if ci is None:
+                return False
+            before_states[name] = {key: getattr(ci, key) for key in state}
+        applied: list[str] = []
         try:
             for name, state in states.items():
                 if not _apply_style_state(pw, name, state):
+                    self._rollback(pw, applied, before_states)
                     return False
+                applied.append(name)
         except Exception:
+            self._rollback(pw, applied, before_states)
             return False
         pw.update_legend()
         pw.curves_changed.emit()
         _refresh_mark_stats(pw)
         return True
+
+    @staticmethod
+    def _rollback(pw, applied, before_states) -> None:
+        """把已生效的条目按旧值写回（失败路径的零改动保证）。"""
+        for name in reversed(applied):
+            try:
+                _apply_style_state(pw, name, before_states.get(name, {}))
+            except Exception:
+                continue
+
+    def can_replay(self) -> bool:
+        """变量是否仍在子图里：被删则整条命令失效，不该继续堵在栈顶。"""
+        pw = self.pw
+        if pw is None:
+            return False
+        return all(name in pw.curves for name in self._before)
 
     def undo(self) -> bool:
         return self._apply(self._before)
@@ -692,6 +819,16 @@ class CurveDisplayCommand(CommandBase):
     def pw(self):
         return self._pw_ref()
 
+    def can_replay(self) -> bool:
+        """变量（真曲线或失效占位）是否仍在：都不在则整条命令失效。"""
+        pw = self.pw
+        if pw is None:
+            return False
+        if self._var_name in pw.curves:
+            return True
+        invalid = getattr(pw, "invalid_curves", None) or {}
+        return self._var_name in invalid
+
     def undo(self) -> bool:
         pw = self.pw
         if pw is None:
@@ -706,17 +843,25 @@ class CurveDisplayCommand(CommandBase):
 
 
 def _apply_color_state(pw, states: dict) -> bool:
-    """批量写回曲线颜色（标量类）。"""
+    """批量写回曲线颜色（标量类）。
+
+    一条都没生效（曲线全被删）时返回 False：那不是「成功」，而是命令已失效，
+    否则栈会播报「已撤销」而画面一行没变（静默空操作）。
+    """
     mcm = pw._multi_curve_manager
     previous_batch = getattr(pw, "_batch_adding", False)
     pw._batch_adding = True
+    applied = 0
     try:
         for name, color in states.items():
             if name not in pw.curves:
                 continue
             mcm.apply_curve_color(name, color)
+            applied += 1
     finally:
         pw._batch_adding = previous_batch
+    if applied == 0:
+        return False
     pw.curves_changed.emit()
     return True
 
@@ -733,6 +878,13 @@ class CurveColorResetCommand(CommandBase):
     @property
     def pw(self):
         return self._pw_ref()
+
+    def can_replay(self) -> bool:
+        """曲线是否仍在子图里：全被删则整条命令失效。"""
+        pw = self.pw
+        if pw is None:
+            return False
+        return all(name in pw.curves for name in self._before)
 
     def undo(self) -> bool:
         pw = self.pw

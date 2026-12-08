@@ -56,6 +56,20 @@ def set_y_autorange(vb: pg.ViewBox) -> None:
     vb.setAutoVisible(x=False, y=True)
     vb.enableAutoRange(axis=vb.YAxis, enable=True)
     vb.queueUpdateAutoRange()
+    # 打「用户显式开启」标记：pyqtgraph 建图默认 autoRange[1] 就是「开」，
+    # 与用户按 Ctrl+Y 打开的状态无法从标志本身区分。首绘路径据此决定要不要
+    # 保住跟随（见 multi_curve_manager 的 y_guard）。
+    vb._y_follow_explicit = True
+
+
+def y_follow_explicit(vb: pg.ViewBox) -> bool:
+    """用户是否显式开启过「Y 跟随可见段」（Ctrl+Y）。
+
+    pyqtgraph 建图默认 ``autoRange[1]`` 就是「开」，与用户按 Ctrl+Y 打开的
+    状态无法从标志本身区分；只有 ``set_y_autorange``（Ctrl+Y 的唯一入口）
+    会打标，故以该标记为准。
+    """
+    return bool(getattr(vb, "_y_follow_explicit", False))
 
 
 @contextmanager
