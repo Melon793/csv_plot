@@ -34,6 +34,9 @@ TOP_BAR_HEIGHT = 44
 COMPACT_WIDTH = 860
 GLYPH_COLOR = "#3C4043"
 
+#: 顶栏「复制」主按钮的常驻提示文案（忙碌超时时原位切成「取消复制」）。
+COPY_TOOLTIP = "按当前画布复制高清 PNG 到剪贴板"
+
 
 def _hairline(
     parent: QWidget, *, height: int = 18, color: str = "#D9DBE1"
@@ -74,6 +77,8 @@ class RibbonButton(QToolButton):
         self.indicator = indicator
         self.primary = primary
         self._compact = False
+        self._reserved_text = ""
+        self._bar_extra = 0.0
         if variant == "bar":
             self.icon_size = BAR_ICON_SIZE
         else:
@@ -114,6 +119,21 @@ class RibbonButton(QToolButton):
             self._apply_bar_width()
         self.update()
 
+    def set_reserved_text(self, text: str) -> None:
+        """预留最宽文案所需的宽度。
+
+        主按钮会在「复制」与「取消复制/取消导出」之间切换文案；若按当前文案
+        算宽度，切换瞬间按钮会变宽变窄，顶栏右簇整排控件跟着横移。预留宽度
+        后按钮尺寸恒定，切换只换字。
+        """
+
+        if self._reserved_text == text:
+            return
+        self._reserved_text = text
+        if self.variant == "bar":
+            self._apply_bar_width()
+        self.update()
+
     def set_entry_mode(self, *, with_text: bool, indicator: bool) -> None:
         """顶栏按钮在「图标态」与「文字态」之间切换（窄窗折叠用）。"""
 
@@ -127,14 +147,25 @@ class RibbonButton(QToolButton):
         self.update()
 
     def _apply_bar_width(self) -> None:
+        self._bar_extra = 0.0
         if not self.with_text or self._compact:
             self.setFixedWidth(30)
             return
         metrics = QFontMetrics(self._label_font())
-        width = 10 + self.icon_size + 6 + metrics.horizontalAdvance(self.text()) + 10
+        width = self._natural_bar_width(metrics, self.text())
+        natural = width
+        if self._reserved_text:
+            width = max(width, self._natural_bar_width(metrics, self._reserved_text))
+        # 多出来的宽度按左右均分留在两侧：图标与文字整体居中，
+        # 不会出现「左边贴边、右边一大块空白」的偏心排版。
+        self._bar_extra = float(width - natural)
+        self.setFixedWidth(max(44, width))
+
+    def _natural_bar_width(self, metrics: QFontMetrics, text: str) -> int:
+        width = 10 + self.icon_size + 6 + metrics.horizontalAdvance(text) + 10
         if self.indicator:
             width += 12
-        self.setFixedWidth(max(44, width))
+        return width
 
     def _label_font(self) -> QFont:
         font = QFont(self.font())
@@ -199,8 +230,9 @@ class RibbonButton(QToolButton):
             if self.variant == "bar":
                 # 只有「图标 + 文字」态才左对齐 10pt；图标态（含无文字按钮）
                 # 必须居中，否则字形相对 30pt 按钮与选中底/焦点环右偏 3pt。
+                # 预留宽度时把多出的空间均分到两侧，图标与文字整体居中。
                 icon_x = (
-                    10.0
+                    10.0 + self._bar_extra / 2.0
                     if self.with_text and not self._compact
                     else (self.width() - self.icon_size) / 2.0
                 )
@@ -503,9 +535,12 @@ class ExportRibbon(QObject):
             actions,
             "复制",
             "copy",
-            "按当前画布复制高清 PNG 到剪贴板",
+            COPY_TOOLTIP,
             primary=True,
         )
+        # 主按钮忙碌时原位切成「取消复制/取消导出」：预留最宽文案宽度，
+        # 换字不换尺寸，顶栏右簇控件不横移。
+        self.copy_button.set_reserved_text("取消复制")
 
         self.top_bar.track_compact(
             self.canvas_menu_button,

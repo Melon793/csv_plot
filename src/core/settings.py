@@ -73,6 +73,9 @@ class ConfigKey(StrEnum):
     LEGEND_APPEND_SOURCE = "legend/append_source"
     # 导出工作台只保存标量 JSON；不记忆真实数据路径或最近输出目录。
     EXPORT_WORKBENCH_PREFERENCES = "export/workbench_preferences"
+    # 忙碌多久之后才把顶栏主按钮切成「取消」（毫秒）。缺省见
+    # src/ui/export/export_workbench_service.py:CANCEL_AFFORDANCE_DELAY_MS。
+    EXPORT_CANCEL_DELAY_MS = "export/cancel_delay_ms"
 
 
 class AppSettings:

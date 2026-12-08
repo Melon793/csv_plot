@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QMessageBox,
-    QPushButton,
     QWidget,
 )
 
@@ -33,11 +32,37 @@ from src.core.export_models import (
     OutputFormat,
     OutputSpec,
 )
+from src.core.settings import AppSettings, ConfigKey
 
 from src.ui.export.export_change_hub import ExportChangeHub
 from src.ui.export.export_controller import ExportController
 from src.ui.export.snapshot_service import SnapshotCaptureError
 from src.ui.export.workbench import ExportWorkbench
+
+#: 忙碌超过该毫秒数才把顶栏主按钮切成「取消」。
+#: 定这个阈值是为快速任务里闪一次「取消复制」纯属噪声；1 秒也是用户
+#: 开始觉得「在等我」的门槛。数值集中在此，需要时改一处即可；
+#: 也可写进设置项 export/cancel_delay_ms（毫秒）免改代码。
+CANCEL_AFFORDANCE_DELAY_MS = 1000
+
+
+def _resolve_cancel_delay_ms(explicit: int | None) -> int:
+    """取消入口延迟：显式参数 > 设置项 > 默认常量。"""
+
+    if explicit is not None:
+        return max(0, int(explicit))
+    try:
+        stored = AppSettings().get_value(
+            ConfigKey.EXPORT_CANCEL_DELAY_MS,
+            CANCEL_AFFORDANCE_DELAY_MS,
+            type=int,
+        )
+    except (TypeError, ValueError):
+        return CANCEL_AFFORDANCE_DELAY_MS
+    try:
+        return max(0, int(stored))
+    except (TypeError, ValueError):
+        return CANCEL_AFFORDANCE_DELAY_MS
 
 
 class ExportWorkbenchService(QObject):
@@ -45,7 +70,11 @@ class ExportWorkbenchService(QObject):
 
     _instance: ClassVar[ExportWorkbenchService | None] = None
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        cancel_affordance_delay_ms: int | None = None,
+    ) -> None:
         app = QApplication.instance()
         if app is None:
             raise RuntimeError("ExportWorkbenchService 需要 QApplication")
@@ -64,9 +93,11 @@ class ExportWorkbenchService(QObject):
         self._change_hub.changed.connect(self._on_source_changed)
         self._export_progress_timer = QTimer(self)
         self._export_progress_timer.setSingleShot(True)
-        self._export_progress_timer.setInterval(1000)
+        self._cancel_affordance_delay_ms = _resolve_cancel_delay_ms(
+            cancel_affordance_delay_ms
+        )
+        self._export_progress_timer.setInterval(self._cancel_affordance_delay_ms)
         self._export_progress_timer.timeout.connect(self._show_export_progress)
-        self._cancel_export_button: QPushButton | None = None
         self._active_export_format = OutputFormat.PNG
         self._active_export_action = ExportAction.FILE
         self._controller: ExportController | None = None
@@ -377,16 +408,14 @@ class ExportWorkbenchService(QObject):
         controller = self._controller
         if controller is None or not controller.busy:
             return
-        if self._cancel_export_button is None:
-            action = (
-                "复制"
-                if self._active_export_action == ExportAction.CLIPBOARD
-                else "导出"
-            )
-            button = QPushButton(f"取消{action}", self._workbench.status_bar)
-            button.clicked.connect(self.cancel_export)
-            self._workbench.status_bar.addPermanentWidget(button)
-            self._cancel_export_button = button
+        action = (
+            "复制"
+            if self._active_export_action == ExportAction.CLIPBOARD
+            else "导出"
+        )
+        # 取消入口放在顶栏主按钮（原「复制」位）原位切换，不进状态栏：
+        # 状态栏里塞按钮会把状态栏顶高约 28px，中心画布被挤小又涨回来。
+        self._workbench.set_cancel_action(action)
         message = (
             "高清 PNG 正在编码到剪贴板；可取消"
             if self._active_export_action == ExportAction.CLIPBOARD
@@ -435,11 +464,7 @@ class ExportWorkbenchService(QObject):
 
     def _finish_export_ui(self) -> None:
         self._export_progress_timer.stop()
-        button = self._cancel_export_button
-        self._cancel_export_button = None
-        if button is not None:
-            self._workbench.status_bar.removeWidget(button)
-            button.deleteLater()
+        self._workbench.set_cancel_action(None)
         self._workbench.set_export_busy(False)
         self._change_hub.recheck_deferred()
 

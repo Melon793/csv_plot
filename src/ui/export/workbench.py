@@ -45,7 +45,7 @@ from src.ui.export.canvas_panel import CanvasPanel
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
-from src.ui.export.ribbon import ExportRibbon
+from src.ui.export.ribbon import COPY_TOOLTIP, ExportRibbon
 from src.ui.theme import TEXT_MUTED
 
 
@@ -98,7 +98,7 @@ class ExportWorkbench(QWidget):
         self.ribbon.zoom_percent_button.clicked.connect(self._show_zoom_menu)
         self.ribbon.checker_button.clicked.connect(self._toggle_checker)
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
-        self.ribbon.copy_button.clicked.connect(self.copy_requested.emit)
+        self.ribbon.copy_button.clicked.connect(self._on_copy_button_clicked)
         self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
         self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
         root.addWidget(self.ribbon.top_bar)
@@ -200,6 +200,7 @@ class ExportWorkbench(QWidget):
             self.popovers.add(popover)
 
         self._export_busy = False
+        self._cancel_action: str | None = None
         self._stale = False
         self._refresh_enabled = True
         self._canvas_panel_enabled_before_busy = self.canvas_panel.isEnabled()
@@ -402,12 +403,7 @@ class ExportWorkbench(QWidget):
         self._save_export_preferences()
 
     def _refresh_export_availability(self) -> None:
-        self.ribbon.copy_button.setEnabled(
-            self.canvas_view is not None
-            and not self._export_busy
-            and not self._stale
-            and self.output_panel.can_copy
-        )
+        self._sync_copy_button()
         self.ribbon.export_button.setEnabled(
             self.canvas_view is not None
             and not self._export_busy
@@ -415,6 +411,49 @@ class ExportWorkbench(QWidget):
             and self.output_panel.can_export
         )
         self.ribbon.export_menu_button.setEnabled(not self._export_busy)
+
+    def _sync_copy_button(self) -> None:
+        """主按钮启用态：取消态恒可点，其余按「可复制」条件判定。"""
+
+        if self._cancel_action is not None:
+            # 取消态必须可点，否则用户无从中止正在进行的任务。
+            self.ribbon.copy_button.setEnabled(True)
+            return
+        self.ribbon.copy_button.setEnabled(
+            self.canvas_view is not None
+            and not self._export_busy
+            and not self._stale
+            and self.output_panel.can_copy
+        )
+
+    def _on_copy_button_clicked(self) -> None:
+        """主按钮双角色：空闲时发起复制，取消态下中止当前任务。"""
+
+        if self._cancel_action is not None:
+            self.export_cancel_requested.emit()
+            return
+        self.copy_requested.emit()
+
+    def set_cancel_action(self, action: str | None) -> None:
+        """把主按钮原位切成「取消X」；action 为 None 时复原成「复制」。
+
+        取消入口刻意不放状态栏：状态栏里插控件会被顶高，中心画布随之缩小
+        又变大。顶栏行高固定 44pt，换字不换尺寸，画布不受影响。
+        """
+
+        if self._cancel_action == action:
+            return
+        self._cancel_action = action
+        if action is None:
+            self.ribbon.copy_button.set_label("复制")
+            self.ribbon.copy_button.setToolTip(COPY_TOOLTIP)
+            self.ribbon.copy_button.setAccessibleName(f"复制。{COPY_TOOLTIP}")
+        else:
+            tooltip = f"取消正在进行的{action}"
+            self.ribbon.copy_button.set_label(f"取消{action}")
+            self.ribbon.copy_button.setToolTip(tooltip)
+            self.ribbon.copy_button.setAccessibleName(f"取消{action}。{tooltip}")
+        self._sync_copy_button()
 
     @property
     def export_busy(self) -> bool:

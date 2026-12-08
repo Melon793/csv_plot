@@ -406,7 +406,7 @@ def test_cancel_during_clipboard_commit_restores_service_ui(
 
     assert "复制已取消" in wb.status_bar.currentMessage()
     assert not wb._export_busy
-    assert service._cancel_export_button is None
+    assert wb.ribbon.copy_button.text() == "复制"
 
 
 def test_stale_completion_does_not_clear_new_busy_state(qapp) -> None:
