@@ -19,7 +19,7 @@ from src.ui import theme
 # 右键菜单完全自建：保留一个本 ViewBox 的缓存 QMenu，每次右键清空重排。
 # pyqtgraph 的 PlotItem / GraphicsScene 会在 getMenu 返回后往菜单尾部追加
 # 「Plot Options」与「Export...」，这里在首次取菜单时摘走原生导出项并停用
-# PlotItem 菜单，能力保留（scene.showExportDialog），只是入口改由我们排布。
+# PlotItem 菜单，能力保留（scene.showExportDialog），可见入口统一收在顶栏。
 ZH_JUMP_TO_DATA = "跳转至变量数值表"
 ZH_AUTO_Y_IN_X = "按 X 范围调节 Y 轴"
 ZH_CURSOR_MENU = "游标选项"
@@ -28,6 +28,7 @@ ZH_HIDE_CURSOR_VALUE = "隐藏游标数值"
 ZH_COPY_NAME = "复制变量名"
 ZH_VAR_EDITOR = "绘图变量编辑器"
 ZH_ADJUST_HEIGHT = "调整高度"
+# 重排 / 导出在顶栏常驻，右键菜单不再重复；文案常量与信号保留供回滚。
 ZH_ARRANGE_LAYOUT = "重排子图"
 ZH_RESET_ALL_HEIGHT = "全部重置为 100%"
 ZH_EXPORT = "导出工作台…"
@@ -497,6 +498,9 @@ class CustomViewBox(pg.ViewBox):
         menu = self._ensure_context_menu()
         self._clear_context_menu(menu)
         self._detach_native_menus()
+        # 重排 / 导出的可见入口在顶栏，这里不再重复；但原生 Scene 导出项
+        # 仍要摘离，否则 pyqtgraph 会把英文「Export...」追加进菜单尾部。
+        self._export_action()
 
         auto_y_act = QAction(ZH_AUTO_Y_IN_X, menu)
         auto_y_act.triggered.connect(self._emit_auto_y)
@@ -524,18 +528,6 @@ class CustomViewBox(pg.ViewBox):
 
         menu.addSeparator()
         menu.addMenu(self._build_adjust_height_menu(menu))
-
-        arrange_act = QAction(ZH_ARRANGE_LAYOUT, menu)
-        arrange_act.triggered.connect(
-            lambda: self.signals.request_arrange_layout.emit(self.plot_widget)
-        )
-        menu.addAction(arrange_act)
-
-        menu.addSeparator()
-        # 原生 Scene 导出动作只负责摘离自动菜单，不再作为可见入口重复出现。
-        self._export_action()
-        export_act = self._export_workbench_action()
-        menu.addAction(export_act)
         menu.addSeparator()
 
         clear_act = QAction(ZH_CLEAR_PLOT, menu)
@@ -590,7 +582,7 @@ class CustomViewBox(pg.ViewBox):
             pass
 
     def _export_workbench_action(self) -> QAction:
-        """可见的导出工作台入口；动作由 ViewBox 持有，缓存菜单 clear 不误删。"""
+        """导出工作台动作（暂未挂进菜单；入口在顶栏，保留动作供回滚）。"""
         act = self._workbench_export_action
         if act is None:
             act = QAction(ZH_EXPORT, self)

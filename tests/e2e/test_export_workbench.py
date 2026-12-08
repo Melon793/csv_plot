@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize
+from PySide6.QtCore import QPoint, Qt, QSize
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QGraphicsSceneMouseEvent, QMenu
+from PySide6.QtWidgets import QFileDialog, QMenu
 
 from src.core.export_math import PPT_16_9_SIZE_MM, pixels_per_meter_to_dpi
 from src.core.export_models import (
@@ -23,7 +23,7 @@ from src.core.settings import ConfigKey
 from src.ui.export.export_workbench_service import ExportWorkbenchService
 from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene
-from src.ui.widgets.custom_viewbox import ZH_EXPORT
+from src.ui.widgets.custom_viewbox import ZH_ARRANGE_LAYOUT, ZH_EXPORT
 from tests.fixtures.waits import pump
 
 
@@ -213,22 +213,35 @@ def test_text_scale_controls_do_not_touch_main_window(
     qapp.processEvents()
 
 
-def test_context_menu_request_reaches_real_host(plotted_window, qapp, qtbot):
+def test_top_bar_export_reuses_session_after_menu_entries_removed(
+    plotted_window, qapp, qtbot
+):
+    """真实窗口：右键菜单不再重复提供导出/重排；顶栏导出聚焦同一会话。"""
     mw = plotted_window
     source = mw.current_page.visible_containers()[0]
     service = ExportWorkbenchService.get_instance()
+
+    pw = source.plot_widget
+    viewport = pw.plot_item.scene().views()[0].viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=viewport.rect().center())
+    qapp.processEvents()
+    menu = qapp.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    menu_texts = [action.text() for action in menu.actions()]
+    assert ZH_EXPORT not in menu_texts, "导出入口应只在顶栏"
+    assert ZH_ARRANGE_LAYOUT not in menu_texts, "重排入口应只在顶栏"
+    menu.close()
+    qapp.processEvents()
+
     mw._on_export_workbench_shortcut()
     qtbot.waitUntil(lambda: service.workbench.isVisible())
     first_controller = service.controller
     first_snapshot = first_controller.snapshot
     assert first_snapshot is not None, service.workbench.status_bar.currentMessage()
 
-    event = QGraphicsSceneMouseEvent(QEvent.Type.GraphicsSceneMousePress)
-    event.setScenePos(QPointF(1, 1))
-    event.setButton(Qt.MouseButton.RightButton)
-    menu = source.plot_widget.view_box.getMenu(event)
-    action = next(a for a in menu.actions() if a.text() == ZH_EXPORT)
-    action.trigger()
+    assert mw.export_btn.isEnabled()
+    mw.export_btn.click()
+    qapp.processEvents()
 
     qtbot.waitUntil(lambda: service.workbench.isVisible())
     assert service._source_ref() is source
@@ -239,7 +252,7 @@ def test_context_menu_request_reaches_real_host(plotted_window, qapp, qtbot):
     )
 
 
-def test_real_context_menu_golden_path_exports_default_ppt_png(
+def test_top_bar_golden_path_exports_default_ppt_png(
     plotted_window, qapp, qtbot, app_settings, tmp_path, monkeypatch
 ) -> None:
     """真实入口 → 默认 PPT 画布 → 预览改范围 → 独立校验 300 DPI PNG。"""
@@ -293,11 +306,14 @@ def test_real_context_menu_golden_path_exports_default_ppt_png(
     qapp.processEvents()
     menu = qapp.activePopupWidget()
     assert isinstance(menu, QMenu)
-    export_action = next(
-        action for action in menu.actions() if action.text() == ZH_EXPORT
-    )
-    menu.setActiveAction(export_action)
-    QTest.keyClick(menu, Qt.Key.Key_Return)
+    menu_texts = [action.text() for action in menu.actions()]
+    assert ZH_EXPORT not in menu_texts, "导出入口应只在顶栏"
+    assert ZH_ARRANGE_LAYOUT not in menu_texts, "重排入口应只在顶栏"
+    menu.close()
+    qapp.processEvents()
+
+    assert mw.export_btn.isEnabled()
+    mw.export_btn.click()
     qapp.processEvents()
 
     service = ExportWorkbenchService.get_instance()

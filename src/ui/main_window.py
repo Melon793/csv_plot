@@ -1995,8 +1995,8 @@ class MainWindow(QMainWindow):
         )
         top_bar.addWidget(self.grid_layout_btn)
 
-        # 「重排」与右键菜单「重排子图」同源（open_plot_arrange_dialog）：
-        # 顶栏这枚是发现性入口，右键那枚是就近入口，两者不重复实现。
+        # 「重排」是唯一入口（open_plot_arrange_dialog）：右键菜单的同名项
+        # 已撤，低频布局操作不再占用菜单。
         self.arrange_btn = RibbonButton(
             "重排",
             "arrange",
@@ -2574,7 +2574,7 @@ class MainWindow(QMainWindow):
     def open_plot_arrange_dialog(self, plot_widget=None) -> None:
         """打开「重排子图」对话框；确认后把排列置换应用到各页。
 
-        入口：子图右键菜单「重排子图」（低频操作走右键）。
+        入口：顶栏「重排」按钮。
         提交才动真实页面；取消 = 天然撤销。数据/曲线在对话框打开期间变化时
         ``apply_arrangement`` 会拒绝并提示重开（快照失效守卫）。
         """

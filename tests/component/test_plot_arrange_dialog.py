@@ -237,7 +237,7 @@ def test_accept_with_valid_state(dialog):
 
 
 def test_viewbox_arrange_signal_reaches_host(plot_factory):
-    """右键「重排子图」→ ViewBox 信号 → 宿主窗口统一入口。"""
+    """ViewBox 重排信号 → 宿主窗口统一入口（菜单入口已撤，信号保留）。"""
     from PySide6.QtWidgets import QWidget
 
     calls: list = []
