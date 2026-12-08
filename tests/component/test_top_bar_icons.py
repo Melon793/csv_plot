@@ -85,7 +85,8 @@ def test_undo_redo_buttons_are_real_and_disabled_when_stack_empty(main_window):
 
     for button in (main_window._undo_btn, main_window._redo_btn):
         assert isinstance(button, RibbonButton)
-        assert button.variant == "status"
+        assert button.text() == "", "无文字：走固定宽，不参与标签折叠"
+        assert button.width() == COMPACT_WIDTH
         assert button.isEnabled() is False, "栈空时两枚按钮都应禁用"
         assert button.isVisible() is True, "禁用不等于隐藏"
         assert button.toolTip() in ("没有可撤销的操作", "没有可重做的操作")

@@ -43,11 +43,7 @@ from src.ui.widgets.chrome_button import (  # noqa: E402
     ChromeButton,
     native_push_height,
 )
-from src.ui.widgets.ribbon_button import (  # noqa: E402
-    BAR_BUTTON_HEIGHT,
-    BAR_ICON_SIZE,
-    RibbonButton,
-)
+from src.ui.widgets.ribbon_button import RibbonButton  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
@@ -1282,6 +1278,9 @@ class MainWindow(QMainWindow):
             set_clear_page_enabled(
                 reason is None, self._ACTION_BLOCK_REASON_TEXT.get(reason, "")
             )
+        # 加载态变化也走这里（begin/end_load_feedback）：不刷新的话，栈空时
+        # 两枚撤销 / 重做按钮的 tooltip 会永远停在「正在加载数据，请稍候」。
+        self._refresh_undo_buttons()
 
     def set_action_availability(
         self, analysis: bool, *, asset_actions: bool | None = None
@@ -2081,33 +2080,37 @@ class MainWindow(QMainWindow):
 
         top_bar.addStretch(1)
 
-        # 右端两枚撤销 / 重做按钮（需求 v0.7 §5.5）：status 变体（纯图标）。
+        # 右端两枚撤销 / 重做按钮（需求 v0.7 §5.5）：**bar 变体 + 无文字**。
         #
-        # icon_size 显式取 BAR_ICON_SIZE（20）：status 变体默认 22，比邻座
-        # 顶栏按钮大一号，两枚挨在导出按钮左侧会显得突兀。
+        # 变体口径 2026-12-08 由作者拍板（对比图 tmp/2026-12-08/demo_shell_variants.png）：
+        # 原先用 status 变体（裸图标、无壳），与右邻「导出」不是一族；改 bar 变体
+        # 后两枚带上与顶栏其余按钮同款的「白底 + 1px 灰边圆角壳」。
         #
-        # 高度压回 BAR_BUTTON_HEIGHT（28）：status 变体默认 30×30，比邻座的
-        # 28px 高 2px，顶栏行会被撑到 34px，绘图区就少了两像素。
+        # with_text=False：bar 变体走 _apply_bar_width 的固定宽分支 → 宽仍是
+        # COMPACT_WIDTH(30)，顶栏不因标签多占位置，窄窗折叠阈值不受影响。
+        # 变体本身已带 icon_size = BAR_ICON_SIZE(20) 与
+        # setFixedHeight(BAR_BUTTON_HEIGHT(28))，无需手写覆盖。
+        #
+        # 禁用态仍是裸灰字形、无壳：bar 变体的 disabled 分支不画壳（顶栏既有
+        # 规则：未加载数据时不摆一排空框）。
         self._undo_btn = RibbonButton(
             "",
             "undo",
             "没有可撤销的操作",
-            variant="status",
+            variant="bar",
+            with_text=False,
             parent=self.plot_widget,
         )
-        self._undo_btn.icon_size = BAR_ICON_SIZE
-        self._undo_btn.setFixedHeight(BAR_BUTTON_HEIGHT)
         self._undo_btn.clicked.connect(self.undo_last_action)
         top_bar.addWidget(self._undo_btn)
         self._redo_btn = RibbonButton(
             "",
             "redo",
             "没有可重做的操作",
-            variant="status",
+            variant="bar",
+            with_text=False,
             parent=self.plot_widget,
         )
-        self._redo_btn.icon_size = BAR_ICON_SIZE
-        self._redo_btn.setFixedHeight(BAR_BUTTON_HEIGHT)
         self._redo_btn.clicked.connect(self.redo_last_action)
         top_bar.addWidget(self._redo_btn)
 
