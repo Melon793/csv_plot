@@ -2580,11 +2580,17 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
 
         from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
-        from src.ui.widgets.plot_arrange_commit import apply_arrangement
+        from src.ui.widgets.plot_arrange_commit import (
+            apply_arrangement,
+            capture_arrangement_permutation,
+        )
+        from src.ui.undo_commands import PageArrangeCommand, push_undo_command
 
         dialog = PlotArrangeDialog(pages, current_page=page, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        # 重排前的排列先落成置换表：撤销按表复位（需求 D13）
+        before_permutation = capture_arrangement_permutation(pages)
         try:
             summary = apply_arrangement(dialog.snapshot, dialog.result_state())
         except ValueError:
@@ -2597,6 +2603,13 @@ class MainWindow(QMainWindow):
             return
         if not widget_alive(self):
             return
+        after_permutation = capture_arrangement_permutation(pages)
+        push_undo_command(
+            self,
+            PageArrangeCommand(
+                "重排子图", before_permutation, after_permutation, pages=pages
+            ),
+        )
         cross = summary.get("cross_page", 0)
         hidden = summary.get("hidden", 0)
         self._broadcast(

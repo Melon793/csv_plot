@@ -842,3 +842,34 @@ class PageVisibilityCommand(CommandBase):
 
     def redo(self) -> bool:
         return restore_page_layout(self.page, self._after)
+
+
+# ---------------------------------------------------------------------------
+# 重排（页级结构命令）
+# ---------------------------------------------------------------------------
+
+
+class PageArrangeCommand(CommandBase):
+    """重排子图（结构类）。
+
+    before / after 都是「排列置换表」（``plot_arrange_commit`` 的
+    ``ArrangePermutation``），撤销/重做按表把各页各格复位。
+
+    **不复用 ``apply_arrangement``**：那条链带曲线名指纹校验，且只认对话框
+    打开时的快照，无法用于「搬回某个历史排列」（需求 D13）。
+    """
+
+    def __init__(self, label: str, before, after, pages=None) -> None:
+        super().__init__(label, pages=list(pages or ()))
+        self._before = before
+        self._after = after
+
+    def undo(self) -> bool:
+        from src.ui.widgets.plot_arrange_commit import restore_arrangement
+
+        return restore_arrangement(self._before)
+
+    def redo(self) -> bool:
+        from src.ui.widgets.plot_arrange_commit import restore_arrangement
+
+        return restore_arrangement(self._after)

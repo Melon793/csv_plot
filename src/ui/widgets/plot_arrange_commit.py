@@ -460,3 +460,249 @@ def apply_arrangement(snapshot: ArrangeSnapshot, state: ArrangeState) -> dict:
         "cross_page": cross_page,
         "hidden": hidden_placed,
     }
+
+
+# ---------------------------------------------------------------------------
+# 重排撤销：自包含置换表 + 专用 restore_arrangement（D13）
+#
+# 不复用 apply_arrangement：那条链带曲线名指纹校验（validate_state），
+# 且只认「对话框打开时的快照」，无法用于「把页面搬回某个历史排列」。
+# 这里用一份自包含的置换表描述「某时刻各页各格放的是谁」，
+# 撤销时按表逐项复位。
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ArrangePermutation:
+    """重排撤销用的置换表（页与容器都是弱引用）。
+
+    ``seats``：容器 id → (页序, row, col)。
+    ``containers``：容器 id → 容器弱引用。
+    ``empty_cells``：原本为空的格位 (页序, row, col, 容器 id) ——
+    空容器可被重排销毁，撤销时按需新建补回。
+    """
+
+    pages: list
+    dims: list
+    vis: list
+    built: list
+    row_height_factors: list
+    rows_max: list
+    cols_max: list
+    seats: dict
+    containers: dict
+    empty_cells: list
+
+
+def capture_arrangement_permutation(pages: list) -> ArrangePermutation:
+    """抓一组页当前的排列（重排撤销的 before / after 都用它）。"""
+    import weakref
+
+    page_refs: list = []
+    dims: list = []
+    vis: list = []
+    built: list = []
+    factors: list = []
+    rows_max: list = []
+    cols_max: list = []
+    seats: dict = {}
+    containers: dict = {}
+    empty_cells: list = []
+    for page_index, page in enumerate(pages):
+        page_refs.append(weakref.ref(page))
+        rows_current = int(getattr(page, "rows_current", 1) or 1)
+        cols_current = int(getattr(page, "cols_current", 1) or 1)
+        vis.append((rows_current, cols_current))
+        built.append(bool(getattr(page, "_built_rows", 0)))
+        factors.append(dict(getattr(page, "row_height_factors", {}) or {}))
+        rows_max.append(int(getattr(page, "rows_max", 1) or 1))
+        cols_max.append(int(getattr(page, "cols_max", 1) or 1))
+        metrics = page_layout_metrics(page)
+        if metrics is None:
+            dims.append((rows_current, cols_current))
+            continue
+        dims.append((metrics["rows"], metrics["cols"]))
+        for row, col, container in metrics["positions"]:
+            cid = id(container)
+            seats[cid] = (page_index, row, col)
+            containers[cid] = weakref.ref(container)
+            if not _container_names(container):
+                empty_cells.append((page_index, row, col, cid))
+    return ArrangePermutation(
+        page_refs, dims, vis, built, factors, rows_max, cols_max,
+        seats, containers, empty_cells,
+    )
+
+
+def restore_arrangement(permutation: ArrangePermutation) -> bool:
+    """把一组页复位到置换表描述的排列（重排撤销专用）。
+
+    两阶段：**预备阶段先补齐被销毁的空容器**（失败则页面零改动），
+    落地阶段复刻 ``apply_arrangement`` 的 11 步：
+
+    ① 存各页 X 范围（重排是唯一允许还原视野的命令，需求 FR3 例外）
+    ② 全部容器摘出布局并断开 XLink
+    ③ 逐格恢复可见性
+    ④ 跨页重绑 ``plot_widget.page`` + ``plot_context``
+    ⑤ 直写 ``_built_*`` / ``rows_current`` / ``cols_current`` + 重算 stretch
+    ⑥ 未建页补初始化
+    ⑦ 重连 XLink
+    ⑧ 刷新曲线样式
+    ⑨ 标记统计刷新
+    ⑩ 最小 X 范围重算
+    ⑪ 多余容器销毁
+    """
+    pages = [ref() for ref in permutation.pages]
+    if not pages or any(page is None for page in pages):
+        return False
+
+    containers: dict = {}
+    for cid, ref in permutation.containers.items():
+        container = ref()
+        if container is not None and widget_alive(container):
+            containers[cid] = container
+
+    # 预备：被重排销毁的空容器补新的（失败 → 页面零改动）
+    created: list = []
+    try:
+        for page_index, _row, _col, cid in permutation.empty_cells:
+            if cid in containers:
+                continue
+            page = pages[page_index]
+            services = getattr(page, "services", None)
+            if services is None:
+                raise ValueError("重排撤销：页面缺少 PageServices，无法新建空容器")
+            container, _master = page._new_plot_container(
+                0, 0, services=services, master_viewbox=None
+            )
+            created.append(container)
+            containers[cid] = container
+    except Exception:
+        logger.exception("[ARRANGE-UNDO] 预备空容器失败")
+        for container in created:
+            _destroy_container(container)
+        return False
+
+    # ① 各页 X 范围（重排是唯一允许还原视野的命令）
+    saved_ranges = {
+        index: _safe_view_range(page) for index, page in enumerate(pages)
+    }
+
+    # ② 全部容器摘出布局并断开 XLink
+    all_containers: list = []
+    for page in pages:
+        for container in list(page.plot_widgets):
+            page.plot_layout.removeWidget(container)
+            all_containers.append(container)
+        page.plot_widgets = []
+    for container in all_containers + created:
+        view_box = getattr(getattr(container, "plot_widget", None), "view_box", None)
+        if view_box is None:
+            continue
+        try:
+            view_box.setXLink(None)
+        except Exception:
+            logger.debug("[ARRANGE-UNDO] unlink 失败", exc_info=True)
+
+    # ③ + ④ + ⑤ 逐页按置换表复位
+    for page_index, page in enumerate(pages):
+        rows, cols = permutation.dims[page_index]
+        vis_rows, vis_cols = permutation.vis[page_index]
+        services = getattr(page, "services", None)
+        new_list: list = []
+        for row in range(int(rows)):
+            for col in range(int(cols)):
+                cid = _container_id_at(permutation, page_index, row, col)
+                container = containers.get(cid)
+                if container is None:
+                    continue
+                plot_widget = getattr(container, "plot_widget", None)
+                if plot_widget is not None and getattr(plot_widget, "page", None) is not page:
+                    plot_widget.page = page
+                    if services is not None:
+                        plot_widget.plot_context = PlotContext(services)
+                page.plot_layout.addWidget(container, row, col)
+                try:
+                    container.setVisible(row < vis_rows and col < vis_cols)
+                except RuntimeError:
+                    pass
+                new_list.append(container)
+        page.plot_widgets = new_list
+
+        if permutation.built[page_index]:
+            page._built_rows = int(rows)
+            page._built_cols = int(cols)
+        else:
+            page._built_rows = 0
+            page._built_cols = 0
+        page.rows_current = int(vis_rows)
+        page.cols_current = int(vis_cols)
+        page.rows_max = int(permutation.rows_max[page_index])
+        page.cols_max = int(permutation.cols_max[page_index])
+        factors = dict(permutation.row_height_factors[page_index] or {})
+        page.row_height_factors.clear()
+        page.row_height_factors.update(factors)
+        try:
+            page._apply_grid_stretches(rows, cols)
+            page.adjust_stretch_and_range(vis_rows, vis_cols)
+        except Exception:
+            logger.debug("[ARRANGE-UNDO] 重算 stretch 失败", exc_info=True)
+
+    # ⑪ 多余容器销毁（重排时新建的、现在多出来的）
+    restored = {id(container) for container in containers.values()}
+    for container in all_containers:
+        if id(container) not in restored:
+            _destroy_container(container)
+
+    # ⑦ + ⑧ + ⑨ 重连 XLink、恢复 X 范围、补刷样式与统计
+    for index, page in enumerate(pages):
+        try:
+            page.sync_xlink_after_visibility_change(
+                page.rows_current, page.cols_current
+            )
+        except Exception:
+            logger.debug("[ARRANGE-UNDO] 重连 XLink 失败", exc_info=True)
+        saved = saved_ranges.get(index)
+        if saved is not None:
+            try:
+                page.apply_x_range(*saved)
+            except Exception:
+                logger.debug("[ARRANGE-UNDO] 恢复 X 范围失败", exc_info=True)
+        try:
+            page.refresh_curve_styles()
+            page._notify_layout_changed()
+        except Exception:
+            logger.debug("[ARRANGE-UNDO] 补刷曲线样式失败", exc_info=True)
+        layout_manager = getattr(
+            getattr(page, "services", None), "layout_manager", None
+        )
+        if layout_manager is not None:
+            try:
+                layout_manager.request_mark_stats_refresh(immediate=True)
+            except Exception:
+                logger.debug("[ARRANGE-UNDO] 统计刷新失败", exc_info=True)
+
+    # ⑩ 最小 X 范围重算（原实现只跑第一页）
+    for page in pages:
+        cursor_sync = getattr(
+            getattr(page, "services", None), "cursor_sync_manager", None
+        )
+        if cursor_sync is None:
+            continue
+        try:
+            cursor_sync._sync_min_xrange()
+        except Exception:
+            logger.debug("[ARRANGE-UNDO] 最小 X 范围重算失败", exc_info=True)
+        break
+
+    return True
+
+
+def _container_id_at(
+    permutation: ArrangePermutation, page_index: int, row: int, col: int
+) -> int | None:
+    """查某页某格原本放的是哪个容器（容器 id）。"""
+    for cid, (owner, seat_row, seat_col) in permutation.seats.items():
+        if owner == page_index and seat_row == row and seat_col == col:
+            return cid
+    return None
