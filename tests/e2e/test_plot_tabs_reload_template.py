@@ -180,6 +180,29 @@ def test_editor_save_preserves_all_pages(loaded_window, qtbot, tmp_path):
     assert saved.config["plots"][0]["curves"] == ["speed"]
 
 
+def test_transient_hidden_container_export_keeps_curves(loaded_window, qtbot):
+    """P1-9（真实控件）：容器处于显式隐藏态时，导出不得丢该页曲线。
+
+    新建页的子图容器「出生即隐藏」（Qt 的瞬时 widget 隐藏态，容器创建时
+    父控件是可见的），要到下一个事件循环轮次才自愈。旧口径把
+    ``container.isHidden()`` 当成「该格无资产」→ 该页被整页导成空，曲线从
+    模板产物里静默消失（无报错、无提示）。这里用真实容器复现该瞬时态：
+    曲线画好后手动 ``hide()`` 容器，导出仍须带上该页曲线。
+    """
+    mw = loaded_window
+    first = mw.current_page
+    assert first.plot_widgets[0].plot_widget.plot_variable("speed")
+    second = _add_page_with_curve(mw, qtbot, "rpm")
+
+    container = second.plot_widgets[0]
+    container.hide()
+    assert container.isHidden() is True
+
+    config = mw.plot_config_manager.export_current_config(mw)
+    assert len(config.pages) == 2
+    assert [plot.curves for plot in config.pages[1].plots] == [["rpm"]]
+
+
 def test_v1_template_still_applies_as_single_page(loaded_window, qtbot):
     """v1 旧模板（只有顶层 plots）→ 单页恢复，多开的页被收敛掉。"""
     mw = loaded_window
