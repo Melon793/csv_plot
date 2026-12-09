@@ -19,7 +19,11 @@ from tests.fixtures.data_factory import write_mdf
 
 @pytest.fixture()
 def mdf_pair(tmp_path):
-    """A：主组在前（Press_G0=bar/Dev1）；B：组序对调（Press_G0=degC/Dev2）。"""
+    """A：主组在前（Press_ECU_A_Dev1=bar）；B：组序对调。
+
+    组序变了，但**名字不变** —— 显示名不再带组号，且自带设备段，
+    模板套用零重映射（R3）。
+    """
     a = write_mdf(
         tmp_path / "syn_a.dat", version="4.10", n=10,
         with_enum=False, with_string=False, with_dup_group=True, press_si=True,
@@ -44,25 +48,31 @@ def _template_from(loader, names):
 
 
 def test_fixture_group_order_swapped(mdf_pair):
+    """组序对调后，名字仍跟着身份走（名字里不再带组号）。"""
     la, lb = mdf_pair
-    assert la.get_channel_info("Press_G0")["meta"].unit == "bar"
-    assert lb.get_channel_info("Press_G0")["meta"].unit == "degC"
-    assert lb.get_channel_info("Press_G1")["meta"].unit == "bar"
+    assert la.get_channel_info("Press_ECU_A_Dev1")["meta"].unit == "bar"
+    assert lb.get_channel_info("Press_ECU_A_Dev1")["meta"].unit == "bar"
+    assert lb.get_channel_info("Press_ECU_B_Dev2")["meta"].unit == "degC"
+    assert la.get_channel_info("Press_ECU_B_Dev2")["meta"].unit == "degC"
 
 
-def test_remap_targets_correct_unit_and_attribution(mdf_pair):
-    """BL-1 语义断言：Press_G0→Press_G1，且目标是 bar/Dev1/ECU_A 那条。"""
+def test_template_applies_without_remap_when_name_carries_device(mdf_pair):
+    """BL-1 语义断言：名字自带设备段 → 套用零重映射，且命中 bar/Dev1/ECU_A。
+
+    旧口径下这里必须靠「Press_G0 → Press_G1」的重映射才能落到正确通道；
+    现在名字本身就带设备段，换文件套用直接命中。
+    """
     la, lb = mdf_pair
-    cfg = _template_from(la, ["Press_G0"])
-    entry = cfg.pages[0].plots[0].curve_identities["Press_G0"]
+    cfg = _template_from(la, ["Press_ECU_A_Dev1"])
+    entry = cfg.pages[0].plots[0].curve_identities["Press_ECU_A_Dev1"]
     assert entry["device"] == "Dev1"
     assert entry["ecu"] == "ECU_A"
     assert entry["unit"] == "bar"
 
     resolved, remap, _demoted = resolve_identities(cfg, lb)
-    assert remap == {"Press_G0": "Press_G1"}
-    assert resolved.pages[0].plots[0].curves == ["Press_G1"]
-    info = lb.get_channel_info("Press_G1")
+    assert remap == {}
+    assert resolved.pages[0].plots[0].curves == ["Press_ECU_A_Dev1"]
+    info = lb.get_channel_info("Press_ECU_A_Dev1")
     assert info["meta"].unit == "bar"
     assert info["source"]["path"] == "Dev1"
     assert info["source"]["name"] == "ECU_A"
@@ -76,8 +86,8 @@ def test_si_absent_state_collected_without_fingerprint(tmp_path):
     )
     loader = MDFLazyLoader(str(p))
     try:
-        cfg = _template_from(loader, ["Press_G0"])
-        entry = cfg.pages[0].plots[0].curve_identities["Press_G0"]
+        cfg = _template_from(loader, ["Press_~1"])
+        entry = cfg.pages[0].plots[0].curve_identities["Press_~1"]
         assert entry["original_name"] == "Press"
         assert "device" not in entry
         assert "ecu" not in entry
@@ -125,17 +135,17 @@ def test_si_absent_swapped_original_r2_resolves(tmp_path):
     )
     la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
     try:
-        cfg = _template_from(la, ["Press_G0"])
-        entry = cfg.pages[0].plots[0].curve_identities["Press_G0"]
+        cfg = _template_from(la, ["Press_~1"])
+        entry = cfg.pages[0].plots[0].curve_identities["Press_~1"]
         assert entry["unit"] == "bar"
         assert "device" not in entry  # 无 SI 指纹
         assert entry["group_ref"] in cfg.pages[0].plots[0].group_fingerprints
         resolved, remap, demoted = resolve_identities(cfg, lb)
-        assert remap == {"Press_G0": "Press_G1"}
+        assert remap == {"Press_~1": "Press_~1_C1"}
         assert demoted == []
-        assert resolved.pages[0].plots[0].curves == ["Press_G1"]
-        assert lb.get_channel_info("Press_G1")["meta"].unit == "bar"
-        assert lb.get_channel_info("Press_G0")["meta"].unit == "degC"
+        assert resolved.pages[0].plots[0].curves == ["Press_~1_C1"]
+        assert lb.get_channel_info("Press_~1_C1")["meta"].unit == "bar"
+        assert lb.get_channel_info("Press_~1")["meta"].unit == "degC"
     finally:
         la.close()
         lb.close()
@@ -154,7 +164,7 @@ def test_legacy_without_group_fp_still_fail_closed(tmp_path):
     )
     la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
     try:
-        cfg = _template_from(la, ["Press_G0"])
+        cfg = _template_from(la, ["Press_~1"])
         plot = cfg.pages[0].plots[0]
         # 模拟旧模板：清空组指纹与引用
         plot.group_fingerprints = {}
@@ -162,10 +172,10 @@ def test_legacy_without_group_fp_still_fail_closed(tmp_path):
             entry.pop("group_ref", None)
         resolved, remap, demoted = resolve_identities(cfg, lb)
         assert remap == {}
-        assert demoted == ["Press_G0"]
+        assert demoted == ["Press_~1"]
         p = resolved.pages[0].plots[0]
         assert p.curves == []
-        assert p.invalid_curves == ["Press_G0"]
+        assert p.invalid_curves == ["Press_~1"]
     finally:
         la.close()
         lb.close()
@@ -190,8 +200,8 @@ def test_v3_artifact_source_not_collected(tmp_path):
     )
     loader = MDFLazyLoader(str(p))
     try:
-        cfg = _template_from(loader, ["Press_G0"])
-        entry = cfg.pages[0].plots[0].curve_identities["Press_G0"]
+        cfg = _template_from(loader, ["Press_~1"])
+        entry = cfg.pages[0].plots[0].curve_identities["Press_~1"]
         assert entry["kind"] == "mdf"
         assert "ecu" not in entry
         assert "device" not in entry

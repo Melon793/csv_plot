@@ -10,6 +10,7 @@ import pytest
 
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
 from src.core.template_identity import (
+    _Resolver,
     identity_from_channel_info,
     resolve_identities,
 )
@@ -1187,3 +1188,50 @@ class TestResolveCurveNames:
         assert remap == {"Press_G0": "Press_G0"}
         assert demoted == set()
         assert details[0]["status"] == "unmatched"
+
+
+class TestCandidateEnumeration:
+    """R8 候选枚举：新形态后缀也要能反推裸名。
+
+    显示名改成「裸名 + 设备段 / 通道号段 / 兜底序号」后，模板名在当前
+    文件里往往不存在（换录制），候选列表必须还能按裸名找到候选，否则
+    R8 弹窗里下拉是空的，用户无从选。
+    """
+
+    @staticmethod
+    def _resolver(infos):
+        loader = FakeLoader(infos)
+        return _Resolver(loader.get_channel_info, loader.var_names)
+
+    def test_source_suffix_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "Press_ECU_A_Dev1": mdf_info(
+                "Press", "bar", device="Dev1", ecu="ECU_A"
+            ),
+            "Press_ECU_B_Dev2": mdf_info(
+                "Press", "degC", device="Dev2", ecu="ECU_B"
+            ),
+        })
+        # 模板里的名字当前文件里不存在（换录制）→ 仍要按裸名给出候选
+        assert resolver.name_candidates("Press_ECU_Z_Dev9") == [
+            "Press_ECU_A_Dev1",
+            "Press_ECU_B_Dev2",
+        ]
+
+    def test_channel_suffix_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "Press_~1": mdf_info("Press", "bar"),
+            "Press_~1_C1": mdf_info("Press", "degC"),
+        })
+        assert resolver.name_candidates("Press_~1") == ["Press_~1", "Press_~1_C1"]
+        assert resolver.name_candidates("Press_~9") == ["Press_~1", "Press_~1_C1"]
+
+    def test_blf_qualified_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "EngineData.EngineSpeed": blf_info(
+                "EngineSpeed", "EngineData", 0x1A0
+            ),
+        })
+        assert resolver.name_candidates("EngineData.EngineSpeed_C1") == [
+            "EngineData.EngineSpeed",
+        ]

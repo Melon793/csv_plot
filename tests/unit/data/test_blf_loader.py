@@ -258,17 +258,23 @@ def test_same_id_on_two_buses_creates_two_buckets(dual_bus_loader):
 
 
 def test_three_tier_renaming(dual_bus_loader):
-    """§2 命名：裸名唯一 → 裸名；重名 → ``报文名.信号名``；仍重名 → ``_G{gi}``。
+    """§2 命名：裸名唯一 → 裸名；重名 → ``报文名.信号名``；仍重名 → ``_C{n}``。
 
     单总线时 ``EngineSpeed`` 已在 EngineData / BrakeData 间重名 ⇒ 加前缀；
-    双总线时同一报文又出现在两条总线上 ⇒ 前缀仍冲突 ⇒ 必须补 ``_G{gi}``。
+    双总线时同一报文又出现在两条总线上 ⇒ 前缀仍冲突 ⇒ 补确定性序号。
+
+    **序号取代组号**：组号随文件漂移，进了名字模板就不可移植（R3）。
     """
     loader = dual_bus_loader
     names = loader.var_names
     assert len(names) == len(set(names)), "变量名必须全局唯一"
     prefixed = [n for n in names if n.startswith("EngineData.EngineSpeed")]
     assert prefixed, names
-    assert all("_G" in n for n in prefixed), prefixed
+    assert not any("_G" in n for n in prefixed), prefixed
+    assert sorted(prefixed) == [
+        "EngineData.EngineSpeed",
+        "EngineData.EngineSpeed_C1",
+    ]
     # original_name 永远是裸信号名（导出/搜索按它匹配）
     for n in prefixed:
         assert loader.get_metadata(n).original_name == "EngineSpeed"

@@ -100,16 +100,16 @@ def test_header_tooltip_no_unit_marker_is_single_line():
 
 def test_header_tooltip_survives_model_rebuild(tab_dialog):
     """tab 模式每页各自 new 一个模型，提示必须跟着这些重建后的模型仍在。"""
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     state = tab_dialog._group_tabs[0]
     columns = [str(c) for c in state.model._df.columns]
-    idx = columns.index("Press_G0")
+    idx = columns.index("Press_~1")
     tip = state.model.headerData(
         idx, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole
     )
     # 提示只给裸名：内部名（_G 组号）不外泄
     assert "Press" in tip
-    assert "Press_G0" not in tip
+    assert "Press_~1" not in tip
 
 
 @pytest.mark.parametrize(
@@ -171,29 +171,29 @@ def test_variable_list_tooltip_survives_sort(var_table):
 
 # ---------------------------------------------------------------- 数值表定位下拉
 def test_tab_locator_items_have_tooltip(tab_dialog):
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     combo = tab_dialog._var_locator
     tips = [
         combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(combo.count())
     ]
     # 提示只给裸名：内部名（_G 组号）不外泄
     assert tips and all("Press" in tip for tip in tips)
-    assert all("Press_G0" not in tip for tip in tips)
+    assert all("Press_~1" not in tip for tip in tips)
 
 
 def test_tab_locator_shows_bare_name_and_keeps_logic_key(tab_dialog):
     """定位下拉显示裸名；内部名只留在 itemData 的逻辑键里。
 
-    逻辑键（内部名 + 组号）必须保留：定位与滚动都依赖它。
+    逻辑键（显示名 + 组号）必须保留：定位与滚动都依赖它。
     """
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     combo = tab_dialog._var_locator
     texts = [combo.itemText(i) for i in range(combo.count())]
     assert texts
-    assert all("_G0" not in text for text in texts)
+    assert all("~" not in text for text in texts)
     assert any(text.startswith("Press") for text in texts)
     keys = [combo.itemData(i) for i in range(combo.count())]
-    assert ("Press_G0", 0) in keys
+    assert ("Press_~1", 0) in keys
 
 
 # ---------------------------------------------------------------- 搜索候选列表

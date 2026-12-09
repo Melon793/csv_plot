@@ -96,7 +96,7 @@ def test_saved_scroll_pos_is_instance_scoped_and_consumed(qapp, app_settings):
 # ---------- T3 + has_table_content：tab 模式判据 ----------
 
 def test_tab_mode_row_header_and_content(tab_dialog, mdf_loader):
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
 
     assert state is not None
     assert tab_dialog._tab_mode is True
@@ -112,13 +112,13 @@ def test_tab_mode_row_header_and_content(tab_dialog, mdf_loader):
 # ---------- P1 重置链：clear_all_columns 快照 + update_data 重建 ----------
 
 def test_clear_all_columns_leaves_snapshots(tab_dialog):
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
-    tab_dialog._add_variable_to_tab("Press_G1", 1)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
+    tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
 
     tab_dialog.clear_all_columns()
 
-    assert tab_dialog._tab_vars_snapshot == {0: ["Press_G0"], 1: ["Press_G1"]}
-    assert set(tab_dialog._table_vars_snapshot) == {"Press_G0", "Press_G1"}
+    assert tab_dialog._tab_vars_snapshot == {0: ["Press_~1"], 1: ["Press_~1_C1"]}
+    assert set(tab_dialog._table_vars_snapshot) == {"Press_~1", "Press_~1_C1"}
     # tab 状态整体释放
     assert tab_dialog._tab_mode is False
     assert tab_dialog._group_tabs == {}
@@ -129,7 +129,7 @@ def test_clear_all_columns_leaves_snapshots(tab_dialog):
 
 def test_update_data_mdf_to_csv_resets_tabs(tab_dialog, monkeypatch):
     """问题②核心回归：MDF tab 表拖入 CSV 重载后不得残留旧 tab。"""
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     tab_dialog.clear_all_columns()  # file_loader_manager 的真实调用顺序
 
     called = {}
@@ -145,21 +145,21 @@ def test_update_data_mdf_to_csv_resets_tabs(tab_dialog, monkeypatch):
 
     assert tab_dialog._tab_mode is False
     assert tab_dialog._group_tabs == {}
-    assert "Press_G0" in called.get("text", "")
+    assert "Press_~1" in called.get("text", "")
     assert not tab_dialog.has_table_content()
     assert tab_dialog.isVisible() is False, "空表应自动关闭"
 
 
 def test_update_data_rebuilds_matching_columns(tab_dialog):
     """快照中的变量在新数据里同名存在 → 单表重建并继续显示。"""
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     tab_dialog.clear_all_columns()
 
-    df = pd.DataFrame({"Press_G0": [1.0, 2.0, 3.0], "z": [4.0, 5.0, 6.0]})
+    df = pd.DataFrame({"Press_~1": [1.0, 2.0, 3.0], "z": [4.0, 5.0, 6.0]})
     tab_dialog.update_data(FakeCsvLoader(df))
 
     assert tab_dialog._tab_mode is False
-    assert tab_dialog.get_column_names() == ["Press_G0"]
+    assert tab_dialog.get_column_names() == ["Press_~1"]
     assert tab_dialog.has_table_content()
     assert tab_dialog.model is not None
 
@@ -227,29 +227,29 @@ def test_add_variable_to_tab_regroups_by_name(tab_dialog, mdf_loader, monkeypatc
         lambda msg, *a, **k: warns.append(msg % a if a else msg),
     )
 
-    # Press_G1 实属 G1（6 点 @0.2s），却请求加入 G0（12 点 @0.1s）
-    state = tab_dialog._add_variable_to_tab("Press_G1", 0)
+    # Press_~1_C1 实属 G1（6 点 @0.2s），却请求加入 G0（12 点 @0.1s）
+    state = tab_dialog._add_variable_to_tab("Press_~1_C1", 0)
 
     assert state is not None
     assert set(tab_dialog._group_tabs) == {1}, "tab 必须按名归位到 G1"
-    assert len(state.df) == len(mdf_loader.get_series("Press_G1")), "不得被 G0 时轴裁剪/填充"
+    assert len(state.df) == len(mdf_loader.get_series("Press_~1_C1")), "不得被 G0 时轴裁剪/填充"
     assert any("按名归位" in w for w in warns), "应留下告警"
 
 
 def test_update_data_follows_new_file_group(tab_dialog, mdf_loader, monkeypatch):
     """换文件后重建不得沿用旧 group 索引（快照键）。"""
-    tab_dialog._add_variable_to_tab("Press_G1", 1)
+    tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
     tab_dialog.clear_all_columns()
-    assert tab_dialog._tab_vars_snapshot == {1: ["Press_G1"]}, "快照基于旧文件"
+    assert tab_dialog._tab_vars_snapshot == {1: ["Press_~1_C1"]}, "快照基于旧文件"
 
     swapped = SwappedGroupLoader(mdf_loader, {1: 0})
     tab_dialog._resolve_loader = lambda: swapped
     tab_dialog.update_data(swapped)
 
-    assert set(tab_dialog._group_tabs) == {0}, "新文件里 Press_G1 属 G0"
+    assert set(tab_dialog._group_tabs) == {0}, "新文件里 Press_~1_C1 属 G0"
     state = tab_dialog._group_tabs[0]
     assert len(state.df) == len(mdf_loader.get_group_time_array(0)) == 12
-    assert "Press_G1" in state.df.columns
+    assert "Press_~1_C1" in state.df.columns
 
 
 # ---------- 审查回归 R5（P2）：空 group 的 0 行 tab 不算内容 ----------
@@ -280,21 +280,21 @@ def test_empty_group_tab_is_not_content(qapp, app_settings, tmp_path, monkeypatc
 # ---------- T4 变量定位器 ----------
 
 def test_var_locator_items_and_activate(tab_dialog):
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
-    state1 = tab_dialog._add_variable_to_tab("Press_G1", 1)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
+    state1 = tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
 
     combo = tab_dialog._var_locator
     assert combo.count() == 2, "time 列不得入条目"
     datas = {combo.itemData(i) for i in range(combo.count())}
-    assert datas == {("Press_G0", 0), ("Press_G1", 1)}
+    assert datas == {("Press_~1", 0), ("Press_~1_C1", 1)}
     texts = " | ".join(combo.itemText(i) for i in range(combo.count()))
     assert "[bar]" in texts and "[degC]" in texts  # 单位展示
     # 子串过滤必须 MatchContains（默认 MatchStartsWith 只能前缀匹配）
     assert combo.completer().filterMode() == Qt.MatchFlag.MatchContains
 
     # 选中 G1 条目：仅切 tab + 定位，不新增变量
-    idx = next(i for i in range(combo.count()) if combo.itemData(i)[0] == "Press_G1")
-    combo.lineEdit().setText("Press_G1")
+    idx = next(i for i in range(combo.count()) if combo.itemData(i)[0] == "Press_~1_C1")
+    combo.lineEdit().setText("Press_~1_C1")
     tab_dialog._on_var_locator_activated(idx)
 
     assert tab_dialog._tab_widget.currentIndex() == state1.widget_index
@@ -305,8 +305,8 @@ def test_var_locator_items_and_activate(tab_dialog):
 # ---------- T2 时间锚点同步 ----------
 
 def test_tab_switch_syncs_time_anchor(tab_dialog):
-    state0 = tab_dialog._add_variable_to_tab("Press_G0", 0)
-    state1 = tab_dialog._add_variable_to_tab("Press_G1", 1)
+    state0 = tab_dialog._add_variable_to_tab("Press_~1", 0)
+    state1 = tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
     # 新 tab 会自动切页（已在 state1）：先切回 G0 模拟用户视角，
     # 否则 setCurrentIndex(state1) 不触发 currentChanged
     tab_dialog._tab_widget.setCurrentIndex(state0.widget_index)
@@ -329,8 +329,8 @@ def test_tab_switch_syncs_time_anchor(tab_dialog):
 def test_tab_switch_out_of_range_does_not_jump(tab_dialog):
     """锚点超出目标表时间轴覆盖 → 不跳端点（旧实现钳到末行，用户视角
     即“莫名跳到表末尾”），保持该表历史位置且锚点不动。"""
-    state0 = tab_dialog._add_variable_to_tab("Press_G0", 0)
-    state1 = tab_dialog._add_variable_to_tab("Press_G1", 1)
+    state0 = tab_dialog._add_variable_to_tab("Press_~1", 0)
+    state1 = tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
     # 让当前页回到 G0，保证切到 G1 能触发 currentChanged
     tab_dialog._tab_widget.setCurrentIndex(state0.widget_index)
 
@@ -344,8 +344,8 @@ def test_tab_switch_out_of_range_does_not_jump(tab_dialog):
 
 
 def test_locate_time(tab_dialog):
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
-    state1 = tab_dialog._add_variable_to_tab("Press_G1", 1)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
+    state1 = tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
 
     assert tab_dialog.locate_time(999, 0.0) is False, "未知 group 返回 False"
     assert tab_dialog.locate_time(1, 0.9) is True
@@ -361,7 +361,7 @@ def test_locate_time(tab_dialog):
 # ---------- T0 右键/复制守卫 ----------
 
 def test_tab_selection_analysis_and_copy(tab_dialog):
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
     sm = state.view.selectionModel()
     sm.select(
         state.model.index(0, 1), QItemSelectionModel.SelectionFlag.ClearAndSelect
@@ -380,15 +380,15 @@ def test_tab_selection_analysis_and_copy(tab_dialog):
         analysis["ordered_cols"], analysis["rows_order"], df=analysis["df"]
     )
     lines = QApplication.clipboard().text().splitlines()
-    assert lines[0] == "Press_G0"
+    assert lines[0] == "Press_~1"
     assert lines[1] == "bar"  # 单位行
     assert len(lines) == 5  # 头 + 单位 + 3 数据行
-    assert float(lines[2]) == pytest.approx(float(state.df["Press_G0"].iloc[0]))
+    assert float(lines[2]) == pytest.approx(float(state.df["Press_~1"].iloc[0]))
 
 
 def test_plot_menu_uses_tab_model(tab_dialog):
     """选 time+变量两列：绘图菜单用 tab 自带 model 取列名（旧版用空单表 model 崩溃）"""
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
     sm = state.view.selectionModel()
     first = True
     for col in (0, 1):
@@ -415,7 +415,7 @@ def test_plot_menu_uses_tab_model(tab_dialog):
 # ---------- 入口守卫：数据源变更后不得往旧 tab 里加新数据 ----------
 
 def test_ensure_loader_consistent_resets_stale_tabs(tab_dialog):
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     assert tab_dialog._group_tabs
 
     # 模拟 loader 已被替换（路径/变量数变化），而入口未走过置路径
@@ -425,7 +425,7 @@ def test_ensure_loader_consistent_resets_stale_tabs(tab_dialog):
     assert tab_dialog._group_tabs == {}
     assert tab_dialog._tab_mode is False
     # 一致时不误伤：key 与当前 loader 相符则保留 tab
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
     tab_dialog._tab_loader_key = tab_dialog._loader_identity(tab_dialog._resolve_loader())
     tab_dialog._ensure_loader_consistent()
     assert len(tab_dialog._group_tabs) == 1
@@ -435,8 +435,8 @@ def test_ensure_loader_consistent_resets_stale_tabs(tab_dialog):
 
 def test_jump_to_data_delegates_to_locate_time(tab_dialog, mdf_loader):
     """_jump_to_data_mdf_tab 只做反算+查 group，定位全部委托 locate_time。"""
-    tab_dialog._add_variable_to_tab("Press_G0", 0)
-    tab_dialog._add_variable_to_tab("Press_G1", 1)
+    tab_dialog._add_variable_to_tab("Press_~1", 0)
+    tab_dialog._add_variable_to_tab("Press_~1_C1", 1)
 
     class FakePlot:
         factor = 1.0
@@ -444,7 +444,7 @@ def test_jump_to_data_delegates_to_locate_time(tab_dialog, mdf_loader):
 
     # 不构造重量级 widget，直接非绑定调用；x=0.55s → G1(0.2s 步长) 最近行 3
     DraggableGraphicsLayoutWidget._jump_to_data_mdf_tab(
-        FakePlot(), tab_dialog, ["Press_G1"], 0.55, mdf_loader
+        FakePlot(), tab_dialog, ["Press_~1_C1"], 0.55, mdf_loader
     )
     settle()
 
@@ -458,15 +458,15 @@ def test_jump_to_data_delegates_to_locate_time(tab_dialog, mdf_loader):
     anchor_before = tab_dialog._current_time_anchor
     FakePlot.factor = 0.0
     DraggableGraphicsLayoutWidget._jump_to_data_mdf_tab(
-        FakePlot(), tab_dialog, ["Press_G0"], 1.0, mdf_loader
+        FakePlot(), tab_dialog, ["Press_~1"], 1.0, mdf_loader
     )
     assert tab_dialog._current_time_anchor == anchor_before
 
 
 def test_anchor_ignores_hidden_tab_scroll(shown_tab_dialog):
     dlg = shown_tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)
-    state1 = dlg._add_variable_to_tab("Press_G1", 1)
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)
+    state1 = dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
     # 新 tab 自动切页：当前在 G1，G0 处于隐藏页
     assert dlg._tab_widget.currentIndex() == state1.widget_index
@@ -490,7 +490,7 @@ def test_anchor_ignores_hidden_tab_scroll(shown_tab_dialog):
 
 def test_scroll_to_column_preserves_vertical(shown_tab_dialog):
     dlg = shown_tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)
     settle()
 
     sb0 = state0.view.verticalScrollBar()
@@ -502,7 +502,7 @@ def test_scroll_to_column_preserves_vertical(shown_tab_dialog):
 
     # 旧实现用 index(0, col)+PositionAtCenter 做水平滚动，垂直被连带
     # 拉到第 0 行居中（实测 12345→0）：定位新变量后时刻丢失跳回 0s
-    dlg._scroll_tab_to_column(state0, "Press_G0", blink=False)
+    dlg._scroll_tab_to_column(state0, "Press_~1", blink=False)
     settle()
 
     assert abs(sb0.value() - before) <= 1, "水平定位列不得改变垂直位置"
@@ -511,8 +511,8 @@ def test_scroll_to_column_preserves_vertical(shown_tab_dialog):
 def test_tab_switch_out_of_range_keeps_own_position(shown_tab_dialog):
     """越界切换保持目标表历史位置（真实布局，端到端验证 value 层面行为）。"""
     dlg = shown_tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)  # G0 时轴 [0, 1.1]s
-    state1 = dlg._add_variable_to_tab("Press_G1", 1)  # 新 tab 自动切页 → 当前在 G1
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)  # G0 时轴 [0, 1.1]s
+    state1 = dlg._add_variable_to_tab("Press_~1_C1", 1)  # 新 tab 自动切页 → 当前在 G1
     settle()
 
     sb0 = state0.view.verticalScrollBar()
@@ -544,7 +544,7 @@ def test_new_tab_aligns_anchor_on_creation(shown_tab_dialog):
     _on_tab_switched 反查为 None 直接 return）。
     """
     dlg = shown_tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)  # 0.1s 步长
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)  # 0.1s 步长
     settle()
     sb0 = state0.view.verticalScrollBar()
     if sb0.maximum() <= 0:
@@ -554,7 +554,7 @@ def test_new_tab_aligns_anchor_on_creation(shown_tab_dialog):
     settle()
     assert dlg._current_time_anchor == pytest.approx(0.4)
 
-    state1 = dlg._add_variable_to_tab("Press_G1", 1)  # 新建 tab（自动切页）
+    state1 = dlg._add_variable_to_tab("Press_~1_C1", 1)  # 新建 tab（自动切页）
     settle()
 
     assert dlg._tab_widget.currentIndex() == state1.widget_index
@@ -568,26 +568,26 @@ def test_new_tab_aligns_anchor_on_creation(shown_tab_dialog):
 def test_removing_last_var_closes_tab_and_remaps_index(tab_dialog):
     """删到该组无变量列 → 整页移除；后续页的 widget_index 必须重映射。"""
     dlg = tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)
-    state1 = dlg._add_variable_to_tab("Press_G1", 1)
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)
+    state1 = dlg._add_variable_to_tab("Press_~1_C1", 1)
     assert (state0.widget_index, state1.widget_index) == (0, 1)
 
-    dlg._remove_tab_column(state0, "Press_G0")
+    dlg._remove_tab_column(state0, "Press_~1")
 
     assert dlg._tab_widget.count() == 1
     assert list(dlg._group_tabs) == [1]
     assert state1.widget_index == 0, "页序前移后未重映射 → 反查会拿到别的 state"
     assert dlg._group_state_by_widget_index(0) is state1
     assert dlg._tab_widget.widget(0) is state1.view
-    assert dlg.get_column_names() == ["Press_G1"]
+    assert dlg.get_column_names() == ["Press_~1_C1"]
 
 
 def test_removing_final_tab_falls_back_to_single_table_ui(tab_dialog):
     """最后一个 tab 被删空：退回单表 UI，不留一个空标签栏。"""
     dlg = tab_dialog
-    state0 = dlg._add_variable_to_tab("Press_G0", 0)
+    state0 = dlg._add_variable_to_tab("Press_~1", 0)
 
-    dlg._remove_tab_column(state0, "Press_G0")
+    dlg._remove_tab_column(state0, "Press_~1")
 
     assert dlg._tab_mode is False and dlg._group_tabs == {}
     assert dlg.has_table_content() is False
@@ -600,7 +600,7 @@ def test_clear_all_columns_in_tab_mode(tab_dialog, monkeypatch):
         QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
     )
     dlg = tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
+    dlg._add_variable_to_tab("Press_~1", 0)
 
     dlg._clear_all_columns()
 
@@ -618,9 +618,9 @@ def test_reset_to_single_table_shows_empty_table_not_blank_panels(tab_dialog):
     return → 两个视图都没内容、frozen_view 也得不到隐藏（线上截图里就是两块白板）。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
 
-    dlg._remove_tab_column(state, "Press_G0")
+    dlg._remove_tab_column(state, "Press_~1")
 
     assert dlg.model is not None, "退回单表后必须补回空模型"
     assert dlg.model.columnCount() == 0 and dlg.model.rowCount() == 0
@@ -633,7 +633,7 @@ def test_reset_to_single_table_shows_empty_table_not_blank_panels(tab_dialog):
 def test_reset_to_single_table_keeps_existing_model(tab_dialog):
     """单表原本有内容时退回（_switch_to_group_mode 路径）不得被空模型覆盖。"""
     dlg = tab_dialog
-    df = pd.DataFrame({"Press_G0": np.arange(12.0)})
+    df = pd.DataFrame({"Press_~1": np.arange(12.0)})
     dlg._df = df
     dlg.model = PandasTableModel(df, dlg.units)
     dlg.main_view.setModel(dlg.model)
@@ -652,7 +652,7 @@ def test_tab_does_not_pin_loader_time_cache(tab_dialog, mdf_loader):
     """时间轴必须只存于 tab 自己的 df：另存一份缓存数组本体会让 LRU 形同虚设。"""
     dlg = tab_dialog
     t_cached = mdf_loader.get_group_time_array(0)
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
 
     assert not hasattr(state, "time_array"), "state 不得另存时间轴副本"
     assert not np.shares_memory(state.df["time"].to_numpy(), t_cached)
@@ -667,8 +667,8 @@ def test_tab_does_not_pin_loader_time_cache(tab_dialog, mdf_loader):
 def test_nested_programmatic_scroll_keeps_anchor_suppression(tab_dialog):
     """守卫必须是深度计数：内层 finally 把 bool 复位会提前解除外层抑制。"""
     dlg = tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
-    state1 = dlg._add_variable_to_tab("Press_G1", 1)  # 0.2s 步长，当前页
+    dlg._add_variable_to_tab("Press_~1", 0)
+    state1 = dlg._add_variable_to_tab("Press_~1_C1", 1)  # 0.2s 步长，当前页
 
     dlg._tab_sync_depth = 1  # 模拟外层正在程序化滚动
     try:
@@ -703,12 +703,12 @@ def test_align_len_pads_missing_tail_with_empty_values():
 def test_short_series_shows_empty_cells(tab_dialog, mdf_loader, monkeypatch):
     """整列变短时表里必须是空格子（模型渲染为 ""），不是重复的末值。"""
     dlg = tab_dialog
-    real = mdf_loader.get_series("Press_G0")
+    real = mdf_loader.get_series("Press_~1")
     short = real.iloc[: len(real) // 2]
     monkeypatch.setattr(mdf_loader, "get_series", lambda name: short)
 
-    state = dlg._add_variable_to_tab("Press_G0", 0)
-    vals = state.df["Press_G0"].to_numpy()
+    state = dlg._add_variable_to_tab("Press_~1", 0)
+    vals = state.df["Press_~1"].to_numpy()
 
     assert len(vals) == len(real) == 12
     assert not pd.isna(vals[: len(short)]).any()
@@ -723,7 +723,7 @@ def test_short_series_shows_empty_cells(tab_dialog, mdf_loader, monkeypatch):
 def test_jump_to_data_targets_first_var_present_in_table(tab_dialog, mdf_loader, monkeypatch):
     """曲线名全集里被跳过的那个会让 var_names[0] 在表里查不到（旧版 KeyError）。"""
     dlg = tab_dialog
-    dlg._add_variable_to_tab("Press_G1", 1)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     calls = []
     monkeypatch.setattr(
         dlg,
@@ -736,9 +736,9 @@ def test_jump_to_data_targets_first_var_present_in_table(tab_dialog, mdf_loader,
         offset = 0.0
 
     DraggableGraphicsLayoutWidget._jump_to_data_mdf_tab(
-        FakePlot(), dlg, ["NoSuchCurve", "Press_G1"], 0.55, mdf_loader
+        FakePlot(), dlg, ["NoSuchCurve", "Press_~1_C1"], 0.55, mdf_loader
     )
-    assert calls == [(1, 0.55, "Press_G1")]
+    assert calls == [(1, 0.55, "Press_~1_C1")]
 
     calls.clear()
     DraggableGraphicsLayoutWidget._jump_to_data_mdf_tab(
@@ -750,7 +750,7 @@ def test_jump_to_data_targets_first_var_present_in_table(tab_dialog, mdf_loader,
 def test_locate_time_selects_target_variable_column(tab_dialog):
     """locate_time 传入 var_name 时选中该变量列，而非总落在第 0 列 time。"""
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     dlg._add_variable_to_tab("State", 0)
 
     assert dlg.locate_time(0, 0.5, var_name="State") is True
@@ -796,7 +796,7 @@ def test_row_header_width_grows_with_row_count(qapp):
 
 def test_tab_row_header_width_matches_row_count(tab_dialog):
     """建 tab 时必须按该 group 的行数定宽，而不是写死 48px。"""
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
     vh = state.view.verticalHeader()
     expect = DataTableDialog._row_header_width(len(state.df), state.view.font())
 
@@ -814,7 +814,7 @@ def test_tab_row_header_widens_for_six_digit_rows(tab_dialog, mdf_loader, monkey
     )
     monkeypatch.setattr(mdf_loader, "get_series", lambda name: pd.Series(np.zeros(n)))
 
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
     vh = state.view.verticalHeader()
 
     assert len(state.df) == n

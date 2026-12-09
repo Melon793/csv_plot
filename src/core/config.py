@@ -292,7 +292,7 @@ MDF_GBK_TEXT_REPAIR = True
 # ---------------------------------------------------------------------------
 GROUP_FP_MIN_SCORE = 0.60       # R2 自动命中最低分（封顶分口径）
 GROUP_FP_MIN_MARGIN = 0.10      # 最高分与次高分最小差（未截断原始分口径）
-GROUP_FP_MAX_NAMES = 128        # 单组指纹最多保存的通道名哈希数
+GROUP_FP_MAX_NAMES = 512        # 单组指纹最多保存的通道名哈希数
 GROUP_FP_BONUS_SI_NAME = 0.15   # SI.name 双方非空且相同
 GROUP_FP_BONUS_SI_PATH = 0.10   # SI.path 双方非空且相同
 GROUP_FP_BONUS_ACQ = 0.10       # acq_name / 组注释双方非空且相同

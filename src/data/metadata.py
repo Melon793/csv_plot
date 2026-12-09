@@ -36,11 +36,12 @@ class VarMetadata:
     # (cycles_nr - 1) / (time_max - time_min)。对变速/事件型采样会失真，
     # 且与 nominal_raster_s 可能不一致（实测标称 1 kHz 而实际 100 Hz）。
     effective_rate_hz: Optional[float] = None
-    # 跨通道组重名时 name 会被改写为 f"{original_name}_G{gi}"，
-    # 组内重名（同一通道组内多个同名通道）时还会追加来源标识
-    # f"{original_name}_G{gi}_{device}"（device 为净化后的来源标识）；
-    # 来源无法区分时退到 f"{original_name}_G{gi}_~{channel_index}"
-    # （注意组号与通道号之间还有一个下划线）；
+    # 重名时 name 会被改写为 f"{original_name}_{ecu}_{device}"
+    # （只有设备时为 f"{original_name}_{device}"，两者皆无为纯裸名）；
+    # 来源无法区分时退到 f"{original_name}_~{channel_index}"；
+    # 派生名再撞车时追加 "_C{n}" 确定性兜底。名字里**不含组号**。
+    # rename_reason 取值：source_suffix（来源段）/ channel_suffix（通道号段）/
+    # collision_suffix（唯一性兜底）/ frame_prefix（BLF 报文名前缀）。
     # 此字段保留改写前的原始通道名；非重名场景与 name 相同。
     original_name: str = ""
     is_enum: bool = False

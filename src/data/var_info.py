@@ -441,19 +441,22 @@ def _can_message_rows(can: dict) -> list:
 def _rename_reason_text(meta) -> str:
     """「名称改写原因」文案：按机器可读的 `rename_reason` 分支。
 
-    C1 之后有三种改写：跨组重名（追加组号）、组内重名（追加来源标识）、
-    组内重名且来源不可用（追加通道号）。文案必须跟着字段走，不能按显示
-    名的形状反推 —— 字面名与派生名的形状完全一样。
+    改名有三种：同名 → 追加来源标识（设备 / ECU）、同名且来源不可用 →
+    追加通道号、派生名再撞车 → 追加确定性序号。文案必须跟着字段走，
+    不能按显示名的形状反推 —— 字面名与派生名的形状完全一样。
 
     未知原因（BLF 等未写该字段的路径）沿用旧措辞，不臆造新说法。
     """
     reason = str(getattr(meta, "rename_reason", "") or "")
-    group = getattr(meta, "group_index", "")
-    if reason == "within_group":
-        return "同一通道组内重名，已追加来源标识以便区分"
-    if reason == "within_group_ch":
-        return "同一通道组内重名且来源标识不可用，已追加通道号以便区分"
-    return f"跨通道组重名（组 {group}），已追加组序号后缀以便区分"
+    if reason == "source_suffix":
+        return "同名通道，已追加来源标识以便区分"
+    if reason == "channel_suffix":
+        return "同名通道且来源标识不可用，已追加通道号以便区分"
+    if reason == "collision_suffix":
+        return "派生名撞车，已追加序号以便区分"
+    if reason == "frame_prefix":
+        return "同名信号，已追加报文名前缀以便区分"
+    return "同名通道，已改写名称以便区分"
 
 
 def _from_channel_info(loader, var_name, generation, source_kind="mdf"):
@@ -468,7 +471,7 @@ def _from_channel_info(loader, var_name, generation, source_kind="mdf"):
     tb = info["time_base"]
     fi = info["file"]
 
-    # 聚合改名场景（MDF 跨通道组重名会被改写为 Name_G{gi}）：
+    # 聚合改名场景（MDF 重名会被改写为 Name_来源段 / Name_~通道号）：
     # 同时显示聚合显示名与原始通道名，避免用户按原始名搜索不到变量。
     original = meta.original_name or var_name
     renamed = original != var_name

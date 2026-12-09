@@ -55,26 +55,36 @@ def _template_from(loader, names):
     return cfg
 
 
-def test_fixture_suffix_drifted(blf_pair):
+def test_internal_name_survives_bucket_order_drift(blf_pair):
+    """桶序漂移后显示名**不变**：名字里不再带组号（旧口径是 _G0 → _G1）。
+
+    组号随文件漂移，它进了名字，模板换个录制文件就失效（R3）。
+    """
     la, lb = blf_pair
-    assert "EngineData.EngineSpeed_G0" in la.var_names
-    assert "EngineData.EngineSpeed_G0" not in lb.var_names
-    assert "EngineData.EngineSpeed_G1" in lb.var_names
+    for loader in (la, lb):
+        assert "EngineData.EngineSpeed" in loader.var_names
+        assert not any("_G" in n for n in loader.var_names)
+    # 同一条物理通道（bus 0）在两份文件里同名 → 模板零重映射
+    for loader in (la, lb):
+        can = loader.get_channel_info("EngineData.EngineSpeed")["can"]
+        assert can["bus_channel_index"] == 0
 
 
 def test_remap_targets_correct_frame_and_factor(blf_pair):
     """语义断言：remap 目标是 EngineData 帧（factor 0.125），不是 BrakeData
     的同名信号（factor 1.0）；can_id/总线归属正确。"""
     la, lb = blf_pair
-    cfg = _template_from(la, ["EngineData.EngineSpeed_G0"])
-    entry = cfg.pages[0].plots[0].curve_identities["EngineData.EngineSpeed_G0"]
+    cfg = _template_from(la, ["EngineData.EngineSpeed"])
+    entry = cfg.pages[0].plots[0].curve_identities["EngineData.EngineSpeed"]
     assert entry["kind"] == "blf"
     assert entry["can_id"] == CAN_FRAMES[0]["can_id"]
     assert entry["bus_channel"] == 0
 
     resolved, remap, _demoted = resolve_identities(cfg, lb)
-    assert remap == {"EngineData.EngineSpeed_G0": "EngineData.EngineSpeed_G1"}
-    info = lb.get_channel_info("EngineData.EngineSpeed_G1")
+    # 名字不再随桶序漂移 → 零重映射
+    assert remap == {}
+    assert resolved.pages[0].plots[0].curves == ["EngineData.EngineSpeed"]
+    info = lb.get_channel_info("EngineData.EngineSpeed")
     assert info["can"]["can_id"] == 0x1A0
     assert info["can"]["bus_channel_index"] == 0
     assert info["conversion"]["a"] == 0.125  # EngineData 的因子，非 BrakeData 1.0
@@ -114,7 +124,7 @@ def test_old_doc_qualified_to_bare_unique(tmp_path):
 
 
 def test_bus_renumber_subset_multi_candidate_fail_closed(tmp_path):
-    """MN-6 风险场景 + M-1 方案乙：buses=(0,1)→(1,2) 全改号，_G0 同名仍在
+    """MN-6 风险场景 + M-1 方案乙：buses=(0,1)→(1,2) 全改号，同名仍在
     但总线归属矛盾 → D9 检出、L1 四元组失配、L2 多候选 → 降占位不绘制
     （方案甲时照画错总线数据，方案乙收口），走 C4 手动替换。"""
     blf_a, dbc = write_blf_pair(tmp_path, n=20, buses=(0, 1), basename="syn_a")
@@ -122,13 +132,13 @@ def test_bus_renumber_subset_multi_candidate_fail_closed(tmp_path):
     blf_b = write_blf(tmp_path / "syn_b.blf", msgs)
     la, lb = _load(blf_a, dbc), _load(blf_b, dbc)
     try:
-        cfg = _template_from(la, ["EngineData.EngineSpeed_G0"])
+        cfg = _template_from(la, ["EngineData.EngineSpeed"])
         resolved, remap, demoted = resolve_identities(cfg, lb)
         assert remap == {}
-        assert demoted == ["EngineData.EngineSpeed_G0"]
+        assert demoted == ["EngineData.EngineSpeed"]
         p = resolved.pages[0].plots[0]
         assert p.curves == []
-        assert p.invalid_curves == ["EngineData.EngineSpeed_G0"]
+        assert p.invalid_curves == ["EngineData.EngineSpeed"]
     finally:
         la.close()
         lb.close()

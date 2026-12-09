@@ -61,7 +61,7 @@ def _header_hit(view, logical_col: int) -> QPoint:
 
 def test_tab_header_context_menu_is_wired(tab_dialog):
     """tab 视图表头必须挂上右键菜单：删除列/复制变量名/清空列表以只单表可达。"""
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
     assert (
         state.view.horizontalHeader().contextMenuPolicy()
         == Qt.ContextMenuPolicy.CustomContextMenu
@@ -70,12 +70,12 @@ def test_tab_header_context_menu_is_wired(tab_dialog):
 
 def test_tab_header_menu_items_and_enabled(tab_dialog, menu_stub):
     """变量列：删除可用、冻结置灰（不再静默无效）；time 列：删除置灰。"""
-    state = tab_dialog._add_variable_to_tab("Press_G0", 0)
+    state = tab_dialog._add_variable_to_tab("Press_~1", 0)
 
     tab_dialog._on_header_right_click(_header_hit(state.view, 1), state.view)
     acts = menu_stub.menus[-1].actions()
     assert [a.text() for a in acts] == [
-        '删除列 "Press_G0"',
+        '删除列 "Press_~1"',
         "冻结列（tab 模式不支持）",
         "复制变量名",
         "清空列表",
@@ -90,16 +90,16 @@ def test_tab_header_menu_items_and_enabled(tab_dialog, menu_stub):
 def test_tab_header_menu_deletes_column(shown_tab_dialog, menu_stub):
     """菜单项选中删除后：只影响本 tab 的列与定位框条目，时间列仍在。"""
     dlg = shown_tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     dlg._add_variable_to_tab("State", 0)
-    assert list(state.df.columns) == ["time", "Press_G0", "State"]
+    assert list(state.df.columns) == ["time", "Press_~1", "State"]
 
     menu_stub.pick = 0  # 选中第一项：删除列
     dlg._on_header_right_click(_header_hit(state.view, 2), state.view)
 
-    assert list(state.df.columns) == ["time", "Press_G0"]
+    assert list(state.df.columns) == ["time", "Press_~1"]
     assert state.model.columnCount() == 2
-    assert dlg.get_column_names() == ["Press_G0"]
+    assert dlg.get_column_names() == ["Press_~1"]
     assert dlg._var_locator.count() == 1
 
 
@@ -159,7 +159,7 @@ def test_tab_bar_context_menu_is_wired(shown_tab_dialog, menu_stub):
     而“右键没菜单”正是用户会看见的唯一故障现象，必须单独钉住。
     """
     dlg = shown_tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     bar = dlg._tab_widget.tabBar()
     settle()
 
@@ -174,8 +174,8 @@ def test_tab_bar_context_menu_is_wired(shown_tab_dialog, menu_stub):
 def test_tab_bar_context_menu_items(shown_tab_dialog, menu_stub):
     """菜单四项的文本必须带准确数量（构建菜单时就算，不靠事后“猜”）。"""
     dlg = shown_tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
-    dlg._add_variable_to_tab("Press_G1", 1)
+    dlg._add_variable_to_tab("Press_~1", 0)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
 
     dlg._on_tab_bar_right_click(_tab_bar_hit(dlg, 0))
@@ -203,7 +203,7 @@ def test_add_group_item_greys_out_when_loader_lacks_group_api(
     没反应”：静默无效是这类菜单最糟糕的失败模式。
     """
     dlg = shown_tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     dlg._resolve_loader = lambda: FakeCsvLoader(state.df)
     settle()
 
@@ -226,7 +226,7 @@ def test_add_group_remaining_from_tab_menu_adds_all_missing_columns(
     写错（归错动作、或 DRY 下用 is 比较包装对象失配）时，只有从菜单入口才能发现。
     """
     dlg = shown_tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     settle()
     # 不只打桩 information：question 不打桩的话，一旦有人加回确认框，本用例会
     # 在 offscreen 下挂死而不是失败（改前的变异验证就是这么卡满 15 分钟的）
@@ -243,7 +243,7 @@ def test_add_group_remaining_from_tab_menu_adds_all_missing_columns(
 def test_single_tab_menu_hides_close_others(shown_tab_dialog, menu_stub):
     """只有一个 tab 时，“关闭其他/关闭所有”与“关闭此页”重复 → 不列出。"""
     dlg = shown_tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
+    dlg._add_variable_to_tab("Press_~1", 0)
     settle()
 
     dlg._on_tab_bar_right_click(_tab_bar_hit(dlg, 0))
@@ -257,7 +257,7 @@ def test_single_tab_menu_hides_close_others(shown_tab_dialog, menu_stub):
 def test_tab_bar_blank_area_right_click_shows_no_menu(shown_tab_dialog, menu_stub):
     """右键落在标签右侧空白：不得弹菜单（宁可不响应，也不能对错误的 tab 动手）。"""
     dlg = shown_tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
+    dlg._add_variable_to_tab("Press_~1", 0)
     settle()
 
     dlg._on_tab_bar_right_click(QPoint(10000, 2))
@@ -287,7 +287,7 @@ def test_add_group_remaining_adds_all_missing_columns(tab_dialog, mdf_loader, mo
     更是 offscreen 下的自保——真弹一个模态框会挂死整个测试进程而不是失败。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     rows = len(state.df)
     _forbid_confirmation(monkeypatch)
 
@@ -304,7 +304,7 @@ def test_add_group_remaining_is_idempotent_and_greys_out(
 ):
     """连点两次列数不变；已全加时菜单项变“已全部添加”并置灰。"""
     dlg = shown_tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     _forbid_confirmation(monkeypatch)
     dlg._add_group_remaining_variables(state)
     cols = list(state.df.columns)
@@ -320,7 +320,7 @@ def test_add_group_remaining_is_idempotent_and_greys_out(
 def test_add_group_remaining_rebuilds_model_once(tab_dialog, monkeypatch):
     """性能护栏：整批只重建一次 model。退化回逐列 setModel 时此条先红。"""
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     real = PandasTableModel
     built: list = []
 
@@ -341,7 +341,7 @@ def test_add_group_remaining_rebuilds_model_once(tab_dialog, monkeypatch):
 def test_add_group_remaining_skips_unreadable_channel(tab_dialog, mdf_loader, monkeypatch):
     """单通道取数失败只跳过它，不能毁掉整批；失败数合并成一条提示。"""
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     real_get_series = mdf_loader.get_series
 
     def boom(name):
@@ -370,7 +370,7 @@ def test_add_group_remaining_never_asks_confirmation(tab_dialog, mdf_loader, mon
     激活交给主窗口。这里把 question 打成抛错，任何退回确认框的写法会立即变红。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     _forbid_confirmation(monkeypatch)
     monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_PROGRESS_COLS", 0)
     _NoCancelProgress.instances.clear()
@@ -389,7 +389,7 @@ def test_add_group_remaining_refuses_above_hard_cap(tab_dialog, monkeypatch):
     “先卡死三分钟”，而是直接拒绝并给出替代路径。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     msgs: list = []
     restored: list = []
     monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 1)
@@ -401,7 +401,7 @@ def test_add_group_remaining_refuses_above_hard_cap(tab_dialog, monkeypatch):
 
     dlg._add_group_remaining_variables(state)
 
-    assert list(state.df.columns) == ["time", "Press_G0"], "超上限不得有任何副作用"
+    assert list(state.df.columns) == ["time", "Press_~1"], "超上限不得有任何副作用"
     # P2-5 后标题改为「本组数据量过大」：护栏不止列数一条轴，列数不够格时也会因内存被拦
     assert msgs and msgs[0][0] == "本组数据量过大"
     assert "拖拽" in msgs[0][1], "必须告诉用户改用逐个添加"
@@ -424,7 +424,7 @@ def test_restore_foreground_raises_and_activates(tab_dialog, monkeypatch):
 def test_add_group_remaining_cancel_keeps_added_columns(tab_dialog, monkeypatch):
     """进度框取消：保留已插入的列、照常重建一次模型，不整批回滚。"""
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_PROGRESS_COLS", 0)
     _forbid_confirmation(monkeypatch)
     restored: list = []
@@ -454,7 +454,7 @@ def test_add_group_remaining_cancel_keeps_added_columns(tab_dialog, monkeypatch)
 
     dlg._add_group_remaining_variables(state)
 
-    assert list(state.df.columns) == ["time", "Press_G0", "State"], "取消后已插入的列必须保留"
+    assert list(state.df.columns) == ["time", "Press_~1", "State"], "取消后已插入的列必须保留"
     progress = _FakeProgress.instances[0]
     assert progress.closed, "退出批量必须关掉进度框"
     assert state.model.columnCount() == 3, "取消路径也要补上一次性重建的模型"
@@ -464,7 +464,7 @@ def test_add_group_remaining_cancel_keeps_added_columns(tab_dialog, monkeypatch)
 def test_small_bulk_add_touches_no_modal_or_foreground(tab_dialog, mdf_loader, monkeypatch):
     """默认阈值下（2 列待加）全程零模态框：既不弹框也不动窗口叠序。"""
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     _forbid_confirmation(monkeypatch)
     restored: list = []
     monkeypatch.setattr(DataTableDialog, "_restore_foreground", lambda self: restored.append(1))
@@ -483,7 +483,7 @@ def test_bulk_add_250_columns_touches_no_modal(tab_dialog, mdf_loader, monkeypat
     见了”的根源。阈值抬到 300 后这条路径上一个框都不弹，从根本上不会丢前台。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     names = [f"Sig{i}" for i in range(250)]
     _forbid_confirmation(monkeypatch)
     monkeypatch.setattr(mdf_loader, "get_group_variables", lambda gi: names)
@@ -505,8 +505,8 @@ def test_bulk_add_250_columns_touches_no_modal(tab_dialog, mdf_loader, monkeypat
 def test_close_tab_removes_only_target_tab(shown_tab_dialog, menu_stub, monkeypatch):
     """“关闭此标签页”只动被右键那一页，其余页的 widget_index 重映射仍正确。"""
     dlg = shown_tab_dialog
-    s0 = dlg._add_variable_to_tab("Press_G0", 0)
-    s1 = dlg._add_variable_to_tab("Press_G1", 1)
+    s0 = dlg._add_variable_to_tab("Press_~1", 0)
+    s1 = dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
     _forbid_confirmation(monkeypatch)
 
@@ -527,8 +527,8 @@ def test_closing_tabs_never_asks_confirmation(shown_tab_dialog, menu_stub, monke
     信息可以从弹框挪走，不能凭空消失；这也是本用例存在的另一半理由。
     """
     dlg = shown_tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
-    dlg._add_variable_to_tab("Press_G1", 1)
+    dlg._add_variable_to_tab("Press_~1", 0)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
     _forbid_confirmation(monkeypatch)
 
@@ -557,8 +557,8 @@ def test_closing_tabs_never_asks_confirmation(shown_tab_dialog, menu_stub, monke
 def test_close_others_keeps_target(shown_tab_dialog, menu_stub, monkeypatch):
     """“关闭其他标签页”：只剩目标页且它就在前台。"""
     dlg = shown_tab_dialog
-    s0 = dlg._add_variable_to_tab("Press_G0", 0)
-    dlg._add_variable_to_tab("Press_G1", 1)
+    s0 = dlg._add_variable_to_tab("Press_~1", 0)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
     _forbid_confirmation(monkeypatch)
 
@@ -568,14 +568,14 @@ def test_close_others_keeps_target(shown_tab_dialog, menu_stub, monkeypatch):
 
     assert list(dlg._group_tabs) == [0]
     assert dlg._tab_widget.currentWidget() is s0.view
-    assert dlg.get_column_names() == ["Press_G0"]
+    assert dlg.get_column_names() == ["Press_~1"]
 
 
 def test_close_all_tabs_returns_to_single_table_ui(shown_tab_dialog, menu_stub, monkeypatch):
     """“关闭所有标签页”退回单表 UI，必须是空表而不是两块白板（R19 回归）。"""
     dlg = shown_tab_dialog
-    dlg._add_variable_to_tab("Press_G0", 0)
-    dlg._add_variable_to_tab("Press_G1", 1)
+    dlg._add_variable_to_tab("Press_~1", 0)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
     _forbid_confirmation(monkeypatch)
 
@@ -594,11 +594,11 @@ def test_close_all_tabs_returns_to_single_table_ui(shown_tab_dialog, menu_stub, 
 def test_close_tab_refreshes_locator_and_column_names(shown_tab_dialog, menu_stub, monkeypatch):
     """关闭页后对外口径同步：列名快照与定位框条目一起减少。"""
     dlg = shown_tab_dialog
-    s0 = dlg._add_variable_to_tab("Press_G0", 0)
+    s0 = dlg._add_variable_to_tab("Press_~1", 0)
     dlg._add_variable_to_tab("State", 0)
-    dlg._add_variable_to_tab("Press_G1", 1)
+    dlg._add_variable_to_tab("Press_~1_C1", 1)
     settle()
-    assert dlg.get_column_names() == ["Press_G0", "State", "Press_G1"]
+    assert dlg.get_column_names() == ["Press_~1", "State", "Press_~1_C1"]
     assert dlg._var_locator.count() == 3
     _forbid_confirmation(monkeypatch)
 
@@ -606,7 +606,7 @@ def test_close_tab_refreshes_locator_and_column_names(shown_tab_dialog, menu_stu
     menu_stub.pick = _tab_menu_pick(menu_stub, "关闭此标签页")
     dlg._on_tab_bar_right_click(_tab_bar_hit(dlg, 0))
 
-    assert dlg.get_column_names() == ["Press_G1"]
+    assert dlg.get_column_names() == ["Press_~1_C1"]
     assert dlg._var_locator.count() == 1
     assert dlg._group_state_by_view(s0.view) is None
 
@@ -622,7 +622,7 @@ def test_add_group_remaining_aborts_when_tab_reset_midway(
     掩盖。现在每轮开头与收尾前都用代际令牌 + 在位双重判定。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
     real_get_series = mdf_loader.get_series
     info: list = []
 
@@ -654,7 +654,7 @@ def test_add_group_remaining_degrades_when_group_api_raises(
     没反应"。现在入口 try/except：零副作用 + 一条提示 + 拉回前台。
     """
     dlg = tab_dialog
-    state = dlg._add_variable_to_tab("Press_G0", 0)
+    state = dlg._add_variable_to_tab("Press_~1", 0)
 
     def boom(gi):
         raise KeyError("MDF 数据源已关闭")
@@ -668,7 +668,7 @@ def test_add_group_remaining_degrades_when_group_api_raises(
 
     dlg._add_group_remaining_variables(state)
 
-    assert list(state.df.columns) == ["time", "Press_G0"], "中止入口不得有任何副作用"
+    assert list(state.df.columns) == ["time", "Press_~1"], "中止入口不得有任何副作用"
     assert msgs and "数据源不可用" in msgs[0], "必须告知失败原因而非静默无效"
     assert restored == [1], "弹过提示框也要把窗口拉回前台"
     assert dlg._pending_group_var_count(state) == -1, "菜单侧同口径降级仍在位"
@@ -683,7 +683,7 @@ def test_tab_menu_action_skipped_when_tab_died_during_exec(
     （用户根本没右键过它）连坐关掉；正确行为是什么都不做。
     """
     dlg = shown_tab_dialog
-    s0 = dlg._add_variable_to_tab("Press_G0", 0)
+    s0 = dlg._add_variable_to_tab("Press_~1", 0)
     settle()
     _forbid_confirmation(monkeypatch)
 
@@ -694,7 +694,7 @@ def test_tab_menu_action_skipped_when_tab_died_during_exec(
         if picked is not None:
             # 模拟"菜单打开期间重载完成并重新建了同组的一页"
             dlg._reset_tab_mode()
-            dlg._add_variable_to_tab("Press_G0", 0)
+            dlg._add_variable_to_tab("Press_~1", 0)
         return picked
 
     monkeypatch.setattr(menu_stub, "exec", exec_then_reload)
@@ -723,7 +723,7 @@ class TestBulkAddMemoryGuard:
 
     def test_memory_axis_blocks_below_the_column_cap(self, tab_dialog, monkeypatch):
         dlg = tab_dialog
-        state = dlg._add_variable_to_tab("Press_G0", 0)
+        state = dlg._add_variable_to_tab("Press_~1", 0)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_EST_MB", 0.0001)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 2000)
         info = self._info_sink(monkeypatch)
@@ -732,12 +732,12 @@ class TestBulkAddMemoryGuard:
 
         assert len(info) == 1, f"该被内存轴拦下: {info}"
         assert "内存" in info[0]
-        assert list(state.df.columns) == ["time", "Press_G0"], "拦下时一列都不该进表"
+        assert list(state.df.columns) == ["time", "Press_~1"], "拦下时一列都不该进表"
 
     def test_column_axis_still_blocks_a_tiny_table(self, tab_dialog, monkeypatch):
         """列数上限独立生效：行数极少、内存估算近乎 0 时也不许一次灌进来。"""
         dlg = tab_dialog
-        state = dlg._add_variable_to_tab("Press_G0", 0)
+        state = dlg._add_variable_to_tab("Press_~1", 0)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_EST_MB", 1e9)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 1)
         info = self._info_sink(monkeypatch)
@@ -745,12 +745,12 @@ class TestBulkAddMemoryGuard:
         dlg._add_group_remaining_variables(state)
 
         assert len(info) == 1
-        assert list(state.df.columns) == ["time", "Press_G0"]
+        assert list(state.df.columns) == ["time", "Press_~1"]
 
     def test_batch_within_both_limits_still_adds_everything(self, tab_dialog, monkeypatch):
         """正向对照：两轴都宽松时必须照常补齐，否则前两条是在测空跑。"""
         dlg = tab_dialog
-        state = dlg._add_variable_to_tab("Press_G0", 0)
+        state = dlg._add_variable_to_tab("Press_~1", 0)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_EST_MB", 1e9)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 2000)
         info = self._info_sink(monkeypatch)
@@ -762,7 +762,7 @@ class TestBulkAddMemoryGuard:
 
     def test_memory_axis_message_quotes_rows_and_estimate(self, tab_dialog, monkeypatch):
         dlg = tab_dialog
-        state = dlg._add_variable_to_tab("Press_G0", 0)
+        state = dlg._add_variable_to_tab("Press_~1", 0)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_EST_MB", 0.0001)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 2000)
         info = self._info_sink(monkeypatch)
@@ -779,7 +779,7 @@ class TestBulkAddMemoryGuard:
     ):
         """列数触发时不提内存：2 列 × 12 行的估算只有 0.0002 MB，写出来是噪声。"""
         dlg = tab_dialog
-        state = dlg._add_variable_to_tab("Press_G0", 0)
+        state = dlg._add_variable_to_tab("Press_~1", 0)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_EST_MB", 1e9)
         monkeypatch.setattr("src.ui.table_dialog._BULK_ADD_MAX_COLS", 1)
         info = self._info_sink(monkeypatch)

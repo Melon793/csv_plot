@@ -35,6 +35,10 @@ logger = get_logger("data.mdf")
 # 仅在 comment 含 "<raster>" 子串时才走正则，避免数千通道的无谓开销。
 _RASTER_RE = re.compile(r"<raster>([^<]+)</raster>")
 
+#: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
+#: 采集侧视为空，不得当成 ECU 参与命名。
+_ASAMMDF_ARTIFACT_SOURCE = "Channel inserted by Python Script"
+
 # 字符串/字节流类 data_type，这类通道不可数值统计与绘图。
 # 为何不能只看 dtype_fmt：MDF4 的可变长字符串在记录里存的是指向
 # SDblock 的索引，asammdf 因此把 dtype_fmt 报为 uint64（实测合成文件：
@@ -373,15 +377,63 @@ class MDFLazyLoader:
                 )
         return tokens
 
+    def _conflict_tokens(self, conflict_names: set[str], members: dict) -> dict:
+        """重名通道的「设备段」标识：{ecu}_{device} / {device} / ~{ci}。
+
+        **不含组号**：组号随文件漂移，进了变量名模板就不可移植（R3）。
+
+        设备段取来源身份（SI.name 的 ECU + SI.path 的设备）；设备缺失或
+        互异时整组退到通道号段（两种形态互斥：_sanitize_token 把 ~ 映射
+        成 _，设备段不可能含 ~）。
+        """
+        tokens: dict = {}
+        buckets: dict[str, list[tuple[int, int]]] = {}
+        for (gi, pure_name), metas in members.items():
+            if pure_name not in conflict_names:
+                continue
+            for meta in metas:
+                buckets.setdefault(pure_name, []).append(
+                    (gi, meta.channel_index)
+                )
+        for items in buckets.values():
+            ids = []
+            for gi, ci in items:
+                chans = getattr(self._mdf.groups[gi], "channels", None) or []
+                if ci < 0 or ci >= len(chans):
+                    ids.append(("", ""))
+                    continue
+                src = getattr(chans[ci], "source", None)
+                ecu = str(getattr(src, "name", "") or "").strip()
+                if ecu == _ASAMMDF_ARTIFACT_SOURCE:
+                    # asammdf 写入合成通道时注入的伪影源名，不是 ECU
+                    ecu = ""
+                path = str(getattr(src, "path", "") or "").strip()
+                ids.append(
+                    (self._sanitize_token(ecu), self._sanitize_token(path))
+                )
+            full = [
+                f"{ecu}_{dev}" if (ecu and dev) else dev
+                for (ecu, dev) in ids
+            ]
+            # 设备缺失或互异 → 整组退到通道号段
+            use_device = (
+                bool(full) and all(full) and len(set(full)) == len(full)
+            )
+            for (gi, ci), token in zip(items, full):
+                tokens[(gi, ci)] = token if use_device else f"~{ci}"
+        return tokens
+
     def _build_aggregated_properties(self):
         """构建聚合后的显示名与元数据。
 
         命名规则（三级）：
 
         1. 全局唯一的通道 -> 裸名（原名）；
-        2. 跨组重名（组内唯一）-> `原名_G{gi}`（既有契约，不变）；
-        3. 组内重名 -> `原名_G{gi}_{来源标识}`（设备；缺失或重复时用
-           `~{channel_index}`）。
+        2. 重名 -> `原名_{来源标识}`（设备 / ECU；两者皆无或互异时用
+           `~{channel_index}`）；
+        3. 派生名再撞车 -> `原名_{来源标识}_C{n}` 确定性兜底。
+
+        **名字里不含组号**：组号随文件漂移，进了名字模板就不可移植（R3）。
 
         唯一性守卫按**通道**判定（`is_literal` = 本通道的裸名全局唯一），
         而不是按名字字符串：派生名可能恰好与某个字面名同名，这时要改的
@@ -401,7 +453,7 @@ class MDFLazyLoader:
         conflict_names = {k for k, v in name_counts.items() if v > 1}
 
         members = self._name_members()
-        group_tokens = self._within_group_tokens(members)
+        conflict_tokens = self._conflict_tokens(conflict_names, members)
 
         # 字面名优先保号：全局唯一通道的裸名先占位，派生名撞上时改派生名。
         reserved = {n for n, c in name_counts.items() if c == 1}
@@ -416,16 +468,13 @@ class MDFLazyLoader:
                 pure_name = meta.name
                 token = ""
                 if pure_name in conflict_names:
-                    if len(members.get((gi, pure_name), ())) == 1:
-                        # 跨组重名（既有行为不变）
-                        base = f"{pure_name}_G{gi}"
-                    else:
-                        # 组内重名：追加来源标识
-                        token = group_tokens.get(
-                            (gi, meta.channel_index),
-                            f"~{meta.channel_index}",
-                        )
-                        base = f"{pure_name}_G{gi}_{token}"
+                    # 重名：改用「裸名 + 设备段」区分，**不带组号** ——
+                    # 组号随文件漂移，进了名字模板就不可移植（R3）。
+                    token = conflict_tokens.get(
+                        (gi, meta.channel_index),
+                        f"~{meta.channel_index}",
+                    )
+                    base = f"{pure_name}_{token}"
                 else:
                     base = pure_name
                 # is_literal 表示「本通道自己拥有这个裸名」（全局唯一）
@@ -466,20 +515,17 @@ class MDFLazyLoader:
                 display_name = assigned.get((gi, meta.channel_index), pure_name)
                 rename_reason = ""
                 if display_name != pure_name:
-                    if len(members.get((gi, pure_name), ())) == 1:
-                        rename_reason = "cross_group"
-                    else:
-                        # 形态判定用 token 表，不靠显示名里是否含 "~{ci}"：
-                        # 通道**原名**本身可能带 "~"（如通道就叫 Odd~2），
-                        # 那时派生名里也会出现 "~ci"，按字符串判会误分类。
-                        token = group_tokens.get(
-                            (gi, meta.channel_index)
-                        ) or f"~{meta.channel_index}"
+                    # 改名原因（机器可读）：来源标识段 / 通道号段 / 唯一性兜底。
+                    # 语义随「名字不再带组号」同步改写。
+                    token = conflict_tokens.get((gi, meta.channel_index)) or ""
+                    if token and display_name == f"{pure_name}_{token}":
                         rename_reason = (
-                            "within_group_ch"
+                            "channel_suffix"
                             if token.startswith("~")
-                            else "within_group"
+                            else "source_suffix"
                         )
+                    else:
+                        rename_reason = "collision_suffix"
                 aggregated_meta = VarMetadata(
                     name=display_name,
                     unit=meta.unit,
@@ -1003,7 +1049,7 @@ class MDFLazyLoader:
         """列出指定 channel group 内的全部变量名（聚合后显示名，按通道顺序）。
 
         必须读 self._metadata（聚合后）而不是 _raw_metadata：后者存的是文件里的
-        原始通道名，跨组重名时表格列名是 Press_G0/Press_G1（见
+        原始通道名，跨组重名时表格列名是 Press_~1/Press_~1_C1（见
         _build_aggregated_properties 的 conflict_names 分支），组内重名时是
         Press_G0_CAN_Monitoring_1（追加来源标识），用原始名去 get_series 会
         KeyError。时间通道在聚合时已被排除，无需再过滤。

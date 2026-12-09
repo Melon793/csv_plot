@@ -73,6 +73,8 @@ _SUFFIX_RE = re.compile(r"_G\d+$")
 #: （净化后只含字母数字与 ``. _ -``）或通道号段 ``~{ci}``。
 _NEW_SUFFIX_RE = re.compile(r"_G\d+(?:_[A-Za-z0-9_.~\-]+)?$")
 _R3_GROUP_RE = re.compile(r"_G(\d+)$")
+#: 末尾「兜底序号 / 通道号段」形态：_C{n} / _~{ci}。段数固定，可直接剥。
+_TAIL_SEG_RE = re.compile(r"(?:_C\d+|_~\d+)$")
 
 #: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
 #: 采集侧视为空，不得当成 ECU 指纹。
@@ -391,7 +393,52 @@ class _Resolver:
                 legacy = _SUFFIX_RE.sub("", name)
                 if legacy != name:
                     keys.append(legacy)
+            # 新形态后缀（来源段 / 通道号段 / 兜底序号）段数不定，正则剥不
+            # 干净：改用「前缀必须命中当前文件的 original_name」反推。
+            for guess in self._prefix_bare_keys(name):
+                if guess not in keys:
+                    keys.append(guess)
         return tuple(dict.fromkeys(keys))
+
+    def _prefix_bare_keys(self, name: str) -> tuple[str, ...]:
+        """按「前缀命中当前文件的原始名」反推裸名（当前形态专用）。
+
+        新形态后缀形如 ``_ECU_Dev`` / ``_~1`` / ``_C1``：段数随来源
+        信息变化，正则穷举不出来。护栏是「剥出来的键必须是当前文件里真实
+        存在的 original_name（或限定基名）」——剥错也不会产生假键。
+
+        BLF 的限定名（报文名.信号名）另走点号切分，裸名是后半段。
+        """
+        guesses: list[str] = []
+        for text in self._tail_stripped_variants(name):
+            if text and text in self._by_original:
+                guesses.append(text)
+            if "." in text:
+                head, _, tail = text.rpartition(".")
+                if tail and tail in self._by_original:
+                    guesses.append(tail)
+                if head and head in self._by_qualified:
+                    guesses.append(head)
+            parts = text.split("_")
+            for i in range(len(parts) - 1, 0, -1):
+                cand = "_".join(parts[:i])
+                if cand in self._by_original:
+                    guesses.append(cand)
+                    break
+        return tuple(dict.fromkeys(guesses))
+
+    @staticmethod
+    def _tail_stripped_variants(name: str) -> tuple[str, ...]:
+        """去掉末尾「兜底序号 / 通道号段」后的名字变体。
+
+        兜底序号（``_C{n}``）与通道号段（``_~{ci}``）的段数固定，
+        可以直接剥；来源段的段数不定，只能靠前缀反推。
+        """
+        text = str(name)
+        stripped = _TAIL_SEG_RE.sub("", text)
+        if stripped == text:
+            return (text,)
+        return (stripped, text)
 
     def name_candidates(self, name: str) -> list[str]:
         """按名字 / 剥 ``_G\\d+$`` 后缀名查当前候选（不按指纹过滤）。"""
