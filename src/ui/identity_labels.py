@@ -28,12 +28,18 @@ _EMPTY_UNITS = ("", "-")
 
 
 def _meta(loader, name: str):
-    get_meta = getattr(loader, "get_metadata", None)
-    if not callable(get_meta):
-        return None
     try:
+        get_meta = getattr(loader, "get_metadata", None)
+        if not callable(get_meta):
+            return None
         return get_meta(name)
-    except (KeyError, AttributeError):
+    except (KeyError, AttributeError, RuntimeError):
+        # KeyError：变量不存在 / 数据源已关闭（MDF loader 的统一降级契约）；
+        # AttributeError：loader 是缺方法的替身；
+        # RuntimeError：底层 C++ 对象已析构（PySide6 的
+        # "Internal C++ object already deleted"）。
+        # 显示层（含**绘制期**的徽标计算）必须吞掉这些异常，
+        # 否则异常会在 Qt 绘制回调里冒泡，把整张表的绘制打断。
         return None
 
 
@@ -64,24 +70,26 @@ def load_source_index(loader) -> dict:
     供拖拽浮层等一次性批量场景调用：先取一次，再逐项传 ``index=``，
     避免每项重复复制整份索引。
     """
-    get_index = getattr(loader, "get_source_index", None)
-    if not callable(get_index):
-        return {}
     try:
+        get_index = getattr(loader, "get_source_index", None)
+        if not callable(get_index):
+            return {}
         return get_index() or {}
     except (KeyError, AttributeError, RuntimeError, OSError):
+        # 同 _meta：getattr 本身也可能抛（包装对象已析构）。
         return {}
 
 
 def source_info(loader, name: str, index: dict | None = None) -> dict:
     """返回 ``{device, ecu, group}``；无来源索引或变量无来源时为空 dict。"""
     if index is None:
-        get_index = getattr(loader, "get_source_index", None)
-        if not callable(get_index):
-            return {}
         try:
+            get_index = getattr(loader, "get_source_index", None)
+            if not callable(get_index):
+                return {}
             index = get_index()
-        except (KeyError, AttributeError):
+        except (KeyError, AttributeError, RuntimeError):
+            # 同 _meta：loader 的 C++ 对象已析构时不能冒泡到绘制回调。
             return {}
     return dict(index.get(name) or {})
 

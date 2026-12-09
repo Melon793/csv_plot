@@ -9,6 +9,7 @@ from src.ui.identity_labels import (
     bare_name,
     display_label,
     identity_line,
+    load_source_index,
     source_info,
     source_short_label,
     tooltip_text,
@@ -197,3 +198,48 @@ class TestTooltips:
         loader = LabelLoader({})
         assert attribution_tooltip(loader, "Ghost_G0") == ""
         assert attribution_tooltip(None, "Ghost_G0") == ""
+
+
+class _DestroyedLoader:
+    """模拟 loader 的 C++ 对象已析构：底层库抛 RuntimeError。"""
+
+    def get_metadata(self, name):
+        raise RuntimeError("Internal C++ object already deleted.")
+
+    def get_source_index(self):
+        raise RuntimeError("Internal C++ object already deleted.")
+
+
+class TestDestroyedLoader:
+    """析构后的 loader 不得让异常冒泡（绘制期尤其致命）。"""
+
+    def test_bare_name_degrades_without_raising(self):
+        assert bare_name("Press_G5", _DestroyedLoader()) == "Press"
+
+    def test_source_info_degrades_without_raising(self):
+        assert source_info(_DestroyedLoader(), "Press_G5") == {}
+        assert source_short_label(_DestroyedLoader(), "Press_G5") == ""
+
+    def test_display_label_and_tooltip_degrade(self):
+        loader = _DestroyedLoader()
+        assert display_label(loader, "Press_G5", with_badge=True) == "Press"
+        assert tooltip_text(loader, "Press_G5") == "Press"
+
+class _BrokenAttrLoader:
+    """属性访问本身就抛 RuntimeError（C++ 包装对象已析构）。"""
+
+    def __getattr__(self, name):
+        raise RuntimeError("Internal C++ object already deleted.")
+
+
+class TestDestroyedLoaderAttrAccess:
+    """连 getattr 都不能炸：getattr 本身也必须在 try 内。"""
+
+    def test_bare_name_degrades(self):
+        assert bare_name("Press_G5", _BrokenAttrLoader()) == "Press"
+
+    def test_source_info_degrades(self):
+        assert source_info(_BrokenAttrLoader(), "Press_G5") == {}
+
+    def test_load_source_index_degrades(self):
+        assert load_source_index(_BrokenAttrLoader()) == {}
