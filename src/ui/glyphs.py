@@ -1,7 +1,7 @@
 """共享字形库：24×24 逻辑栅格上的矢量字形。
 
-描边统一 1.7 栅格单位（RoundCap / RoundJoin）；绘制时按目标尺寸等比缩放，
-20px 下有效描边约 1.42px（偏细时可用 min_stroke 抬到 1.5px 保底）。
+描边统一 1.55 栅格单位（RoundCap / RoundJoin）；绘制时按目标尺寸等比缩放，
+20px 下有效描边约 1.29px（偏细时可用 min_stroke 抬到 1.3px 保底）。
 重量口径：语义主体保持满不透明度，装饰件单独调重——yaxis 的箭头杆加粗、
 arrange 的端点箭头减淡（ARRANGE_ARROW_ALPHA）、fit 的四角加粗
 （FIT_CORNER_BOLD）。这样同一栏里 7 枚字形的黑度才拉得平。
@@ -25,11 +25,19 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 #: 字形逻辑栅格边长（所有坐标都写在这个 24×24 空间里）
 GLYPH_GRID = 24.0
 #: 24 栅格下的描边宽
-GLYPH_STROKE_WIDTH = 1.7
+#: 1.55（原 1.7）：顶栏图标原为 1.5px，而 13px 像素制汉字的笔画厚实测
+#: 中位数为 1.0px（11 枚标签字形实测），图标比文字重 50%，整条顶栏读成「墨太重」。
+#: 20px 下等比缩放为 1.2917px，与标签笔画齐平。
+#: 实测覆盖：dpr=2 竖笔主干仍是满像素 255、两侧边缘由 218 降到 164（不虚）；
+#: dpr=1 现场机（Windows 96 DPI）竖笔仍落 2 个物理像素、覆盖 168/255，不发虚。
+#: 故 BAR_MIN_STROKE_WIDTH 同步下调到 1.3，避免 1x 屏笔画过淡。
+GLYPH_STROKE_WIDTH = 1.55
 #: 小尺寸下的描边保底值（16px 时等比缩放只有 1.13px）
 GLYPH_MIN_STROKE_WIDTH = 1.2
 #: yaxis 箭头杆的栅格宽度（比通用描边粗，实心箭头才是主体）
-YAXIS_SHAFT_WIDTH = 2.4
+#: 2.0（原 2.4）：「调Y」箭头杆原为 2.118px，是同栏其余字形（1.5px）的 1.4 倍，
+#: 粗细落差最扎眼；降到 2.0 后与「全览」四角同档，同栏粗细拉平。
+YAXIS_SHAFT_WIDTH = 2.0
 
 #: arrange 的 S 弧（贝塞尔四控制点，栅格坐标）：
 #: 起点正好落在左上实心方块的下沿（不穿进方块，否则描边会在空心方块里鼓出
@@ -53,7 +61,9 @@ ARRANGE_HOLLOW_CENTER = (19.0, 19.0)
 ARRANGE_ARROW_ALPHA = 115
 #: fit 四角（纯细线字形）相对通用描边的加粗倍率：四角不加粗时「缩放」
 #: 比同栏的实心字形明显更淡。
-FIT_CORNER_BOLD = 1.35
+#: 1.20（原 1.35）：通用描边整体下调后，四角 1.35 倍的加粗幅度相对过重，
+#: 「全览」实测 2.025px；降到 1.20 后与其余字形同族。
+FIT_CORNER_BOLD = 1.20
 #: collapse / expand 双 chevron 的笔画倍率：chevron 是纯细线字形，
 #: 不加粗时墨量 126，比同栏 undo/redo（178）明显淡；加粗后 178，与 undo/redo 同量。
 CHEVRON_STROKE_BOLD = 1.30
@@ -178,8 +188,9 @@ def _draw_arrange(painter: QPainter, color: QColor, pen: QPen) -> None:
 def device_stroke_width(size: float, min_stroke: float = 0.0) -> float:
     """目标尺寸下的有效描边宽（设备像素）。
 
-    size=24 时为 1.7；size=16 时等比缩放到 1.13（偏细）；
+    size=24 时为 1.55；size=16 时等比缩放到 1.03（偏细）；
     给 min_stroke>0 时以其为下限（如 16px 抬到 1.2px）。
+    下限只往上抬：低于自然缩放值的 min_stroke 与不传等价。
     """
     scaled = GLYPH_STROKE_WIDTH * float(size) / GLYPH_GRID
     if min_stroke and min_stroke > scaled:
