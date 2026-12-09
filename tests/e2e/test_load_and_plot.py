@@ -383,7 +383,7 @@ def test_shortcuts_execute_when_data_action_is_available(
         assert mw._message_label.text() == "已按当前 x 范围调节各子图 Y 轴"
     elif action == "auto_range":
         assert tuple(pw.view_box.viewRange()[0]) != before_x
-        assert mw._message_label.text() == "已按全部可见曲线自动缩放 XY 轴"
+        assert mw._message_label.text() == "已全览：按全部可见曲线适配 XY 轴"
     else:
         assert mw.mark_region_btn.isChecked()
         assert mw.saved_mark_range is not None
@@ -416,7 +416,7 @@ def test_x_lock_blocks_only_x_changing_actions(
     )
     assert range_calls == []
     assert tuple(pw.view_box.viewRange()[0]) == before_x
-    assert mw._message_label.text() == "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+    assert mw._message_label.text() == "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
 
     _press_shortcut(mw, qtbot, qapp, Qt.Key_Y, Qt.KeyboardModifier.ControlModifier)
     assert len(y_calls) == 1

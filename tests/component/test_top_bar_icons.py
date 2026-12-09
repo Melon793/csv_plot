@@ -26,10 +26,10 @@ def _buttons(main_window) -> list:
 
 
 def test_icon_buttons_exist_with_labels(main_window):
-    """8 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调y / 缩放 / 导出。"""
+    """8 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调Y / 全览 / 导出。"""
 
     labels = [b.text() for b in _buttons(main_window)]
-    assert labels == ["行列", "重排", "模板", "游标", "标记", "调y", "缩放", "导出"]
+    assert labels == ["行列", "重排", "模板", "游标", "标记", "调Y", "全览", "导出"]
     for button in _buttons(main_window):
         assert isinstance(button, RibbonButton)
 
@@ -71,8 +71,8 @@ def test_each_button_tooltip_mentions_shortcut(main_window):
         "行列": "Ctrl+L",
         "游标": "Ctrl+R",
         "标记": "Ctrl+T",
-        "调y": "Ctrl+Y",
-        "缩放": "Ctrl+Shift+Y",
+        "调Y": "Ctrl+Y",
+        "全览": "Ctrl+Shift+Y",
     }
     by_label = {b.text(): b for b in _buttons(main_window)}
     for label, shortcut in expected.items():
