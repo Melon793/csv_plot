@@ -23,6 +23,7 @@ from src.ui.drag_drop import build_var_mimedata
 from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
 from src.ui.identity_labels import (
     bare_name,
+    copy_bare_names,
     identity_line,
     load_original_name_index,
     source_short_label,
@@ -574,10 +575,12 @@ class MyTableWidget(QTableWidget):
         )
         menu.addAction(act_add_blank_plot)
 
-        # c. 复制变量名（复制所有选中变量名，用空格分隔）
+        # c. 复制变量名（复制所有选中变量的裸名，用空格分隔；R2）
         act_copy = QAction("复制变量名", menu)
         act_copy.triggered.connect(
-            lambda: QApplication.clipboard().setText(" ".join(selected_var_names))
+            lambda: QApplication.clipboard().setText(
+                copy_bare_names(self._loader, selected_var_names)
+            )
         )
         menu.addAction(act_copy)
 

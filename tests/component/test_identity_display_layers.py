@@ -22,7 +22,11 @@ from src.core.curve_proposal import (
     ProposalCandidate,
 )
 from src.ui.dialogs.identity_confirm_dialog import IdentityConfirmDialog
-from src.ui.identity_labels import bare_name, load_original_name_index
+from src.ui.identity_labels import (
+    bare_name,
+    copy_bare_names,
+    load_original_name_index,
+)
 from src.ui.table_dialog import PandasTableModel
 from src.ui.variable_list import MyTableWidget
 from src.ui.widgets.variable_search_bar import VariableSearchBar
@@ -171,6 +175,26 @@ def test_mdf_loader_exposes_original_name_index(mdf_loader):
     index = mdf_loader.get_original_name_index()
     assert index
     assert all(isinstance(v, str) and v for v in index.values())
+
+
+class TestCopyBareNames:
+    """R2：「复制变量名」必须给裸名，内部名不进剪贴板。"""
+
+    def test_copy_gives_bare_names(self):
+        loader = _Loader()
+        assert copy_bare_names(loader, [DATA_NAME, "Speed"]) == "Torque Speed"
+
+    def test_copy_does_not_leak_internal_name(self):
+        loader = _Loader()
+        text = copy_bare_names(loader, [DATA_NAME, OTHER_GROUP_NAME])
+        assert "_G" not in text
+
+    def test_copy_without_loader_strips_group_suffix(self):
+        """loader 不可用时退化为剥末尾组号，绝不原样交出内部名。"""
+        assert copy_bare_names(None, ["Press_G5"]) == "Press"
+
+    def test_copy_empty_input_gives_empty_text(self):
+        assert copy_bare_names(_Loader(), []) == ""
 
 
 class TestVariableListBadge:

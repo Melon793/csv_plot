@@ -111,6 +111,21 @@ def load_original_name_index(loader) -> dict:
         return {}
 
 
+def copy_bare_names(loader, names, sep: str = " ") -> str:
+    """剪贴板文本：变量名列表 → 裸名列表拼接（R2）。
+
+    内部名只作逻辑键，不进剪贴板。同名兄弟的裸名会重复，属预期 ——
+    PO 已确认同名兄弟无法逐一定位，区分信息由界面提示承担。
+
+    loader 不可用时退化为「按名称形状剥末尾组号」，绝不把整串内部名
+    原样交给用户。
+    """
+    if not names:
+        return ""
+    index = load_original_name_index(loader)
+    return sep.join(bare_name(name, loader, index=index) for name in names)
+
+
 def is_renamed(loader, name: str) -> bool:
     """该显示名是否因重名被改写过（= 存在同名兄弟）。
 

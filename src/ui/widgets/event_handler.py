@@ -15,6 +15,7 @@ from typing import Any, TYPE_CHECKING
 
 from src.core.config import safe_callback, UI_DEBOUNCE_DELAY_MS
 from src.core.logger import get_logger
+from src.ui.identity_labels import copy_bare_names
 
 logger = get_logger(__name__)
 
@@ -319,7 +320,7 @@ class EventHandler:
         )
 
     def _on_vb_copy_name(self, pw):
-        """ViewBox 信号：复制变量名"""
+        """ViewBox 信号：复制变量名（裸名，R2）"""
         if not pw:
             return
         var_names = []
@@ -328,7 +329,11 @@ class EventHandler:
         if var_names:
             from PySide6.QtWidgets import QApplication
 
-            QApplication.clipboard().setText(" ".join(var_names))
+            host = pw.window() if hasattr(pw, "window") else None
+            loader = getattr(host, "loader", None)
+            QApplication.clipboard().setText(
+                copy_bare_names(loader, var_names)
+            )
 
     def _on_vb_var_editor(self, pw):
         """ViewBox 信号：打开变量编辑器（统一走 PlotWidget.open_variable_editor）"""

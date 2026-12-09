@@ -50,6 +50,7 @@ from src.ui import theme
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
     bare_name,
+    copy_bare_names,
     load_original_name_index,
     load_source_index,
     source_short_label,
@@ -2689,9 +2690,13 @@ class DataTableDialog(QMainWindow):
         else:
             act_freeze = menu.addAction("冻结列")
 
-        # 新增: 复制变量名
+        # 复制变量名：给裸名（R2），内部名只作逻辑键
         act_copy = menu.addAction("复制变量名")
-        act_copy.triggered.connect(lambda: QApplication.clipboard().setText(var_name))
+        act_copy.triggered.connect(
+            lambda: QApplication.clipboard().setText(
+                copy_bare_names(self._resolve_loader(), [var_name])
+            )
+        )
 
         # 新增: 清空列表（全局操作，不依赖具体列）
         act_clear = menu.addAction("清空列表")
