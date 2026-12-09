@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QMenu, QToolButton, QWidget
 
 from src.ui import theme
-from src.ui.glyphs import device_stroke_width
+from src.ui.glyphs import device_stroke_width, draw_glyph
 from src.ui.widgets.ribbon_button import (
     BAR_BUTTON_HEIGHT,
     BAR_ICON_GAP,
@@ -287,6 +287,37 @@ def test_bar_glyph_ink_is_taller_than_before(qtbot):
 
 
 def test_bar_stroke_keeps_floor_on_low_dpi(qtbot):
-    """S1：描边有 1.5px 保底，1x 屏（Windows 现场机）不发虚。"""
+    """S1：描边在 1x 屏（Windows 现场机）不发虚。
 
-    assert device_stroke_width(BAR_ICON_SIZE, BAR_MIN_STROKE_WIDTH) >= 1.5
+    断言的**意图**是「1x 屏上笔画仍落在 2 个物理像素、边缘覆盖不过淡」，
+    不是某个具体线宽数字：描边从 1.5px 下调到 1.3px 后（配合栅格基础描边
+    1.7→1.55），1x 竖笔实测仍是 2 个物理像素、覆盖 168/255，故门槛同步下调。
+    这里直接断言实测的 alpha 剖面，把「不发虚」落成像素事实而非魔法数字。
+    """
+
+    effective = device_stroke_width(BAR_ICON_SIZE, BAR_MIN_STROKE_WIDTH)
+    assert effective >= 1.3, f"顶栏描边跌破保底：{effective}"
+
+    # dpr=1 实测：竖笔剖面须覆盖 >=2 个物理像素，且每个不低于 128/255。
+    image = QImage(BAR_ICON_SIZE, BAR_ICON_SIZE, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    try:
+        draw_glyph(
+            painter,
+            "grid",
+            QColor("#1F2329"),
+            BAR_ICON_SIZE,
+            min_stroke=BAR_MIN_STROKE_WIDTH,
+        )
+    finally:
+        painter.end()
+
+    scale = BAR_ICON_SIZE / 24.0
+    x = int(12 * scale)
+    y = int(15 * scale)
+    alphas = [image.pixelColor(xx, y).alpha() for xx in range(x - 4, x + 5)]
+    lit = [a for a in alphas if a > 0]
+    assert len(lit) >= 2, f"1x 屏笔画只落 {len(lit)} 个物理像素，发虚：{alphas}"
+    assert min(lit) >= 128, f"1x 屏笔画边缘过淡：{alphas}"
