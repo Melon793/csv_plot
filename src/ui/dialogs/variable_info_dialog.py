@@ -1215,22 +1215,19 @@ class VariableInfoDialog(QDialog):
     def _identity_indexes(self) -> tuple[dict, dict]:
         """(来源索引, 原始名索引) 快照，按数据源身份缓存。
 
-        loader 的两个索引接口每次调用都会整表复制（真实文件 1.2 万条），
-        而每个标签页的标题都要取一次；不缓存会把多标签打开的耗时放大到
-        秒级。数据源身份变化时自动失效。
+        loader 侧已按实例缓存建表，这里再缓存一份是为了避免每次调用都整表
+        拷贝；每个标签页的标题都要取一次。换 loader 实例（重载）时失效。
         """
         loader = self._resolve_loader()
-        key = (
-            type(loader).__name__,
-            str(getattr(loader, "path", "") or ""),
-            len(getattr(loader, "var_names", None) or ()),
-        )
+        # 缓存键用 **loader 对象身份**：重载会换一个新 loader（路径与变量
+        # 数可能完全一样），只按 (类型, 路径, 变量数) 判等会命中旧快照，
+        # 把上一个文件的裸名/来源显示到新数据上。
         cached = getattr(self, "_identity_index_cache", None)
-        if cached is not None and cached[0] == key:
+        if cached is not None and cached[0] is loader:
             return cached[1], cached[2]
         source_index = load_source_index(loader)
         name_index = load_original_name_index(loader)
-        self._identity_index_cache = (key, source_index, name_index)
+        self._identity_index_cache = (loader, source_index, name_index)
         return source_index, name_index
 
     def _display_name(self, name: str) -> str:

@@ -203,10 +203,13 @@ class TestCopyBareNames:
         ) == "Press"
 
     def test_copy_fallback_strips_current_form_tails(self):
-        """loader 不可用时也要剥得掉当前形态的末尾段（兜底序号 / 通道号段）。"""
+        """loader 不可用时也要剥得掉当前形态的通道号段（含其后的兜底序号）。"""
         assert copy_bare_names(None, ["Press_~1"]) == "Press"
         assert copy_bare_names(None, ["Press_~1_C1"]) == "Press"
-        assert copy_bare_names(None, ["Press_C1"]) == "Press"
+
+    def test_copy_fallback_keeps_legal_c_suffix_name(self):
+        """单独的 _C{n} 是合法通道名写法（Torque_C1），兜底不得剥它。"""
+        assert copy_bare_names(None, ["Torque_C1"]) == "Torque_C1"
 
 
 class TestVariableListBadge:

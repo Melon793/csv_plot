@@ -809,9 +809,9 @@ class DataTableDialog(QMainWindow):
     def _identity_indexes(self) -> tuple[dict, dict]:
         """(来源索引, 原始名索引) 快照，按数据源身份缓存。
 
-        loader 的两个索引接口每次调用都会整表复制（真实文件 1.2 万条），
-        而定位下拉每加一列就整体重建一次；不缓存会把打开多变量表的耗时
-        放大到秒级。数据源身份变化时自动失效。
+        loader 侧已按实例缓存建表，这里再缓存一份是为了避免每次调用都整表
+        拷贝；定位下拉每加一列就整体重建一次模型，不缓存会反复拷贝。
+        换 loader 实例（重载）时自动失效。
         """
         loader = self._resolve_loader()
         cached = getattr(self, "_identity_index_cache", None)

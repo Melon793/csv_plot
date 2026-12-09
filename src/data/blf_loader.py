@@ -732,6 +732,7 @@ class BLFLazyLoader:
                 bucket.frame.cycle_time_s if bucket.frame is not None else None
             )
             display = bare if bare_counts[bare] == 1 else f"{sig.frame_name}.{bare}"
+            collided = False
             if display in self._var_to_meta:
                 # 同名撞车（多库合并的同 ID 帧等）：追加确定性序号兜底。
                 # 不用组号：组号随文件漂移，进了名字模板就不可移植（R3）。
@@ -739,6 +740,7 @@ class BLFLazyLoader:
                 while f"{display}_C{counter}" in self._var_to_meta:
                     counter += 1
                 display = f"{display}_C{counter}"
+                collided = True
 
             meta = VarMetadata(
                 name=display,
@@ -755,7 +757,11 @@ class BLFLazyLoader:
                 original_name=bare,
                 # 同名信号跨报文/跨总线出现时展示名被改写；原因给机器可读的
                 # 标记（BLF 侧是「报文名前缀」，MDF 侧是来源段 / 通道号段）。
-                rename_reason=("frame_prefix" if display != bare else ""),
+                # 改名原因分两种：追加了报文名前缀 / 追加了兜底序号。
+                rename_reason=(
+                    "collision_suffix" if collided
+                    else ("frame_prefix" if display != bare else "")
+                ),
                 is_enum=sig.is_enum,
                 is_time_channel=False,
                 validity=UNKNOWN,

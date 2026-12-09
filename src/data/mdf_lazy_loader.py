@@ -417,7 +417,10 @@ class MDFLazyLoader:
                     (self._sanitize_token(ecu), self._sanitize_token(path))
                 )
             full = [
-                f"{ecu}_{dev}" if (ecu and dev) else dev
+                # 设备与 ECU 都有 → "{ecu}_{dev}"；只有其一 → 用那一个。
+                # 此前设备缺失就整段丢弃（连 ECU 一起丢），模板键退化成
+                # 「裸名 + 通道号」，而通道号随组内布局漂移，跨录制不可用。
+                f"{ecu}_{dev}" if (ecu and dev) else (ecu or dev)
                 for (ecu, dev) in ids
             ]
             # 设备缺失或互异 → 整组退到通道号段
@@ -842,8 +845,8 @@ class MDFLazyLoader:
         """返回变量所属的 channel group 索引。
 
         Args:
-            display_name: 变量的显示名称（可能含 ``_G{gi}`` 后缀；
-                组内重名时是 ``_G{gi}_{来源标识}``）
+            display_name: 变量的显示名称（重名时带来源段 / 通道号段后缀，
+                如 ``Press_ECU_A_Dev1`` / ``Press_~1``；**不含组号**）
 
         Returns:
             int: channel group 索引
@@ -1099,7 +1102,7 @@ class MDFLazyLoader:
         必须读 self._metadata（聚合后）而不是 _raw_metadata：后者存的是文件里的
         原始通道名，跨组重名时表格列名是 Press_~1/Press_~1_C1（见
         _build_aggregated_properties 的 conflict_names 分支），组内重名时是
-        Press_G0_CAN_Monitoring_1（追加来源标识），用原始名去 get_series 会
+        Press_ECU_A_Dev1（追加来源段），用原始名去 get_series 会
         KeyError。时间通道在聚合时已被排除，无需再过滤。
 
         未知 group 返回空列表（与 get_group_time_array 对越界 group 的宽容处理

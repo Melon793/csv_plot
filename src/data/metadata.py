@@ -51,11 +51,11 @@ class VarMetadata:
     validity: int = UNKNOWN
     enum_map: Optional[dict[int, str]] = None
     # 名称改写原因（机器可读代码，UI 层再翻成文案）：
-    #   ""                未改写
-    #   "cross_group"     跨通道组重名 -> f"{original_name}_G{gi}"
-    #   "within_group"    组内重名 -> f"{original_name}_G{gi}_{device}"
-    #   "within_group_ch" 组内重名且来源无法区分
-    #                     -> f"{original_name}_G{gi}_~{{channel_index}}"
+    #   ""                 未改写
+    #   "source_suffix"    重名且来源可区分 -> f"{original_name}_{ecu}_{device}"
+    #   "channel_suffix"   重名且来源不可区分 -> f"{original_name}_~{channel_index}"
+    #   "collision_suffix" 派生名撞车 -> f"{base}_C{n}"
+    #   "frame_prefix"     BLF 同名信号 -> f"{frame}.{signal}"
     # 放在末尾：仓内构造点全是关键字调用，但外部若按位置构造，
     # 插在中间会让后面的字段整体错位（评审 F9）。
     rename_reason: str = ""

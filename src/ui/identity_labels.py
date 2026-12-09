@@ -2,7 +2,8 @@
 
 三条纪律：
 
-1. 界面永远不显示内部名（含 ``_G{gi}``）；内部名只作逻辑键与剪贴板内容；
+1. 界面永远不显示内部名（含 ``_G{gi}`` 与设备段后缀）；内部名只作逻辑键，
+   不进界面，也不进剪贴板；
 2. 裸名优先取 loader 的 ``VarMetadata.original_name``，其次模板侧身份条目，
    再次 loader 的「原始名索引」查表；只有三者都没有时才回退 ``_G\\d+$``
    正则（只剥末尾旧形态，且会误剥合法通道名里的 ``_G数字``，故仅作最后兜底）；
@@ -25,9 +26,11 @@ from src.data.mdf_attribution import (
 )
 
 _SUFFIX_RE = re.compile(r"_G\d+$")
-#: 当前形态的末尾段：兜底序号（_C{n}）与通道号段（_~{ci}）。段数固定，
-#: 可以直接剥；来源段（_ECU_Dev）段数不定，只能靠索引还原。
-_TAIL_SEG_RE = re.compile(r"(?:_C\d+|_~\d+)+$")
+#: 当前形态的末尾段：通道号段（_~{ci}）及其后的兜底序号（_C{n}）。
+#: **只剥这一段**：单独的 "_C{n}"（Torque_C1）是常见的合法通道名写法，
+#: 剥了会把用户的变量名改掉；来源段（_ECU_Dev）段数不定，正则也剥不
+#: 干净，只能靠原始名索引还原。
+_TAIL_SEG_RE = re.compile(r"_~\d+(?:_C\d+)?$")
 _EMPTY_UNITS = ("", "-")
 
 
@@ -73,9 +76,9 @@ def bare_name(name: str, loader=None, identity=None, index=None) -> str:
         hit = index.get(str(name))
         if isinstance(hit, str) and hit:
             return hit
-    # 最后兜底：按名称形状剥末尾段（旧形态 _G{gi} / 兜底序号 _C{n} /
-    # 通道号段 _~{ci}）。来源段（_ECU_Dev）段数不定，正则剥不干净 ——
-    # 剥不出来时宁可原样返回，也不臆造一个错的裸名。
+    # 最后兜底：按名称形状剥末尾段（旧形态 _G{gi} / 通道号段 _~{ci} 及其
+    # 后的兜底序号）。来源段（_ECU_Dev）段数不定，正则剥不干净 —— 剥不
+    # 出来时宁可原样返回，也不臆造一个错的裸名。
     return _TAIL_SEG_RE.sub("", _SUFFIX_RE.sub("", str(name or "")))
 
 
@@ -111,7 +114,8 @@ def load_original_name_index(loader) -> dict:
         getter = getattr(loader, "get_original_name_index", None)
         if not callable(getter):
             return {}
-        return dict(getter() or {})
+        # loader 侧返回的已是副本，这里不再重复拷贝一遍整表
+        return getter() or {}
     except (KeyError, AttributeError, RuntimeError, OSError):
         # 同 load_source_index：getattr 本身也可能抛（包装对象已析构）。
         return {}
@@ -123,9 +127,9 @@ def copy_bare_names(loader, names, sep: str = " ", index: dict | None = None) ->
     内部名只作逻辑键，不进剪贴板。同名兄弟的裸名会重复，属预期 ——
     PO 已确认同名兄弟无法逐一定位，区分信息由界面提示承担。
 
-    ``index`` 是调用方缓存的「显示名 → 裸名」快照：整表 1.2 万条，
-    每次右键都现取会把操作拖到卡顿，故由调用方取一次传进来；
-    ``index=None` 时才自行向 loader 取。
+    ``index`` 是调用方缓存的「显示名 → 裸名」快照：调用方已有快照就直接
+    复用，省掉一次整表拷贝（loader 侧已按实例缓存建表，这里省的是拷贝）；
+    ``index=None`` 时才自行向 loader 取。
 
     loader 不可用时退化为「按名称形状剥末尾段」，绝不把整串内部名
     原样交给用户。

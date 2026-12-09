@@ -549,7 +549,7 @@ class VariableSearchBar(QWidget):
     def _display_name(self, var_name: str) -> str:
         """候选显示名：裸名；同名兄弟追加来源短标签。
 
-        C4：候选列表原先直接显示内部名（MDF 的 Name_G{gi}_Dev 形态），
+        C4：候选列表原先直接显示内部名（MDF 的 Name_ECU_Dev 形态），
         用户会看到一串后缀。裸名在组内重名时会重复，因此重复时补来源
         短标签，与变量列表（C3）保持同一口径。
         """
