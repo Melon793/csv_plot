@@ -336,6 +336,27 @@ def test_no_match_keeps_search_field_natural_height(popup):
     ), "浮层高度低于布局最小高度，chrome 会被压缩"
 
 
+def test_scrollbar_is_self_drawn_with_content_gap(popup):
+    """滚动条自绘细条（无原生黑框/箭头），内容右缘与滚动条留出间距。
+
+    无框 Popup 里原生滚动条会退化成 1px 黑框 + 两端小钩；且计数值
+    紧贴滚动条。QSS 接管后：宽不超过 12px、箭头行高归零、列表 body
+    右内边距 8px。
+    """
+
+    widget, _state = popup
+    widget.refresh(_index(200))
+    widget.show_below(QPushButton("anchor"))
+
+    bar = widget._scroll.verticalScrollBar()
+    assert bar.width() <= 12, "滚动条仍是原生宽条"
+    style = widget.styleSheet()
+    assert "QScrollBar::add-line:vertical" in style
+    assert "height: 0" in style
+    margins = widget._scroll.widget().layout().contentsMargins()
+    assert margins.right() >= 8, "计数值与滚动条之间没有留白"
+
+
 def test_value_checkbox_indicator_is_self_drawn(popup):
     """值行指示器自绘：左缘描边必须是实墨。
 

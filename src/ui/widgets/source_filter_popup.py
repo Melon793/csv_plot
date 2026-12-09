@@ -102,6 +102,31 @@ _PANEL_QSS = (
     " padding: 2px 4px; }"
 )
 
+#: 浮层内滚动条：细条圆角灰 thumb、透明轨道、无箭头按钮。
+#: 无框的 Qt::Popup 里原生滚动条会退化成「1px 黑框 + 两端小钩」
+#: （轨道/thumb 都是白色，只剩描边），看起来像一条奇怪的框线；
+#: 且内容右缘紧贴滚动条。自绘后风格与图例滚动条一致，右缘留白另在
+#: 列表 body 的右内边距里给出。
+_SCROLLBAR_QSS = (
+    "QScrollBar:vertical { background: transparent; width: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:vertical { background: #C9CFD8; min-height: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:vertical:hover { background: #AEB6C0; }"
+    "QScrollBar:horizontal { background: transparent; height: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:horizontal { background: #C9CFD8; min-width: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:horizontal:hover { background: #AEB6C0; }"
+    "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+    " height: 0; }"
+    "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
+    " width: 0; }"
+    "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,"
+    "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
+    " background: transparent; }"
+)
+
 
 def _norm(value) -> str:
     return str(value or "").strip()
@@ -715,7 +740,8 @@ class SourceFilterPopup(QFrame):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget(scroll)
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        # 右缘留 8px：计数值/摘要不贴滚动条（4px 行内边距 + 8px 留白）。
+        body_layout.setContentsMargins(0, 0, 8, 0)
         body_layout.setSpacing(2)
         for key, label in DIMENSIONS:
             section = _Section(key, label, state, self._emit_changed)
@@ -753,7 +779,9 @@ class SourceFilterPopup(QFrame):
         self._result_label.setVisible(False)
         layout.addWidget(self._result_label)
 
-        self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
+        self.setStyleSheet(
+            _PANEL_QSS + _SCROLLBAR_QSS + theme.transparent_scroll_style()
+        )
         self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
 
