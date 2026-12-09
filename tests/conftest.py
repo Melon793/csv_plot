@@ -20,6 +20,13 @@ _TEST_ROOT = tempfile.mkdtemp(prefix="csv_plot_test_")
 os.environ["CSV_PLOT_CONFIG_DIR"] = os.path.join(_TEST_ROOT, "config")
 os.environ["CSV_PLOT_LOG_DIR"] = os.path.join(_TEST_ROOT, "logs")
 
+# 并发上限兜底：xdist 仅在 -n auto 时读取该变量（显式 -n N 不受影响）。
+# 互斥由 tests/pytest_lock.py 的全量锁负责；这里只防止两会话叠加时
+# worker 数翻倍把机器吃满（本机 10 逻辑核，封顶 6 留余量给 GUI/编辑器）。
+os.environ.setdefault(
+    "PYTEST_XDIST_AUTO_NUM_WORKERS", str(min(os.cpu_count() or 4, 6))
+)
+
 # v0 偏好迁移的**源**也必须隔离（见 _isolate_v0_migration_source 夹具）。
 # macOS 上 QSettings("CSVPlot", "AutoSave") 固定走 CFPreferences，
 # setDefaultFormat / setPath 都改不动它 —— 会直接读到开发者真机偏好。
@@ -32,6 +39,13 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 import pytest  # noqa: E402  # 环境变量必须先于任何 Qt/pytest import 设置
+
+from tests.pytest_lock import (  # noqa: E402  # 依赖上面的 sys.path 注入
+    LockBusy,
+    acquire,
+    classify_run,
+    format_busy_message,
+)
 
 
 @pytest.fixture(scope="session")
@@ -120,6 +134,39 @@ def _isolate_v0_migration_source():
         yield
     finally:
         settings_mod.QSettings = real_qsettings
+
+
+# ---------------------------------------------------------------------------
+# 全量测试互斥（见 tests/pytest_lock.py 的模块 docstring）
+#
+# 多个会话同时跑全量会叠加 xdist worker、互相拖死；这里给"全量"加全机锁。
+# tryfirst：早于 xdist 的 pytest_configure(trylast) 和 sessionstart 建 worker。
+# 子集运行 / 单例调试 / --collect-only 等不受影响，判定见 classify_run。
+# ---------------------------------------------------------------------------
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    """全量运行抢全机锁；抢不到快速失败（退出码 75），并打印持有者信息。"""
+    if classify_run(config) != "full":
+        return
+    try:
+        config._csv_plot_test_lock = acquire()
+    except LockBusy as exc:
+        pytest.exit(format_busy_message(exc), returncode=75)
+    except OSError as exc:
+        # 锁文件不可用（如 TMPDIR 只读）时不阻断测试，明确告警即可
+        print(
+            f"[pytest_lock] 警告：无法创建全量测试锁（{exc}）；"
+            "本次运行未受互斥保护",
+            file=sys.stderr,
+        )
+
+
+def pytest_unconfigure(config):
+    lock = getattr(config, "_csv_plot_test_lock", None)
+    if lock is not None:
+        lock.release()
 
 
 @pytest.hookimpl(tryfirst=True)

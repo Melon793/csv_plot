@@ -38,6 +38,9 @@ testpaths = ["tests"]
 qt_api = "pyside6"
 # -n auto --dist loadfile：默认并行（串行 ~135s → ~33s）；调试或需要确定性
 #   顺序时用 -n 0 覆盖回串行
+#   -n auto 的 worker 数由 tests/conftest.py 封顶（min(逻辑核, 6)）；
+#   全量运行另有一把全机互斥锁 tests/pytest_lock.py（见 AGENTS.md 规则 11），
+#   另一会话在跑全量时会以退出码 75 快速失败
 # --timeout：把历史上的"永久挂起"（WaitSignal 死锁、模态弹窗）变成可诊断失败
 # --durations=20：常态暴露慢用例，防止本次优化被后续提交吃回
 #   （另见 tests/conftest.py 里的 >1s 点名护栏）
