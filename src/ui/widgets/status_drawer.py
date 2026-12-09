@@ -368,12 +368,35 @@ class FileInfoDrawer(StatusDrawer):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         layout.addWidget(self._build_table(), 1)
+        # 页脚右侧挂「文件详情…」：抽屉只放 7 行概览，文件级明细（真实
+        # MDF 上 18 行，含 CANape 溯源）另开独立窗。抽屉有硬性高度上限
+        # （STATUS_DRAWER_MIN_HEIGHT）与 e2e 断言，装不下那 18 行。
+        self.detail_btn = self._chip("文件详情…", "查看完整的文件级信息")
+        self.detail_btn.clicked.connect(self._on_open_detail)
         layout.addWidget(
             self._footer(
-                "点抽屉外任意处或按 Esc 收起 · 路径行可拉选 · 行尾「复制」取全文"
+                "点抽屉外任意处或按 Esc 收起 · 路径行可拉选 · 行尾「复制」取全文",
+                actions=[self.detail_btn],
             )
         )
         return body
+
+    def _on_open_detail(self) -> None:
+        """打开「文件详情」窗。
+
+        **先收抽屉再开窗**：Popup 打开期间会抓住鼠标/键盘 grab，
+        不先收掉的话新窗口拿不到焦点。同 ``CanDbDrawer._forward()`` 的
+        既有做法（见 status_drawer.py 内该方法）。
+        """
+
+        mw = self._mw()
+        if mw is None:
+            return
+        mw._close_status_drawers()
+        opener = getattr(mw, "_open_file_detail_dialog", None)
+        if opener is None:
+            return
+        opener()
 
     def _build_table(self) -> QScrollArea:
         """键值表：键列右对齐 / 值列吃满剩余宽度 / 行尾动作列。

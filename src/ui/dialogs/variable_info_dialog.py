@@ -657,6 +657,14 @@ class VarInfoPage(QWidget):
         btn_plot.clicked.connect(self._on_add_to_plot)
         bar.addWidget(btn_plot)
 
+        # 第二入口：文件级明细的独立窗。变量信息页的「文件信息」分区
+        # 内容不变（那 18 行仍完整保留，Markdown 导出也不受影响），
+        # 这里只是多一个跳转。
+        btn_detail = QPushButton("文件详情…")
+        btn_detail.setToolTip("查看完整的文件级信息（版本 / 溯源 / 起始时间…）")
+        btn_detail.clicked.connect(self._on_open_file_detail)
+        bar.addWidget(btn_detail)
+
         bar.addStretch(1)
 
         self.btn_refresh = QPushButton("刷新统计")
@@ -850,6 +858,21 @@ class VarInfoPage(QWidget):
             self._dialog._notify("变量已失效，无法添加")
             return
         add_variables_to_blank_plot([self.var_name], mw, msg_parent=self)
+
+    def _on_open_file_detail(self) -> None:
+        """打开「文件详情」窗（与抽屉页脚按钮共用同一个窗）。
+
+        直接用主窗口引用，不绕 _get_main_window() —— 后者是三级回退，
+        多窗口场景下可能拿到非预期的主窗口（组件测试的 FakeMainWindow
+        也有 loader 属性，极易被误认）。
+        """
+        mw = self._dialog._owner_window()
+        if mw is None:
+            return
+        opener = getattr(mw, "_open_file_detail_dialog", None)
+        if opener is None:
+            return
+        opener()
 
     def _on_refresh_stats(self) -> None:
         self._dialog.recompute(self.var_name, force=True)
@@ -1140,6 +1163,24 @@ class VariableInfoDialog(QDialog):
         active = QApplication.activeWindow()
         if isinstance(active, QMainWindow) and hasattr(active, "loader"):
             return active
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "loader"):
+            return parent
+        return None
+
+    def _owner_window(self):
+        """取**确定属于本窗口的**主窗口。
+
+        与 _get_main_window 的区别：后者是三级回退（owner → activeWindow →
+        parent），activeWindow 那级可能拿到**另一个** QMainWindow（只要它有
+        loader 属性就算），组件测试里的 FakeMainWindow 恰好有 loader 属性。
+        弹窗要的是当前数据源的主窗口，故只认 owner_ref 与 parent，不走那级
+        回退 —— 拿不到就不开窗，而不是开到一个错的窗口。
+        """
+        if self._owner_ref is not None:
+            window = self._owner_ref()
+            if window is not None and hasattr(window, "loader"):
+                return window
         parent = self.parent()
         if parent is not None and hasattr(parent, "loader"):
             return parent

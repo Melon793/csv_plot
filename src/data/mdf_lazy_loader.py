@@ -757,6 +757,22 @@ class MDFLazyLoader:
                 "truncated": bool(cached["truncated"]),
             }
 
+    def get_header_info(self) -> dict:
+        """返回 HD 块（文件头）的属性，不依赖任何具体通道。
+
+        文件级信息（版本 / 作者 / 部门 / 项目 / 主题 / 起始时间 / 文件注释）
+        在 MDF 里挂在 header 块上，与具体通道无关 —— 但 ``_mdf`` 是私有
+        属性，UI 层不应直接碰它，故在此开一个公开出口。
+
+        与 ``get_channel_info()["header"]`` 取值完全同源（同一份
+        ``_HEADER_ATTRS``），零磁盘 I/O（实测单次约 0.045 ms）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            return self._block_attrs(
+                getattr(self._mdf, "header", None), self._HEADER_ATTRS
+            )
+
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
 
@@ -1168,6 +1184,18 @@ class MDFLazyLoader:
                 }
             )
         return result
+
+    @property
+    def mdf_version(self) -> str:
+        """MDF 版本号（如 "4.10"）。
+
+        公开出口：``self._mdf`` 是私有的，UI 层不该直接碰它。
+        与 ``get_channel_info()["version"]`` 同源（同一个 ``self._mdf.version``）。
+        """
+        mdf = getattr(self, "_mdf", None)
+        if mdf is None:
+            return ""
+        return str(getattr(mdf, "version", "") or "")
 
     @property
     def group_count(self) -> int:

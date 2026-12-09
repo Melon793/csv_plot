@@ -2399,6 +2399,7 @@ class MainWindow(QMainWindow):
         self._loading_path = ""
         self._last_load_elapsed = None
         self._file_info_drawer = None
+        self._file_detail_dialog = None
         self._axis_drawer = None
         self._load_elapsed_timer = QTimer(self)
         self._load_elapsed_timer.setInterval(self.LOAD_ELAPSED_TICK_MS)
@@ -2436,6 +2437,29 @@ class MainWindow(QMainWindow):
             self, elapsed_s=self._last_load_elapsed
         ):
             self._broadcast("窗口高度不足，放大主窗口后再查看文件信息", level="warn")
+
+    def _open_file_detail_dialog(self):
+        """文件级明细的独立窗（抽屉页脚与变量信息页共用这一个）。
+
+        加载期不开：内容全部来自即将被换掉的 loader，弹一个正在失效的
+        快照不如不给。与 _open_file_info_drawer 同一口径。
+        """
+        if self.reject_when_loading("查看文件详情"):
+            return
+        if self.loader is None:
+            self._broadcast("尚未加载数据文件", level="warn")
+            return
+
+        if self._file_detail_dialog is None:
+            from src.ui.dialogs.file_detail_dialog import FileDetailDialog
+
+            self._file_detail_dialog = FileDetailDialog(self)
+
+        # 抽屉是 Popup，打开期间抓住鼠标/键盘 grab；先收掉再开窗，
+        # 否则新窗口拿不到焦点（同 CanDbDrawer._forward 的既有做法）。
+        self._close_status_drawers()
+        if not self._file_detail_dialog.open_for(self.loader):
+            self._broadcast("当前文件没有可展示的文件级信息", level="warn")
 
     def _open_axis_drawer(self):
         """中段抽屉：按采样频率/系数/偏移设置 x 轴时间基准，带预览行。
