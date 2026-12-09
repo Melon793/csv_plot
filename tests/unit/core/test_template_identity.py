@@ -1226,6 +1226,24 @@ class TestCandidateEnumeration:
         assert resolver.name_candidates("Press_~1") == ["Press_~1", "Press_~1_C1"]
         assert resolver.name_candidates("Press_~9") == ["Press_~1", "Press_~1_C1"]
 
+    def test_underscore_bare_name_does_not_pollute_candidates(self):
+        """裸名含下划线时，不得把更短前缀（另一个通道）混进候选。
+
+        评审阻断 2：``Press_XCP`` 与 ``Press`` 同现时，前缀反推会把
+        ``Press`` 收进候选 → R8 弹窗把无关通道列为可选目标 → 错绑风险。
+        """
+        resolver = self._resolver({
+            "Press_XCP_ECU_A_Dev1": mdf_info(
+                "Press_XCP", "bar", device="Dev1", ecu="ECU_A"
+            ),
+            "Press_ECU_B_Dev2": mdf_info(
+                "Press", "bar", device="Dev2", ecu="ECU_B"
+            ),
+        })
+        assert resolver.name_candidates("Press_XCP") == [
+            "Press_XCP_ECU_A_Dev1",
+        ]
+
     def test_blf_qualified_name_resolves_to_bare_candidates(self):
         resolver = self._resolver({
             "EngineData.EngineSpeed": blf_info(

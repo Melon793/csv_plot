@@ -348,19 +348,65 @@ class _StatusSegment(QLabel):
 _widget_logger = get_logger("widget")
 
 
-def _plot_containing_curve(config, name: str):
-    """找出包含该曲线名的子图配置（R5 写回设备别名用）。
+def _plot_by_cell(config, proposal):
+    """按 (页序, 格序) 定位提案所属的子图。
 
-    模板本体按名字定位子图，不依赖解析期的对象引用（解析产出的配置是
-    深拷贝，对象身份已变）。
+    cell_index 是页内扁平索引（row*grid_cols+col），页内唯一；提案自带
+    该字段（曲线身份采集时按格记录）。跨拷贝也成立。
     """
     pages = config.pages if config.pages else [None]
-    for page in pages:
-        plots = page.plots if page is not None else config.plots
-        for plot in plots:
-            if name in (plot.curves or []) or name in (plot.invalid_curves or []):
-                return plot
+    page_index = int(getattr(proposal, "page_index", 0) or 0)
+    if not 0 <= page_index < len(pages):
+        return None
+    page = pages[page_index]
+    plots = (
+        page.plots if page is not None
+        else (getattr(config, "plots", None) or [])
+    )
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is None:
+        return None
+    for plot in plots:
+        if getattr(plot, "cell_index", None) == cell_index:
+            return plot
     return None
+
+
+def _plots_for_proposals(config, proposals):
+    """按提案顺序还原每个提案所属的子图（R5 写回设备别名用）。
+
+    propose_identities 按 (页, 子图, 曲线) 顺序产出提案，这里用同一顺序
+    还原。**不能按曲线名找子图**：同一曲线名可能出现在多个子图（同一
+    变量画在两格），按名字找只认第一个 —— 别名就只落到那一个子图，
+    另一个子图下次套用回落 L1/R2，绑到**同名但不同 ECU** 的通道上
+    （画错数据）。
+
+    Returns:
+        list: 与 proposals 等长的子图列表；无法还原的位置为 None。
+    """
+    pages = config.pages if config.pages else [None]
+    flat: list[tuple[int, object, str]] = []
+    seen: set[int] = set()
+    for page_index, page in enumerate(pages):
+        plots = (
+            page.plots if page is not None
+            else (getattr(config, "plots", None) or [])
+        )
+        for plot in plots:
+            if id(plot) in seen:
+                continue
+            seen.add(id(plot))
+            for curve_name in (plot.curves or []):
+                flat.append((page_index, plot, curve_name))
+    out: list = []
+    for index, proposal in enumerate(proposals):
+        plot = None
+        if index < len(flat) and flat[index][2] == proposal.template_name:
+            plot = flat[index][1]
+        else:
+            plot = _plot_by_cell(config, proposal)
+        out.append(plot)
+    return out
 
 
 class MainWindow(QMainWindow):
@@ -3538,6 +3584,10 @@ class MainWindow(QMainWindow):
         if not source_index:
             return False
         changed = False
+        # 别名按**提案所属的子图**写入：同一曲线名可能出现在多个子图，
+        # 按名字找子图只会写到第一个（另一个子图拿不到别名，下次套用
+        # 会绑到同名但不同 ECU 的通道 —— 画错数据）。
+        plots = _plots_for_proposals(template_config, proposals)
         for index, proposal in enumerate(proposals):
             target = assignments.get(index, "")
             if not target or target == proposal.template_name:
@@ -3547,7 +3597,7 @@ class MainWindow(QMainWindow):
             device = str(info.get("device") or "").strip()
             if not ecu and not device:
                 continue
-            plot = _plot_containing_curve(template_config, proposal.template_name)
+            plot = plots[index] if index < len(plots) else None
             if plot is None:
                 continue
             aliases = dict(plot.device_aliases or {})

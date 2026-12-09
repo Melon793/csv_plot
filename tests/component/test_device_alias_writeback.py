@@ -239,6 +239,99 @@ def test_alias_roundtrip_hits_after_reload(tmp_path):
         lb.close()
 
 
+def test_record_device_aliases_targets_the_owning_plot():
+    """同一曲线名出现在多个子图时，别名必须写到各自所属的子图。
+
+    评审阻断 1：此前按曲线名找子图（只认第一个命中项），第二个子图
+    拿不到别名 —— 下次套用时它回落 L1/R2，会绑到同名但不同 ECU 的通道
+    （画错数据）。
+    """
+    from src.ui.main_window import MainWindow
+
+    fake, manager = _fake_main({
+        "Press_ECU_B_Dev2": {"ecu": "ECU_B", "device": "Dev2"},
+        "Press_ECU_A_Dev1": {"ecu": "ECU_A", "device": "Dev1"},
+    })
+    config = PlotSessionConfig(pages=[PlotPageConfig(plots=[
+        PlotConfig(curves=["Press_G0"], cell_index=0),
+        PlotConfig(curves=["Press_G0"], cell_index=1),
+    ])])
+    proposals = [
+        CurveProposal(
+            template_name="Press_G0", status="remapped",
+            target="Press_ECU_B_Dev2", page_index=0, cell_index=0,
+        ),
+        CurveProposal(
+            template_name="Press_G0", status="remapped",
+            target="Press_ECU_A_Dev1", page_index=0, cell_index=1,
+        ),
+    ]
+
+    ok = MainWindow._record_device_aliases(
+        fake, config, "tid", "模板名", "描述", proposals,
+        {0: "Press_ECU_B_Dev2", 1: "Press_ECU_A_Dev1"},
+    )
+    assert ok is True
+    plots = manager.saved["config"].pages[0].plots
+    assert plots[0].device_aliases == {
+        "Press_G0": {"ecu": "ECU_B", "device": "Dev2"}
+    }
+    assert plots[1].device_aliases == {
+        "Press_G0": {"ecu": "ECU_A", "device": "Dev1"}
+    }
+
+
+def test_alias_in_every_plot_resolves_to_the_same_channel(tmp_path):
+    """别名写到两个子图后，两个子图都按设备命中同一条通道（不再错绑）。
+
+    评审阻断 1 的端到端口径：写回 → 套用，两个子图必须落到同一条
+    物理通道；此前第二个子图没有别名，只能绑到别的同名通道或绑不上。
+    """
+    from src.core.template_identity import resolve_identities
+    from src.data.mdf_lazy_loader import MDFLazyLoader
+    from src.ui.main_window import MainWindow
+
+    a = _write_mdf(tmp_path / "a.mf4", [("G0", [("Press", "ECU_A", "Dev1")])])
+    b = _write_mdf(tmp_path / "b.mf4", [
+        ("G0", [("Press", "ECU_A", "Dev1")]),
+        ("G1", [("Press", "ECU_B", "Dev2")]),
+    ])
+    la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+    try:
+        config = PlotSessionConfig(pages=[PlotPageConfig(plots=[
+            PlotConfig(curves=["Press"], cell_index=0),
+            PlotConfig(curves=["Press"], cell_index=1),
+        ])])
+        proposals = [
+            CurveProposal(
+                template_name="Press", status="remapped",
+                target="Press_ECU_A_Dev1", page_index=0, cell_index=0,
+            ),
+            CurveProposal(
+                template_name="Press", status="remapped",
+                target="Press_ECU_A_Dev1", page_index=0, cell_index=1,
+            ),
+        ]
+        fake = SimpleNamespace(
+            loader=lb,
+            _logger=logging.getLogger("test.device_alias"),
+            plot_config_manager=SimpleNamespace(
+                template_manager=_FakeTemplateManager()
+            ),
+        )
+        ok = MainWindow._record_device_aliases(
+            fake, config, "tid", "模板名", "描述", proposals,
+            {0: "Press_ECU_A_Dev1", 1: "Press_ECU_A_Dev1"},
+        )
+        assert ok is True
+
+        resolved, _remap, _demoted = resolve_identities(config, lb)
+        curves = [plot.curves for plot in resolved.pages[0].plots]
+        assert curves == [["Press_ECU_A_Dev1"], ["Press_ECU_A_Dev1"]], curves
+    finally:
+        la.close()
+        lb.close()
+
 def test_record_device_aliases_survives_save_failure():
     """落盘失败只记日志：模板已套用，不得因此把套用判成失败。"""
     from src.ui.main_window import MainWindow

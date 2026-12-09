@@ -417,6 +417,11 @@ class _Resolver:
         for text in self._tail_stripped_variants(name):
             if text and text in self._by_original:
                 guesses.append(text)
+                # 该变体本身就是当前文件里的**裸名** → 它就是答案，不再切
+                # 更短的前缀：裸名本身含下划线时（Press_XCP 与 Press 同现），
+                # 更短的前缀属于**另一个**通道，会把无关通道混进 R8 候选
+                # 列表（用户可能据此错绑）。
+                continue
             if "." in text:
                 head, _, tail = text.rpartition(".")
                 if tail and tail in self._by_original:
