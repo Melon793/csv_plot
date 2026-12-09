@@ -286,6 +286,46 @@ def test_bar_glyph_ink_is_taller_than_before(qtbot):
     assert max(rows) - min(rows) + 1 >= 12, "图标墨迹过矮，与 13px 汉字不成比例"
 
 
+def _stroke_profile(kind: str, dpr: int) -> list[int]:
+    """字形中部一条直笔画的 alpha 剖面（穿过笔画，排除端点抗锯齿尾）。
+
+    探针位置从字形库常量推导（grid 的竖笔在栅格 x=12，横线在 y=9），
+    不写死像素坐标，字形几何变了断言会跟着走。
+    """
+    from src.ui.glyphs import GLYPH_GRID
+
+    image = QImage(
+        BAR_ICON_SIZE * dpr,
+        BAR_ICON_SIZE * dpr,
+        QImage.Format.Format_ARGB32_Premultiplied,
+    )
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(dpr, dpr)
+    try:
+        draw_glyph(
+            painter,
+            kind,
+            QColor("#1F2329"),
+            BAR_ICON_SIZE,
+            min_stroke=BAR_MIN_STROKE_WIDTH,
+        )
+    finally:
+        painter.end()
+
+    scale = BAR_ICON_SIZE / GLYPH_GRID
+    if kind == "grid":
+        # 竖笔：沿 x=12 所在列做水平剖面，取 y=15 处的横切
+        y = int(15 * scale * dpr)
+        x = int(12 * scale * dpr)
+        return [image.pixelColor(xx, y).alpha() for xx in range(x - 4 * dpr, x + 5 * dpr)]
+    # template：顶横线在栅格 y=9，沿 x=8 所在列做垂直剖面
+    x = int(8 * scale * dpr)
+    y = int(9 * scale * dpr)
+    return [image.pixelColor(x, yy).alpha() for yy in range(y - 4 * dpr, y + 5 * dpr)]
+
+
 def test_bar_stroke_keeps_floor_on_low_dpi(qtbot):
     """S1：描边在 1x 屏（Windows 现场机）不发虚。
 
@@ -299,25 +339,25 @@ def test_bar_stroke_keeps_floor_on_low_dpi(qtbot):
     assert effective >= 1.3, f"顶栏描边跌破保底：{effective}"
 
     # dpr=1 实测：竖笔剖面须覆盖 >=2 个物理像素，且每个不低于 128/255。
-    image = QImage(BAR_ICON_SIZE, BAR_ICON_SIZE, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    try:
-        draw_glyph(
-            painter,
-            "grid",
-            QColor("#1F2329"),
-            BAR_ICON_SIZE,
-            min_stroke=BAR_MIN_STROKE_WIDTH,
-        )
-    finally:
-        painter.end()
-
-    scale = BAR_ICON_SIZE / 24.0
-    x = int(12 * scale)
-    y = int(15 * scale)
-    alphas = [image.pixelColor(xx, y).alpha() for xx in range(x - 4, x + 5)]
+    alphas = _stroke_profile("grid", 1)
     lit = [a for a in alphas if a > 0]
     assert len(lit) >= 2, f"1x 屏笔画只落 {len(lit)} 个物理像素，发虚：{alphas}"
     assert min(lit) >= 128, f"1x 屏笔画边缘过淡：{alphas}"
+
+
+def test_bar_stroke_is_solid_on_high_dpi(qtbot):
+    """S1 补充：2x 屏（Retina）上笔画主干必须仍是满像素。
+
+    描边减重后 dpr=2 的边缘覆盖由 218 降到 164，但竖笔**主干**仍须是
+    alpha=255 的满像素列（实测 32px 主干不变）——否则线条在 Retina 上会断。
+    """
+
+    alphas = _stroke_profile("grid", 2)
+    core = [a for a in alphas if a >= 250]
+    assert core, f"2x 屏笔画主干不是满像素：{alphas}"
+    assert len(core) >= 2, f"2x 屏笔画主干过窄：{alphas}"
+
+    # 横笔同样要求主干满像素（template 顶横线在栅格 y=9）
+    alphas_h = _stroke_profile("template", 2)
+    core_h = [a for a in alphas_h if a >= 250]
+    assert core_h, f"2x 屏横笔主干不是满像素：{alphas_h}"
