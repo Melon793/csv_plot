@@ -450,12 +450,28 @@ class _Resolver:
         return (stripped, text)
 
     def name_candidates(self, name: str) -> list[str]:
-        """按名字 / 剥 ``_G\\d+$`` 后缀名查当前候选（不按指纹过滤）。"""
+        """按名字 / 剥 ``_G\\d+$`` 后缀名查当前候选（不按指纹过滤）。
+
+        两张索引都查：
+
+        - ``_by_original``：键是裸信号名（``EngineSpeed``）；
+        - ``_by_qualified``：键是 BLF 限定基名（``EngineData.EngineSpeed``）。
+
+        只查前者会漏掉「旧模板名 = 报文名.信号名_G{gi}」这一形态：
+        ``_bare_keys`` 剥掉 ``_G{gi}`` 后得到 ``EngineData.EngineSpeed``，那是
+        ``_by_qualified`` 的键而非 ``_by_original`` 的键 → 候选列表为空，
+        R8 弹窗无候选可选，旧模板无法套用（fail-closed，不误绑）。
+
+        base 时代 loader 对重名信号产出 ``_G{gi}`` 形态的名字，其显示名直接
+        落在 ``_by_original`` 的**值**列表里，故当时能查到；R3 去组号后
+        显示名不再带 ``_G``，这个旧模板兼容路径就断了。
+        """
         self._build_index()
         seen: dict[str, None] = {}
         for key in self._bare_keys(name):
-            for cand in self._by_original.get(key, []):
-                seen.setdefault(cand, None)
+            for index in (self._by_original, self._by_qualified):
+                for cand in index.get(key, []):
+                    seen.setdefault(cand, None)
         return list(seen)
 
     def r2_candidates(

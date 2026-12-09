@@ -1226,6 +1226,36 @@ class TestCandidateEnumeration:
         assert resolver.name_candidates("Press_~1") == ["Press_~1", "Press_~1_C1"]
         assert resolver.name_candidates("Press_~9") == ["Press_~1", "Press_~1_C1"]
 
+    def test_legacy_group_suffix_qualified_name_resolves_to_candidates(self):
+        """旧模板名「报文名.信号名_G{gi}」仍要能查到候选。
+
+        base 时代 loader 对重名信号产出 ``报文名.信号名_G{gi}`` 形态的名字，
+        旧模板里存的就是这个形态。R3 去组号后当前文件的名字不再带 ``_G``，
+        而 ``_bare_keys`` 剥掉 ``_G{gi}`` 得到的是「报文名.信号名」——
+        它是 ``_by_qualified`` 的键。只查 ``_by_original`` 会让候选为空，
+        旧模板套用时 R8 弹窗无候选可选（fail-closed，但用户无法完成映射）。
+        """
+        resolver = self._resolver({
+            "EngineData.EngineSpeed": blf_info(
+                "EngineSpeed", "EngineData", 0x100
+            ),
+            "EngineData.CoolantTemp": blf_info(
+                "CoolantTemp", "EngineData", 0x101
+            ),
+        })
+        # 旧模板名（带 _G 组号）→ 当前文件里已无组号的同名通道
+        assert resolver.name_candidates("EngineData.EngineSpeed_G0") == [
+            "EngineData.EngineSpeed",
+        ]
+        # 剥掉组号后的限定基名同样要能查到
+        assert resolver.name_candidates("EngineData.EngineSpeed") == [
+            "EngineData.EngineSpeed",
+        ]
+        # 裸名路径不受影响
+        assert resolver.name_candidates("EngineSpeed") == [
+            "EngineData.EngineSpeed",
+        ]
+
     def test_underscore_bare_name_does_not_pollute_candidates(self):
         """裸名含下划线时，不得把更短前缀（另一个通道）混进候选。
 
