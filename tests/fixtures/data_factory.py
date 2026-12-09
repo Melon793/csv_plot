@@ -231,6 +231,7 @@ def write_mdf(
     with_enum: bool = True,
     with_string: bool = True,
     with_dup_group: bool = True,
+    with_within_group_dup: bool = False,
     with_single_shot_group: bool = False,
     with_empty_group: bool = False,
     with_attribution: bool = False,
@@ -258,6 +259,11 @@ def write_mdf(
             data_type=7），用于验证 is_numeric 的跨版本判定
         with_dup_group: 是否再写一个含同名通道 ``Press`` 的组，
             触发跨组重名的聚合改名（``Press_G1``）
+        with_within_group_dup: 是否再写一个**同一 channel group 内含两个
+            同名通道** ``Torque`` 的组，触发组内重名的聚合改名
+            （``Torque_G{gi}_{设备}``，无可用来源标识时退化为
+            ``Torque_G{gi}~{通道号}``）。通道名刻意用 ``Torque`` 而非
+            ``Press``，与跨组重名形态互不干扰
         with_single_shot_group: 是否写入 comment 含 ``SingleShotGroup`` 的组。
             MDFLazyLoader 会跳过这类组，用于验证过滤行为
         with_empty_group: 是否写入零长度组（cycles_nr=0 且无数据块），
@@ -358,6 +364,43 @@ def write_mdf(
 
     if with_dup_group and not dup_group_first:
         _append_dup_group()
+
+    if with_within_group_dup:
+        # 组内重名：两条同名通道放在**同一个** channel group 里。
+        # v4 可给每条通道挂不同的 SI 源块（设备可区分），v3 无 SI 块
+        # 概念，asammdf 只会注入伪影源 —— 此时设备标识不可用，改名会
+        # 退到通道号形态（Torque_G{gi}~{ci}），两种形态都要覆盖。
+        t_wd = np.arange(n, dtype=np.float64) * 0.05
+        wd_a: dict = {}
+        wd_b: dict = {}
+        if _si_ok:
+            wd_a["source"] = Source(
+                name="ECU_C", path="Dev3", comment="", source_type=1, bus_type=0
+            )
+            wd_b["source"] = Source(
+                name="ECU_D", path="Dev4", comment="", source_type=1, bus_type=0
+            )
+        mdf.append(
+            [
+                Signal(
+                    np.linspace(1.0, 5.0, n).astype(np.float32),
+                    t_wd,
+                    unit="Nm",
+                    name="Torque",
+                    **wd_a,
+                ),
+                Signal(
+                    np.linspace(10.0, 20.0, n).astype(np.float32),
+                    t_wd,
+                    unit="Nm",
+                    name="Torque",
+                    **wd_b,
+                ),
+            ],
+            acq_name="WithinDupGroup",
+            comment="within-group duplicate channel names",
+            units={"Torque": "Nm"},
+        )
 
     if with_single_shot_group:
         t3 = np.arange(2, dtype=np.float64)

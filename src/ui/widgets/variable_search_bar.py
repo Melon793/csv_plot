@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sys
 import weakref
+from collections import Counter
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QRect, Signal
@@ -22,6 +23,11 @@ from PySide6.QtGui import QColor, QPen
 from src.core.config import safe_qt_op
 from src.core.keyword_match import KeywordMatcher
 from src.ui import theme
+from src.ui.identity_labels import (
+    bare_name,
+    load_source_index,
+    source_short_label,
+)
 from src.ui.tooltip_text import var_tooltip
 
 from src.core.logger import get_logger
@@ -161,6 +167,8 @@ class VariableSearchBar(QWidget):
         validity: dict[str, int],
         plot_widget: Any,
         parent: QWidget | None = None,
+        *,
+        loader=None,
     ):
         """
         Args:
@@ -169,12 +177,20 @@ class VariableSearchBar(QWidget):
             validity: 变量名 → 有效性映射（1=有效，0=常数，-1=无效，-2=未知）
             plot_widget: 当前 plot 对象（弱引用持有，用于实时查询已添加变量集合）
             parent: 父窗口
+            loader: 当前数据 loader（把内部显示名转成裸名 + 来源徽标）；
+                缺省时退化为旧行为（显示原名）
         """
         super().__init__(parent)
         self._all_var_names: list[str] = list(var_names)
         self._lower_names: list[str] = [n.lower() for n in self._all_var_names]
         self._units: dict[str, str] = dict(units) if units else {}
         self._validity: dict[str, int] = dict(validity) if validity else {}
+        # C4：内部名不得外泄 —— 候选显示名走裸名 +（同名兄弟的）来源徽标
+        self._loader = loader
+        self._source_index = load_source_index(loader)
+        self._bare_counts = Counter(
+            bare_name(name, loader) for name in self._all_var_names
+        )
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
         self._all_validity_unknown: bool = all(v == -2 for v in self._validity.values())
         # 弱引用持有 plot_widget，避免延长其生命周期
@@ -491,10 +507,28 @@ class VariableSearchBar(QWidget):
         避免拼接逻辑漂移（单位格式、后缀文案等）。
         """
         unit = self._units.get(var_name, "")
-        text = f"{var_name} ({unit})" if unit else var_name
+        text = self._display_name(var_name)
+        if unit:
+            text = f"{text} ({unit})"
         if is_existing:
             text = f"{text} (已添加)"
         return text
+
+    def _display_name(self, var_name: str) -> str:
+        """候选显示名：裸名；同名兄弟追加来源短标签。
+
+        C4：候选列表原先直接显示内部名（MDF 的 Name_G{gi}_Dev 形态），
+        用户会看到一串后缀。裸名在组内重名时会重复，因此重复时补来源
+        短标签，与变量列表（C3）保持同一口径。
+        """
+        base = bare_name(var_name, self._loader)
+        if self._bare_counts.get(base, 0) > 1:
+            badge = source_short_label(
+                self._loader, var_name, self._source_index
+            )
+            if badge:
+                base = f"{base} ·{badge}"
+        return base
 
     def _update_existing_marks(self):
         """增量更新"已添加"标记与样式：不重建列表、不改排序、不动滚动条

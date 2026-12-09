@@ -37,12 +37,24 @@ def _meta(loader, name: str):
         return None
 
 
-def bare_name(name: str, loader=None) -> str:
-    """显示用裸名：优先 loader 的 original_name，回退剥离 ``_G\\d+$``。"""
+def bare_name(name: str, loader=None, identity=None) -> str:
+    """显示用裸名：优先 loader 的 original_name，其次身份条目 original_name，
+    最后按旧正则回退剥离组号后缀。
+
+    ``identity`` 是模板侧身份条目（含 ``original_name``）：模板名天然可能不在
+    当前 loader 里，此时 meta 路径拿不到裸名，会把内部名原样漏给用户
+    （C4）。有身份条目时用它兜底，与名称形状无关。
+    """
     meta = _meta(loader, name)
     original = getattr(meta, "original_name", "") if meta is not None else ""
     if isinstance(original, str) and original:
         return original
+    if isinstance(identity, dict):
+        # 模板侧身份兜底：模板名可能不在当前 loader 里（meta 取不到），
+        # 此时按名称形状回退会把内部名原样漏给用户。
+        on = identity.get("original_name")
+        if isinstance(on, str) and on:
+            return on
     return _SUFFIX_RE.sub("", str(name or ""))
 
 
