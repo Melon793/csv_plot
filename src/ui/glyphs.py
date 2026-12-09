@@ -54,6 +54,11 @@ ARRANGE_ARROW_ALPHA = 115
 #: fit 四角（纯细线字形）相对通用描边的加粗倍率：四角不加粗时「缩放」
 #: 比同栏的实心字形明显更淡。
 FIT_CORNER_BOLD = 1.35
+#: collapse / expand 双 chevron 的笔画倍率：chevron 是纯细线字形，
+#: 不加粗时墨量 126，比同栏 undo/redo（178）明显淡；加粗后 178，与 undo/redo 同量。
+CHEVRON_STROKE_BOLD = 1.30
+#: help 问号的笔画倍率：问号笔画天然少，加粗到 1.35 后墨量 162，与 undo/redo 同族。
+HELP_STROKE_BOLD = 1.35
 
 #: 各字形在 24 栅格里的实心块：(矩形, 不透明度 0-255)
 SOLID_BLOCKS: dict[str, tuple[QRectF, int]] = {
@@ -63,6 +68,8 @@ SOLID_BLOCKS: dict[str, tuple[QRectF, int]] = {
     "mark": (QRectF(9.0, 5.5, 6.0, 13.0), 51),
     # arrange：左上实心方块（右下那个是空心描边，随字形本体画）
     "arrange": (QRectF(2.3, 2.3, 5.4, 5.4), 255),
+    # help：问号下方的实心点（钩身是描边，点走实心才不显断）
+    "help": (QRectF(10.2, 16.8, 3.6, 3.6), 255),
 }
 
 #: 本库提供的全部字形
@@ -77,6 +84,10 @@ GLYPH_KINDS = (
     "undo",
     "redo",
     "export",
+    "newwin",
+    "help",
+    "collapse",
+    "expand",
 )
 
 
@@ -174,6 +185,39 @@ def device_stroke_width(size: float, min_stroke: float = 0.0) -> float:
     if min_stroke and min_stroke > scaled:
         return float(min_stroke)
     return scaled
+
+
+def _draw_chevrons(
+    painter: QPainter, pen: QPen, local_stroke: float, *, mirrored: bool
+) -> None:
+    """« / » 双 chevron：两枚镜像同形，组心落在栅格中心 (12, 12)。
+
+    笔画倍率 CHEVRON_STROKE_BOLD=1.30：chevron 是纯细线字形，
+    不加粗时墨量 126，比同栏 undo/redo（178）明显淡。
+    实测加粗后墨量 178，与 undo/redo 同量；expand 与 collapse 逐像素镜像。
+    """
+    bold = QPen(pen)
+    # 描边倍率直接相乘，**不除 GLYPH_STROKE_WIDTH**（同 FIT_CORNER_BOLD 先例；
+    # 只有绝对栅格宽度的 YAXIS_SHAFT_WIDTH 才除）。
+    bold.setWidthF(local_stroke * CHEVRON_STROKE_BOLD)
+    painter.setPen(bold)
+    cy = 12.0
+    for dx in (-2.8, 2.8):
+        cx = 12.0 + dx
+        if mirrored:
+            pts = [
+                QPointF(cx - 1.7, cy - 5.0),
+                QPointF(cx + 1.7, cy),
+                QPointF(cx - 1.7, cy + 5.0),
+            ]
+        else:
+            pts = [
+                QPointF(cx + 1.7, cy - 5.0),
+                QPointF(cx - 1.7, cy),
+                QPointF(cx + 1.7, cy + 5.0),
+            ]
+        painter.drawPolyline(pts)
+    painter.setPen(pen)
 
 
 def draw_glyph(
@@ -306,6 +350,33 @@ def draw_glyph(
         painter.drawPolyline(
             [QPointF(7.5, 9.0), QPointF(12.0, 4.0), QPointF(16.5, 9.0)]
         )
+    elif kind == "newwin":
+        # B3（作者 2026-12-09 拍板）：单窗口框 + 右上外侧加号，**无标题栏**。
+        # 加号在右上＝「向外指」＝再开一个实例；去掉标题栏后 20px 下轮廓最干净
+        # （B2 的标题栏横线在 20px 会与框边粘连成「框上一道横杠」）。
+        # 实测：20px 墨量 285，bbox (1.80,0.60)-(20.40,19.20)，全在 24 栅格内。
+        painter.drawRoundedRect(QRectF(2.5, 7.0, 12.0, 12.0), 1.2, 1.2)
+        painter.drawLine(QPointF(15.2, 4.0), QPointF(20.2, 4.0))
+        painter.drawLine(QPointF(17.7, 1.5), QPointF(17.7, 6.5))
+    elif kind == "help":
+        # 问号：钩 + 竖钩；下方实心点走 SOLID_BLOCKS。
+        # 满版几何（钩宽 6.6 / 顶 9.2 / 尾 14.6 / 钩高 4.4）+ 笔画 1.35。
+        # 实测：20px 墨量 162；尾与实心点栅格净空 0.99 单位（≈0.82px），不粘连。
+        bold = QPen(pen)
+        # 描边倍率直接相乘，**不除 GLYPH_STROKE_WIDTH**：
+        # 库内先例 FIT_CORNER_BOLD（fit 四角）就是这么写的；
+        # 只有 YAXIS_SHAFT_WIDTH 才除，因为它存的是绝对栅格宽度而非倍率。
+        bold.setWidthF(local_stroke * HELP_STROKE_BOLD)
+        painter.setPen(bold)
+        path = QPainterPath(QPointF(8.7, 9.2))
+        path.cubicTo(QPointF(8.7, 4.8), QPointF(15.3, 4.8), QPointF(15.3, 9.2))
+        path.cubicTo(QPointF(15.3, 12.2), QPointF(12.0, 12.0), QPointF(12.0, 14.6))
+        painter.drawPath(path)
+        painter.setPen(pen)
+    elif kind == "collapse":
+        _draw_chevrons(painter, pen, local_stroke, mirrored=False)   # «
+    elif kind == "expand":
+        _draw_chevrons(painter, pen, local_stroke, mirrored=True)    # »
 
     block = SOLID_BLOCKS.get(kind)
     if block is not None:

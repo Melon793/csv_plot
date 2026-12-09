@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QToolButton, QWidget
+from PySide6.QtWidgets import QSizePolicy, QToolButton, QWidget
 
 from src.ui import theme
 from src.ui.glyphs import GLYPH_MIN_STROKE_WIDTH, draw_glyph
@@ -162,11 +162,15 @@ class RibbonButton(QToolButton):
 
         return QSize(self.width(), self.height())
 
-    def _apply_bar_width(self) -> None:
+    def _desired_width(self) -> int:
+        """目标宽度（像素）：纯图标/紧凑态 30，带文字按公式算。"""
+
         if not self.with_text or self._compact:
-            self.setFixedWidth(COMPACT_WIDTH)
-            return
-        self.setFixedWidth(self._bar_width(QFontMetrics(self._label_font())))
+            return COMPACT_WIDTH
+        return self._bar_width(QFontMetrics(self._label_font()))
+
+    def _apply_bar_width(self) -> None:
+        self.setFixedWidth(self._desired_width())
 
     def _bar_width(self, metrics: QFontMetrics) -> int:
         return (
@@ -374,3 +378,69 @@ class RibbonButton(QToolButton):
             ]
         )
         painter.restore()
+
+
+class SoftBarButton(RibbonButton):
+    """描边壳按钮的「软宽」版：宽度照常，但**不向布局贡献最小宽**。
+
+    RibbonButton 用 setFixedWidth 落宽度，那会连带钉住 minimumWidth：
+    左栏顶部三枚若照此落地，整窗最小宽会从 833 被顶到 852（收窄窗口被钳）。
+    这里改走 setMinimumWidth(0) + setMaximumWidth(实际宽) + 尺寸策略
+    （Preferred 带 ShrinkFlag，否则 qSmartMinSize 会改用 sizeHint，
+    裁剪 minimumSizeHint 无效），并把 minimumSizeHint 的宽度裁到 0、
+    sizeHint 报目标宽。
+
+    覆写 _apply_bar_width 是必须的：基类版本走 setFixedWidth，
+    会把 minimumWidth 钉回目标宽（set_compact 内部也会触发它）。
+
+    fixed=True 用于纯图标钮（「？」/«）：宽度是语义（rail 同宽 28），
+    不得被布局压缩 —— 实测 Preferred 策略下左栏收窄到 175px 时
+    「？」被压到 21、「«」压到 22，会打破既有 ==28 断言；
+    Fixed 策略下三枚恒为 28，且因 minimumSizeHint 宽度已裁 0、
+    minimumWidth=0，最小宽贡献仍为 0（实测隐藏前后整窗 min 差 = 0）。
+    带文字的「多开」用 Preferred：它需要能在窄栏下被压缩。
+    """
+
+    def __init__(
+        self,
+        text: str,
+        icon_kind: str,
+        tooltip: str,
+        *,
+        width: int | None = None,
+        fixed: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        self._soft_width = width  # None＝跟随内容公式
+        super().__init__(
+            text,
+            icon_kind,
+            tooltip,
+            variant="bar",
+            with_text=bool(text),
+            parent=parent,
+        )
+        self.setSizePolicy(
+            QSizePolicy.Policy.Fixed if fixed else QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+        self._apply_bar_width()
+
+    def _desired_width(self) -> int:
+        if self._soft_width is not None:
+            return int(self._soft_width)
+        return super()._desired_width()
+
+    def _apply_bar_width(self) -> None:
+        width = self._desired_width()
+        self.setMinimumWidth(0)
+        self.setMaximumWidth(width)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        return QSize(self._desired_width(), BAR_BUTTON_HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+

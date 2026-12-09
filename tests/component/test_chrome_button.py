@@ -144,18 +144,25 @@ def test_shell_pixels_match_native_pushbutton(fusion_style, size, mode):
     assert _img_diff(ref.grab().toImage(), btn.grab().toImage()) == 0
 
 
-def test_rail_chip_shell_matches_native(fusion_style, qapp):
-    """rail » 芯片壳＝24×24 原生 QPushButton 壳（glyph 置空后逐像素）。"""
+def test_rail_chip_shell_is_drawn_not_native(fusion_style, qapp):
+    """rail » 芯片壳改为自绘描边壳（2026-12-09）。
+
+    旧断言是「芯片壳与原生 QPushButton 逐像素相同」——自绘壳不再与平台壳
+    对照，该断言失去对象，改验「壳由本控件自绘、与平台原生按钮不同」。
+    描边壳与顶栏按钮同款的同族性由 test_left_pane_header.py 覆盖。
+    """
+    from src.ui.widgets.ribbon_button import SoftBarButton
+
     chip = _RailExpandChip()
-    chip.setFixedSize(24, 24)
+    chip.setFixedSize(28, 28)
     chip.ensurePolished()
-    chip._draw_glyph = lambda painter, color: None  # 只对照壳
+    assert isinstance(chip, SoftBarButton)
     ref = QPushButton()
     ref.setAutoDefault(False)
     ref.setDefault(False)
-    ref.setFixedSize(24, 24)
+    ref.setFixedSize(28, 28)
     ref.ensurePolished()
-    assert _img_diff(ref.grab().toImage(), chip.grab().toImage()) == 0
+    assert _img_diff(ref.grab().toImage(), chip.grab().toImage()) != 0
 
 
 # ---------------------------------------------------------------------------
@@ -210,14 +217,21 @@ def test_tab_strip_buttons_stay_flat(qapp):
 
 
 def test_rail_chip_is_chrome_button(qapp):
+    """rail » 芯片。
+
+    2026-12-09（左栏工具条改造）：» 与标题行 « 换成同一个描边壳变体
+    （« / » 是同一枚折叠按钮的两个态，必须同族），故不再走 ChromeButton
+    原生壳：断言类改为 SoftBarButton、尺寸 24×24 → 28×28（rail 同宽），
+    平台原生壳的 mac 尺寸档断言随之作废。
+    """
+    from src.ui.widgets.ribbon_button import SoftBarButton
     from src.ui.widgets.var_pane_rail import VarPaneRail
 
     rail = VarPaneRail()
     chip = rail.expand_btn
-    assert isinstance(chip, ChromeButton)
-    assert not chip.styleSheet(), "chrome 归平台，芯片不再带 QSS"
-    assert chip.size() == QSize(24, 24)  # F1 Mini 档
-    assert chip.testAttribute(Qt.WidgetAttribute.WA_MacMiniSize)
+    assert isinstance(chip, SoftBarButton)
+    assert not chip.styleSheet(), "芯片不带 QSS"
+    assert chip.size() == QSize(28, 28)  # rail 同宽，与右侧顶栏按钮同高
     assert chip.toolTip() == "单击展开变量区 (Ctrl+B)"
 
 
@@ -231,18 +245,10 @@ def test_mac_normal_size_attribute_on_consumers(qapp):
     F1 默认分支 Mini 优先级高于 Normal（探针 Normal+Mini==Mini-only），不误伤。
     """
     from src.ui.widgets.plot_tabs import _PageDirectoryButton, _ShelfCapsuleButton
-    from src.ui.widgets.var_pane_rail import VarPaneRail
 
-    # 自然高分支：Normal 钉 Large（mac 尺寸属性互斥，Normal-only）
-    rail = VarPaneRail(chip_height=32)
-    for w in (rail.expand_btn, _PageDirectoryButton(), _ShelfCapsuleButton()):
+    # 2026-12-09（左栏工具条改造）：rail » 芯片改为自绘描边壳，不再走平台
+    # 原生壳，故不参与 mac 尺寸档（WA_MacNormalSize / WA_MacMiniSize）判定；
+    # 其尺寸由 rail 同宽 28×28 决定。其余消费方断言不变。
+    for w in (_PageDirectoryButton(), _ShelfCapsuleButton()):
         assert w.testAttribute(Qt.WidgetAttribute.WA_MacNormalSize)
         assert not w.testAttribute(Qt.WidgetAttribute.WA_MacMiniSize)
-    # F1 默认分支：Mini-only（setAttribute(Mini) 会清 Normal，Qt 互斥语义）；
-    # Mini 优先级本就高于 Normal，壳高回归锁见 f4_ink_capture mini-branch 腿
-    default_rail = VarPaneRail()  # 持引用：无父临时 rail 被 GC 会连带销毁芯片
-    default_chip = default_rail.expand_btn
-    assert default_chip.testAttribute(Qt.WidgetAttribute.WA_MacMiniSize)
-    assert not default_chip.testAttribute(Qt.WidgetAttribute.WA_MacNormalSize)
-    assert default_chip.size() == QSize(24, 24)
-    rail.deleteLater()
