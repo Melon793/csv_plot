@@ -219,7 +219,7 @@ def test_d2_auto_range_guarded_on_all_entries(loaded_window, qapp):
     mw._on_auto_range_shortcut()
     qapp.processEvents()
     assert list(pw.view_box.viewRange()[0]) == before
-    assert mw._message_label.text() == "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+    assert mw._message_label.text() == "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
 
     # auto_range_page 直调入口（防其它调用旁路）
     mw.cursor_sync_manager.auto_range_page()

@@ -1252,9 +1252,9 @@ class MainWindow(QMainWindow):
         auto_range_btn = getattr(self, "auto_range_btn", None)
         if auto_range_btn is not None:
             auto_range_btn.setToolTip(
-                "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+                "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
                 if self._x_axis_locked
-                else "自动缩放XY轴 (Ctrl+Shift+Y)"
+                else "全览：按全部可见曲线适配 XY 轴 (Ctrl+Shift+Y)"
             )
         # 导出按钮：禁用时 tooltip 直接给中文原因（与「清空当前页」菜单同口径）。
         export_btn = getattr(self, "export_btn", None)
@@ -1310,7 +1310,7 @@ class MainWindow(QMainWindow):
         """锁定状态的唯一写入口：抽屉锁 chip / Ctrl+Shift+X / 自动解锁。
 
         广播面（§1）：全部页子图（含非当前页/隐藏页）的鼠标掩码与 plot 级
-        标志、导航尺 set_locked、自动缩放按钮、状态栏 x 轴段、状态栏播报。
+        标志、导航尺 set_locked、全览按钮、状态栏 x 轴段、状态栏播报。
         锁定时捕获当前页 master 的 X 范围并立即同步全部页；锁定态切页也以
         该全局窗口为准。新建子图的锁定继承由 plot_page._new_plot_container
         补种。
@@ -1785,8 +1785,8 @@ class MainWindow(QMainWindow):
         )
         # addWidget 在 ? 之后（D-a P1：标题行最右），见下
 
-        self.clone_btn = QPushButton("分身", left_widget)
-        self.clone_btn.setToolTip("启动独立实例")
+        self.clone_btn = QPushButton("多开", left_widget)
+        self.clone_btn.setToolTip("启动一个新的独立实例（不复制当前数据）")
         title_layout.addWidget(self.clone_btn)
         self.clone_btn.setVisible(True)
 
@@ -1802,7 +1802,7 @@ class MainWindow(QMainWindow):
 
         # D-a P1（拍板）：折叠入口放标题行**最右**（? 之后）——VS Code/
         # JetBrains 同口径，视图控制贴着它操纵的 splitter 边界，不混进
-        # 「分身/?」动作组中间
+        # 「多开/?」动作组中间
         title_layout.addWidget(self.var_collapse_btn)
 
         left_layout.addLayout(title_layout)
@@ -2024,7 +2024,7 @@ class MainWindow(QMainWindow):
         # 页面组与视图组之间的 1px 发丝线。
         top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 视图组（游标 / 标记 / 调y / 缩放）：与页面组用发丝线隔开。
+        # 视图组（游标 / 标记 / 调Y / 全览）：与页面组用发丝线隔开。
         self.cursor_btn = RibbonButton(
             "游标",
             "cursor",
@@ -2048,7 +2048,7 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.mark_region_btn)
 
         self.auto_y_btn = RibbonButton(
-            "调y",
+            "调Y",
             "yaxis",
             "自动调节Y轴范围 (Ctrl+Y)",
             parent=self.plot_widget,
@@ -2056,9 +2056,9 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.auto_y_btn)
 
         self.auto_range_btn = RibbonButton(
-            "缩放",
+            "全览",
             "fit",
-            "自动缩放XY轴 (Ctrl+Shift+Y)",
+            "全览：按全部可见曲线适配 XY 轴 (Ctrl+Shift+Y)",
             parent=self.plot_widget,
         )
         top_bar.addWidget(self.auto_range_btn)
@@ -3821,11 +3821,11 @@ class MainWindow(QMainWindow):
         self.cursor_sync_manager.auto_y_in_x_range()
 
     def _on_auto_range_shortcut(self):
-        """Ctrl+Shift+Y 快捷键：自动缩放XY轴"""
+        """Ctrl+Shift+Y 快捷键：全览（按可见曲线适配 XY 轴）"""
         if not self.can_execute("auto_range"):
             if self._action_block_reason("auto_range") == "x_locked":
                 self._show_status_message(
-                    "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+                    "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
                 )
             return
         self.cursor_sync_manager.auto_range_all_plots()

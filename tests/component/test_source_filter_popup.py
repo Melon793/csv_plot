@@ -162,16 +162,22 @@ def test_search_filters_values_and_shows_matched_count(popup):
 
 
 def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
-    """浮层壳自绘直角投影；批量操作走 ghost 工具条，「完成」为主色实心。"""
+    """浮层壳走 QSS（不透明直角 + 1px 描边，无投影）；批量操作走 ghost 工具条。
+
+    旧实现自绘 10 层方形投影，在浅底色上形成一圈深灰环，被误读为
+    「黑色边框」；现与页签目录浮层一致：不透明窗 + 1px 描边。
+    """
     from PySide6.QtCore import Qt
 
     widget, _state = popup
 
-    assert widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert widget.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    assert not widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert widget.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert widget.search_input.placeholderText() == "搜索设备 / ECU / 报文…"
 
     qss = widget.styleSheet()
+    assert "#sourceFilterPopup" in qss
     assert "QPushButton#ghostSmall" in qss
     assert "QPushButton#primaryAction" in qss
 
@@ -315,6 +321,69 @@ def test_excluded_value_uses_strikethrough_and_muted_color(popup):
     dropped.setChecked(True)
     assert dropped.font().strikeOut() is False
     assert "text-decoration" not in dropped.styleSheet()
+
+
+def test_no_match_keeps_search_field_natural_height(popup):
+    """无匹配时浮层缩到最小高度，但搜索框不得被压矮。
+
+    浮层最小高度 160 比布局自身最小高度还矮；旧实现直接缩到 160，
+    布局把搜索框从 29px 压到 18px，输入文字上下被裁。
+    """
+
+    widget, _state = popup
+    widget.refresh(_index(200))
+    widget.show_below(QPushButton("anchor"))
+    widget.search_input.setText("绝不会命中的关键词")
+
+    natural = widget.search_input.sizeHint().height()
+    assert widget.search_input.height() >= natural, "搜索框被挤矮，文字会被裁"
+    assert (
+        widget.height() >= widget.layout().minimumSize().height()
+    ), "浮层高度低于布局最小高度，chrome 会被压缩"
+
+
+def test_scrollbar_is_self_drawn_with_content_gap(popup):
+    """滚动条自绘细条（无原生黑框/箭头），内容右缘与滚动条留出间距。
+
+    无框 Popup 里原生滚动条会退化成 1px 黑框 + 两端小钩；且计数值
+    紧贴滚动条。QSS 接管后：宽不超过 12px、箭头行高归零、列表 body
+    右内边距 8px。
+    """
+
+    widget, _state = popup
+    widget.refresh(_index(200))
+    widget.show_below(QPushButton("anchor"))
+
+    bar = widget._scroll.verticalScrollBar()
+    assert bar.width() <= 12, "滚动条仍是原生宽条"
+    style = widget.styleSheet()
+    assert "QScrollBar::add-line:vertical" in style
+    assert "height: 0" in style
+    margins = widget._scroll.widget().layout().contentsMargins()
+    assert margins.right() >= 8, "计数值与滚动条之间没有留白"
+
+
+def test_value_checkbox_indicator_is_self_drawn(popup):
+    """值行指示器自绘：左缘描边必须是实墨。
+
+    原生 macOS 指示器只有 1 物理像素且颜色极浅，左缘发虚似被裁；
+    Windows 3D 凹凸边左右深浅不一。改为自绘后跨平台一致。
+    """
+
+    from src.ui.widgets.source_filter_popup import _ValueCheckBox
+
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}})
+    widget.show_below(QPushButton("anchor"))
+    check = widget.sections()[0].value_check("Dev1")
+    assert isinstance(check, _ValueCheckBox)
+
+    image = check.grab().toImage()
+    darkest = 255
+    for y in range(image.height()):
+        for x in range(min(4, image.width())):
+            darkest = min(darkest, image.pixelColor(x, y).lightness())
+    assert darkest < 160, f"勾选框左缘描边太浅/缺失（最暗 {darkest}）"
 
 
 def test_paused_exclusion_is_pending_not_applied(popup):

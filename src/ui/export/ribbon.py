@@ -1,6 +1,6 @@
 """导出工作台顶栏：原生按钮壳、DPR 无关的矢量图标。
 
-顶栏（44pt）放一次性的预览/导出动作与文字大小入口。
+顶栏（44px）放一次性的预览/导出动作与文字大小入口。
 按钮壳默认交给平台 QStyle；只有「悬停灰底 / 选中蓝底」两种内容态自绘，
 因为原生 checked 只能表达灰底。图标默认深灰，选中改品牌蓝。
 """
@@ -169,7 +169,9 @@ class RibbonButton(QToolButton):
 
     def _label_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPointSizeF(13.0)
+        # 像素制：与图标 16px / 按钮 30px 同一坐标系；点制在 Windows 96 DPI
+        # 下会被放大 4/3（13pt≈17.3px），字号与图标比例随平台漂移。
+        font.setPixelSize(13)
         return font
 
     # -- 绘制 -----------------------------------------------------------
@@ -228,8 +230,8 @@ class RibbonButton(QToolButton):
                     ACCENT if checked else (GLYPH_COLOR if enabled else TEXT_MUTED)
                 )
             if self.variant == "bar":
-                # 只有「图标 + 文字」态才左对齐 10pt；图标态（含无文字按钮）
-                # 必须居中，否则字形相对 30pt 按钮与选中底/焦点环右偏 3pt。
+                # 只有「图标 + 文字」态才左对齐 10px；图标态（含无文字按钮）
+                # 必须居中，否则字形相对 30px 按钮与选中底/焦点环右偏 3px。
                 # 预留宽度时把多出的空间均分到两侧，图标与文字整体居中。
                 icon_x = (
                     10.0 + self._bar_extra / 2.0
@@ -361,7 +363,7 @@ class RibbonButton(QToolButton):
             painter.drawLine(QPointF(8, 3), QPointF(8, 8))
         elif kind == "textsize":
             # 大 A + 小 A：表达「字号/线宽」这一整体缩放。
-            # 早先画的是「A + 底部粗横线」（想表示线宽），但 16pt 下那根横线
+            # 早先画的是「A + 底部粗横线」（想表示线宽），但 16px 下那根横线
             # 紧贴 A 的基线，读起来就是一个下划线，线宽语义反而丢失；
             # 改成大小两个 A 后，字号语义一眼可辨，线宽由按钮文案承担。
             painter.drawPolyline(
@@ -585,7 +587,7 @@ class ExportRibbon(QObject):
         kind: str,
         tooltip: str,
     ) -> RibbonButton:
-        """状态栏紧凑入口：复用 22pt 语义图标，不显示文字标签。"""
+        """状态栏紧凑入口：复用 22px 语义图标，不显示文字标签。"""
 
         return RibbonButton(text, kind, tooltip, variant="status", parent=parent)
 

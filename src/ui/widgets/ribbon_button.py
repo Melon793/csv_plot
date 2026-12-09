@@ -7,7 +7,7 @@
 - 内容全部自绘（系统箭头不画）；禁用时不画角标。
 - 颜色只走 src.ui.theme 的 token。
 - bar 变体的图标 20px / 描边 1.5px / 按钮高 32px：图标名义 20px 落在
-  24 栅格里时实际墨迹只有约 14px，小于 13pt 汉字的高度，整条顶栏会
+  24 栅格里时实际墨迹只有约 14px，小于 13px 汉字的高度，整条顶栏会
   「字大图小」；32px 则与左侧原生按钮同高。
 - bar 变体外壳走「描边浅蓝」（D3）：白底 + 1px 灰边；勾选态＝浅蓝底 + 蓝边 + 蓝字；
   禁用态不画壳（顶栏未加载数据时保持干净字面）。
@@ -42,8 +42,10 @@ COMPACT_WIDTH = 30
 BAR_PADDING_X = 10
 #: 图标与文字之间的间隙（像素）
 BAR_ICON_GAP = 6
-#: 标签字号（点）
-BAR_LABEL_POINT_SIZE = 13.0
+#: 标签字号（像素）
+#: 必须用像素制：点制按平台逻辑 DPI 换算，Windows 96 DPI 下 13pt≈17.3px，
+#: 会把定死 20px 的图标压成「字大图小」；macOS 72 DPI 下 13pt=13px，二者口径不同。
+BAR_LABEL_PIXEL_SIZE = 13
 #: bar 变体的外壳相对控件矩形内缩（像素）：给焦点环留出外圈
 SHELL_INSET = 2.0
 #: bar 变体外壳的圆角（像素）
@@ -177,7 +179,8 @@ class RibbonButton(QToolButton):
 
     def _label_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPointSizeF(BAR_LABEL_POINT_SIZE)
+        # 像素制：与图标 20px / 按钮 28px 同一坐标系，跨平台一致。
+        font.setPixelSize(BAR_LABEL_PIXEL_SIZE)
         return font
 
     # -- 菜单与提示 -----------------------------------------------------

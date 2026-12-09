@@ -13,7 +13,7 @@ from src.ui.widgets.ribbon_button import (
     BAR_BUTTON_HEIGHT,
     BAR_ICON_GAP,
     BAR_ICON_SIZE,
-    BAR_LABEL_POINT_SIZE,
+    BAR_LABEL_PIXEL_SIZE,
     BAR_MIN_STROKE_WIDTH,
     BAR_PADDING_X,
     COMPACT_WIDTH,
@@ -25,7 +25,7 @@ def _expected_width(button: RibbonButton, label: str) -> int:
     """宽度公式用按钮自己的字体（不是 app 字体），否则离屏必然超差。"""
 
     font = QFont(button.font())
-    font.setPointSizeF(BAR_LABEL_POINT_SIZE)
+    font.setPixelSize(BAR_LABEL_PIXEL_SIZE)
     metrics = QFontMetrics(font)
     return (
         BAR_PADDING_X
@@ -283,7 +283,7 @@ def test_bar_glyph_ink_is_taller_than_before(qtbot):
                 rows.append(y)
                 break
     assert rows, "图标区没有墨迹"
-    assert max(rows) - min(rows) + 1 >= 12, "图标墨迹过矮，与 13pt 汉字不成比例"
+    assert max(rows) - min(rows) + 1 >= 12, "图标墨迹过矮，与 13px 汉字不成比例"
 
 
 def test_bar_stroke_keeps_floor_on_low_dpi(qtbot):

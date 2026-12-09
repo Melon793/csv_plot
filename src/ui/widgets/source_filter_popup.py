@@ -16,9 +16,10 @@ MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CA
 供 tooltip、底部信息条与身份匹配使用。BLF 的报文维度（P1）是独立键
 ``message``：值同质（DBC 报文，带 ID/名称）、可搜索，不恢复 MDF 组维度。
 
-外观：壳（圆角 + 投影 + 边框）自绘，批量操作只保留「清除筛选」+ 主色
-「完成」；未勾选行为次要色 + 删除线；底部实时显示筛选后变量数。浮层尺寸
-完全由内容决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+外观：壳走 QSS（不透明直角 + 1px 描边，与页签目录浮层一致，不画投影），
+批量操作只保留「清除筛选」+ 主色「完成」；未勾选行为次要色 + 删除线；
+底部实时显示筛选后变量数。浮层尺寸完全由内容决定（上限 0.6 屏高，
+超出滚动），不提供拖拽调整大小。
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
@@ -54,9 +55,10 @@ DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
 
-#: 面板自绘投影外边距。Qt::Popup 无窗口框，拿不到平台阴影，整块壳由
-#: ``paintEvent`` 自绘（见 SourceFilterPopup）；直角外形与页签目录浮层一致。
-PANEL_MARGIN = 10
+#: 面板边缘：贴窗口边绘制，不再为自绘投影留透明边。
+#: 旧实现留了 10px 透明边 + 10 层方形半透明黑矩形当投影，浅底上形成
+#: 一圈 8–10px 深灰环（最深处 ≈ #BABABA），被用户误读为「黑色边框」；
+#: 改为与页签目录浮层（plot_tabs.py）一致的不透明直角 + 1px 描边。
 
 #: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
 _SWITCH_OFF = "#E1E5EA"
@@ -75,6 +77,8 @@ _ACCENT_DARK = theme.lighten_hex(theme.ACCENT, 0.87)
 #: 浮层是无框 Popup 面板，原生 Aqua 按钮与全应用的扁平语言（rail / tab strip /
 #: chip）不是同一套，且原生壳在无框浮层里尺寸档位不可控。
 _PANEL_QSS = (
+    f"#sourceFilterPopup {{ background: {theme.BG};"
+    f" border: 1px solid {theme.CHIP_OFF_BD}; }}"
     f"QLineEdit {{ border: 1px solid {theme.CHIP_OFF_BD};"
     " border-radius: 6px; padding: 5px 8px; font-size: 12px;"
     f" background: {theme.BG}; }}"
@@ -100,6 +104,31 @@ _PANEL_QSS = (
     "QPushButton#moreAction { border: none; background: transparent;"
     f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
     " padding: 2px 4px; }"
+)
+
+#: 浮层内滚动条：细条圆角灰 thumb、透明轨道、无箭头按钮。
+#: 无框的 Qt::Popup 里原生滚动条会退化成「1px 黑框 + 两端小钩」
+#: （轨道/thumb 都是白色，只剩描边），看起来像一条奇怪的框线；
+#: 且内容右缘紧贴滚动条。自绘后风格与图例滚动条一致，右缘留白另在
+#: 列表 body 的右内边距里给出。
+_SCROLLBAR_QSS = (
+    "QScrollBar:vertical { background: transparent; width: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:vertical { background: #C9CFD8; min-height: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:vertical:hover { background: #AEB6C0; }"
+    "QScrollBar:horizontal { background: transparent; height: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:horizontal { background: #C9CFD8; min-width: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:horizontal:hover { background: #AEB6C0; }"
+    "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+    " height: 0; }"
+    "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
+    " width: 0; }"
+    "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,"
+    "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
+    " background: transparent; }"
 )
 
 
@@ -277,6 +306,99 @@ class _ClickableLabel(QLabel):
         ):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class _ValueCheckBox(QCheckBox):
+    """值行勾选框：指示器自绘（1px 描边圆角方框 + 白勾），不用原生指示器。
+
+    原生指示器在 macOS 2x 上边框只有 1 物理像素、颜色极浅，左缘看起来
+    发虚甚至像被裁掉；Windows 的 3D 凹凸边也会把左右画成一深一浅。
+    这里与 RibbonButton 同口径自绘：14px 圆角方框、品牌蓝勾选底，
+    跨平台一致。文字颜色与删除线仍由每行 QSS 写入 palette/font，
+    本类只接管指示器与文本绘制。
+    """
+
+    INDICATOR_SIZE = 14.0
+    INDICATOR_GAP = 6.0
+    _RADIUS = 3.0
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(text, parent)
+        self._focus_visible = False
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """焦点环只在键盘来源时出现（与 RibbonButton 同口径）。"""
+
+        super().focusInEvent(event)
+        self._focus_visible = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        self.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._focus_visible = False
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            contents = self.contentsRect()
+            size = self.INDICATOR_SIZE
+            x = contents.left() + 0.5
+            y = contents.top() + (contents.height() - size) / 2.0 + 0.5
+            box = QRectF(x, y, size, size)
+
+            if self._focus_visible:
+                painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(
+                    box.adjusted(-2.5, -2.5, 2.5, 2.5),
+                    self._RADIUS + 2,
+                    self._RADIUS + 2,
+                )
+
+            checked = self.isChecked()
+            painter.setPen(
+                QPen(QColor(theme.ACCENT if checked else theme.TEXT_MUTED), 1.0)
+            )
+            painter.setBrush(
+                QColor(theme.ACCENT) if checked else QColor(theme.BG)
+            )
+            painter.drawRoundedRect(box, self._RADIUS, self._RADIUS)
+
+            if checked:
+                pen = QPen(QColor("#FFFFFF"), 1.7)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                path = QPainterPath()
+                path.moveTo(box.left() + size * 0.28, box.top() + size * 0.54)
+                path.lineTo(box.left() + size * 0.44, box.top() + size * 0.72)
+                path.lineTo(box.left() + size * 0.74, box.top() + size * 0.32)
+                painter.drawPath(path)
+
+            painter.setFont(self.font())
+            painter.setPen(
+                self.palette().color(QPalette.ColorRole.WindowText)
+            )
+            text_rect = QRectF(
+                box.right() + self.INDICATOR_GAP,
+                contents.top(),
+                contents.width() - size - self.INDICATOR_GAP,
+                contents.height(),
+            )
+            painter.drawText(
+                text_rect,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                self.text(),
+            )
+        finally:
+            painter.end()
 
 
 class _Section(QWidget):
@@ -524,7 +646,7 @@ class _Section(QWidget):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(4, 1, 4, 1)
             row_layout.setSpacing(6)
-            check = QCheckBox(label, row)
+            check = _ValueCheckBox(label, row)
             check.setToolTip(label)
             check.setChecked(value not in excluded)
             check.toggled.connect(
@@ -557,8 +679,9 @@ class _Section(QWidget):
 class SourceFilterPopup(QFrame):
     """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
 
-    壳（直角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
-    拿不到平台阴影。浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
+    壳走 QSS（不透明直角 + 1px 描边），与页签目录浮层一致；不画投影：
+    旧的自绘投影在浅底色上形成一圈深灰环，会被误读为「黑色边框」。
+    浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
     不提供拖拽调整大小。
     """
 
@@ -573,19 +696,14 @@ class SourceFilterPopup(QFrame):
         }
         self._has_any_source = False
         self.setObjectName("sourceFilterPopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowFlags(
             Qt.WindowType.Popup
             | Qt.WindowType.FramelessWindowHint
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 6,
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 8,
-        )
+        layout.setContentsMargins(10, 6, 10, 8)
         layout.setSpacing(6)
 
         title = QLabel("筛选", self)
@@ -622,7 +740,8 @@ class SourceFilterPopup(QFrame):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget(scroll)
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        # 右缘留 8px：计数值/摘要不贴滚动条（4px 行内边距 + 8px 留白）。
+        body_layout.setContentsMargins(0, 0, 8, 0)
         body_layout.setSpacing(2)
         for key, label in DIMENSIONS:
             section = _Section(key, label, state, self._emit_changed)
@@ -660,27 +779,11 @@ class SourceFilterPopup(QFrame):
         self._result_label.setVisible(False)
         layout.addWidget(self._result_label)
 
-        self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
+        self.setStyleSheet(
+            _PANEL_QSS + _SCROLLBAR_QSS + theme.transparent_scroll_style()
+        )
         self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
-
-    # -- 壳自绘 -------------------------------------------------------
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        """直角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        margin = PANEL_MARGIN
-        rect = QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for i in range(margin, 0, -1):
-            spread = i * 0.55
-            shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
-            painter.setBrush(QColor(0, 0, 0, 7))
-            painter.drawRect(shadow)
-        painter.setBrush(QColor(theme.BG))
-        painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
-        painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
-        painter.end()
 
     # -- 外部接口 -----------------------------------------------------
     def refresh(self, source_index: dict | None) -> None:
@@ -740,10 +843,16 @@ class SourceFilterPopup(QFrame):
 
         QScrollArea 的 sizeHint 很小，直接用 popup 的 sizeHint 会得到一个
         远小于内容的高度（内容被裁 + 冒滚动条），所以要把列表内容高度加回来。
+        高度下限取「布局自身的最小高度」：``setMinimumHeight(160)`` 比布局
+        最小高度还矮，无匹配时会被压到 160，把搜索框从 29px 挤到 18px，
+        输入文字上下被裁。
         """
         chrome = self.sizeHint().height() - self._scroll.sizeHint().height()
+        floor = max(
+            self.minimumHeight(), self.layout().minimumSize().height()
+        )
         height = max(
-            self.minimumHeight(), min(chrome + self._content_height(), max_h)
+            floor, min(chrome + self._content_height(), max_h)
         )
         width = max(
             380, self.sizeHint().width(), self.layout().minimumSize().width()
