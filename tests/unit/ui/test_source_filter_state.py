@@ -221,3 +221,78 @@ def test_source_counts_and_available_values_skip_empty_source():
     assert available["device"] == {"Dev1"}
     assert available["ecu"] == {"ECU_A"}
     assert available["message"] == set()
+
+# ---------- 分组级「全选 / 反选」（dev/filter-popup-group-actions）----------
+
+
+def test_select_all_in_only_touches_target_dimension():
+    """分组全选只清目标维度的排除项，其他维度不受影响。"""
+    counts = _counts()
+    state = SourceFilterState()
+    state.set_enabled("device", True)
+    state.toggle_value("device", "Dev1", included=False)
+    state.toggle_value("ecu", "ECU_A", included=False)
+
+    state.select_all_in("device")
+
+    assert state.excluded["device"] == set()
+    assert state.excluded["ecu"] == {"ECU_A"}
+
+
+def test_invert_in_flips_keep_and_exclude():
+    """反选 = 保留 ↔ 排除互换。"""
+    state = SourceFilterState()
+    state.toggle_value("device", "Dev1", included=False)
+
+    state.invert_in("device", {"Dev1", "Dev2"})
+
+    assert state.excluded["device"] == {"Dev2"}
+
+    state.invert_in("device", {"Dev1", "Dev2"})
+    assert state.excluded["device"] == {"Dev1"}
+
+
+def test_invert_in_is_idempotent_after_two_flips():
+    """连续两次反选回到原状。"""
+    state = SourceFilterState()
+    state.toggle_value("ecu", "ECU_B", included=False)
+
+    state.invert_in("ecu", {"ECU_A", "ECU_B"})
+    state.invert_in("ecu", {"ECU_A", "ECU_B"})
+
+    assert state.excluded["ecu"] == {"ECU_B"}
+
+
+def test_group_batch_ops_do_not_change_enabled_state():
+    """分组批量动作不自动启用维度：启停只由组头开关决定。"""
+    state = SourceFilterState()
+    assert state.enabled["device"] is False
+
+    state.invert_in("device", {"Dev1", "Dev2"})
+    assert state.enabled["device"] is False
+
+    state.select_all_in("device")
+    assert state.enabled["device"] is False
+
+
+def test_invert_in_on_empty_present_is_noop():
+    """维度无来源值时反选是 no-op，不能把已有排除项清空。"""
+    state = SourceFilterState()
+    state.toggle_value("device", "Dev1", included=False)
+
+    state.invert_in("device", set())
+
+    assert state.excluded["device"] == {"Dev1"}
+
+
+def test_invert_in_covers_values_beyond_top_values_limit():
+    """超过 TOP_VALUES(12) 的维度：反选后状态层仍是全量正确。"""
+    values = {f"Dev{i}" for i in range(40)}
+    state = SourceFilterState()
+
+    state.invert_in("device", values)
+
+    assert state.excluded["device"] == values
+    # 再反选一次全部恢复保留
+    state.invert_in("device", values)
+    assert state.excluded["device"] == set()

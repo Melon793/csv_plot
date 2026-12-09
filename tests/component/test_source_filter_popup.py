@@ -794,3 +794,258 @@ def test_collapse_toggle_refits_height(popup, qapp):
     device.collapse_btn.setChecked(True)
     qapp.processEvents()
     assert widget.height() == widget._preferred_size(max_h)[1]
+
+# ---------- 分组级「全选 / 反选」（dev/filter-popup-group-actions）----------
+
+
+def test_section_header_has_group_action_links(popup):
+    """每组组头带「全选」「反选」文字链接（对标参考工具的 Select All /
+    Invert Selection），放在组头行内右侧。
+    """
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1", "ecu": "ECU_A"}})
+    section = widget.sections()[0]
+
+    assert section.select_all_btn.text() == "全选"
+    assert section.invert_btn.text() == "反选"
+    # 两个互斥动作贴成一个视觉组：左按钮只圆左侧、右按钮只圆右侧
+    assert section.select_all_btn.objectName() == "groupActionLead"
+    assert section.invert_btn.objectName() == "groupActionTail"
+    qss = widget.styleSheet()
+    assert "QPushButton#groupActionLead" in qss
+    assert "QPushButton#groupActionTail" in qss
+
+
+def test_group_invert_flips_only_that_dimension(popup):
+    """反选只翻转本维度，其他维度不受影响。"""
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
+        }
+    )
+    state.set_enabled("device", True)
+    state.toggle_value("device", "Dev2", included=False)
+    state.set_enabled("ecu", True)
+    state.toggle_value("ecu", "ECU_B", included=False)
+
+    widget.sections()[0].invert_btn.click()
+
+    assert state.excluded["device"] == {"Dev1"}
+    assert state.excluded["ecu"] == {"ECU_B"}
+
+
+def test_group_select_all_clears_only_that_dimension(popup):
+    """全选只清本维度排除项。"""
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1", "ecu": "ECU_A"},
+            "b": {"device": "Dev2", "ecu": "ECU_B"},
+        }
+    )
+    state.set_enabled("device", True)
+    state.toggle_value("device", "Dev2", included=False)
+    state.set_enabled("ecu", True)
+    state.toggle_value("ecu", "ECU_B", included=False)
+
+    widget.sections()[0].select_all_btn.click()
+
+    assert state.excluded["device"] == set()
+    assert state.excluded["ecu"] == {"ECU_B"}
+
+
+def test_group_actions_do_not_change_enabled_state(popup):
+    """分组批量动作不自动启用维度（与点单个子项同口径）。"""
+    widget, state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    section = widget.sections()[0]
+
+    assert state.enabled["device"] is False
+
+    section.invert_btn.click()
+    assert state.enabled["device"] is False
+    # 排除项已记录为「待排除」，维度未启用时不参与筛选
+    assert state.excluded["device"] == {"Dev1", "Dev2"}
+    assert state.allows({"device": "Dev1"})
+
+
+def test_group_invert_applies_to_whole_group_not_search_subset(popup):
+    """搜索只用于定位：分组动作作用于整组全部值。"""
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1"},
+            "b": {"device": "Dev2"},
+            "c": {"device": "Other"},
+        }
+    )
+    state.set_enabled("device", True)
+    widget.search_input.setText("Dev2")
+
+    widget.sections()[0].invert_btn.click()
+
+    # 整组三个值全部被排除，而不是只排除搜索命中的 Dev2
+    assert state.excluded["device"] == {"Dev1", "Dev2", "Other"}
+
+
+def test_group_action_tooltip_states_whole_group_scope(popup):
+    """tooltip 写清作用范围是整组、不受搜索影响。"""
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    section = widget.sections()[0]
+
+    assert "本组全部 2 个来源" in section.select_all_btn.toolTip()
+    assert "整组生效" in section.invert_btn.toolTip()
+
+
+def test_group_invert_rebuilds_rows_so_excluded_values_stay_reachable(popup):
+    """反选后行区重建：被排除的值仍出现在行里（可回勾）。"""
+    widget, state = popup
+    widget.refresh(
+        {
+            "a": {"device": "Dev1"},
+            "b": {"device": "Dev2"},
+        }
+    )
+    state.set_enabled("device", True)
+    section = widget.sections()[0]
+
+    section.invert_btn.click()
+
+    assert section.value_check("Dev1") is not None
+    assert section.value_check("Dev1").isChecked() is False
+    assert section.value_check("Dev2") is not None
+    assert section.value_check("Dev2").isChecked() is False
+
+
+def test_group_action_buttons_do_not_break_chrome_button_set(popup):
+    """分组动作按钮与底部「清除筛选 / 完成」并存，互不混淆。"""
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}})
+
+    bottom = {
+        button.text(): button
+        for button in widget.findChildren(QPushButton)
+        if button.objectName() in {"ghostSmall", "primaryAction"}
+    }
+    assert set(bottom) == {"清除筛选", "完成"}
+
+
+def test_group_invert_does_not_explode_row_count_for_large_group(popup):
+    """大维度反选：行区行数受上限约束，不把几千个已排除值塞进列表。"""
+    from src.ui.widgets.source_filter_popup import (
+        MAX_EXTRA_EXCLUDED_ROWS,
+        TOP_VALUES,
+    )
+
+    widget, state = popup
+    index = {f"v{i}": {"device": f"Dev{i}"} for i in range(400)}
+    widget.refresh(index)
+    state.set_enabled("device", True)
+    section = widget.sections()[0]
+
+    section.invert_btn.click()
+
+    rows = len(section.value_rows())
+    assert rows <= TOP_VALUES + MAX_EXTRA_EXCLUDED_ROWS
+    # 状态层仍是全量正确的：400 个全部排除
+    assert len(state.excluded["device"]) == 400
+
+def test_backfill_cap_reports_hidden_excluded_values(popup):
+    """补进被上限截断时必须明说，不能静默吞掉已排除值。
+
+    反选等批量动作会把整组一次性翻成「排除」，若不设限会创建上千控件；
+    但截断后被折叠的项必须在界面上有交代，否则用户以为排除项凭空消失。
+    """
+    from PySide6.QtWidgets import QLabel
+
+    widget, state = popup
+    index = {f"v{i}": {"device": f"Dev{i:02d}"} for i in range(40)}
+    widget.refresh(index)
+    state.set_enabled("device", True)
+    section = widget.sections()[0]
+
+    # 逐个搜索定位到非前 12 行的值并取消勾选（造出 20 个「靠后」的排除项）
+    for i in range(12, 32):
+        value = f"Dev{i:02d}"
+        widget.search_input.setText(value)
+        check = section.value_check(value)
+        assert check is not None
+        if check.isChecked():
+            check.setChecked(False)
+
+    widget.search_input.setText("")
+
+    assert len(state.excluded["device"]) == 20
+    texts = [
+        label.text()
+        for label in section.body.findChildren(QLabel)
+        if label.parent() is section.body
+    ]
+    hints = [text for text in texts if "已排除" in text]
+    assert hints, "被截断的已排除值没有提示行，属于静默吞行"
+    assert "显示全部" in hints[0]
+
+def test_group_action_buttons_stay_visible_with_long_summary(popup):
+    """摘要被拉长时，组级动作按钮不得被挤出浮层右缘。
+
+    摘要最长形态是「未启用 · 保留 14 / 14（14 项待排除）」；摘要若不
+    省略，会把「全选 / 反选」推出可视区，按钮不可见 = 功能不可达。
+    """
+    widget, state = popup
+    ecus = ["BMe", "MCU", "LDCU", "CDCU", "OCDC", "BMS", "VCU", "ECU",
+            "ESP", "TCU", "GATE", "BCM", "IC", "EPS"]
+    devices = ["CAN-Monitoring:1", "VCU", "ECU", "CAN-Monitoring:2", "CalcDev"]
+    index = {}
+    for i, dev in enumerate(devices):
+        for j, ecu in enumerate(ecus):
+            index["v%d_%d" % (i, j)] = {"device": dev, "ecu": ecu}
+    widget.refresh(index)
+    widget.show_below(QPushButton("anchor"))
+
+    # 制造最坏摘要：暂停 + 全部待排除
+    for section in widget.sections():
+        if not section.isHidden():
+            section.invert_btn.click()
+
+    for section in widget.sections():
+        if section.isHidden():
+            continue
+        assert "待排除" in section.summary.text()
+        # 摘要文本比可用空间长：标签宽度必须小于全文宽度（真的走了省略），
+        # 且不能靠撑宽把按钮挤出浮层
+        full = section.summary.fullText()
+        needed = section.summary.fontMetrics().horizontalAdvance(full)
+        assert section.summary.width() < needed, (
+            "摘要未走省略：标签宽 %d >= 全文宽 %d" % (section.summary.width(), needed)
+        )
+        for button in (section.select_all_btn, section.invert_btn):
+            assert button.isVisible()
+            right = button.geometry().right()
+            assert right <= section.width(), f"按钮被挤出浮层右缘: {right}"
+
+def test_group_action_buttons_are_grouped_tightly(popup):
+    """「全选 / 反选」互斥成对，应贴成一个视觉组而非两个散开的入口。
+
+    默认 6px 布局间距 + 双方各 4px 内边距会让两段文字隔开 15px，
+    看着像互不相关的两个按钮；贴合成组后文字间距应显著收紧。
+    """
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}, "b": {"device": "Dev2"}})
+    widget.show_below(QPushButton("anchor"))
+    section = widget.sections()[0]
+
+    select_all = section.select_all_btn
+    invert = section.invert_btn
+
+    # 两按钮同属一个零间距子容器
+    assert select_all.parentWidget() is invert.parentWidget()
+    row_layout = select_all.parentWidget().layout()
+    assert row_layout.spacing() == 0
+
+    # 文字视觉间距（扣掉双方内边距）必须明显小于原先的 15px
+    gap = invert.geometry().x() - select_all.geometry().right()
+    visual = gap - 6
+    assert visual <= 4, f"两按钮仍然偏散：视觉间距 {visual}px"
