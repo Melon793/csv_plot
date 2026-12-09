@@ -27,7 +27,14 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import (
+    QPoint,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -54,6 +61,13 @@ DIMENSIONS = (
 DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
+
+#: 行区「把已排除值补进已加载行」的上限。
+#: 反选等批量动作会把整组的值一次性翻成「排除」，若不设限，成百上千个已排除
+#: 值会全被塞回行区（多维度大源场景会卡住）。12 行足够把刚被反选掉的项顶进
+#: 视野，其余靠「显示全部」查看。正常场景（搜索时取消勾选的非前 12 项）
+#: 远小于此上限，行为不变。
+MAX_EXTRA_EXCLUDED_ROWS = 12
 
 #: 面板边缘：贴窗口边绘制，不再为自绘投影留透明边。
 #: 旧实现留了 10px 透明边 + 10 层方形半透明黑矩形当投影，浅底上形成
@@ -104,6 +118,28 @@ _PANEL_QSS = (
     "QPushButton#moreAction { border: none; background: transparent;"
     f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
     " padding: 2px 4px; }"
+    "QPushButton#groupAction { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 3px; }"
+    f"QPushButton#groupAction:hover {{ background: {theme.CHIP_OFF_BG};"
+    " border-radius: 4px; }"
+    f"QPushButton#groupAction:pressed {{ background: {_GHOST_PRESSED}; }}"
+    # 组级动作成对（「全选 / 反选」互斥），贴成一个视觉组：
+    # 左按钮只圆左侧、右按钮只圆右侧，悬停时两块底色连成一个整块。
+    "QPushButton#groupActionLead { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 3px 2px 5px;"
+    " border-top-left-radius: 4px; border-bottom-left-radius: 4px; }"
+    "QPushButton#groupActionLead:hover { background: "
+    f"{theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#groupActionLead:pressed {{ background: {_GHOST_PRESSED}; }}"
+    "QPushButton#groupActionTail { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 5px 2px 3px;"
+    " border-top-right-radius: 4px; border-bottom-right-radius: 4px; }"
+    "QPushButton#groupActionTail:hover { background: "
+    f"{theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#groupActionTail:pressed {{ background: {_GHOST_PRESSED}; }}"
 )
 
 #: 浮层内滚动条：细条圆角灰 thumb、透明轨道、无箭头按钮。
@@ -235,6 +271,29 @@ class SourceFilterState:
             # 空来源（""）也要排除：全不选 = 结果为空
             self.excluded[key] = set(present) | {""}
 
+    def select_all_in(self, key: str) -> None:
+        """单个维度全选：该维度全部来源恢复为「保留」。
+
+        与逐项勾选同口径：**不**自动启用该维度。维度仍处于暂停态时，
+        清除的是「待排除」项，结果同样不参与筛选 —— 启用与否只由组头开关
+        决定（保持「开关是唯一启停入口」这条不变量）。
+        """
+        self.excluded[key].clear()
+
+    def invert_in(self, key: str, present: set[str]) -> None:
+        """单个维度反选：该维度内「保留 ↔ 排除」互换。
+
+        present 是该维度在当前数据里的全部来源值（含空来源），动作作用于
+        **整组**而非搜索命中的子集。与逐项勾选同口径：**不**自动启用该维度。
+
+        present 为空（该维度当前没有来源值）时是 no-op：否则差集运算会把
+        已有排除项静默清空。
+        """
+        present = set(present)
+        if not present:
+            return
+        self.excluded[key] = present - self.excluded[key]
+
     def reconcile(self, counts: dict[str, Counter]) -> list[str]:
         """新数据对账：维度无值则停用；有值但旧选择不存在则恢复全选。
 
@@ -292,6 +351,49 @@ class _Switch(QAbstractButton):
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawEllipse(knob)
         painter.end()
+
+
+class _ElidedLabel(QLabel):
+    """单行省略标签：空间不足时以省略号收尾，全文放进 tooltip。
+
+    组头的摘要（「未启用 · 保留 14 / 14（14 项待排除）」）在浮层最小宽度
+    下可能比可用空间长。原生 QLabel 不会省略，只会把后面的组级动作按钮
+    挤出浮层右缘（按钮不可见 = 功能不可达）。这里自绘省略文本：摘要
+    让位，按钮恒可见，全文可悬停查看。
+    """
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        self._full_text = text
+        self.setToolTip(text)
+        super().setText(text)
+
+    def fullText(self) -> str:  # noqa: N802 - Qt 命名
+        return getattr(self, "_full_text", super().text())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        """不因文本宽度撑大：横向压缩交给省略处理。"""
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+            painter.setFont(self.font())
+            metrics = painter.fontMetrics()
+            elided = metrics.elidedText(
+                self.fullText(),
+                Qt.TextElideMode.ElideRight,
+                max(0, self.contentsRect().width()),
+            )
+            painter.drawText(
+                self.contentsRect(),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                elided,
+            )
+        finally:
+            painter.end()
 
 
 class _ClickableLabel(QLabel):
@@ -447,12 +549,39 @@ class _Section(QWidget):
         self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.title_label.setToolTip("启用 / 暂停该维度的来源筛选")
         header.addWidget(self.title_label)
-        self.summary = QLabel("未启用", self)
+        self.summary = _ElidedLabel("未启用", self)
         self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.summary.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         header.addWidget(self.summary, 1)
+        # 组级批量动作：对标参考工具的 Select All / Invert Selection。
+        # 用文字链接而非图标 —— 含义直白、无障碍标签免费，且与已有的
+        # 「显示全部 N 项」同族。放在组头行内右侧（紧跟摘要）既省垂直空间，
+        # 又填掉组头右侧原本的空档。
+        #
+        # 两个动作互斥成对（「全选」与「反选」），故嵌进零间距子容器贴成
+        # 一个视觉组：默认 6px 布局间距 + 双方各 4px 内边距会让两段文字
+        # 隔开 15px，看着像两个不相干的入口。贴合成组后文字间距 8px，
+        # 悬停时两块底色经互补圆角连成一整块。
+        self._action_row = QWidget(self)
+        self._action_row.setObjectName("groupActionRow")
+        action_layout = QHBoxLayout(self._action_row)
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.setSpacing(0)
+        self.select_all_btn = QPushButton("全选", self._action_row)
+        self.select_all_btn.setObjectName("groupActionLead")
+        self.select_all_btn.setFlat(True)
+        self.select_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.select_all_btn.clicked.connect(self._on_select_all)
+        action_layout.addWidget(self.select_all_btn, 0)
+        self.invert_btn = QPushButton("反选", self._action_row)
+        self.invert_btn.setObjectName("groupActionTail")
+        self.invert_btn.setFlat(True)
+        self.invert_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.invert_btn.clicked.connect(self._on_invert)
+        action_layout.addWidget(self.invert_btn, 0)
+        header.addWidget(self._action_row, 0)
         layout.addLayout(header)
 
         self.body = QWidget(self)
@@ -519,6 +648,7 @@ class _Section(QWidget):
             f"color: {theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY};"
             " font-size: 12px;"
         )
+        self._sync_action_tooltips()
 
     def has_real_values(self) -> bool:
         """该维度是否存在非空来源值（空来源不算可筛选项）。"""
@@ -549,6 +679,47 @@ class _Section(QWidget):
         )
         self.sync()
         self._on_change()
+
+    def _on_select_all(self) -> None:
+        """组级全选：全部来源恢复为「保留」（不改变维度启用状态）。"""
+        if not self.has_real_values():
+            return
+        self._state.select_all_in(self.key)
+        self._after_batch()
+
+    def _on_invert(self) -> None:
+        """组级反选：保留 ↔ 排除互换（不改变维度启用状态）。"""
+        if not self.has_real_values():
+            return
+        self._state.invert_in(self.key, set(self._counts))
+        self._after_batch()
+
+    def _after_batch(self) -> None:
+        """批量动作后重建行区并回传变更。
+
+        必须重建而不是只 sync()：反选会把**未加载**的值也翻成「排除」，
+        这些值需要出现在行区里（受 MAX_EXTRA_EXCLUDED_ROWS 上限约束），
+        只同步勾选态会让它们在界面上凭空消失。
+        """
+        self._rebuild_body()
+        self.sync()
+        self.expanded.emit()
+        self._on_change()
+
+    def _sync_action_tooltips(self) -> None:
+        """组级动作的提示：写清作用范围是「整组」而非搜索子集。"""
+        total = len([value for value in self._counts if value])
+        self.select_all_btn.setToolTip(
+            f"全选：本组全部 {total} 个来源恢复为保留"
+            "（按整组生效，不受搜索影响）"
+        )
+        tip = (
+            f"反选：本组 {total} 个来源的保留状态互换"
+            "（按整组生效，不受搜索影响）"
+        )
+        if not self._state.enabled.get(self.key):
+            tip += "；该维度当前未启用，结果暂不参与筛选"
+        self.invert_btn.setToolTip(tip)
 
     def _sync_summary(self) -> None:
         present = set(self._counts)
@@ -629,14 +800,20 @@ class _Section(QWidget):
         )
         excluded = self._state.excluded.get(self.key, set())
         shown = filtered[:limit]
+        hidden_excluded = 0
         if not self._search:
-            # 稳定排序下已排除值不再置顶：把它们补进已加载行，保证可回勾
+            # 稳定排序下已排除值不再置顶：把它们补进已加载行，保证可回勾。
+            # 反选等批量动作会把整组一次性翻成「排除」，不设限就会创建上千
+            # 个控件，故按 MAX_EXTRA_EXCLUDED_ROWS 截断；被截断的部分用
+            # 提示行明说，不能静默吞行（否则用户以为排除项凭空消失）。
             loaded = {value for value, _count in shown}
-            shown = shown + [
+            backfill = [
                 item
                 for item in filtered[limit:]
                 if item[0] in excluded and item[0] not in loaded
             ]
+            hidden_excluded = max(0, len(backfill) - MAX_EXTRA_EXCLUDED_ROWS)
+            shown = shown + backfill[:MAX_EXTRA_EXCLUDED_ROWS]
         for value, count in shown:
             label = "（无来源）" if not value else value
             # 行 = 勾选框（占满）+ 右侧计数；整行 hover 浅底，热区不只字面
@@ -659,6 +836,16 @@ class _Section(QWidget):
             self._add_body_widget(row)
             self._value_checks.append(check)
             self._value_map.append((value, check))
+        if hidden_excluded:
+            # 被上限截断的已排除值：明说还有多少项没露出来
+            hint = QLabel(
+                f"另有 {hidden_excluded} 项已排除，点「显示全部」查看",
+                self.body,
+            )
+            hint.setStyleSheet(
+                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            )
+            self._add_body_widget(hint)
         if not self._search and len(filtered) > limit:
             more = QPushButton(
                 f"显示全部 {len(filtered)} 项", self.body
