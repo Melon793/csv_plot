@@ -792,7 +792,8 @@ class TestMarkdownExport:
     def test_single_snapshot_structure(self, mdf4_loader):
         snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         md = var_info.snapshot_to_markdown(snap)
-        assert md.startswith("## 变量信息：Press_~1")
+        # 表头用裸名：剪贴板里不该出现内部名（与窗口标题同口径）
+        assert md.startswith("## 变量信息：Press")
         assert "### 统计特征" in md
         assert "### 基本信息" in md
         assert "### 通道 (CNBLOCK)" not in md, "已合并的块不得再导出为空块"
@@ -812,9 +813,12 @@ class TestMarkdownExport:
         assert "有效样本数" in md
 
     def test_original_name_exported_when_renamed(self, mdf4_loader):
+        """改名通道的导出：表头是裸名，附一行显示名（缺陷单要能指名道姓）。"""
         snap = var_info.build_snapshot(mdf4_loader, "Press_~1_C1")
         md = var_info.snapshot_to_markdown(snap)
-        assert "- 原始通道名: Press" in md
+        assert "- 变量显示名: Press_~1_C1" in md
+        # 基本信息分区仍带原始通道名，信息不丢
+        assert "原始通道名" in md
 
     def test_original_name_omitted_when_identical(self, mdf4_loader):
         snap = var_info.build_snapshot(mdf4_loader, "State")

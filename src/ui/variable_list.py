@@ -579,7 +579,9 @@ class MyTableWidget(QTableWidget):
         act_copy = QAction("复制变量名", menu)
         act_copy.triggered.connect(
             lambda: QApplication.clipboard().setText(
-                copy_bare_names(self._loader, selected_var_names)
+                copy_bare_names(
+                    self._loader, selected_var_names, index=self._name_index
+                )
             )
         )
         menu.addAction(act_copy)

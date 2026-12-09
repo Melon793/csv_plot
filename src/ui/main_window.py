@@ -3592,8 +3592,20 @@ class MainWindow(QMainWindow):
         identity_snapshot=None,
     ):
         """匹配度过低时弹出详情对话框，允许强制执行"""
-        matched_str = ", ".join(sorted(matched)) if matched else "无"
-        unmatched_str = ", ".join(sorted(unmatched)) if unmatched else "无"
+        # 弹窗是用户可见文本：给裸名，不给内部名（模板名可能是旧形态）。
+        from src.ui.identity_labels import bare_name
+
+        loader = getattr(self, "loader", None)
+        matched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in matched))
+            if matched
+            else "无"
+        )
+        unmatched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in unmatched))
+            if unmatched
+            else "无"
+        )
 
         msg = (
             f"当前数据的通道与模板[{name}]重合度为 {ratio:.0%}（需 ≥{RATIO_RESET_PLOTS:.0%}）\n\n"

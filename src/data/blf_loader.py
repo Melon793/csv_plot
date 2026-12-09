@@ -356,6 +356,8 @@ class BLFLazyLoader:
         #: 显示名 → {device, ecu, group, message}（R5/P1）。随 _build_metadata
         #: 重建失效；惰性构建，避免每次打开筛选浮层重扫 5k 元数据。
         self._source_index: Optional[dict[str, dict]] = None
+        # 「显示名 → 原始名」索引按 loader 实例缓存（整表 1.2 万条）。
+        self._original_name_index: Optional[dict[str, str]] = None
         self._buckets: list[_MessageBucket] = []
         self._raw_groups: dict[int, list[VarMetadata]] = {}
         self._group_labels: dict[int, str] = {}
@@ -1168,10 +1170,12 @@ class BLFLazyLoader:
         """
         with self._access_lock:
             self._ensure_open()
-            return {
-                meta.name: (meta.original_name or meta.name)
-                for meta in self._metadata
-            }
+            if self._original_name_index is None:
+                self._original_name_index = {
+                    meta.name: (meta.original_name or meta.name)
+                    for meta in self._metadata
+                }
+            return dict(self._original_name_index)
 
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group, message}`` 的来源索引（R5/P1）。

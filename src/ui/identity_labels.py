@@ -25,6 +25,9 @@ from src.data.mdf_attribution import (
 )
 
 _SUFFIX_RE = re.compile(r"_G\d+$")
+#: 当前形态的末尾段：兜底序号（_C{n}）与通道号段（_~{ci}）。段数固定，
+#: 可以直接剥；来源段（_ECU_Dev）段数不定，只能靠索引还原。
+_TAIL_SEG_RE = re.compile(r"(?:_C\d+|_~\d+)+$")
 _EMPTY_UNITS = ("", "-")
 
 
@@ -70,7 +73,10 @@ def bare_name(name: str, loader=None, identity=None, index=None) -> str:
         hit = index.get(str(name))
         if isinstance(hit, str) and hit:
             return hit
-    return _SUFFIX_RE.sub("", str(name or ""))
+    # 最后兜底：按名称形状剥末尾段（旧形态 _G{gi} / 兜底序号 _C{n} /
+    # 通道号段 _~{ci}）。来源段（_ECU_Dev）段数不定，正则剥不干净 ——
+    # 剥不出来时宁可原样返回，也不臆造一个错的裸名。
+    return _TAIL_SEG_RE.sub("", _SUFFIX_RE.sub("", str(name or "")))
 
 
 def load_source_index(loader) -> dict:
@@ -111,18 +117,23 @@ def load_original_name_index(loader) -> dict:
         return {}
 
 
-def copy_bare_names(loader, names, sep: str = " ") -> str:
+def copy_bare_names(loader, names, sep: str = " ", index: dict | None = None) -> str:
     """剪贴板文本：变量名列表 → 裸名列表拼接（R2）。
 
     内部名只作逻辑键，不进剪贴板。同名兄弟的裸名会重复，属预期 ——
     PO 已确认同名兄弟无法逐一定位，区分信息由界面提示承担。
 
-    loader 不可用时退化为「按名称形状剥末尾组号」，绝不把整串内部名
+    ``index`` 是调用方缓存的「显示名 → 裸名」快照：整表 1.2 万条，
+    每次右键都现取会把操作拖到卡顿，故由调用方取一次传进来；
+    ``index=None` 时才自行向 loader 取。
+
+    loader 不可用时退化为「按名称形状剥末尾段」，绝不把整串内部名
     原样交给用户。
     """
     if not names:
         return ""
-    index = load_original_name_index(loader)
+    if index is None:
+        index = load_original_name_index(loader)
     return sep.join(bare_name(name, loader, index=index) for name in names)
 
 

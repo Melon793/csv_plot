@@ -196,6 +196,18 @@ class TestCopyBareNames:
     def test_copy_empty_input_gives_empty_text(self):
         assert copy_bare_names(_Loader(), []) == ""
 
+    def test_copy_uses_caller_supplied_index(self):
+        """调用方传缓存索引时用它：整表 1.2 万条，每次现取会卡。"""
+        assert copy_bare_names(
+            None, ["Press_ECU_A_Dev1"], index={"Press_ECU_A_Dev1": "Press"}
+        ) == "Press"
+
+    def test_copy_fallback_strips_current_form_tails(self):
+        """loader 不可用时也要剥得掉当前形态的末尾段（兜底序号 / 通道号段）。"""
+        assert copy_bare_names(None, ["Press_~1"]) == "Press"
+        assert copy_bare_names(None, ["Press_~1_C1"]) == "Press"
+        assert copy_bare_names(None, ["Press_C1"]) == "Press"
+
 
 class TestVariableListBadge:
     def _table(self, qapp):

@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 from src.core.curve_proposal import CurveProposal
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
+from src.core.template_identity import identity_from_channel_info
 
 
 def _session(plot):
@@ -129,6 +131,112 @@ def test_record_device_aliases_skips_when_nothing_to_write():
     )
     assert ok is False
     assert manager.saved == {}
+
+
+def _write_mdf(path, groups):
+    """按 [(组名, [(通道名, ecu, 设备)])] 写合成 MDF4。
+
+    设备位故意留空（SI.path 缺失）——设备只能从**通道名后缀**推断，
+    这正是「写回侧与匹配侧口径不一致」的现场。
+    """
+    import numpy as np
+    from asammdf import MDF, Signal, Source
+
+    mdf = MDF(version="4.10")
+    t = np.arange(6, dtype=np.float64) * 0.1
+    for acq_name, channels in groups:
+        signals = []
+        for ch_name, ecu, device in channels:
+            signals.append(Signal(
+                np.linspace(1.0, 2.0, 6).astype(np.float32),
+                t,
+                name=ch_name,
+                unit="bar",
+                source=Source(
+                    name=ecu, path=device, comment="",
+                    source_type=1, bus_type=0,
+                ),
+            ))
+        mdf.append(signals, acq_name=acq_name, comment=acq_name)
+    out = mdf.save(str(path), overwrite=True)
+    mdf.close()
+    return Path(out)
+
+
+def test_device_resolution_is_identical_on_both_sides(tmp_path):
+    """写回侧（来源索引）与匹配侧（身份条目）必须给出同一个 device。
+
+    评审 B1：SI.path 缺失时来源索引会按通道名后缀推断设备，而身份条目
+    只认 SI.path —— 两侧口径不同，「别名写进模板却永远不命中」。
+    """
+    from src.data.mdf_lazy_loader import MDFLazyLoader
+
+    path = _write_mdf(
+        tmp_path / "a.mf4", [("G0", [("Press\\XCP:1", "ECU_A", "")])]
+    )
+    loader = MDFLazyLoader(str(path))
+    try:
+        name = "Press\\XCP:1"
+        assert loader.get_source_index()[name]["device"] == "XCP:1"
+        info = loader.get_channel_info(name)
+        assert identity_from_channel_info(info)["device"] == "XCP:1"
+        assert info["source"]["device"] == "XCP:1"
+    finally:
+        loader.close()
+
+
+def test_alias_roundtrip_hits_after_reload(tmp_path):
+    """端到端：映射写回 → 落盘 → 重读 → 套用真的命中。
+
+    评审 B1 的缺口：此前只断言 save_template 被调用，从未验证别名落盘
+    后仍在、且下次套用时真的按设备命中。
+    """
+    from src.core.template_identity import resolve_identities
+    from src.data.mdf_lazy_loader import MDFLazyLoader
+    from src.ui.plot_config_manager import PlotConfigManager
+
+    a = _write_mdf(
+        tmp_path / "a.mf4", [("G0", [("Press\\XCP:1", "ECU_A", "")])]
+    )
+    # B：同名通道出现两次 → 显示名带后缀 → 模板里的旧名不再存在，
+    # 只能靠设备别名（L0.5）命中
+    b = _write_mdf(tmp_path / "b.mf4", [
+        ("G0", [("Press\\XCP:1", "ECU_B", "")]),
+        ("G1", [("Press\\XCP:1", "ECU_A", "")]),
+    ])
+    la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+    try:
+        cfg = PlotSessionConfig(
+            pages=[PlotPageConfig(plots=[
+                PlotConfig(curves=["Press\\XCP:1"])
+            ])]
+        )
+        PlotConfigManager._collect_curve_identities(
+            cfg, SimpleNamespace(loader=la)
+        )
+        entry = cfg.pages[0].plots[0].curve_identities["Press\\XCP:1"]
+        assert entry["device"] == "XCP:1"
+        cfg.pages[0].plots[0].device_aliases = {
+            "Press\\XCP:1": {"ecu": "ECU_A", "device": "XCP:1"}
+        }
+
+        # 落盘 → 重读：别名仍在
+        reloaded = PlotSessionConfig.from_dict(cfg.to_dict())
+        assert reloaded.pages[0].plots[0].device_aliases == {
+            "Press\\XCP:1": {"ecu": "ECU_A", "device": "XCP:1"}
+        }
+
+        target = next(
+            n for n, info in lb.get_source_index().items()
+            if info.get("ecu") == "ECU_A"
+        )
+        resolved, remap, demoted = resolve_identities(reloaded, lb)
+        assert remap == {"Press\\XCP:1": target}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == [target]
+    finally:
+        la.close()
+        lb.close()
 
 
 def test_record_device_aliases_survives_save_failure():

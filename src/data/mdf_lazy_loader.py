@@ -104,6 +104,11 @@ class MDFLazyLoader:
         # 换 loader 即自然重建，无需额外失效逻辑。
         self._group_fp_cache: dict[int, dict] = {}
         self._source_index: dict[str, dict] | None = None
+        # 「显示名 → 原始名」索引按 loader 实例缓存：整表 1.2 万条，
+        # 每次现取会把「打开多变量表」拖到秒级。
+        self._original_name_index: dict[str, str] | None = None
+        # HD 注释里的设备白名单（通道名后缀推断设备的护栏），按实例缓存。
+        self._hd_devices_cache: frozenset[str] | None = None
 
         self._validate_file()
         logger.info("开始加载 MDF 文件: %s (%.1f MB)", path, self._file_size / 1024 / 1024)
@@ -742,6 +747,7 @@ class MDFLazyLoader:
                 if container is not None:
                     container.clear()
             self._source_index = None
+            self._original_name_index = None
             # 上面只清容器，两份 LRU 的字节账要单独归零（直接赋值：__del__ 走到
             # 早期构造失败态时这两个属性可能还不存在）
             self._signal_cache_bytes = 0
@@ -970,15 +976,57 @@ class MDFLazyLoader:
         与 ``get_source_index`` 同形：一次性取整表，调用方缓存后在 loader
         关闭时仍能还原裸名（``get_metadata`` 在关闭后必然抛错）。
 
+        首次调用时建表并缓存（按 loader 实例）：整表 1.2 万条，每次现取
+        会把「打开多变量表 / 反复右键复制」拖到秒级。
+
         Returns:
             dict[str, str]: 显示名 → 原始通道名（副本）。
         """
         with self._access_lock:
             self._ensure_open()
-            return {
-                meta.name: (meta.original_name or meta.name)
-                for meta in self._metadata
+            if self._original_name_index is None:
+                self._original_name_index = {
+                    meta.name: (meta.original_name or meta.name)
+                    for meta in self._metadata
+                }
+            return dict(self._original_name_index)
+
+    def _hd_device_list(self) -> frozenset[str]:
+        """HD 注释里的设备白名单（按 loader 实例缓存）。
+
+        通道名后缀推断设备时要它当护栏：只有 ``Devices:`` 清单里列出的
+        名字才算设备（实测真实文件里 ``CalcDev`` 这类计算设备不带冒号）。
+        """
+        if self._hd_devices_cache is None:
+            header = self._block_attrs(
+                getattr(self._mdf, "header", None), self._HEADER_ATTRS
+            )
+            self._hd_devices_cache = parse_hd_devices(header.get("comment"))
+        return self._hd_devices_cache
+
+    def _resolved_device(self, ch, cg_info) -> str:
+        """该通道的设备标识：SI.path 优先，缺失时按通道名后缀推断。
+
+        口径必须与 ``get_source_index`` 完全一致：R5 映射写回取的是来源
+        索引，匹配侧（``identity_from_channel_info``）读的是这里。两侧
+        口径不同就会「别名写进模板却永远不命中」——SI.path 缺失、只能从
+        通道名后缀推设备时尤其明显。
+        """
+        src = getattr(ch, "source", None)
+        source = (
+            {
+                "name": getattr(src, "name", "") or "",
+                "path": getattr(src, "path", "") or "",
             }
+            if src is not None
+            else {}
+        )
+        fields = source_fields(
+            {"name": getattr(ch, "name", "") or "", "source": source},
+            cg_info,
+            self._hd_device_list(),
+        )
+        return str(fields.get("device") or "")
 
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
@@ -1236,6 +1284,16 @@ class MDFLazyLoader:
             cg_info = self._block_attrs(cg, self._CG_ATTRS)
             cg_info["channel_count"] = len(channels)
 
+            source = self._block_attrs(
+                getattr(ch, "source", None), self._SOURCE_ATTRS
+            )
+            resolved_device = self._resolved_device(ch, cg_info)
+            if resolved_device:
+                # 解析后的设备标识（SI.path 优先、缺失时按通道名后缀推断），
+                # 与 get_source_index 同口径：身份匹配与 R5 映射写回必须用
+                # 同一套 device，否则别名写进模板也命中不了。
+                source["device"] = resolved_device
+
             return {
                 "meta": meta,
                 "version": version,
@@ -1243,7 +1301,7 @@ class MDFLazyLoader:
                 "is_numeric": bool(is_numeric),
                 "channel": self._block_attrs(ch, self._CHANNEL_ATTRS),
                 "channel_group": cg_info,
-                "source": self._block_attrs(getattr(ch, "source", None), self._SOURCE_ATTRS),
+                "source": source,
                 "conversion": self._block_attrs(
                     getattr(ch, "conversion", None), self._CONV_ATTRS
                 ),

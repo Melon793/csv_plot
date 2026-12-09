@@ -189,6 +189,7 @@ class PandasTableModel(QAbstractTableModel):
         parent=None,
         *,
         loader=None,
+        name_index: dict | None = None,
     ):
         super().__init__(parent)
         self._df = df
@@ -198,16 +199,33 @@ class PandasTableModel(QAbstractTableModel):
         self._loader = loader
         self._source_index_cache: dict | None = None
         # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
-        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
-        self._name_index = load_original_name_index(loader)
-        self._bare_counts = (
-            Counter(
-                bare_name(str(col), loader, index=self._name_index)
-                for col in df.columns
-            )
-            if loader is not None
-            else Counter()
-        )
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）。
+        #
+        # **懒加载**：模型在加/删列/重排时被反复重建，整表 1.2 万条在
+        # 构造期就复制一遍会把「打开多变量表」拖到秒级。调用方（对话框）
+        # 已有缓存快照时用 name_index= 复用同一份（只读，不复制）。
+        self._name_index_cache: dict | None = name_index
+        self._bare_counts_cache: Counter | None = None
+
+    @property
+    def _name_index(self) -> dict:
+        """原始名索引快照（懒加载一次）。"""
+        if self._name_index_cache is None:
+            self._name_index_cache = load_original_name_index(self._loader)
+        return self._name_index_cache
+
+    @property
+    def _bare_counts(self) -> Counter:
+        """各裸名在表内的出现次数（懒加载一次）：决定是否追加来源徽标。"""
+        if self._bare_counts_cache is None:
+            if self._loader is None:
+                self._bare_counts_cache = Counter()
+            else:
+                self._bare_counts_cache = Counter(
+                    bare_name(str(col), self._loader, index=self._name_index)
+                    for col in self._df.columns
+                )
+        return self._bare_counts_cache
 
     # 三个必须实现的纯虚函数
     def rowCount(self, parent=QModelIndex()):
@@ -796,13 +814,15 @@ class DataTableDialog(QMainWindow):
         放大到秒级。数据源身份变化时自动失效。
         """
         loader = self._resolve_loader()
-        key = self._loader_identity(loader)
         cached = getattr(self, "_identity_index_cache", None)
-        if cached is not None and cached[0] == key:
+        # 缓存键用 **loader 对象身份**：重载会换一个新 loader（路径与变量
+        # 数可能完全一样），只按 (类型, 路径, 变量数) 判等会命中旧快照，
+        # 把上一个文件的裸名/来源显示到新数据上。
+        if cached is not None and cached[0] is loader:
             return cached[1], cached[2]
         source_index = load_source_index(loader)
         name_index = load_original_name_index(loader)
-        self._identity_index_cache = (key, source_index, name_index)
+        self._identity_index_cache = (loader, source_index, name_index)
         return source_index, name_index
 
     def _ensure_loader_consistent(self):
@@ -1207,7 +1227,8 @@ class DataTableDialog(QMainWindow):
             # 左右两块白板（frozen_view 也得不到隐藏）
             self._df = pd.DataFrame()
             self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader()
+                self._df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
@@ -1324,7 +1345,8 @@ class DataTableDialog(QMainWindow):
                 return state  # 已存在
             state.df[var_name] = self._align_len(y_data, len(state.df))
             state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader()
+                state.df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             state.view.setModel(state.model)
             # 与新 tab 分支对齐：切到该列所在页。否则向非当前 tab 加列时
@@ -1340,7 +1362,8 @@ class DataTableDialog(QMainWindow):
             tab_df = pd.DataFrame({"time": np.asarray(time_array)})
             tab_df[var_name] = self._align_len(y_data, len(tab_df))
             tab_model = PandasTableModel(
-                tab_df, self.units, loader=self._resolve_loader()
+                tab_df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
 
             tab_view = QTableView()
@@ -1719,7 +1742,8 @@ class DataTableDialog(QMainWindow):
             self.units = loader.units
 
         self.model = PandasTableModel(
-            self._df, self.units, loader=self._resolve_loader()
+            self._df, self.units, loader=self._resolve_loader(),
+            name_index=self._identity_indexes()[1],
         )
         self.main_view.setModel(self.model)
         self.frozen_view.setModel(self.model)
@@ -2407,7 +2431,8 @@ class DataTableDialog(QMainWindow):
                 if state.df is not None and len(state.df.columns):
                     state.df = state.df.rename(columns=mapping)
                 state.model = PandasTableModel(
-                    state.df, self.units, loader=self._resolve_loader()
+                    state.df, self.units, loader=self._resolve_loader(),
+                    name_index=self._identity_indexes()[1],
                 )
                 state.view.setModel(state.model)
             self._refresh_var_locator_items()
@@ -2419,7 +2444,8 @@ class DataTableDialog(QMainWindow):
         ]
         if self.model is not None:
             self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader()
+                self._df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
@@ -2571,7 +2597,8 @@ class DataTableDialog(QMainWindow):
             # 重新排列DataFrame
             self._df = self._df[new_column_order]
             self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader()
+                self._df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
@@ -2616,7 +2643,8 @@ class DataTableDialog(QMainWindow):
             # 重新排列DataFrame
             self._df = self._df[new_column_order]
             self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader()
+                self._df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
@@ -2694,7 +2722,11 @@ class DataTableDialog(QMainWindow):
         act_copy = menu.addAction("复制变量名")
         act_copy.triggered.connect(
             lambda: QApplication.clipboard().setText(
-                copy_bare_names(self._resolve_loader(), [var_name])
+                copy_bare_names(
+                    self._resolve_loader(),
+                    [var_name],
+                    index=self._identity_indexes()[1],
+                )
             )
         )
 
@@ -2739,7 +2771,8 @@ class DataTableDialog(QMainWindow):
         if any(c != "time" for c in state.df.columns):
             # setModel 只换模型不换视图，垂直滚动条对象不变 → 锚点监听仍有效
             state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader()
+                state.df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             state.view.setModel(state.model)
             self._refresh_var_locator_items()
@@ -3043,7 +3076,8 @@ class DataTableDialog(QMainWindow):
 
         if added:
             state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader()
+                state.df, self.units, loader=self._resolve_loader(),
+                name_index=self._identity_indexes()[1],
             )
             state.view.setModel(state.model)
             self._refresh_var_locator_items()
@@ -3193,7 +3227,8 @@ class DataTableDialog(QMainWindow):
 
         # 刷新模型和视图
         self.model = PandasTableModel(
-            self._df, self.units, loader=self._resolve_loader()
+            self._df, self.units, loader=self._resolve_loader(),
+            name_index=self._identity_indexes()[1],
         )
         self.main_view.setModel(self.model)
         self.frozen_view.setModel(self.model)
@@ -3264,7 +3299,8 @@ class DataTableDialog(QMainWindow):
             self.units = loader.units
             if not self._df.empty:
                 self.model = PandasTableModel(
-                    self._df, self.units, loader=self._resolve_loader()
+                    self._df, self.units, loader=self._resolve_loader(),
+                    name_index=self._identity_indexes()[1],
                 )
                 self.main_view.setModel(self.model)
                 self.frozen_view.setModel(self.model)

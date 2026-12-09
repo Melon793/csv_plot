@@ -148,7 +148,11 @@ def identity_from_channel_info(info: dict) -> dict | None:
     elif isinstance(info.get("source"), dict):
         entry = {"original_name": original_name, "kind": "mdf"}
         source = info["source"]
-        device = source.get("path")
+        # device：解析后的设备标识。loader 已把「SI.path 优先、缺失时按
+        # 通道名后缀推断」的口径统一好（见 MDFLazyLoader._resolved_device），
+        # 与 R5 映射写回所用的来源索引同源 —— 两侧口径不同就会「别名写进
+        # 模板却永远不命中」。旧档 / 替身只有 path 时退回 path。
+        device = source.get("device") or source.get("path")
         ecu = source.get("name")
         # device=SI.path、ecu=SI.name（刻意不复用 mdf_attribution 名字尾缀
         # 设备逻辑，MN-7）；asammdf 伪影 source.name 视为空（MJ-9）。
@@ -679,8 +683,14 @@ class _Resolver:
                 if cand not in blocked
             ]
             if len(cands) == 1:
+                # 用户显式映射是「唯一命中证据」，优先于 D9 fail-closed：
+                # 用户既然点名了设备，就以他的判断为准（记日志便于回溯）。
                 self._claim(cands[0], name)
+                logger.info("L0.5 设备别名命中: %s → %s", name, cands[0])
                 return cands[0], False
+            logger.info(
+                "L0.5 设备别名未唯一命中（候选 %d 个）: %s", len(cands), name
+            )
         # L1：身份指纹唯一命中（D12）
         if identity is not None:
             cands = [

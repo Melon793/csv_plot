@@ -1025,14 +1025,18 @@ def snapshot_to_markdown(snap: VarInfoSnapshot, stats: Optional[VarStats] = None
 
     统计未回填时输出"计算中…"，任何时刻调用都不报错。
     """
-    lines = [f"## 变量信息：{snap.name}", ""]
+    # 表头用裸名：剪贴板里不该出现内部名，且与变量信息窗口标题同口径。
+    bare = snap.original_name or snap.name
+    lines = [f"## 变量信息：{bare}", ""]
     lines.append(
         f"- 数据源: {snap.source_kind or '-'} | 单位: {snap.unit} | "
         f"点数: {snap.length} | dtype: {snap.dtype or '-'} | "
         f"有效性: {validity_label(snap.validity)}"
     )
-    if snap.original_name and snap.original_name != snap.name:
-        lines.append(f"- 原始通道名: {snap.original_name}")
+    if snap.name and snap.name != bare:
+        # 显示名（带设备段）保留在导出里：缺陷单要能指名道姓是哪条通道。
+        # 它不含组号，模板与检索都不受它影响。
+        lines.append(f"- 变量显示名: {snap.name}")
     lines.append("")
 
     lines.append("### 统计特征")
