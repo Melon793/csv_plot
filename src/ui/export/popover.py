@@ -65,6 +65,9 @@ class Popover(QDialog):
         self._app_filter = False
         self._screen = None
         self._fit_pending = False
+        # 延迟适配高度的定时器挂在浮层自身：浮层被销毁时定时器随之销毁，
+        # 不会在 C++ 对象已删除后再回调（singleShot 是全局队列，挡不住）。
+        self._fit_timer: QTimer | None = None
         self.content: QWidget | None = None
 
         self._layout = QVBoxLayout(self)
@@ -171,7 +174,11 @@ class Popover(QDialog):
         if self._fit_pending:
             return
         self._fit_pending = True
-        QTimer.singleShot(0, self._apply_pending_fit)
+        if self._fit_timer is None:
+            self._fit_timer = QTimer(self)
+            self._fit_timer.setSingleShot(True)
+            self._fit_timer.timeout.connect(self._apply_pending_fit)
+        self._fit_timer.start(0)
 
     def _apply_pending_fit(self) -> None:
         self._fit_pending = False

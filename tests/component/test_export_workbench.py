@@ -539,9 +539,11 @@ def test_canvas_fills_width_and_popovers_open(qapp, capture_spy, size):
     assert wb.canvas_view.width() > 0
     narrow = size[0] < 720
     assert wb.snapshot_value.isVisible() is not narrow
-    row = wb.canvas_panel.text_scale_row
-    assert row.isVisible()
-    assert row.hint_label.isVisible() is not narrow
+    # 字号/线宽改为顶栏下拉卡片：入口按钮在窄窗仍可见可用，卡片在浮层里。
+    card = wb.canvas_panel.text_scale_card
+    assert card.isHidden() is False
+    assert wb.ribbon.text_scale_button.isVisible()
+    assert wb.ribbon.text_scale_button.isEnabled()
     assert wb.ribbon.top_bar.width() == wb.width()
 
     wb.ribbon.canvas_menu_button.click()
@@ -686,25 +688,25 @@ def test_export_busy_closes_and_disables_param_entries(qapp, qtbot, capture_spy)
     wb.ribbon.canvas_menu_button.click()
     assert wb.canvas_popover.isVisible()
 
-    row = wb.canvas_panel.text_scale_row
-    assert row.smaller_button.isEnabled()
-    assert row.larger_button.isEnabled()
-    assert not row.reset_button.isEnabled()
-    assert row.value_label.text() == "100%"
+    card = wb.canvas_panel.text_scale_card
+    assert card.smaller_button.isEnabled()
+    assert card.larger_button.isEnabled()
+    assert not card.reset_button.isEnabled()
+    assert card.value_label.text() == "100%"
 
     wb.set_export_busy(True)
     assert not wb.canvas_popover.isVisible()
     assert not wb.ribbon.canvas_menu_button.isEnabled()
     assert not wb.ribbon.export_menu_button.isEnabled()
     assert not wb.ribbon.refresh_button.isEnabled()
-    assert not row.smaller_button.isEnabled()
-    assert not row.larger_button.isEnabled()
+    assert not card.smaller_button.isEnabled()
+    assert not card.larger_button.isEnabled()
 
     wb.set_export_busy(False)
     assert wb.ribbon.canvas_menu_button.isEnabled()
     assert wb.ribbon.export_menu_button.isEnabled()
     assert wb.ribbon.refresh_button.isEnabled()
-    assert row.smaller_button.isEnabled()
+    assert card.smaller_button.isEnabled()
 
 
 def test_busy_blocks_all_canvas_shortcuts(qapp, capture_spy) -> None:
@@ -786,9 +788,9 @@ def test_output_panel_reset_session_state_clears_result(qapp, capture_spy) -> No
     assert not panel.open_button.isVisible()
     assert not panel.elements_dialog.isVisible()
     assert not panel._busy
-    row = wb.canvas_panel.text_scale_row
-    assert row.larger_button.isEnabled()
-    assert not row.reset_button.isEnabled()
+    card = wb.canvas_panel.text_scale_card
+    assert card.larger_button.isEnabled()
+    assert not card.reset_button.isEnabled()
 
 
 def test_clear_canvas_closes_popovers_and_clears_view(qapp, capture_spy):

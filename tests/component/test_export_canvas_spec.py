@@ -36,6 +36,7 @@ def _panel_spec(snapshot, preferences: ExportPreferences):
             layout_mode=preferences.layout_mode,
             scale_styles=preferences.scale_styles,
             text_scale=preferences.text_scale,
+            line_width_scale=preferences.line_width_scale,
         )
         return panel.canvas_spec
     finally:
@@ -60,6 +61,10 @@ def _panel_spec(snapshot, preferences: ExportPreferences):
             id="current-source-size",
         ),
         pytest.param(
+            replace(ExportPreferences(), line_width_scale=1.05),
+            id="non-tier-line-width-snaps",
+        ),
+        pytest.param(
             replace(
                 ExportPreferences(),
                 preset=CanvasPreset.CUSTOM,
@@ -70,6 +75,7 @@ def _panel_spec(snapshot, preferences: ExportPreferences):
                 ratio_locked=False,
                 scale_styles=False,
                 text_scale=1.2,
+                line_width_scale=1.4,
             ),
             id="custom-contain",
         ),
@@ -88,6 +94,7 @@ def test_spec_matches_canvas_panel_for_saved_preferences(qapp, preferences) -> N
     assert actual.layout_mode == expected.layout_mode
     assert actual.scale_styles == expected.scale_styles
     assert actual.text_scale == pytest.approx(expected.text_scale)
+    assert actual.line_width_scale == pytest.approx(expected.line_width_scale)
     assert actual.margin_mm == pytest.approx(expected.margin_mm)
     assert actual.plot_frame.x_mm == pytest.approx(expected.plot_frame.x_mm)
     assert actual.plot_frame.y_mm == pytest.approx(expected.plot_frame.y_mm)
@@ -144,6 +151,16 @@ def test_stretch_and_contain_frames_differ(qapp) -> None:
     assert stretch.plot_frame.width_mm != pytest.approx(
         contain.plot_frame.width_mm
     )
+
+
+def test_line_width_scale_is_quantized_to_nearest_tier(qapp) -> None:
+    preferences = replace(ExportPreferences(), line_width_scale=1.05)
+    spec = canvas_spec_from_preferences(make_export_snapshot(), preferences)
+    assert spec.line_width_scale == pytest.approx(1.0)
+
+    preferences = replace(ExportPreferences(), line_width_scale=1.25)
+    spec = canvas_spec_from_preferences(make_export_snapshot(), preferences)
+    assert spec.line_width_scale == pytest.approx(1.4)
 
 
 def test_text_scale_is_quantized_to_0_1_step(qapp) -> None:

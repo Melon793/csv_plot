@@ -35,6 +35,7 @@ from src.core.export_math import (
     to_mm,
 )
 from src.core.export_models import (
+    LINE_WIDTH_SCALE_DEFAULT,
     TEXT_SCALE_DEFAULT,
     TEXT_SCALE_MAX,
     TEXT_SCALE_MIN,
@@ -48,8 +49,9 @@ from src.core.export_models import (
     LengthUnit,
     PlotFrame,
     Size2D,
+    quantize_line_width_scale,
 )
-from src.ui.export.text_scale_row import TextScaleRow
+from src.ui.export.text_scale_card import TextScaleCard
 from src.ui.theme import ACCENT, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
 
 logger = logging.getLogger(__name__)
@@ -255,6 +257,7 @@ class CanvasPanel(QWidget):
     preview_dark_changed = Signal(bool)
     text_scale_step_requested = Signal(float)
     text_scale_reset_requested = Signal()
+    line_width_scale_requested = Signal(float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -286,13 +289,16 @@ class CanvasPanel(QWidget):
         self._build_preview_card(root)
         root.addStretch(1)
 
-        # 文字大小行归工作台常驻布局：面板只创建并持有控件（与 scope_label
-        # 同口径，未挂进工作台前先隐藏，避免以未布局子控件浮在 (0,0)）。
-        self.text_scale_row = TextScaleRow(self)
-        self.text_scale_row.hide()
-        self.scale_styles_check = self.text_scale_row.scale_styles_check
-        self.text_scale_row.step_requested.connect(self.text_scale_step_requested.emit)
-        self.text_scale_row.reset_requested.connect(self.text_scale_reset_requested.emit)
+        # 字号/线宽卡片归工作台浮层：面板只创建并持有控件（与 scope_label
+        # 同口径，未挂进浮层前先隐藏，避免以未布局子控件浮在 (0,0)）。
+        self.text_scale_card = TextScaleCard(self)
+        self.text_scale_card.hide()
+        self.scale_styles_check = self.text_scale_card.scale_styles_check
+        self.text_scale_card.step_requested.connect(self.text_scale_step_requested.emit)
+        self.text_scale_card.reset_requested.connect(self.text_scale_reset_requested.emit)
+        self.text_scale_card.tier_requested.connect(
+            self.line_width_scale_requested.emit
+        )
 
         # 卡片/摘要只画容器面，复选框、下拉等仍走平台原生壳。
         self.setStyleSheet(
@@ -638,6 +644,7 @@ class CanvasPanel(QWidget):
         layout_mode: CanvasLayoutMode = CanvasLayoutMode.STRETCH,
         scale_styles: bool = True,
         text_scale: float = TEXT_SCALE_DEFAULT,
+        line_width_scale: float = LINE_WIDTH_SCALE_DEFAULT,
     ) -> None:
         """首个快照应用已保存的初始画布偏好；后续刷新仍保留当前画布。"""
 
@@ -662,6 +669,7 @@ class CanvasPanel(QWidget):
             background=background,
             scale_styles=bool(scale_styles),
             text_scale=self._quantize_text_scale(text_scale),
+            line_width_scale=quantize_line_width_scale(line_width_scale),
         )
         self._spec = replace(
             self._spec,
@@ -711,6 +719,7 @@ class CanvasPanel(QWidget):
             layout_mode=self._layout_mode(),
             scale_styles=self.scale_styles_check.isChecked(),
             text_scale=TEXT_SCALE_DEFAULT,
+            line_width_scale=LINE_WIDTH_SCALE_DEFAULT,
         )
 
     def _layout_frame(self, spec: CanvasSpec) -> PlotFrame:
@@ -743,6 +752,17 @@ class CanvasPanel(QWidget):
         steps = round(float(value) / TEXT_SCALE_STEP)
         clamped = min(TEXT_SCALE_MAX, max(TEXT_SCALE_MIN, steps * TEXT_SCALE_STEP))
         return round(clamped, 2)
+
+    def set_line_width_scale(self, value: float) -> None:
+        """切线宽档位；非档位值吸附到最近的一档。"""
+
+        if self._spec is None:
+            return
+        scale = quantize_line_width_scale(value)
+        if abs(scale - self._spec.line_width_scale) < 1e-9:
+            return
+        self._spec = replace(self._spec, line_width_scale=scale)
+        self._emit()
 
     def set_text_scale(self, value: float) -> None:
         if self._spec is None:

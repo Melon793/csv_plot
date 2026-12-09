@@ -359,6 +359,19 @@ class RibbonButton(QToolButton):
             painter.drawRect(QRectF(4, 3, 16, 18))
             painter.drawLine(QPointF(4, 8), QPointF(20, 8))
             painter.drawLine(QPointF(8, 3), QPointF(8, 8))
+        elif kind == "textsize":
+            # 大 A + 小 A：表达「字号/线宽」这一整体缩放。
+            # 早先画的是「A + 底部粗横线」（想表示线宽），但 16pt 下那根横线
+            # 紧贴 A 的基线，读起来就是一个下划线，线宽语义反而丢失；
+            # 改成大小两个 A 后，字号语义一眼可辨，线宽由按钮文案承担。
+            painter.drawPolyline(
+                [QPointF(2.5, 19), QPointF(8, 4), QPointF(13.5, 19)]
+            )
+            painter.drawLine(QPointF(4.6, 13.5), QPointF(11.4, 13.5))
+            painter.drawPolyline(
+                [QPointF(14.6, 19), QPointF(17.9, 9.6), QPointF(21.2, 19)]
+            )
+            painter.drawLine(QPointF(16.1, 15.8), QPointF(19.7, 15.8))
         elif kind == "chevron":
             painter.drawPolyline(
                 [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
@@ -458,6 +471,19 @@ class ExportRibbon(QObject):
             indicator=True,
         )
 
+        # 字号/线宽：与「画布」「导出」并列的第三个参数入口，浮层内容是
+        # TextScaleCard。按钮文案带当前倍率，随步进实时更新。
+        self.text_scale_button = self._bar(
+            self.top_bar,
+            self.top_bar.left_layout,
+            "字号/线宽",
+            "textsize",
+            "字号与线宽：随画布缩放的开关、字号倍率步进与线宽三档",
+            indicator=True,
+        )
+        # 预留最宽文案（130% + 粗档），步进/切档时按钮宽度不变，左簇不横向抖动。
+        self.text_scale_button.set_reserved_text("字号/线宽 · 130% · 粗")
+
         actions = self.top_bar.right_layout
         self.zoom_out_button = self._bar(
             self.top_bar,
@@ -544,6 +570,7 @@ class ExportRibbon(QObject):
 
         self.top_bar.track_compact(
             self.canvas_menu_button,
+            self.text_scale_button,
             self.zoom_percent_button,
             self.refresh_button,
             self.fit_button,

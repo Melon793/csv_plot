@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.export_models import (
+    LINE_WIDTH_SCALE_DEFAULT,
     TEXT_SCALE_DEFAULT,
     CanvasSpec,
     ExportSnapshot,
@@ -42,6 +43,7 @@ from src.core.export_settings import (
 )
 from src.core.settings import AppSettings, ConfigKey
 from src.ui.export.canvas_panel import CanvasPanel
+from src.ui.export.text_scale_card import line_width_tier_label
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
@@ -100,6 +102,9 @@ class ExportWorkbench(QWidget):
         self.ribbon.export_button.clicked.connect(self.export_requested.emit)
         self.ribbon.copy_button.clicked.connect(self._on_copy_button_clicked)
         self.ribbon.canvas_menu_button.clicked.connect(self._toggle_canvas_popover)
+        self.ribbon.text_scale_button.clicked.connect(
+            self._toggle_text_scale_popover
+        )
         self.ribbon.export_menu_button.clicked.connect(self._toggle_export_popover)
         root.addWidget(self.ribbon.top_bar)
 
@@ -160,9 +165,8 @@ class ExportWorkbench(QWidget):
         self.canvas_panel.preview_dark_changed.connect(self._on_dark_preview_changed)
         self.canvas_panel.text_scale_step_requested.connect(self._step_text_scale)
         self.canvas_panel.text_scale_reset_requested.connect(self._reset_text_scale)
-        # 文字大小行：创建方在画布面板，布局与可见/可用态归本窗口（§4.5）。
-        root.insertWidget(
-            root.indexOf(self.canvas_host), self.canvas_panel.text_scale_row
+        self.canvas_panel.line_width_scale_requested.connect(
+            self._set_line_width_scale
         )
         canvas_body = QWidget(self)
         canvas_body_layout = QVBoxLayout(canvas_body)
@@ -177,6 +181,10 @@ class ExportWorkbench(QWidget):
             subtitle=self.canvas_panel.scope_label,
         )
         self.canvas_popover.set_content(canvas_body)
+
+        # 字号/线宽浮层：内容是画布面板创建的卡片；高度按内容自适应。
+        self.text_scale_popover = Popover(self, width=380, title="字号/线宽")
+        self.text_scale_popover.set_content(self.canvas_panel.text_scale_card)
 
         self.output_panel = OutputPanel(self)
         self.output_panel.open_requested.connect(self.open_export_requested.emit)
@@ -195,6 +203,7 @@ class ExportWorkbench(QWidget):
         self.popovers = PopoverGroup(self)
         for popover in (
             self.canvas_popover,
+            self.text_scale_popover,
             self.export_popover,
         ):
             self.popovers.add(popover)
@@ -220,6 +229,12 @@ class ExportWorkbench(QWidget):
         # 当前可见时才隐藏它，若用 addWidget 的 QLabel 承载提示，窗口隐藏期间
         # 设置 showMessage 会被跳过隐藏，显示后两层文字叠画。
         self.status_bar.showMessage("样式与当前视图一致，版式按导出画布重新排版")
+        # 画布物理尺寸读数常驻状态栏右下：顶栏「画布」按钮只留比例名。
+        # 用 permanent widget——showMessage 的临时消息不会盖掉它。
+        self.size_readout = QLabel("", self)
+        self.size_readout.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.size_readout.setAccessibleName("画布尺寸")
+        self.status_bar.addPermanentWidget(self.size_readout)
         root.addWidget(self.status_bar)
         self._set_preview_enabled(False)
         self._sync_canvas_button()
@@ -234,7 +249,7 @@ class ExportWorkbench(QWidget):
     def _apply_narrow_layout(self) -> None:
         narrow = self.width() < 720
         self.snapshot_value.setVisible(not narrow)
-        self.canvas_panel.text_scale_row.hint_label.setVisible(not narrow)
+        # 字号/线宽的说明在固定宽度的浮层里，窄窗不再需要收起。
 
     @staticmethod
     def _available_geometry() -> QRectF:
@@ -307,6 +322,11 @@ class ExportWorkbench(QWidget):
             self.canvas_popover, self.ribbon.canvas_menu_button
         )
 
+    def _toggle_text_scale_popover(self) -> None:
+        self.popovers.toggle(
+            self.text_scale_popover, self.ribbon.text_scale_button
+        )
+
     def _toggle_export_popover(self) -> None:
         self.popovers.toggle(
             self.export_popover, self.ribbon.export_menu_button, align="right"
@@ -315,14 +335,28 @@ class ExportWorkbench(QWidget):
     def _sync_canvas_button(self) -> None:
         spec = self.canvas_panel.canvas_spec
         if self.canvas_view is None or spec is None:
-            text = "画布"
+            self.ribbon.canvas_menu_button.set_label("画布")
         else:
-            preset = self.canvas_panel.preset_combo.currentText()
-            unit = self.canvas_panel.unit_combo.currentText()
-            width = self.canvas_panel.width_spin.value()
-            height = self.canvas_panel.height_spin.value()
-            text = f"{preset} · {width:g}×{height:g} {unit}"
-        self.ribbon.canvas_menu_button.set_label(text)
+            # 顶栏只留比例名；精确尺寸属于详情，常驻状态栏右下。
+            self.ribbon.canvas_menu_button.set_label(
+                self.canvas_panel.preset_combo.currentText()
+            )
+        self._sync_size_readout()
+
+    def _sync_size_readout(self) -> None:
+        """状态栏右下的画布尺寸读数；与浮层摘要同源，避免两处口径漂移。"""
+
+        spec = self.canvas_panel.canvas_spec
+        if self.canvas_view is None or spec is None:
+            self.size_readout.setText("")
+            return
+        preset = self.canvas_panel.preset_combo.currentText()
+        unit = self.canvas_panel.unit_combo.currentText()
+        width = self.canvas_panel.width_spin.value()
+        height = self.canvas_panel.height_spin.value()
+        self.size_readout.setText(
+            f"{preset} · {width:.2f} × {height:.2f} {unit}"
+        )
 
     def _load_export_preferences(self) -> None:
         raw = AppSettings().get_value(ConfigKey.EXPORT_WORKBENCH_PREFERENCES, "")
@@ -353,6 +387,7 @@ class ExportWorkbench(QWidget):
                 ratio_locked=spec.ratio_locked,
                 scale_styles=spec.scale_styles,
                 text_scale=spec.text_scale,
+                line_width_scale=spec.line_width_scale,
                 include_elements=self.output_panel.include_elements,
                 budget=self.output_panel.budget,
             )
@@ -513,6 +548,11 @@ class ExportWorkbench(QWidget):
             return
         self.canvas_panel.set_text_scale(spec.text_scale + delta)
 
+    def _set_line_width_scale(self, value: float) -> None:
+        if self._export_busy:
+            return
+        self.canvas_panel.set_line_width_scale(value)
+
     def _reset_text_scale(self) -> None:
         if self._export_busy:
             return
@@ -524,15 +564,47 @@ class ExportWorkbench(QWidget):
     def _sync_text_scale_controls(self) -> None:
         spec = self.canvas_panel.canvas_spec
         has_canvas = self.canvas_view is not None and spec is not None
-        row = self.canvas_panel.text_scale_row
-        # 无快照时整行隐藏（没有画布就没有倍率概念）。
-        row.setVisible(has_canvas)
-        row.sync_state(
+        card = self.canvas_panel.text_scale_card
+        # 无快照时卡片内容不可用（没有画布就没有倍率概念），入口按钮同步禁用。
+        card.setVisible(has_canvas)
+        card.sync_state(
             has_canvas=has_canvas,
             scale_styles=bool(spec.scale_styles) if spec is not None else True,
             scale=spec.text_scale if spec is not None else TEXT_SCALE_DEFAULT,
+            line_width_scale=(
+                spec.line_width_scale
+                if spec is not None
+                else LINE_WIDTH_SCALE_DEFAULT
+            ),
             busy=self._export_busy,
         )
+        self.ribbon.text_scale_button.setEnabled(
+            has_canvas and not self._export_busy
+        )
+        self.ribbon.text_scale_button.set_label(
+            self._text_scale_button_text(spec, has_canvas=has_canvas)
+        )
+
+    @staticmethod
+    def _text_scale_button_text(
+        spec: CanvasSpec | None, *, has_canvas: bool
+    ) -> str:
+        """顶栏「字号/线宽」按钮文案。
+
+        带当前字号倍率；线宽偏离标准档时补上档位名（默认档不占顶栏宽度）；
+        固定 96DPI 态标「固定」。
+        """
+
+        if not has_canvas or spec is None:
+            return "字号/线宽"
+        if not spec.scale_styles:
+            return "字号/线宽 · 固定"
+        text = f"字号/线宽 · {round(spec.text_scale * 100)}%"
+        # 线宽档位只在偏离标准时出现：默认档不占顶栏宽度。
+        tier = line_width_tier_label(spec.line_width_scale)
+        if tier != "标准":
+            text = f"{text} · {tier}"
+        return text
 
     def set_scope(self, scope: ExportScope) -> None:
         self.canvas_panel.set_scope(scope)
@@ -625,6 +697,7 @@ class ExportWorkbench(QWidget):
                 layout_mode=preferences.layout_mode,
                 scale_styles=preferences.scale_styles,
                 text_scale=preferences.text_scale,
+                line_width_scale=preferences.line_width_scale,
             )
             self._restore_canvas_preferences = False
             spec = self.canvas_panel.canvas_spec

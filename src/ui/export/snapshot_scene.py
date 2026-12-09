@@ -11,6 +11,7 @@ import html
 import math
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 
 import numpy as np
 import pyqtgraph as pg
@@ -44,6 +45,7 @@ from src.core.export_models import (
     CursorTextSnapshot,
     CurveSnapshot,
     DEFAULT_EXPORT_ELEMENTS,
+    LINE_WIDTH_SCALE_DEFAULT,
     TEXT_SCALE_DEFAULT,
     ExportSnapshot,
     LegendEntrySnapshot,
@@ -184,6 +186,18 @@ def _restore_pen_style(pen: QPen, spec: PenSnapshot) -> bool:
         pen.dashOffset(),
     )
     return before != after
+
+
+def _scaled_pen(spec: PenSnapshot, factor: float) -> PenSnapshot:
+    """按线宽档位放大笔宽；其余字段原样保留。
+
+    data-space 图元的笔宽落在数据单位里（不经过 mm 换算），档位只能直接
+    乘在源宽度上；px-mode 与轴/框线走 _line_px_to_mm 换算，无需在这里乘。
+    """
+
+    if factor == 1.0:
+        return spec
+    return replace(spec, width_px=spec.width_px * factor)
 
 
 def _data_pen(spec: PenSnapshot, *, coordinate_scale: float) -> QPen:
@@ -559,9 +573,39 @@ class _SnapshotAxisItem(pg.AxisItem):
     都在 mm 空间参与密度判断。最终设备缩放只由 CanvasPainter 应用一次。
     """
 
-    def __init__(self, *args, px_to_mm: float = _PX_TO_MM, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        px_to_mm: float = _PX_TO_MM,
+        text_scale: float = 1.0,
+        **kwargs,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._px_to_mm = float(px_to_mm)
+        # 刻度密度的参考字号倍率：拥挤度判定按 100% 字号算，字号变化不再
+        # 改刻度间隔与标签数量（见 generateDrawSpecs）。
+        self._text_scale = float(text_scale) if text_scale > 1e-9 else 1.0
+
+    def generateDrawSpecs(self, painter):
+        """按参考字号决定刻度密度，字号放大不再挤掉更细一级的刻度标签。
+
+        pyqtgraph 用「标签总高 ÷ 轴长」估算拥挤度：字号一大，标签变高，
+        就判定「塞不下」并整级丢掉更细的刻度（实测 130% 时 Y 轴从 1 单位
+        一格退化成 5 单位一格，读数粒度被字号改掉）。这里把测量用的字号
+        换成 100% 的参考字号，密度只由数据范围与轴长决定；绘制仍用真实
+        字号（pyqtgraph 的 drawPicture 会重新设字体），字照样变大。
+        """
+
+        font = self.style["tickFont"]
+        if font is None or abs(self._text_scale - 1.0) < 1e-9:
+            return super().generateDrawSpecs(painter)
+        reference = QFont(font)
+        reference.setPointSizeF(font.pointSizeF() / self._text_scale)
+        self.style["tickFont"] = reference
+        try:
+            return super().generateDrawSpecs(painter)
+        finally:
+            self.style["tickFont"] = font
 
     def set_device_scale(self, scale_x: float, scale_y: float) -> None:
         # QPicture 仍须在预览、PNG、SVG 或不同 DPI 之间失效；设备参数
@@ -647,9 +691,21 @@ class SnapshotScene:
         if abs(value - 1.0) < 1e-9:
             value = 1.0
         self._text_scale = value
+        # 线宽档位：只作用于描边，不进字号链路（字号倍率与线宽互不牵制）。
+        self._line_width_factor = float(
+            getattr(canvas, "line_width_scale", LINE_WIDTH_SCALE_DEFAULT)
+        )
         # 版框相对源控件放大的比例；开关关闭时为 1，拉伸态取两轴几何均值。
+        self._frame_scale = self._compute_frame_scale()
         self._style_scale = self._compute_style_scale()
         self._px_to_mm = _PX_TO_MM * self._style_scale
+        # 描边系数：笔宽单独一条换算线。字号倍率不再乘在描边上（两者解耦），
+        # 这里只乘画布放大比与线宽档位。
+        self._line_px_to_mm = (
+            _PX_TO_MM
+            * min(4.0, max(0.05, self._frame_scale))
+            * self._line_width_factor
+        )
         self.plot_items: dict[str, pg.PlotItem] = {}
         self.curve_items: dict[str, pg.PlotDataItem] = {}
         self.legend_items: dict[str, QGraphicsWidget] = {}
@@ -666,7 +722,10 @@ class SnapshotScene:
             tuple[object, PenSnapshot, Callable[[], QPen | None], bool]
         ] = []
         self._axis_device_scale: tuple[float, float] | None = None
-        self._device_style_scale = self._px_to_mm
+        # 笔宽归一化除数走描边系数，符号尺寸/渐变除数走文本系数：线宽档位
+        # 只该影响笔宽，符号大小仍随字号与画布倍率。
+        self._device_style_scale = self._line_px_to_mm
+        self._device_symbol_scale = self._px_to_mm
         self._device_prepared = False
         self._symbol_device_scale: tuple[float, float, float] | None = None
         self._device_symbols: list[tuple[object, float, Callable[[float], None]]] = []
@@ -721,8 +780,8 @@ class SnapshotScene:
         self._overlay_items.clear()
         self._device_prepared = False
 
-    def _compute_style_scale(self) -> float:
-        """版框相对源控件放大的倍率；关闭开关时返回 1。
+    def _compute_frame_scale(self) -> float:
+        """版框相对源控件放大的倍率（不含文字倍率）；关闭开关时返回 1。
 
         源控件整块（含轴标签/图例）对应内容框，`plot_rect_normalized` 在同一坐标系下
         切分子图，因此内容框 ÷ 源尺寸就是样式该跟随的倍率。含入/手动框保比例，两轴
@@ -746,9 +805,17 @@ class SnapshotScene:
             if math.isfinite(ratio) and ratio > 0.0:
                 ratios.append(ratio)
         if not ratios:
-            return min(4.0, max(0.05, self._text_scale))
-        scale = math.sqrt(ratios[0] * ratios[1]) if len(ratios) == 2 else ratios[0]
-        return min(4.0, max(0.05, scale * self._text_scale))
+            return 1.0
+        return math.sqrt(ratios[0] * ratios[1]) if len(ratios) == 2 else ratios[0]
+
+    def _compute_style_scale(self) -> float:
+        """字号/几何倍率＝版框放大比 × 文字倍率（钳在 0.05–4.0）。
+
+        文字倍率只作用在这一侧；描边那一侧由 _line_px_to_mm 单独计算，
+        两者互不影响。
+        """
+
+        return min(4.0, max(0.05, self._frame_scale * self._text_scale))
 
     def _plot_frame_for(
         self, content_frame: PlotFrame, normalized: tuple[float, float, float, float]
@@ -790,7 +857,7 @@ class SnapshotScene:
                             f"曲线 {curve.var_name}: 成品样式超出闭合域：{exc}"
                         ) from exc
                     symbol_scale = (
-                        self._device_style_scale
+                        self._device_symbol_scale
                         if curve.px_mode and self._device_prepared
                         else 1.0
                     )
@@ -798,9 +865,10 @@ class SnapshotScene:
                         item,
                         logical_scale=self._device_style_scale,
                         symbol_scale=(
-                            self._device_style_scale if curve.px_mode else 1.0
+                            self._device_symbol_scale if curve.px_mode else 1.0
                         ),
                         symbol_size_scale=symbol_scale,
+                        line_factor=self._line_width_factor,
                     )
                     assert_style_equal(
                         curve_style_from_snapshot(curve),
@@ -888,7 +956,7 @@ class SnapshotScene:
         )
         for index, (expected, actual) in enumerate(zip(cursor.points, roles["point"])):
             symbol_scale = (
-                self._device_style_scale
+                self._device_symbol_scale
                 if expected.px_mode and self._device_prepared
                 else 1.0
             )
@@ -908,12 +976,12 @@ class SnapshotScene:
                         actual.opts.get("pen"),
                         logical_scale=self._device_style_scale
                         if expected.px_mode
-                        else 1.0,
+                        else self._line_width_factor,
                     ),
                     "brush": brush_style_dict(
                         actual.opts.get("brush"),
                         logical_scale=(
-                            self._device_style_scale if expected.px_mode else 1.0
+                            self._device_symbol_scale if expected.px_mode else 1.0
                         ),
                     ),
                 },
@@ -1082,7 +1150,8 @@ class SnapshotScene:
             scale_y = scale_x
         if not (scale_x > 0.0 and scale_y > 0.0):
             raise ValueError("设备缩放必须为正")
-        self._device_style_scale = self._px_to_mm * scale_x
+        self._device_style_scale = self._line_px_to_mm * scale_x
+        self._device_symbol_scale = self._px_to_mm * scale_x
         self._device_prepared = True
         self._axis_device_scale = None
         self._prepare_scaled_symbols(scale_x, scale_y)
@@ -1096,7 +1165,7 @@ class SnapshotScene:
             pen = QPen(current_pen)
             # 源线宽/符号边框均按 96 DPI 逻辑像素捕获；pxMode 只改变散点
             # 坐标与尺寸空间，不豁免输出 DPI 换算。
-            coordinate_scale = self._px_to_mm * scale_x
+            coordinate_scale = self._line_px_to_mm * scale_x
             item.prepareGeometryChange()
             if isinstance(item, _SnapshotCurveItem):
                 item.preview_width_px = None
@@ -1140,7 +1209,7 @@ class SnapshotScene:
         _require_gui_thread("预览场景设备准备")
         if not scale > 0.0 or not pixel_dpr > 0.0:
             raise ValueError("设备缩放必须为正")
-        px_to_device = self._px_to_mm * scale
+        px_to_device = self._line_px_to_mm * scale
         # 范围刚变化（尤其信号被阻断的 setRange）时子层矩阵可能还没落地，
         # 先同步再读 deviceTransform，否则首帧的笔宽补偿用的是旧缩放。
         self._sync_view_matrices()
@@ -1263,7 +1332,9 @@ class SnapshotScene:
         item = pg.PlotItem(
             axisItems={
                 name: _SnapshotAxisItem(
-                    orientation=name, px_to_mm=self._px_to_mm
+                    orientation=name,
+                    px_to_mm=self._px_to_mm,
+                    text_scale=self._text_scale,
                 )
                 for name in ("bottom", "left", "top", "right")
             }
@@ -1441,7 +1512,7 @@ class SnapshotScene:
             if not axis_visible.get(name, False):
                 continue
             pen = _pen(
-                getattr(plot.axis, name).pen, coordinate_scale=self._px_to_mm
+                getattr(plot.axis, name).pen, coordinate_scale=self._line_px_to_mm
             )
             if pen.style() == Qt.PenStyle.NoPen:
                 continue
@@ -1470,7 +1541,7 @@ class SnapshotScene:
         # 源轴尺寸按整个 PlotItem 布局归一化。水平轴宽度不能再次占满
         # frame.width，否则左右轴宽度会被叠加，重建后版框横向膨胀。
         # 拉伸态按源轴绝对尺寸还原再乘样式倍率：轴条不随画布宽度同比变粗，
-        # 只随字号/线宽的统一样式倍率 k 等比放大，其余空间交给 ViewBox。
+        # 只随字号/几何倍率等比放大（描边另有线宽档位），其余空间交给 ViewBox。
         stretch = self.canvas.layout_mode == CanvasLayoutMode.STRETCH
         axis_widths: dict[str, float] = {}
         for name in ("left", "right"):
@@ -1520,8 +1591,8 @@ class SnapshotScene:
             # 轴线由 _create_frame_lines 按同一支笔显式绘制；轴自身不画线，
             # 否则会多出一条落在 PlotItem 边界外（1mm 外扩）的重复线。
             axis.setPen(QPen(Qt.PenStyle.NoPen))
-            axis.setTextPen(_pen(style.text_pen, coordinate_scale=self._px_to_mm))
-            axis.setTickPen(_pen(style.tick_pen, coordinate_scale=self._px_to_mm))
+            axis.setTextPen(_pen(style.text_pen, coordinate_scale=self._line_px_to_mm))
+            axis.setTickPen(_pen(style.tick_pen, coordinate_scale=self._line_px_to_mm))
             axis.setStyle(
                 showValues=visible and style.show_values,
                 tickLength=int(round(style.tick_length_px * self._px_to_mm)),
@@ -1649,7 +1720,7 @@ class SnapshotScene:
             dash_offset=curve.dash_offset,
         )
         pen = (
-            _data_pen(pen_spec, coordinate_scale=self._px_to_mm)
+            _data_pen(pen_spec, coordinate_scale=self._line_px_to_mm)
             if curve.has_pen or curve.curve_visible
             else None
         )
@@ -1679,9 +1750,12 @@ class SnapshotScene:
             pen=pen,
             symbol=symbol,
             symbolSize=curve.symbol_size,
-            symbolPen=_data_pen(curve.symbol_pen, coordinate_scale=self._px_to_mm)
+            symbolPen=_data_pen(curve.symbol_pen, coordinate_scale=self._line_px_to_mm)
             if curve.px_mode
-            else _pen(curve.symbol_pen, coordinate_scale=1.0),
+            else _pen(
+                _scaled_pen(curve.symbol_pen, self._line_width_factor),
+                coordinate_scale=1.0,
+            ),
             symbolBrush=symbol_brush,
             pxMode=curve.px_mode,
             useCache=curve.scatter_use_cache,
@@ -1939,7 +2013,7 @@ class SnapshotScene:
             pos=cursor.x_value,
             angle=90.0,
             movable=False,
-            pen=_data_pen(line_spec, coordinate_scale=self._px_to_mm),
+            pen=_data_pen(line_spec, coordinate_scale=self._line_px_to_mm),
         )
         attach(line, "line")
         self._track_pen(line, line_spec, lambda: line.pen)
@@ -1958,9 +2032,12 @@ class SnapshotScene:
                 symbol=point.symbol,
                 size=point.size_px,
                 pxMode=point.px_mode,
-                pen=_data_pen(point.pen, coordinate_scale=self._px_to_mm)
+                pen=_data_pen(point.pen, coordinate_scale=self._line_px_to_mm)
                 if point.px_mode
-                else _pen(point.pen, coordinate_scale=1.0),
+                else _pen(
+                    _scaled_pen(point.pen, self._line_width_factor),
+                    coordinate_scale=1.0,
+                ),
                 brush=point_brush,
                 useCache=False,
             )
@@ -1980,7 +2057,7 @@ class SnapshotScene:
             leader_item = _SnapshotCurveItem(
                 [point[0] for point in leader.points],
                 [point[1] for point in leader.points],
-                pen=_data_pen(leader.pen, coordinate_scale=self._px_to_mm),
+                pen=_data_pen(leader.pen, coordinate_scale=self._line_px_to_mm),
                 connect="finite",
             )
             attach(leader_item, "leader")
@@ -2079,7 +2156,7 @@ class SnapshotScene:
             orientation=pg.LinearRegionItem.Vertical,
             movable=False,
             brush=QBrush(color),
-            pen=_data_pen(region.pen, coordinate_scale=self._px_to_mm),
+            pen=_data_pen(region.pen, coordinate_scale=self._line_px_to_mm),
         )
         for line in item.lines:
             line.setMovable(False)

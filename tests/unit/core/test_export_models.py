@@ -134,6 +134,22 @@ def test_canvas_text_scale_defaults_and_validates_range() -> None:
             CanvasSpec(**base, text_scale=value)
 
 
+def test_canvas_line_width_scale_defaults_and_validates_range() -> None:
+    base = dict(
+        size=Size2D(25.4, 25.4),
+        preset=CanvasPreset.CUSTOM,
+        unit="mm",
+        ratio_locked=True,
+        plot_frame=PlotFrame(0.0, 0.0, 25.4, 25.4),
+    )
+    assert CanvasSpec(**base).line_width_scale == 1.0
+    assert CanvasSpec(**base, line_width_scale=0.7).line_width_scale == 0.7
+    assert CanvasSpec(**base, line_width_scale=1.4).line_width_scale == 1.4
+    for value in (0.59, 1.51, float("nan"), float("inf"), True, "1.4"):
+        with pytest.raises(ValueError, match="线宽倍率"):
+            CanvasSpec(**base, line_width_scale=value)
+
+
 def test_size_rejects_non_positive_and_non_finite():
     for width, height in ((0, 1), (1, -1), (float("nan"), 1), (1, float("inf"))):
         with pytest.raises(ValueError):
