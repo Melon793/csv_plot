@@ -793,6 +793,7 @@ class PlotVariableEditorDialog(QDialog):
             var_names=list(loader.var_names),
             units=units,
             validity=getattr(main_window, "data_validity", None) or {},
+            loader=loader,
         )
 
     def _on_variable_selected(self, var_name: str):

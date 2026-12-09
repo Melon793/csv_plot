@@ -25,10 +25,11 @@ from src.core.keyword_match import KeywordMatcher
 from src.ui import theme
 from src.ui.identity_labels import (
     bare_name,
+    load_original_name_index,
     load_source_index,
     source_short_label,
 )
-from src.ui.tooltip_text import var_tooltip
+from src.ui.tooltip_text import identity_tooltip
 
 from src.core.logger import get_logger
 from PySide6.QtWidgets import (
@@ -182,14 +183,23 @@ class VariableSearchBar(QWidget):
         """
         super().__init__(parent)
         self._all_var_names: list[str] = list(var_names)
-        self._lower_names: list[str] = [n.lower() for n in self._all_var_names]
         self._units: dict[str, str] = dict(units) if units else {}
         self._validity: dict[str, int] = dict(validity) if validity else {}
         # C4：内部名不得外泄 —— 候选显示名走裸名 +（同名兄弟的）来源徽标
         self._loader = loader
         self._source_index = load_source_index(loader)
+        # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
+        self._name_index = load_original_name_index(loader)
+        # R1：匹配源**只有裸名**（与左栏一致）：内部名不参与匹配，
+        # ECU / 设备 / 来源同样不进搜索语料
+        self._lower_names: list[str] = [
+            bare_name(name, loader, index=self._name_index).lower()
+            for name in self._all_var_names
+        ]
         self._bare_counts = Counter(
-            bare_name(name, loader) for name in self._all_var_names
+            bare_name(name, loader, index=self._name_index)
+            for name in self._all_var_names
         )
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
         self._all_validity_unknown: bool = all(v == -2 for v in self._validity.values())
@@ -383,6 +393,7 @@ class VariableSearchBar(QWidget):
         var_names: list[str],
         units: dict[str, str],
         validity: dict[str, int],
+        loader=None,
     ):
         """就地更新数据源（数据重载/新加载场景）
 
@@ -390,10 +401,27 @@ class VariableSearchBar(QWidget):
         全量重建（重新过滤+排序）。数据集已替换，重建列表与滚动条复位
         是正确语义。
 
+        loader 是**新数据源**：换文件后 loader 实例已替换，旧 loader 的
+        裸名 / 来源索引全部失效，不刷新就会拿旧文件的裸名去匹配新变量。
+        缺省时保留当前 loader（只换变量集合的调用方）。
+
         由 PlotVariableEditorDialog.refresh_data_source 在加载完成后调用。
         """
         self._all_var_names = list(var_names)
-        self._lower_names = [n.lower() for n in self._all_var_names]
+        if loader is not None:
+            self._loader = loader
+            self._source_index = load_source_index(loader)
+            self._name_index = load_original_name_index(loader)
+        # R1：匹配源**只有裸名**（与左栏一致）
+        self._lower_names = [
+            bare_name(name, self._loader, index=self._name_index).lower()
+            for name in self._all_var_names
+        ]
+        # 同名兄弟计数随数据源变化（徽标显示的依据）
+        self._bare_counts = Counter(
+            bare_name(name, self._loader, index=self._name_index)
+            for name in self._all_var_names
+        )
         self._units = dict(units) if units else {}
         self._validity = dict(validity) if validity else {}
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
@@ -455,6 +483,10 @@ class VariableSearchBar(QWidget):
 
         与左侧变量列表 hide_non_matching 的 AND 逻辑不同：搜索栏用 OR，
         让用户输入多个关键字时能扩大搜索范围而非收窄。
+
+        R1：匹配语料**只有裸名**（_lower_names 由裸名小写而来），与左栏
+        口径完全一致。内部名不参与匹配，ECU / 设备 / 来源也不进语料；
+        同名兄弟的裸名相同，贴裸名会命中全部同名兄弟。
         """
         q = query.strip()
         if not q:
@@ -517,11 +549,11 @@ class VariableSearchBar(QWidget):
     def _display_name(self, var_name: str) -> str:
         """候选显示名：裸名；同名兄弟追加来源短标签。
 
-        C4：候选列表原先直接显示内部名（MDF 的 Name_G{gi}_Dev 形态），
+        C4：候选列表原先直接显示内部名（MDF 的 Name_ECU_Dev 形态），
         用户会看到一串后缀。裸名在组内重名时会重复，因此重复时补来源
         短标签，与变量列表（C3）保持同一口径。
         """
-        base = bare_name(var_name, self._loader)
+        base = bare_name(var_name, self._loader, index=self._name_index)
         if self._bare_counts.get(base, 0) > 1:
             badge = source_short_label(
                 self._loader, var_name, self._source_index
@@ -594,7 +626,15 @@ class VariableSearchBar(QWidget):
 
             item = QListWidgetItem(self._build_display_text(var_name, is_existing))
             # 提示不带 "(已添加)" 后缀：状态只影响显示文本，不影响完整名
-            item.setToolTip(var_tooltip(var_name, self._units.get(var_name, "")))
+            item.setToolTip(
+                identity_tooltip(
+                    self._loader,
+                    var_name,
+                    self._units.get(var_name, ""),
+                    self._source_index,
+                    self._name_index,
+                )
+            )
             item.setData(Qt.ItemDataRole.UserRole, var_name)
             item.setData(Qt.ItemDataRole.UserRole + 1, valid)
             item.setData(Qt.ItemDataRole.UserRole + 2, is_existing)

@@ -100,9 +100,9 @@ def _pw(mw):
 
 
 def _export_template_dict(mw):
-    assert _pw(mw).plot_variable("Press_G0")
+    assert _pw(mw).plot_variable("Press_ECU_A_Dev1")
     cfg = mw.plot_config_manager.export_current_config(mw)
-    assert "Press_G0" in cfg.pages[0].plots[0].curve_identities
+    assert "Press_ECU_A_Dev1" in cfg.pages[0].plots[0].curve_identities
     return cfg.to_dict()
 
 
@@ -130,10 +130,11 @@ def test_normal_apply_announces_remap(
     qapp.processEvents()
 
     assert len(calls) == 1, "匹配、套用和播报必须复用同一 resolved 快照"
-    assert mw._message_text == "已套用模板[身份模板] · 匹配 100%（自动重映射 1 条）"
+    # 名字自带设备段 → 跨文件套用零重映射
+    assert mw._message_text == "已套用模板[身份模板] · 匹配 100%"
     assert mw._message_level == "info"
-    assert "Press_G1" in _pw(mw).curves
-    assert "Press_G0" not in _pw(mw).curves
+    assert "Press_ECU_A_Dev1" in _pw(mw).curves
+    assert "Press_ECU_B_Dev2" not in _pw(mw).curves
 
 
 def test_forced_apply_announces_remap(mdf_window, qapp, qtbot, mdf_files, monkeypatch):
@@ -157,10 +158,10 @@ def test_forced_apply_announces_remap(mdf_window, qapp, qtbot, mdf_files, monkey
 
     assert mw._message_text == (
         "已套用模板[身份模板] · 匹配 25%（3 个变量缺失）"
-        "（自动重映射 1 条）（3 条身份矛盾降占位）"
+        "（3 条身份矛盾降占位）"
     )
     assert mw._message_level == "warn"
-    assert "Press_G1" in _pw(mw).curves
+    assert "Press_ECU_A_Dev1" in _pw(mw).curves
 
 
 def test_auto_restore_announces_remap(mdf_window, qapp, mdf_files):
@@ -175,7 +176,7 @@ def test_auto_restore_announces_remap(mdf_window, qapp, mdf_files):
     from src.core.plot_config import PlotSessionConfig
     cfg = PlotSessionConfig.from_dict(cfg_dict)
     mw.file_loader_manager._announce_auto_restore(cfg, list(mw.loader.var_names))
-    assert mw._message_text == "已自动恢复上次布局 · 匹配 100%（自动重映射 1 条）"
+    assert mw._message_text == "已自动恢复上次布局 · 匹配 100%"
     assert mw._message_level == "info"
 
 
@@ -195,8 +196,10 @@ def test_auto_restore_full_flow_remaps(mdf_window, qapp, qtbot, mdf_files):
 
     load(b)
     qtbot.waitUntil(lambda: "自动恢复" in mw._message_text, timeout=TIMEOUT)
-    assert mw._message_text == "已自动恢复上次布局 · 匹配 100%（自动重映射 1 条）"
-    qtbot.waitUntil(lambda: "Press_G1" in _pw(mw).curves, timeout=TIMEOUT)
+    assert mw._message_text == "已自动恢复上次布局 · 匹配 100%"
+    qtbot.waitUntil(
+        lambda: "Press_ECU_A_Dev1" in _pw(mw).curves, timeout=TIMEOUT
+    )
 
 
 def test_should_apply_auto_save_counts_remap(mdf_window, mdf_files):
@@ -214,9 +217,9 @@ def test_should_apply_auto_save_counts_remap(mdf_window, mdf_files):
     should, reason = asm.should_apply_auto_save(list(mw.loader.var_names), mw.loader)
     assert should is True
     assert "100%" in reason
-    # 旧口径（不传 loader）：Press_G0 在 B 中同名仍在（BL-1 风险本身），
+    # 旧口径（不传 loader）：同名曲线在 B 中仍在（BL-1 风险本身），
     # ratio 同为 100%——差别不在放行而在绑定正确性：传 loader 时套用
-    # 画的是 Press_G1（bar），见 test_auto_restore_full_flow_remaps。
+    # 画的是 bar 那条，见 test_auto_restore_full_flow_remaps。
     should_old, reason_old = asm.should_apply_auto_save(list(mw.loader.var_names))
     assert should_old is True
     assert "100%" in reason_old
@@ -227,7 +230,7 @@ def test_reload_behavior_unchanged(mdf_window, qapp, qtbot, mdf_files):
     mw, load = mdf_window
     a, _b = mdf_files
     load(a)
-    assert _pw(mw).plot_variable("Press_G0")
+    assert _pw(mw).plot_variable("Press_ECU_A_Dev1")
     qtbot.waitUntil(lambda: not mw._is_loading_new_data, timeout=TIMEOUT)
     version_before = mw._data_version
 
@@ -236,7 +239,7 @@ def test_reload_behavior_unchanged(mdf_window, qapp, qtbot, mdf_files):
     qtbot.waitUntil(lambda: not mw._is_loading_new_data, timeout=TIMEOUT)
     qapp.processEvents()
 
-    assert list(_pw(mw).curves) == ["Press_G0"]
+    assert list(_pw(mw).curves) == ["Press_ECU_A_Dev1"]
     assert "自动重映射" not in mw._message_text
 
 
@@ -296,7 +299,7 @@ def _export_nosi_template(mw, curves):
     for name in curves:
         assert _pw(mw).plot_variable(name)
     cfg = mw.plot_config_manager.export_current_config(mw)
-    assert "Press_G0" in cfg.pages[0].plots[0].curve_identities
+    assert "Press_~1" in cfg.pages[0].plots[0].curve_identities
     return cfg.to_dict()
 
 
@@ -305,7 +308,7 @@ def test_fail_closed_normal_path_announces(mdf_window_nosi, qapp, nosi_files):
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
-    cfg_dict = _export_nosi_template(mw, ["Press_G0", "Speed"])
+    cfg_dict = _export_nosi_template(mw, ["Press_~1", "Speed"])
     load(b)
     qapp.processEvents()
 
@@ -317,16 +320,16 @@ def test_fail_closed_normal_path_announces(mdf_window_nosi, qapp, nosi_files):
     )
     assert mw._message_level == "info"
     assert "Speed" in _pw(mw).curves
-    assert "Press_G1" in _pw(mw).curves
-    assert "Press_G0" not in _pw(mw).curves
-    assert "Press_G0" not in _pw(mw).invalid_curves
+    assert "Press_~1_C1" in _pw(mw).curves
+    assert "Press_~1" not in _pw(mw).curves
+    assert "Press_~1" not in _pw(mw).invalid_curves
 
 
 def test_fail_closed_forced_path_announces(mdf_window_nosi, qapp, nosi_files, monkeypatch):
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
-    cfg_dict = _export_nosi_template(mw, ["Press_G0"])
+    cfg_dict = _export_nosi_template(mw, ["Press_~1"])
     load(b)
     qapp.processEvents()
 
@@ -342,15 +345,15 @@ def test_fail_closed_forced_path_announces(mdf_window_nosi, qapp, nosi_files, mo
         "已套用模板[身份模板] · 匹配 100%（自动重映射 1 条）"
     )
     assert mw._message_level == "info"
-    assert "Press_G1" in _pw(mw).curves
-    assert "Press_G0" not in _pw(mw).invalid_curves
+    assert "Press_~1_C1" in _pw(mw).curves
+    assert "Press_~1" not in _pw(mw).invalid_curves
 
 
 def test_fail_closed_auto_restore_announces(mdf_window_nosi, qapp, nosi_files):
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
-    cfg_dict = _export_nosi_template(mw, ["Press_G0"])
+    cfg_dict = _export_nosi_template(mw, ["Press_~1"])
     load(b)
     qapp.processEvents()
 
@@ -368,7 +371,7 @@ def test_fail_closed_auto_save_requires_r8(mdf_window_nosi, nosi_files):
     mw, load = mdf_window_nosi
     a, b = nosi_files
     load(a)
-    cfg_dict = _export_nosi_template(mw, ["Press_G0"])
+    cfg_dict = _export_nosi_template(mw, ["Press_~1"])
     asm = mw.plot_config_manager.auto_save_manager
     asm.set_auto_save_enabled(True)
     from src.core.plot_config import PlotSessionConfig

@@ -35,6 +35,10 @@ logger = get_logger("data.mdf")
 # 仅在 comment 含 "<raster>" 子串时才走正则，避免数千通道的无谓开销。
 _RASTER_RE = re.compile(r"<raster>([^<]+)</raster>")
 
+#: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
+#: 采集侧视为空，不得当成 ECU 参与命名。
+_ASAMMDF_ARTIFACT_SOURCE = "Channel inserted by Python Script"
+
 # 字符串/字节流类 data_type，这类通道不可数值统计与绘图。
 # 为何不能只看 dtype_fmt：MDF4 的可变长字符串在记录里存的是指向
 # SDblock 的索引，asammdf 因此把 dtype_fmt 报为 uint64（实测合成文件：
@@ -100,6 +104,11 @@ class MDFLazyLoader:
         # 换 loader 即自然重建，无需额外失效逻辑。
         self._group_fp_cache: dict[int, dict] = {}
         self._source_index: dict[str, dict] | None = None
+        # 「显示名 → 原始名」索引按 loader 实例缓存：整表 1.2 万条，
+        # 每次现取会把「打开多变量表」拖到秒级。
+        self._original_name_index: dict[str, str] | None = None
+        # HD 注释里的设备白名单（通道名后缀推断设备的护栏），按实例缓存。
+        self._hd_devices_cache: frozenset[str] | None = None
 
         self._validate_file()
         logger.info("开始加载 MDF 文件: %s (%.1f MB)", path, self._file_size / 1024 / 1024)
@@ -373,15 +382,66 @@ class MDFLazyLoader:
                 )
         return tokens
 
+    def _conflict_tokens(self, conflict_names: set[str], members: dict) -> dict:
+        """重名通道的「设备段」标识：{ecu}_{device} / {device} / ~{ci}。
+
+        **不含组号**：组号随文件漂移，进了变量名模板就不可移植（R3）。
+
+        设备段取来源身份（SI.name 的 ECU + SI.path 的设备）；设备缺失或
+        互异时整组退到通道号段（两种形态互斥：_sanitize_token 把 ~ 映射
+        成 _，设备段不可能含 ~）。
+        """
+        tokens: dict = {}
+        buckets: dict[str, list[tuple[int, int]]] = {}
+        for (gi, pure_name), metas in members.items():
+            if pure_name not in conflict_names:
+                continue
+            for meta in metas:
+                buckets.setdefault(pure_name, []).append(
+                    (gi, meta.channel_index)
+                )
+        for items in buckets.values():
+            ids = []
+            for gi, ci in items:
+                chans = getattr(self._mdf.groups[gi], "channels", None) or []
+                if ci < 0 or ci >= len(chans):
+                    ids.append(("", ""))
+                    continue
+                src = getattr(chans[ci], "source", None)
+                ecu = str(getattr(src, "name", "") or "").strip()
+                if ecu == _ASAMMDF_ARTIFACT_SOURCE:
+                    # asammdf 写入合成通道时注入的伪影源名，不是 ECU
+                    ecu = ""
+                path = str(getattr(src, "path", "") or "").strip()
+                ids.append(
+                    (self._sanitize_token(ecu), self._sanitize_token(path))
+                )
+            full = [
+                # 设备与 ECU 都有 → "{ecu}_{dev}"；只有其一 → 用那一个。
+                # 此前设备缺失就整段丢弃（连 ECU 一起丢），模板键退化成
+                # 「裸名 + 通道号」，而通道号随组内布局漂移，跨录制不可用。
+                f"{ecu}_{dev}" if (ecu and dev) else (ecu or dev)
+                for (ecu, dev) in ids
+            ]
+            # 设备缺失或互异 → 整组退到通道号段
+            use_device = (
+                bool(full) and all(full) and len(set(full)) == len(full)
+            )
+            for (gi, ci), token in zip(items, full):
+                tokens[(gi, ci)] = token if use_device else f"~{ci}"
+        return tokens
+
     def _build_aggregated_properties(self):
         """构建聚合后的显示名与元数据。
 
         命名规则（三级）：
 
         1. 全局唯一的通道 -> 裸名（原名）；
-        2. 跨组重名（组内唯一）-> `原名_G{gi}`（既有契约，不变）；
-        3. 组内重名 -> `原名_G{gi}_{来源标识}`（设备；缺失或重复时用
-           `~{channel_index}`）。
+        2. 重名 -> `原名_{来源标识}`（设备 / ECU；两者皆无或互异时用
+           `~{channel_index}`）；
+        3. 派生名再撞车 -> `原名_{来源标识}_C{n}` 确定性兜底。
+
+        **名字里不含组号**：组号随文件漂移，进了名字模板就不可移植（R3）。
 
         唯一性守卫按**通道**判定（`is_literal` = 本通道的裸名全局唯一），
         而不是按名字字符串：派生名可能恰好与某个字面名同名，这时要改的
@@ -401,7 +461,7 @@ class MDFLazyLoader:
         conflict_names = {k for k, v in name_counts.items() if v > 1}
 
         members = self._name_members()
-        group_tokens = self._within_group_tokens(members)
+        conflict_tokens = self._conflict_tokens(conflict_names, members)
 
         # 字面名优先保号：全局唯一通道的裸名先占位，派生名撞上时改派生名。
         reserved = {n for n, c in name_counts.items() if c == 1}
@@ -416,16 +476,13 @@ class MDFLazyLoader:
                 pure_name = meta.name
                 token = ""
                 if pure_name in conflict_names:
-                    if len(members.get((gi, pure_name), ())) == 1:
-                        # 跨组重名（既有行为不变）
-                        base = f"{pure_name}_G{gi}"
-                    else:
-                        # 组内重名：追加来源标识
-                        token = group_tokens.get(
-                            (gi, meta.channel_index),
-                            f"~{meta.channel_index}",
-                        )
-                        base = f"{pure_name}_G{gi}_{token}"
+                    # 重名：改用「裸名 + 设备段」区分，**不带组号** ——
+                    # 组号随文件漂移，进了名字模板就不可移植（R3）。
+                    token = conflict_tokens.get(
+                        (gi, meta.channel_index),
+                        f"~{meta.channel_index}",
+                    )
+                    base = f"{pure_name}_{token}"
                 else:
                     base = pure_name
                 # is_literal 表示「本通道自己拥有这个裸名」（全局唯一）
@@ -466,20 +523,17 @@ class MDFLazyLoader:
                 display_name = assigned.get((gi, meta.channel_index), pure_name)
                 rename_reason = ""
                 if display_name != pure_name:
-                    if len(members.get((gi, pure_name), ())) == 1:
-                        rename_reason = "cross_group"
-                    else:
-                        # 形态判定用 token 表，不靠显示名里是否含 "~{ci}"：
-                        # 通道**原名**本身可能带 "~"（如通道就叫 Odd~2），
-                        # 那时派生名里也会出现 "~ci"，按字符串判会误分类。
-                        token = group_tokens.get(
-                            (gi, meta.channel_index)
-                        ) or f"~{meta.channel_index}"
+                    # 改名原因（机器可读）：来源标识段 / 通道号段 / 唯一性兜底。
+                    # 语义随「名字不再带组号」同步改写。
+                    token = conflict_tokens.get((gi, meta.channel_index)) or ""
+                    if token and display_name == f"{pure_name}_{token}":
                         rename_reason = (
-                            "within_group_ch"
+                            "channel_suffix"
                             if token.startswith("~")
-                            else "within_group"
+                            else "source_suffix"
                         )
+                    else:
+                        rename_reason = "collision_suffix"
                 aggregated_meta = VarMetadata(
                     name=display_name,
                     unit=meta.unit,
@@ -696,6 +750,7 @@ class MDFLazyLoader:
                 if container is not None:
                     container.clear()
             self._source_index = None
+            self._original_name_index = None
             # 上面只清容器，两份 LRU 的字节账要单独归零（直接赋值：__del__ 走到
             # 早期构造失败态时这两个属性可能还不存在）
             self._signal_cache_bytes = 0
@@ -790,8 +845,8 @@ class MDFLazyLoader:
         """返回变量所属的 channel group 索引。
 
         Args:
-            display_name: 变量的显示名称（可能含 ``_G{gi}`` 后缀；
-                组内重名时是 ``_G{gi}_{来源标识}``）
+            display_name: 变量的显示名称（重名时带来源段 / 通道号段后缀，
+                如 ``Press_ECU_A_Dev1`` / ``Press_~1``；**不含组号**）
 
         Returns:
             int: channel group 索引
@@ -918,6 +973,64 @@ class MDFLazyLoader:
                 getattr(self._mdf, "header", None), self._HEADER_ATTRS
             )
 
+    def get_original_name_index(self) -> dict[str, str]:
+        """返回 显示名 → 原始通道名 的索引（显示层降级兜底）。
+
+        与 ``get_source_index`` 同形：一次性取整表，调用方缓存后在 loader
+        关闭时仍能还原裸名（``get_metadata`` 在关闭后必然抛错）。
+
+        首次调用时建表并缓存（按 loader 实例）：整表 1.2 万条，每次现取
+        会把「打开多变量表 / 反复右键复制」拖到秒级。
+
+        Returns:
+            dict[str, str]: 显示名 → 原始通道名（副本）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            if self._original_name_index is None:
+                self._original_name_index = {
+                    meta.name: (meta.original_name or meta.name)
+                    for meta in self._metadata
+                }
+            return dict(self._original_name_index)
+
+    def _hd_device_list(self) -> frozenset[str]:
+        """HD 注释里的设备白名单（按 loader 实例缓存）。
+
+        通道名后缀推断设备时要它当护栏：只有 ``Devices:`` 清单里列出的
+        名字才算设备（实测真实文件里 ``CalcDev`` 这类计算设备不带冒号）。
+        """
+        if self._hd_devices_cache is None:
+            header = self._block_attrs(
+                getattr(self._mdf, "header", None), self._HEADER_ATTRS
+            )
+            self._hd_devices_cache = parse_hd_devices(header.get("comment"))
+        return self._hd_devices_cache
+
+    def _resolved_device(self, ch, cg_info) -> str:
+        """该通道的设备标识：SI.path 优先，缺失时按通道名后缀推断。
+
+        口径必须与 ``get_source_index`` 完全一致：R5 映射写回取的是来源
+        索引，匹配侧（``identity_from_channel_info``）读的是这里。两侧
+        口径不同就会「别名写进模板却永远不命中」——SI.path 缺失、只能从
+        通道名后缀推设备时尤其明显。
+        """
+        src = getattr(ch, "source", None)
+        source = (
+            {
+                "name": getattr(src, "name", "") or "",
+                "path": getattr(src, "path", "") or "",
+            }
+            if src is not None
+            else {}
+        )
+        fields = source_fields(
+            {"name": getattr(ch, "name", "") or "", "source": source},
+            cg_info,
+            self._hd_device_list(),
+        )
+        return str(fields.get("device") or "")
+
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
 
@@ -987,9 +1100,9 @@ class MDFLazyLoader:
         """列出指定 channel group 内的全部变量名（聚合后显示名，按通道顺序）。
 
         必须读 self._metadata（聚合后）而不是 _raw_metadata：后者存的是文件里的
-        原始通道名，跨组重名时表格列名是 Press_G0/Press_G1（见
+        原始通道名，跨组重名时表格列名是 Press_~1/Press_~1_C1（见
         _build_aggregated_properties 的 conflict_names 分支），组内重名时是
-        Press_G0_CAN_Monitoring_1（追加来源标识），用原始名去 get_series 会
+        Press_ECU_A_Dev1（追加来源段），用原始名去 get_series 会
         KeyError。时间通道在聚合时已被排除，无需再过滤。
 
         未知 group 返回空列表（与 get_group_time_array 对越界 group 的宽容处理
@@ -1174,6 +1287,16 @@ class MDFLazyLoader:
             cg_info = self._block_attrs(cg, self._CG_ATTRS)
             cg_info["channel_count"] = len(channels)
 
+            source = self._block_attrs(
+                getattr(ch, "source", None), self._SOURCE_ATTRS
+            )
+            resolved_device = self._resolved_device(ch, cg_info)
+            if resolved_device:
+                # 解析后的设备标识（SI.path 优先、缺失时按通道名后缀推断），
+                # 与 get_source_index 同口径：身份匹配与 R5 映射写回必须用
+                # 同一套 device，否则别名写进模板也命中不了。
+                source["device"] = resolved_device
+
             return {
                 "meta": meta,
                 "version": version,
@@ -1181,7 +1304,7 @@ class MDFLazyLoader:
                 "is_numeric": bool(is_numeric),
                 "channel": self._block_attrs(ch, self._CHANNEL_ATTRS),
                 "channel_group": cg_info,
-                "source": self._block_attrs(getattr(ch, "source", None), self._SOURCE_ATTRS),
+                "source": source,
                 "conversion": self._block_attrs(
                     getattr(ch, "conversion", None), self._CONV_ATTRS
                 ),

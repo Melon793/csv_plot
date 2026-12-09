@@ -314,7 +314,11 @@ def page(env):
 # --------------------------------------------------------------------------
 @pytest.fixture()
 def mdf_loader(qapp, tmp_path):
-    """合成 MDF4：G0 Press_G0(bar) 12 点 @0.1s；G1 Press_G1(degC) 6 点 @0.2s。"""
+    """合成 MDF4：G0 组 Press_~1(bar) 12 点 @0.1s；G1 组 Press_~1_C1(degC) 6 点 @0.2s。
+
+    显示名**不含组号**（组号随文件漂移，进了名字模板就不可移植），
+    故两条同名兄弟靠「通道号段 + 兜底序号」区分。
+    """
     path = write_mdf(tmp_path / "tab.mf4", version="4.10", n=12)
     return MDFLazyLoader(str(path))
 

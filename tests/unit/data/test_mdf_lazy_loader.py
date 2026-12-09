@@ -74,19 +74,19 @@ class TestTimeBaseMetadata:
 
         合成数据 12 点、间隔 0.1 s → t 范围 0~1.1 s → (12-1)/1.1 = 10 Hz。
         """
-        meta = loader4.get_metadata("Press_G0")
+        meta = loader4.get_metadata("Press_~1")
         assert meta is not None
         assert meta.effective_rate_hz == pytest.approx(10.0, rel=1e-6)
 
     def test_sample_count_and_time_range_filled(self, loader4):
-        meta = loader4.get_metadata("Press_G0")
+        meta = loader4.get_metadata("Press_~1")
         assert meta.sample_count == 12
         assert meta.time_min == pytest.approx(0.0)
         assert meta.time_max == pytest.approx(1.1)
 
     def test_second_group_has_own_time_base(self, loader4):
         """每个组的时间基准独立：第二组 6 点、间隔 0.2 s → 5 Hz。"""
-        meta = loader4.get_metadata("Press_G1")
+        meta = loader4.get_metadata("Press_~1_C1")
         assert meta.sample_count == 6
         assert meta.time_max == pytest.approx(1.0)
         assert meta.effective_rate_hz == pytest.approx(5.0, rel=1e-6)
@@ -98,7 +98,7 @@ class TestTimeBaseMetadata:
         ``effective_rate_hz`` 是两个独立事实，前者来自文件声明、
         后者由数据推算，合成数据只有后者。
         """
-        meta = loader4.get_metadata("Press_G0")
+        meta = loader4.get_metadata("Press_~1")
         assert meta.nominal_raster_s is None
 
     def test_empty_group_has_zero_samples(self, loader4):
@@ -120,22 +120,22 @@ class TestTimeBaseMetadata:
 class TestAggregateRenaming:
     def test_duplicate_names_across_groups_get_suffix(self, loader4):
         names = loader4.var_names
-        assert "Press_G0" in names
-        assert "Press_G1" in names
+        assert "Press_~1" in names
+        assert "Press_~1_C1" in names
         assert "Press" not in names
 
     def test_original_name_preserved(self, loader4):
         """改进 F 的数据基础：用户按原始名搜索时窗口能显示歧义来源。"""
-        assert loader4.get_metadata("Press_G0").original_name == "Press"
-        assert loader4.get_metadata("Press_G1").original_name == "Press"
+        assert loader4.get_metadata("Press_~1").original_name == "Press"
+        assert loader4.get_metadata("Press_~1_C1").original_name == "Press"
 
     def test_unique_name_keeps_original(self, loader4):
         assert loader4.get_metadata("State").original_name == "State"
 
     def test_renamed_channels_keep_distinct_units(self, loader4):
         """改名后两个通道的单位仍各自正确，证明索引映射未错位。"""
-        assert loader4.get_metadata("Press_G0").unit == "bar"
-        assert loader4.get_metadata("Press_G1").unit == "degC"
+        assert loader4.get_metadata("Press_~1").unit == "bar"
+        assert loader4.get_metadata("Press_~1_C1").unit == "degC"
 
 
 # ---------------------------------------------------------------------------
@@ -166,12 +166,12 @@ class TestVersionAwareEnum:
 
     def test_mdf3_numeric_channel_not_enum(self, loader3):
         """MDF3 的 ct=65535 (NONE) 不得判为枚举。"""
-        info = loader3.get_channel_info("Press_G0")
+        info = loader3.get_channel_info("Press_~1")
         assert info["conversion"]["conversion_type"] == 65535
         assert info["meta"].is_enum is False
 
     def test_mdf4_numeric_channel_not_enum(self, loader4):
-        info = loader4.get_channel_info("Press_G0")
+        info = loader4.get_channel_info("Press_~1")
         assert info["meta"].is_enum is False
 
 
@@ -203,7 +203,7 @@ class TestStringChannelDetection:
         assert "字符串索引" in info["dtype"]
 
     def test_numeric_channel_dtype_not_annotated(self, loader4):
-        assert loader4.get_channel_info("Press_G0")["dtype"] == "float32"
+        assert loader4.get_channel_info("Press_~1")["dtype"] == "float32"
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +219,7 @@ class TestGetChannelInfo:
     )
 
     def test_returns_all_sections(self, loader4):
-        info = loader4.get_channel_info("Press_G0")
+        info = loader4.get_channel_info("Press_~1")
         for key in self.REQUIRED_KEYS:
             assert key in info, f"缺少 {key}"
 
@@ -229,12 +229,12 @@ class TestGetChannelInfo:
 
     def test_channel_group_carries_cycles(self, loader4):
         """cycles_nr 挂在 CGBLOCK 上而非 Group 对象（曾踩过的坑）。"""
-        cg = loader4.get_channel_info("Press_G0")["channel_group"]
+        cg = loader4.get_channel_info("Press_~1")["channel_group"]
         assert cg["cycles_nr"] == 12
         assert cg["channel_count"] == 4  # time + Press + State + Label
 
     def test_time_base_mirrors_metadata(self, loader4):
-        info = loader4.get_channel_info("Press_G0")
+        info = loader4.get_channel_info("Press_~1")
         tb = info["time_base"]
         meta = info["meta"]
         assert tb["sample_count"] == meta.sample_count
@@ -242,7 +242,7 @@ class TestGetChannelInfo:
         assert tb["nominal_raster_s"] == meta.nominal_raster_s
 
     def test_file_section_reports_group_count(self, loader4):
-        fi = loader4.get_channel_info("Press_G0")["file"]
+        fi = loader4.get_channel_info("Press_~1")["file"]
         assert fi["path"] == str(loader4._path)
         assert fi["size"] > 0
         assert fi["group_count"] >= 3
@@ -258,7 +258,7 @@ class TestGetChannelInfo:
         另一版无此属性时 getattr 置 None —— 锁的是**键在**，不是值在。
         """
         for loader in (loader3, loader4):
-            ch = loader.get_channel_info("Press_G0")["channel"]
+            ch = loader.get_channel_info("Press_~1")["channel"]
             assert "description" in ch, f"{loader} 的 channel 缺 description"
             assert "display_names" in ch, f"{loader} 的 channel 缺 display_names"
 
@@ -435,9 +435,9 @@ class TestCloseHardening:
 
 class TestGetSamplesChunked:
     def test_offset_and_count_honoured(self, loader4):
-        full = np.asarray(loader4.get_samples_chunked("Press_G0", 0, -1))
-        head = np.asarray(loader4.get_samples_chunked("Press_G0", 0, 4))
-        tail = np.asarray(loader4.get_samples_chunked("Press_G0", 8, 4))
+        full = np.asarray(loader4.get_samples_chunked("Press_~1", 0, -1))
+        head = np.asarray(loader4.get_samples_chunked("Press_~1", 0, 4))
+        tail = np.asarray(loader4.get_samples_chunked("Press_~1", 8, 4))
         assert full.size == 12
         assert head.size == 4
         assert tail.size == 4
@@ -446,9 +446,9 @@ class TestGetSamplesChunked:
 
     def test_chunks_cover_whole_channel_without_gap(self, loader4):
         """分块统计的正确性前提：各块拼接后与全量一致。"""
-        full = np.asarray(loader4.get_samples_chunked("Press_G0", 0, -1))
+        full = np.asarray(loader4.get_samples_chunked("Press_~1", 0, -1))
         parts = [
-            np.asarray(loader4.get_samples_chunked("Press_G0", off, 5))
+            np.asarray(loader4.get_samples_chunked("Press_~1", off, 5))
             for off in (0, 5, 10)
         ]
         np.testing.assert_allclose(np.concatenate(parts), full)
@@ -474,7 +474,7 @@ class TestGetSamplesChunked:
         （单条 1.7 MB、上限 256 条）。
         """
         loader4.clear_cache()
-        loader4.get_samples_chunked("Press_G0", 0, -1)
+        loader4.get_samples_chunked("Press_~1", 0, -1)
         assert len(loader4._signal_cache) == 0
 
 
@@ -490,9 +490,9 @@ class TestGroupLevelAccess:
     合成文件结构（write_mdf n=12, with_single_shot_group=True,
     with_empty_group=True）：
     - Group 0 (NormalGroup,  comment="synthetic test group")
-        → Press_G0, State, Label
+        → Press_~1, State, Label
     - Group 1 (DupGroup,     comment="duplicate channel name group")
-        → Press_G1
+        → Press_~1_C1
     - Group 2 (SingleShotGroup, comment="SingleShotGroup") — 被 loader 跳过
     - Group 3 (EmptyGroup,   comment="empty reserved group")
         → EmptyCh（0 采样点）
@@ -502,13 +502,13 @@ class TestGroupLevelAccess:
 
     def test_get_var_group_index_first_group(self, loader4):
         """Group 0 中的变量应返回 group_index=0。"""
-        assert loader4.get_var_group_index("Press_G0") == 0
+        assert loader4.get_var_group_index("Press_~1") == 0
         assert loader4.get_var_group_index("State") == 0
         assert loader4.get_var_group_index("Label") == 0
 
     def test_get_var_group_index_second_group(self, loader4):
         """Group 1 中的变量应返回 group_index=1。"""
-        assert loader4.get_var_group_index("Press_G1") == 1
+        assert loader4.get_var_group_index("Press_~1_C1") == 1
 
     def test_get_var_group_index_empty_group(self, loader4):
         """空组中的变量也应正确返回其 group 索引。"""
@@ -567,14 +567,14 @@ class TestGroupLevelAccess:
     # -- get_group_variables ------------------------------------------------
 
     def test_get_group_variables_returns_display_names(self, loader4):
-        """必须返回聚合后显示名 Press_G0，而不是文件里的原始通道名 Press。
+        """必须返回聚合后显示名 Press_~1，而不是文件里的原始通道名 Press。
 
         表格列名用的就是显示名，调用方拿原始名去 get_series 会 KeyError；
         而 _raw_metadata 恰好存的也是原始名，这一步读错来源不会报错、只会在
         跨组重名的真实文件上静默加错列。
         """
-        assert loader4.get_group_variables(0) == ["Press_G0", "State", "Label"]
-        assert loader4.get_group_variables(1) == ["Press_G1"]
+        assert loader4.get_group_variables(0) == ["Press_~1", "State", "Label"]
+        assert loader4.get_group_variables(1) == ["Press_~1_C1"]
         assert "Press" not in loader4.get_group_variables(0)
 
     def test_get_group_variables_excludes_time_channel(self, loader4):
@@ -600,18 +600,18 @@ class TestGroupLevelAccess:
     # -- search_variables ---------------------------------------------------
 
     def test_search_variables_matches_press(self, loader4):
-        """搜索 'press' 应匹配 Press_G0 和 Press_G1（大小写不敏感）。"""
+        """搜索 'press' 应匹配 Press_~1 和 Press_~1_C1（大小写不敏感）。"""
         results = loader4.search_variables("press")
         names = [r[0] for r in results]
-        assert "Press_G0" in names
-        assert "Press_G1" in names
+        assert "Press_~1" in names
+        assert "Press_~1_C1" in names
 
     def test_search_variables_returns_group_info(self, loader4):
         """搜索结果应包含正确的 group_index 和 group_label。"""
-        results = loader4.search_variables("Press_G0")
+        results = loader4.search_variables("Press_~1")
         assert len(results) >= 1
         name, gi, label = results[0]
-        assert name == "Press_G0"
+        assert name == "Press_~1"
         assert gi == 0
         assert "NormalGroup" in label
 

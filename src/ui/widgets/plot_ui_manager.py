@@ -77,6 +77,7 @@ from src.ui.drag_drop import (
 )
 from src.ui.identity_labels import (
     bare_name,
+    copy_bare_names,
     load_source_index,
     source_short_label,
 )
@@ -481,7 +482,11 @@ class LegendTextBrowser(QTextBrowser):
             return
         main_window = pw.window()
         if chosen is act_copy:
-            QApplication.clipboard().setText(var_name)
+            QApplication.clipboard().setText(
+                copy_bare_names(
+                    getattr(main_window, "loader", None), [var_name]
+                )
+            )
         elif chosen is act_remove:
             from src.ui.undo_commands import (
                 CurveRemoveCommand,
@@ -555,7 +560,11 @@ class LegendTextBrowser(QTextBrowser):
         if not invalid or var_name not in invalid:
             return
         if chosen is act_copy:
-            QApplication.clipboard().setText(var_name)
+            QApplication.clipboard().setText(
+                copy_bare_names(
+                    getattr(pw.window(), "loader", None), [var_name]
+                )
+            )
         elif chosen is act_remove:
             from src.ui.undo_commands import (
                 InvalidRemoveCommand,
@@ -994,7 +1003,11 @@ class LegendTextBrowser(QTextBrowser):
         elif chosen is act_remove:
             self._delete_selection_with_confirm(selection)
         elif chosen is act_copy:
-            QApplication.clipboard().setText("、".join(selection))
+            QApplication.clipboard().setText(
+                copy_bare_names(
+                    getattr(main_window, "loader", None), selection, sep="、"
+                )
+            )
         elif chosen is act_clear:
             # 页级清空：返回是否真清到东西，避免「什么都没清却播报」
             clear_page = getattr(pw, "clear_page_selection", None)

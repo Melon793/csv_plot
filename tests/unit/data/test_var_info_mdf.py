@@ -76,7 +76,7 @@ class TestMdfSnapshot:
         「测量组 / 报文」行），因此列入固定集合；它只在 MDF 路径出现，
         CSV 路径由 test_no_mdf_blocks_leak_into_csv_snapshot 守住。
         """
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0", generation=3)
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1", generation=3)
         assert set(snap.sections) == {
             "基本信息",
             "归属信息",
@@ -86,16 +86,16 @@ class TestMdfSnapshot:
 
     def test_attribution_section_follows_basic_section(self, mdf4_loader):
         """渲染顺序即 dict 插入顺序：归属块紧跟基本信息。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         assert list(snap.sections)[:2] == ["基本信息", "归属信息"]
 
     def test_mdf3_snapshot_also_carries_attribution(self, mdf3_loader):
-        snap = var_info.build_snapshot(mdf3_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf3_loader, "Press_~1")
         assert "归属信息" in snap.sections
 
     def test_merged_blocks_no_longer_exist(self, mdf4_loader):
         """被合并的四个块名不得残留，否则 Markdown 导出会出现空块。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         for gone in (
             "通道 (CNBLOCK)",
             "通道组 (CGBLOCK)",
@@ -107,8 +107,8 @@ class TestMdfSnapshot:
     def test_basic_section_row_order(self, mdf4_loader):
         """行序按用户关注顺序固定，不得回退成按 MDF 块结构排列。
 
-        刻意取 State 而不是 Press_G0：工厂的 with_dup_group 会让 Press 跨组
-        重名而被改名为 Press_G0 / Press_G1，多出「原始通道名」与「名称
+        刻意取 State 而不是 Press_~1：工厂的 with_dup_group 会让 Press 跨组
+        重名而被改名为 Press_~1 / Press_~1_C1，多出「原始通道名」与「名称
         改写原因」两个条件行。State 唯一且为数值列，正好得到完整的
         16 行固定序列；条件行另有专测覆盖。
         """
@@ -139,7 +139,7 @@ class TestMdfSnapshot:
         有效性：页头摘要与 snapshot_to_markdown 首行；
         转换类型：「转换规则 (CCBLOCK)」块。
 
-        用 State 而不是 Press_G0：后者在合成 fixture 里没有 CCBLOCK
+        用 State 而不是 Press_~1：后者在合成 fixture 里没有 CCBLOCK
         （只得到“无转换块”占位行），无法证明转换类型仍可见。
         """
         snap = var_info.build_snapshot(mdf4_loader, "State")
@@ -151,15 +151,15 @@ class TestMdfSnapshot:
         assert "转换类型" in conv
 
     def test_generation_propagated(self, mdf4_loader):
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0", generation=7)
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1", generation=7)
         assert snap.generation == 7
 
     def test_source_kind_is_mdf(self, mdf4_loader):
-        assert var_info.build_snapshot(mdf4_loader, "Press_G0").source_kind == "mdf"
+        assert var_info.build_snapshot(mdf4_loader, "Press_~1").source_kind == "mdf"
 
     def test_snapshot_carries_no_stats(self, mdf4_loader):
         """快照刻意不含统计字段，避免与 var_stats_cache 形成两份真相。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         assert not hasattr(snap, "stats")
         assert not hasattr(snap, "min")
 
@@ -171,7 +171,7 @@ class TestMdfSnapshot:
         assert rows == {str(k): v for k, v in ENUM_TEXTS.items()}
 
     def test_enum_section_absent_for_numeric_channel(self, mdf4_loader):
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         assert "枚举映射 (CCBLOCK)" not in snap.sections
 
     def test_conversion_section_states_no_conversion(self, mdf4_loader):
@@ -186,12 +186,13 @@ class TestMdfSnapshot:
 
         用户按原始名 "Press" 搜索会找不到变量，必须告知名称已被改写。
         """
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G1")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1_C1")
         rows = dict(snap.sections["基本信息"])
         assert snap.original_name == "Press"
-        assert rows["变量名（聚合显示名）"] == "Press_G1"
+        assert rows["变量名（聚合显示名）"] == "Press_~1_C1"
         assert rows["原始通道名"] == "Press"
-        assert "跨通道组重名" in rows["名称改写原因"]
+        # 改名原因跟着机器可读的 rename_reason 走（新语义：来源段 / 通道号段 / 兜底序号）
+        assert "派生名撞车" in rows["名称改写原因"]
 
     def test_unique_name_has_no_renaming_rows(self, mdf4_loader):
         snap = var_info.build_snapshot(mdf4_loader, "State")
@@ -221,7 +222,7 @@ class TestMdfSnapshot:
         正是 VarMetadata.sampling_rate_hz 语义修复要在 UI 上体现的场景。
         删掉这两行等于让那次修复彻底不可见。
         """
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         rows = dict(snap.sections["基本信息"])
         assert "10" in rows["有效采样率"]
         # 标称采样间隔在合成 fixture 里恒为 "-"：MDF4 的 raster 藏在 CN
@@ -233,7 +234,7 @@ class TestMdfSnapshot:
 
     def test_master_channel_name_row_dropped(self, mdf4_loader):
         """master 通道名实测恒为 "time"，合并时作为冗余行删除。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         basic = dict(snap.sections["基本信息"])
         assert "master 通道名" not in basic
 
@@ -249,10 +250,10 @@ class TestMdfSnapshot:
         """
         import time
 
-        var_info.build_snapshot(mdf4_loader, "Press_G0")  # 预热
+        var_info.build_snapshot(mdf4_loader, "Press_~1")  # 预热
         t0 = time.perf_counter()
         for _ in range(20):
-            var_info.build_snapshot(mdf4_loader, "Press_G0")
+            var_info.build_snapshot(mdf4_loader, "Press_~1")
         per_call_ms = (time.perf_counter() - t0) / 20 * 1000
         assert per_call_ms < 5.0, f"单次快照 {per_call_ms:.3f} ms 超出预期"
 
@@ -315,7 +316,7 @@ class TestMdfAttributionSection:
         assert "\n" not in dict(snap.sections["基本信息"])["通道注释"]
 
     @staticmethod
-    def file_rows(loader, var_name="Press_G0") -> dict[str, str]:
+    def file_rows(loader, var_name="Press_~1") -> dict[str, str]:
         snap = var_info.build_snapshot(loader, var_name)
         return dict(snap.sections["文件信息 (HDBLOCK)"])
 

@@ -50,6 +50,8 @@ class ProposalContext:
     group_ref: str = ""
     group_fp: dict | None = None
     siblings: list[str] | None = None
+    #: L0.5 设备别名（R5）：{ecu, device}，用户在映射弹窗里选定的设备。
+    alias: dict | None = None
 
 
 @dataclass
@@ -239,6 +241,7 @@ def propose_resolutions(
             set(blocked_set),
             group_fp=context.group_fp,
             siblings=context.siblings,
+            alias=context.alias,
         )
         if dem:
             # 与级联同口径（template_identity._resolve_identity_snapshot）：
@@ -304,6 +307,7 @@ def propose_identities(config, loader) -> list[CurveProposal]:
             seen.add(id(plot))
             identities = plot.curve_identities or {}
             fingerprints = plot.group_fingerprints or {}
+            aliases = plot.device_aliases or {}
             blocked = frozenset(plot.invalid_curves or ())
             # R3 作用域：同一 plot 内的旧名；不同 plot 的同名 _G 数字
             # 属于不同组，不能跨 plot 合并。
@@ -327,6 +331,7 @@ def propose_identities(config, loader) -> list[CurveProposal]:
                                 fingerprints.get(group_ref) if group_ref else None
                             ),
                             siblings=siblings,
+                            alias=aliases.get(name),
                         ),
                     )
                 )

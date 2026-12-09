@@ -122,10 +122,10 @@ def test_rename_suffix_is_explained_rather_than_mysteriously_appended(blf_loader
     basic = _rows(var_info.build_snapshot(loader, name), "基本信息")
     assert basic["变量名（聚合显示名）"] == name
     assert basic["原始通道名"] == "EngineSpeed"
-    # 行文案沿用 MDF 侧的「跨通道组重名」措辞：BLF 的组 = 报文桶，同一套
-    # 骨架下这句话依旧成立，刻意不另开一份文案以免两处漂移。
+    # BLF 侧的改名原因是「追加报文名前缀」——与 MDF 侧的来源段/通道号段
+    # 是两套语义，各自说清，不共用一句含糊文案。
     assert "名称改写原因" in basic
-    assert "组" in basic["名称改写原因"]
+    assert "报文名" in basic["名称改写原因"]
 
 
 # ---------------------------------------------------------------------------

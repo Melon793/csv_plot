@@ -522,6 +522,54 @@ def write_mdf(
     return Path(out)
 
 
+def write_mdf_channels(
+    path: Path | str,
+    groups: list[tuple[str, list[tuple[str, str, str, str]]]],
+    *,
+    version: str = "4.10",
+    n: int = 8,
+) -> Path:
+    """写入「结构完全自定义」的合成 MDF：逐组指定 ECU / 设备 / 单位。
+
+    与 :func:`write_mdf` 的分工：``write_mdf`` 用固定开关组合覆盖常规
+    形态；本工厂只固定「通道名 + 来源信息」，用来构造跨录制漂移场景 ——
+    「同名但单位变了」「只有 ECU 没有设备」这类形态没法用开关组合表达。
+
+    Args:
+        path: 目标路径（扩展名会被 asammdf 改写）
+        groups: ``[(组名, [(通道名, ECU, 设备, 单位), ...]), ...]``；
+            ECU / 设备传空串表示该来源信息缺失（v3 无 SI 块时也是空）。
+        version: MDF 版本（``'4.10'`` / ``'3.30'``）
+        n: 每个通道的采样点数
+
+    Returns:
+        asammdf 实际写出的 Path
+    """
+    from asammdf import MDF, Signal, Source
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mdf = MDF(version=version)
+    t = np.arange(n, dtype=np.float64) * 0.1
+    for acq_name, channels in groups:
+        signals = []
+        for ch_name, ecu, device, unit in channels:
+            signals.append(Signal(
+                np.linspace(1.0, 2.0, n).astype(np.float32),
+                t,
+                name=ch_name,
+                unit=unit,
+                source=Source(
+                    name=ecu, path=device, comment="",
+                    source_type=1, bus_type=0,
+                ),
+            ))
+        mdf.append(signals, acq_name=acq_name, comment=acq_name)
+    out = mdf.save(str(path), overwrite=True)
+    mdf.close()
+    return Path(out)
+
+
 # ---------------------------------------------------------------------------
 # CAN 数据库（DBC / ARXML）与 BLF 合成
 # ---------------------------------------------------------------------------

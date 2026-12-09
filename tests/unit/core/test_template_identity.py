@@ -10,6 +10,7 @@ import pytest
 
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
 from src.core.template_identity import (
+    _Resolver,
     identity_from_channel_info,
     resolve_identities,
 )
@@ -102,6 +103,63 @@ class TestL0:
             curve_identities={"Press_G0": mdf_identity("Press", "bar", "Dev1", "ECU_A")},
         ))
         loader = FakeLoader({"Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A")})
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+
+
+class TestDeviceAlias:
+    """R5：L0.5 设备别名唯一命中。"""
+
+    def test_alias_picks_the_aliased_device(self):
+        """别名 + 裸名唯一命中：直接落到用户映射过的设备。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {"Press_G0": "Press_G1"}
+        assert resolved.pages[0].plots[0].curves == ["Press_G1"]
+        assert demoted == []
+
+    def test_alias_works_without_identity_entry(self):
+        """旧模板无身份条目：别名按裸名 + 设备命中。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_B", "device": "Dev2"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {"Press_G0": "Press_G2"}
+
+    def test_ambiguous_alias_does_not_guess(self):
+        """同设备同裸名多候选 → 别名不构成唯一证据，一律不猜。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "degC", "Dev1", "ECU_A"),
+        })
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+
+    def test_alias_without_device_info_is_ignored(self):
+        """空别名等于没写：不得改变原有级联结果。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {}},
+        ))
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+        })
         _resolved, remap, _demoted = resolve_identities(cfg, loader)
         assert remap == {}
 
@@ -1130,3 +1188,68 @@ class TestResolveCurveNames:
         assert remap == {"Press_G0": "Press_G0"}
         assert demoted == set()
         assert details[0]["status"] == "unmatched"
+
+
+class TestCandidateEnumeration:
+    """R8 候选枚举：新形态后缀也要能反推裸名。
+
+    显示名改成「裸名 + 设备段 / 通道号段 / 兜底序号」后，模板名在当前
+    文件里往往不存在（换录制），候选列表必须还能按裸名找到候选，否则
+    R8 弹窗里下拉是空的，用户无从选。
+    """
+
+    @staticmethod
+    def _resolver(infos):
+        loader = FakeLoader(infos)
+        return _Resolver(loader.get_channel_info, loader.var_names)
+
+    def test_source_suffix_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "Press_ECU_A_Dev1": mdf_info(
+                "Press", "bar", device="Dev1", ecu="ECU_A"
+            ),
+            "Press_ECU_B_Dev2": mdf_info(
+                "Press", "degC", device="Dev2", ecu="ECU_B"
+            ),
+        })
+        # 模板里的名字当前文件里不存在（换录制）→ 仍要按裸名给出候选
+        assert resolver.name_candidates("Press_ECU_Z_Dev9") == [
+            "Press_ECU_A_Dev1",
+            "Press_ECU_B_Dev2",
+        ]
+
+    def test_channel_suffix_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "Press_~1": mdf_info("Press", "bar"),
+            "Press_~1_C1": mdf_info("Press", "degC"),
+        })
+        assert resolver.name_candidates("Press_~1") == ["Press_~1", "Press_~1_C1"]
+        assert resolver.name_candidates("Press_~9") == ["Press_~1", "Press_~1_C1"]
+
+    def test_underscore_bare_name_does_not_pollute_candidates(self):
+        """裸名含下划线时，不得把更短前缀（另一个通道）混进候选。
+
+        评审阻断 2：``Press_XCP`` 与 ``Press`` 同现时，前缀反推会把
+        ``Press`` 收进候选 → R8 弹窗把无关通道列为可选目标 → 错绑风险。
+        """
+        resolver = self._resolver({
+            "Press_XCP_ECU_A_Dev1": mdf_info(
+                "Press_XCP", "bar", device="Dev1", ecu="ECU_A"
+            ),
+            "Press_ECU_B_Dev2": mdf_info(
+                "Press", "bar", device="Dev2", ecu="ECU_B"
+            ),
+        })
+        assert resolver.name_candidates("Press_XCP") == [
+            "Press_XCP_ECU_A_Dev1",
+        ]
+
+    def test_blf_qualified_name_resolves_to_bare_candidates(self):
+        resolver = self._resolver({
+            "EngineData.EngineSpeed": blf_info(
+                "EngineSpeed", "EngineData", 0x1A0
+            ),
+        })
+        assert resolver.name_candidates("EngineData.EngineSpeed_C1") == [
+            "EngineData.EngineSpeed",
+        ]

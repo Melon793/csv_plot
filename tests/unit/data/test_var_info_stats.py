@@ -473,7 +473,7 @@ class TestComputeStats:
         assert stats.error
 
     def test_mdf_numeric_stats(self, mdf4_loader):
-        stats = var_info.compute_stats(mdf4_loader, "Press_G0")
+        stats = var_info.compute_stats(mdf4_loader, "Press_~1")
         assert stats.computed is True
         assert stats.min == pytest.approx(1.0, rel=1e-5)
         assert stats.max == pytest.approx(5.0, rel=1e-5)
@@ -481,8 +481,8 @@ class TestComputeStats:
 
     def test_mdf_mean_matches_numpy(self, mdf4_loader):
         """分块累加的结果必须与一次性 numpy 计算一致。"""
-        samples = np.asarray(mdf4_loader.get_samples_chunked("Press_G0", 0, -1))
-        stats = var_info.compute_stats(mdf4_loader, "Press_G0")
+        samples = np.asarray(mdf4_loader.get_samples_chunked("Press_~1", 0, -1))
+        stats = var_info.compute_stats(mdf4_loader, "Press_~1")
         assert stats.mean == pytest.approx(float(np.mean(samples)), rel=1e-6)
         assert stats.std == pytest.approx(float(np.std(samples)), rel=1e-4)
 
@@ -516,7 +516,7 @@ class TestComputeStats:
         path = write_mdf(tmp_path / "c.dat", version="4.10", n=8)
         loader = MDFLazyLoader(str(path))
         loader.close()
-        stats = var_info.compute_stats(loader, "Press_G0")
+        stats = var_info.compute_stats(loader, "Press_~1")
         assert stats.computed is False
         assert stats.error
 
@@ -528,7 +528,7 @@ class TestComputeStats:
             calls.append(name)
             return len(calls) >= 1  # 第一次检查即取消
 
-        stats = var_info.compute_stats(mdf4_loader, "Press_G0", should_cancel)
+        stats = var_info.compute_stats(mdf4_loader, "Press_~1", should_cancel)
         assert stats.computed is False
         assert stats.error == "已取消"
         # cancelled 标记供缓存层识别并拒绝该条目（缺-5）
@@ -790,9 +790,10 @@ class TestStatsToRows:
 
 class TestMarkdownExport:
     def test_single_snapshot_structure(self, mdf4_loader):
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         md = var_info.snapshot_to_markdown(snap)
-        assert md.startswith("## 变量信息：Press_G0")
+        # 表头用裸名：剪贴板里不该出现内部名（与窗口标题同口径）
+        assert md.startswith("## 变量信息：Press")
         assert "### 统计特征" in md
         assert "### 基本信息" in md
         assert "### 通道 (CNBLOCK)" not in md, "已合并的块不得再导出为空块"
@@ -800,21 +801,24 @@ class TestMarkdownExport:
 
     def test_stats_omitted_renders_pending(self, mdf4_loader):
         """统计未回填时导出不得报错，而是标注"计算中…"。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         md = var_info.snapshot_to_markdown(snap, None)
         assert "计算中…" in md
 
     def test_stats_included_when_available(self, mdf4_loader):
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
-        stats = var_info.compute_stats(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
+        stats = var_info.compute_stats(mdf4_loader, "Press_~1")
         md = var_info.snapshot_to_markdown(snap, stats)
         assert "计算中…" not in md
         assert "有效样本数" in md
 
     def test_original_name_exported_when_renamed(self, mdf4_loader):
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G1")
+        """改名通道的导出：表头是裸名，附一行显示名（缺陷单要能指名道姓）。"""
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1_C1")
         md = var_info.snapshot_to_markdown(snap)
-        assert "- 原始通道名: Press" in md
+        assert "- 变量显示名: Press_~1_C1" in md
+        # 基本信息分区仍带原始通道名，信息不丢
+        assert "原始通道名" in md
 
     def test_original_name_omitted_when_identical(self, mdf4_loader):
         snap = var_info.build_snapshot(mdf4_loader, "State")
@@ -823,7 +827,7 @@ class TestMarkdownExport:
     def test_multiple_snapshots_joined_by_rule(self, mdf4_loader):
         snaps = [
             (var_info.build_snapshot(mdf4_loader, n), None)
-            for n in ("Press_G0", "State")
+            for n in ("Press_~1", "State")
         ]
         md = var_info.snapshots_to_markdown(snaps)
         assert md.count("## 变量信息：") == 2
@@ -865,7 +869,7 @@ class TestMarkdownExport:
 
     def test_comment_with_pipe_survives_export(self, mdf4_loader):
         """端到端确认转义生效：导出的每行表格都恰好有 3 个未转义竖线。"""
-        snap = var_info.build_snapshot(mdf4_loader, "Press_G0")
+        snap = var_info.build_snapshot(mdf4_loader, "Press_~1")
         for line in var_info.snapshot_to_markdown(snap).splitlines():
             if line.startswith("|") and not line.startswith("|---"):
                 assert line.count("|") - line.count("\\|") >= 3

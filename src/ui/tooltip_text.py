@@ -14,15 +14,22 @@ UNIT_PX = 11  # 单位是副信息：比名称小一档，视觉上退到第二�
 
 
 def identity_tooltip(
-    loader, name: str, unit: str = "", index: dict | None = None
+    loader,
+    name: str,
+    unit: str = "",
+    index: dict | None = None,
+    name_index: dict | None = None,
 ) -> str:
     """紧凑悬停提示：裸名（单位）+ 来源短行，不含采样率 / 点数 / 内部名。
 
     单位紧贴名称，保证第一眼看到「变量名 + 单位」；来源行只给
     ``ecu · device · group`` 的值（不带字段标签）。采样率与点数对判断
     变量来源帮助有限，且会显著加宽提示，故不再展示。
+
+    ``name_index`` 是 ``load_original_name_index(loader)`` 的快照：loader
+    关闭后 ``bare_name`` 只能靠正则兜底，而正则剥不动新形态。
     """
-    text = f"<b>{html.escape(bare_name(name, loader))}</b>"
+    text = f"<b>{html.escape(bare_name(name, loader, index=name_index))}</b>"
     u = str(unit or "").strip()
     if u and u not in NO_UNIT:
         text += (

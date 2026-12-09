@@ -191,6 +191,32 @@ def test_t2_copy_variable_name(plot_factory, monkeypatch):
     assert not emitted
 
 
+def test_t2b_copy_variable_name_gives_bare_name(plot_factory, monkeypatch):
+    """R2：图例右键「复制变量名」必须给裸名（内部名不进剪贴板）。"""
+    pw = plot_factory()
+    assert pw.plot_variable("a")
+
+    class _Meta:
+        original_name = "Torque"
+
+    class _Loader:
+        """把显示名 a 映射到裸名 Torque（模拟 MDF 的原始名）。"""
+
+        def get_metadata(self, name):
+            return _Meta()
+
+        def get_original_name_index(self):
+            return {"a": "Torque"}
+
+    pw.window().loader = _Loader()
+    QApplication.clipboard().setText("SENTINEL")
+
+    _fake_menu_env(monkeypatch, choose_text="复制变量名")
+    pw.legend_label._exec_var_menu("a", QPoint(0, 0))
+
+    assert QApplication.clipboard().text() == "Torque"
+
+
 # ---------- T3 变量信息（有 loader） ----------
 
 def test_t3_variable_info_popup(plot_factory, monkeypatch):

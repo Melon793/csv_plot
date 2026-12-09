@@ -347,6 +347,100 @@ class _StatusSegment(QLabel):
 
 _widget_logger = get_logger("widget")
 
+
+def _safe_int(value, default=0):
+    """int() 容错：脏模板里的非整数不得抛异常（bool 也不算数）。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _plot_matches_proposal(plot, proposal, page_index):
+    """还原出的子图是否与提案自带的 (页序, 格序) 对得上。
+
+    顺序还原靠「与 propose_identities 同序」这一隐式约定，约定一改就可能
+    把别名写到错误子图（= 画错数据）。这里用提案自带的格子索引交叉校验，
+    对不上就不信任顺序还原。
+    """
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is not None:
+        if getattr(plot, "cell_index", None) != cell_index:
+            return False
+    raw_page = _safe_int(getattr(proposal, "page_index", 0), default=0)
+    if page_index is not None and raw_page != page_index:
+        return False
+    return True
+
+
+def _plot_by_cell(config, proposal):
+    """按 (页序, 格序) 定位提案所属的子图。
+
+    cell_index 是页内扁平索引（row*grid_cols+col），页内唯一；提案自带
+    该字段（曲线身份采集时按格记录）。跨拷贝也成立。
+    """
+    pages = config.pages if config.pages else [None]
+    page_index = _safe_int(getattr(proposal, "page_index", 0), default=0)
+    if not 0 <= page_index < len(pages):
+        return None
+    page = pages[page_index]
+    plots = (
+        page.plots if page is not None
+        else (getattr(config, "plots", None) or [])
+    )
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is None:
+        return None
+    for plot in plots:
+        if getattr(plot, "cell_index", None) == cell_index:
+            return plot
+    return None
+
+
+def _plots_for_proposals(config, proposals):
+    """按提案顺序还原每个提案所属的子图（R5 写回设备别名用）。
+
+    propose_identities 按 (页, 子图, 曲线) 顺序产出提案，这里用同一顺序
+    还原。**不能按曲线名找子图**：同一曲线名可能出现在多个子图（同一
+    变量画在两格），按名字找只认第一个 —— 别名就只落到那一个子图，
+    另一个子图下次套用回落 L1/R2，绑到**同名但不同 ECU** 的通道上
+    （画错数据）。
+
+    Returns:
+        list: 与 proposals 等长的子图列表；无法还原的位置为 None。
+    """
+    pages = config.pages if config.pages else [None]
+    flat: list[tuple[int, object, str]] = []
+    seen: set[int] = set()
+    for page_index, page in enumerate(pages):
+        plots = (
+            page.plots if page is not None
+            else (getattr(config, "plots", None) or [])
+        )
+        for plot in plots:
+            if id(plot) in seen:
+                continue
+            seen.add(id(plot))
+            for curve_name in (plot.curves or []):
+                flat.append((page_index, plot, curve_name))
+    out: list = []
+    for index, proposal in enumerate(proposals):
+        plot = None
+        page_index = None
+        if index < len(flat) and flat[index][2] == proposal.template_name:
+            page_index, plot, _curve = flat[index]
+            if not _plot_matches_proposal(plot, proposal, page_index):
+                # 顺序还原与提案自带的位置对不上 → 不信任顺序，改按格子
+                # 定位；仍对不上就宁可不写（写错子图 = 画错数据）。
+                plot = _plot_by_cell(config, proposal)
+        else:
+            plot = _plot_by_cell(config, proposal)
+        out.append(plot)
+    return out
+
+
 class MainWindow(QMainWindow):
     """
     主窗口类
@@ -3402,6 +3496,10 @@ class MainWindow(QMainWindow):
             self._confirm_identity_proposals(
                 name, raw_config, proposals, ratio, unmatched,
                 base_snapshot=snapshot,
+                template_id=template_id,
+                template_description=getattr(
+                    getattr(template, "metadata", None), "description", ""
+                ),
             )
             return
         if ratio >= RATIO_RESET_PLOTS:
@@ -3431,7 +3529,8 @@ class MainWindow(QMainWindow):
 
     def _confirm_identity_proposals(
         self, name, raw_config, proposals, ratio: float, unmatched,
-        *, base_snapshot=None,
+        *, base_snapshot=None, template_id: str = "",
+        template_description: str = "",
     ):
         """R8：确认用户映射后套用；取消直接返回（零副作用）。"""
         from PySide6.QtWidgets import QDialog
@@ -3461,6 +3560,10 @@ class MainWindow(QMainWindow):
         if not accepted:
             self._logger.info(f"模板[{name}]匹配确认取消，未做任何改动")
             return
+        # 保存用副本：解析会改曲线名，模板本体必须保持原样（只加别名）
+        import copy as _copy
+
+        template_config = _copy.deepcopy(raw_config)
         # 按用户映射重建，禁止二次解析覆盖用户选择
         snapshot = build_resolved_snapshot(
             raw_config, proposals, assignments, self.loader,
@@ -3470,6 +3573,11 @@ class MainWindow(QMainWindow):
             self, snapshot.config, identity_snapshot=snapshot
         ):
             self.set_x_axis_locked(False, reason="已应用模板")
+            # R5：映射结果写回模板（device_aliases），下次套用按设备优先命中
+            self._record_device_aliases(
+                template_config, template_id, name, template_description,
+                proposals, assignments,
+            )
             self._logger.info(
                 f"应用模板[{name}]成功（R8 确认），匹配度 {ratio:.0%}"
             )
@@ -3482,6 +3590,65 @@ class MainWindow(QMainWindow):
                 self, "应用失败",
                 f"模板[{name}]应用失败，请检查数据是否已加载。"
             )
+
+    def _record_device_aliases(
+        self, template_config, template_id: str, template_name: str,
+        template_description: str, proposals, assignments,
+    ) -> bool:
+        """R5：把用户在映射弹窗里的设备映射写回模板。
+
+        只记录**改指**且目标带设备信息的条目：别名是「唯一命中证据」，
+        没有设备信息的条目写了也不产生命中，纯噪声。
+
+        写回后模板下次套用先走 L0.5（设备别名优先命中），同一批曲线
+        不必每次都让用户手工映射。
+        """
+        if not template_id or not assignments:
+            return False
+        source_index = {}
+        getter = getattr(self.loader, "get_source_index", None)
+        if callable(getter):
+            try:
+                source_index = getter() or {}
+            except Exception:
+                self._logger.debug("获取来源索引失败", exc_info=True)
+                source_index = {}
+        if not source_index:
+            return False
+        changed = False
+        # 别名按**提案所属的子图**写入：同一曲线名可能出现在多个子图，
+        # 按名字找子图只会写到第一个（另一个子图拿不到别名，下次套用
+        # 会绑到同名但不同 ECU 的通道 —— 画错数据）。
+        plots = _plots_for_proposals(template_config, proposals)
+        for index, proposal in enumerate(proposals):
+            target = assignments.get(index, "")
+            if not target or target == proposal.template_name:
+                continue
+            info = source_index.get(target) or {}
+            ecu = str(info.get("ecu") or "").strip()
+            device = str(info.get("device") or "").strip()
+            if not ecu and not device:
+                continue
+            plot = plots[index] if index < len(plots) else None
+            if plot is None:
+                continue
+            aliases = dict(plot.device_aliases or {})
+            aliases[proposal.template_name] = {"ecu": ecu, "device": device}
+            plot.device_aliases = aliases
+            changed = True
+        if not changed:
+            return False
+        try:
+            self.plot_config_manager.template_manager.save_template(
+                template_config, template_name, template_description, template_id
+            )
+        except Exception as exc:
+            self._logger.warning("写回模板设备别名失败: %s", exc)
+            return False
+        self._logger.info(
+            "模板[%s]已写回设备别名（下次套用按设备优先命中）", template_name
+        )
+        return True
 
     def _quick_apply_template(self):
         tid = self._last_template_id
@@ -3507,8 +3674,20 @@ class MainWindow(QMainWindow):
         identity_snapshot=None,
     ):
         """匹配度过低时弹出详情对话框，允许强制执行"""
-        matched_str = ", ".join(sorted(matched)) if matched else "无"
-        unmatched_str = ", ".join(sorted(unmatched)) if unmatched else "无"
+        # 弹窗是用户可见文本：给裸名，不给内部名（模板名可能是旧形态）。
+        from src.ui.identity_labels import bare_name
+
+        loader = getattr(self, "loader", None)
+        matched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in matched))
+            if matched
+            else "无"
+        )
+        unmatched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in unmatched))
+            if unmatched
+            else "无"
+        )
 
         msg = (
             f"当前数据的通道与模板[{name}]重合度为 {ratio:.0%}（需 ≥{RATIO_RESET_PLOTS:.0%}）\n\n"
@@ -3803,6 +3982,7 @@ class MainWindow(QMainWindow):
             names,
             getattr(self, "units", {}) or {},
             self.list_widget.source_index,
+            self.list_widget.name_index,
         )
         info_label.set_full_text(line)
         info_label.setToolTip(tooltip)

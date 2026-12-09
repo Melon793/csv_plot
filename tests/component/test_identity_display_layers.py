@@ -22,7 +22,11 @@ from src.core.curve_proposal import (
     ProposalCandidate,
 )
 from src.ui.dialogs.identity_confirm_dialog import IdentityConfirmDialog
-from src.ui.identity_labels import bare_name
+from src.ui.identity_labels import (
+    bare_name,
+    copy_bare_names,
+    load_original_name_index,
+)
 from src.ui.table_dialog import PandasTableModel
 from src.ui.variable_list import MyTableWidget
 from src.ui.widgets.variable_search_bar import VariableSearchBar
@@ -72,6 +76,10 @@ class _Loader:
     def get_source_index(self):
         return {key: dict(value) for key, value in self._index.items()}
 
+    def get_original_name_index(self):
+        """显示名 → 原始名（与 loader 契约一致）。"""
+        return {name: meta.original_name for name, meta in self._metas.items()}
+
     def get_series(self, name):
         count = self._points.get(name, 0)
         return pd.Series([float(i) for i in range(count)], name=name)
@@ -118,6 +126,90 @@ class TestBareNameFallback:
         assert bare_name(DATA_NAME, loader, identity={"original_name": "X"}) == (
             "Torque"
         )
+
+
+class TestOriginalNameIndex:
+    """原始名索引兜底：meta 取不到时查表，而不是按名称形状猜。"""
+
+    def test_index_lookup_replaces_regex_guess(self):
+        """meta 取不到时按索引查表：新形态不再被原样漏给用户。
+
+        索引按**显示名**建键（loader 的显示名 → 原始通道名），
+        因此只在 loader 关闭（meta 路径失效）时才有意义。
+        """
+
+        class _Closed(_Loader):
+            """loader 已关闭：get_metadata 必然失败。"""
+
+            def get_metadata(self, name):
+                raise KeyError(name)
+
+        index = load_original_name_index(_Loader())
+        assert bare_name(DATA_NAME, _Closed(), index=index) == "Torque"
+        # 没有索引时只剩正则兜底：新形态剥不动，内部名原样漏出
+        assert bare_name(DATA_NAME, _Closed()) == "Torque_G0_Dev1"
+
+    def test_missing_interface_degrades_to_empty(self):
+        class _NoIndex:
+            pass
+
+        assert load_original_name_index(_NoIndex()) == {}
+        assert load_original_name_index(None) == {}
+
+    def test_broken_loader_degrades_to_empty(self):
+        class _Broken:
+            def get_original_name_index(self):
+                raise RuntimeError("closed")
+
+        assert load_original_name_index(_Broken()) == {}
+
+    def test_meta_wins_over_index(self):
+        """meta 在手时以 meta 为准，索引只是兜底。"""
+        loader = _Loader()
+        index = {DATA_NAME: "WRONG"}
+        assert bare_name(DATA_NAME, loader, index=index) == "Torque"
+
+
+def test_mdf_loader_exposes_original_name_index(mdf_loader):
+    """真实 MDF loader 必须提供原始名索引（显示层兜底契约）。"""
+    index = mdf_loader.get_original_name_index()
+    assert index
+    assert all(isinstance(v, str) and v for v in index.values())
+
+
+class TestCopyBareNames:
+    """R2：「复制变量名」必须给裸名，内部名不进剪贴板。"""
+
+    def test_copy_gives_bare_names(self):
+        loader = _Loader()
+        assert copy_bare_names(loader, [DATA_NAME, "Speed"]) == "Torque Speed"
+
+    def test_copy_does_not_leak_internal_name(self):
+        loader = _Loader()
+        text = copy_bare_names(loader, [DATA_NAME, OTHER_GROUP_NAME])
+        assert "_G" not in text
+
+    def test_copy_without_loader_strips_group_suffix(self):
+        """loader 不可用时退化为剥末尾组号，绝不原样交出内部名。"""
+        assert copy_bare_names(None, ["Press_G5"]) == "Press"
+
+    def test_copy_empty_input_gives_empty_text(self):
+        assert copy_bare_names(_Loader(), []) == ""
+
+    def test_copy_uses_caller_supplied_index(self):
+        """调用方传缓存索引时用它：整表 1.2 万条，每次现取会卡。"""
+        assert copy_bare_names(
+            None, ["Press_ECU_A_Dev1"], index={"Press_ECU_A_Dev1": "Press"}
+        ) == "Press"
+
+    def test_copy_fallback_strips_current_form_tails(self):
+        """loader 不可用时也要剥得掉当前形态的通道号段（含其后的兜底序号）。"""
+        assert copy_bare_names(None, ["Press_~1"]) == "Press"
+        assert copy_bare_names(None, ["Press_~1_C1"]) == "Press"
+
+    def test_copy_fallback_keeps_legal_c_suffix_name(self):
+        """单独的 _C{n} 是合法通道名写法（Torque_C1），兜底不得剥它。"""
+        assert copy_bare_names(None, ["Torque_C1"]) == "Torque_C1"
 
 
 class TestVariableListBadge:
@@ -206,6 +298,56 @@ class TestSearchBar:
         assert text.startswith("Torque")
         assert "Dev1" in text
         assert "_G0" not in text
+        bar.deleteLater()
+
+
+class TestSearchBarMatching:
+    """R1：编辑器搜索栏只匹配裸名（与左栏同口径）。"""
+
+    def _bar(self, qapp):
+        loader = _Loader()
+        bar = VariableSearchBar(
+            list(loader.var_names),
+            {},
+            {name: 1 for name in loader.var_names},
+            None,
+            loader=loader,
+        )
+        return bar
+
+    def _names(self, bar):
+        return [
+            bar.candidate_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(bar.candidate_list.count())
+        ]
+
+    def test_bare_name_matches_all_siblings(self, qapp):
+        """贴裸名命中全部同名兄弟（与左栏一致）。"""
+        bar = self._bar(qapp)
+        bar.search_edit.setText("torque")
+        bar._refresh_list()
+        assert set(self._names(bar)) == {
+            DATA_NAME,
+            EMPTY_NAME,
+            OTHER_GROUP_NAME,
+        }
+        bar.deleteLater()
+
+    def test_internal_name_does_not_match(self, qapp):
+        """内部名不参与匹配。"""
+        bar = self._bar(qapp)
+        bar.search_edit.setText("torque_g0")
+        bar._refresh_list()
+        assert bar.candidate_list.count() == 0
+        bar.deleteLater()
+
+    def test_source_terms_do_not_match(self, qapp):
+        """ECU / 设备 / 来源不进搜索语料（只加裸名这一个匹配源）。"""
+        bar = self._bar(qapp)
+        for term in ("ecu_a", "dev1", "g1"):
+            bar.search_edit.setText(term)
+            bar._refresh_list()
+            assert bar.candidate_list.count() == 0, term
         bar.deleteLater()
 
 

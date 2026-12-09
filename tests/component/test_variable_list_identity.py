@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt
+from PySide6.QtWidgets import QApplication
 
 from src.ui.variable_list import MyTableWidget, selection_summary
 
@@ -120,6 +121,52 @@ def test_source_filter_combines_with_keywords(qapp):
     # 无关键词、仅来源条件也必须真正过滤（不能走 show_all_rows 短路）
     table.hide_non_matching([], [], units, source_filter=dev1)
     assert table.visible_row_count() == 2
+    table.deleteLater()
+
+
+class _FakeMenu(QObject):
+    """QMenu 替身：exec 直接触发指定文案的 action。
+
+    真实 QMenu.exec 在 offscreen 下会进原生模态循环（会卡死），
+    故与图例菜单测试同策略：替换类而不是替换 exec 方法。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__()
+        self._acts = []
+
+    def addAction(self, *args):
+        act = args[-1]
+        self._acts.append(act)
+        return act
+
+    def addSeparator(self):
+        return None
+
+    def exec(self, pos=None):
+        for act in self._acts:
+            if act.text() == "复制变量名":
+                act.trigger()
+                return act
+        return None
+
+    def deleteLater(self):
+        pass
+
+
+def test_copy_variable_name_gives_bare_name(qapp, monkeypatch):
+    """R2：左栏右键「复制变量名」必须给裸名（内部名不进剪贴板）。"""
+    import src.ui.variable_list as vl
+
+    table, _loader, _names, _units = _table(qapp)
+    table.selectRow(0)  # Press_G0
+
+    monkeypatch.setattr(vl, "QMenu", _FakeMenu)
+    QApplication.clipboard().setText("SENTINEL")
+    rect = table.visualItemRect(table.item(0, 0))
+    table._show_context_menu(rect.center())
+
+    assert QApplication.clipboard().text() == "Press"
     table.deleteLater()
 
 

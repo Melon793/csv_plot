@@ -186,6 +186,50 @@ def test_update_data_source(bar):
     assert search_bar.candidate_list.currentRow() == 0
 
 
+def test_update_data_source_takes_new_loader(qapp):
+    """换文件后 loader 实例已替换：不刷新就拿旧文件的裸名去匹配新变量。
+
+    新 loader 把同一显示名映射到另一个裸名，旧 loader 的裸名索引对新
+    变量完全失效，必须随 update_data_source 一起换掉。
+    """
+
+    class _Meta:
+        def __init__(self, original):
+            self.original_name = original
+
+    class _Loader:
+        def __init__(self, mapping):
+            self._mapping = mapping
+
+        def get_metadata(self, name):
+            return _Meta(self._mapping[name])
+
+        def get_original_name_index(self):
+            return dict(self._mapping)
+
+    pw = FakePlotWidget()
+    bar = VariableSearchBar(
+        ["Press_G0"], {}, {"Press_G0": 1}, pw,
+        loader=_Loader({"Press_G0": "Press"}),
+    )
+    bar.search_edit.setText("press")
+    bar._refresh_list()
+    assert _item_names(bar) == ["Press_G0"]
+
+    bar.update_data_source(
+        ["Press_G0"], {}, {"Press_G0": 1},
+        loader=_Loader({"Press_G0": "Torque"}),
+    )
+    bar.search_edit.setText("press")
+    bar._refresh_list()
+    assert _item_names(bar) == [], "旧 loader 的裸名不得继续用于匹配"
+
+    bar.search_edit.setText("torque")
+    bar._refresh_list()
+    assert _item_names(bar) == ["Press_G0"]
+    bar.deleteLater()
+
+
 def test_no_match_and_empty_query(bar):
     """无匹配/空查询 → curves_changed 回退全量刷新无副作用"""
     search_bar, pw = bar
