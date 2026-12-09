@@ -420,7 +420,14 @@ def extract_curve_style(
     logical_scale: float = 1.0,
     symbol_scale: float | None = None,
     symbol_size_scale: float | None = None,
+    line_factor: float = 1.0,
 ) -> dict:
+    """从成品图元反推样式。
+
+    line_factor 是线宽档位系数：data-space 图元的笔宽落在数据单位里
+    （不经过 mm 换算），档位只能直接乘在源宽度上，归一化时要用同一个系数
+    除回去，否则成品比源宽一个档位。
+    """
     if symbol_scale is None:
         symbol_scale = logical_scale
     if symbol_size_scale is None:
@@ -462,7 +469,11 @@ def extract_curve_style(
         "symbol_size": symbol_size,
         "symbol_pen": pen_style_dict(
             symbol_pen,
-            logical_scale=logical_scale if scatter_opts.get("pxMode", True) else 1.0,
+            logical_scale=(
+                logical_scale
+                if scatter_opts.get("pxMode", True)
+                else line_factor
+            ),
         ),
         "symbol_brush": brush_style_dict(symbol_brush, logical_scale=symbol_scale),
         "step_mode": step_mode,

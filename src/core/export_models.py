@@ -950,6 +950,31 @@ TEXT_SCALE_MAX = 1.3
 TEXT_SCALE_STEP = 0.1
 TEXT_SCALE_DEFAULT = 1.0
 
+# 线宽倍率：与字号倍率解耦的独立系数，只作用于描边宽度。范围留出余量，
+# 界面只给三档（细/标准/粗），倍率取自真实 UI 实测（预览 2/3/5 px 肉眼可辨）。
+LINE_WIDTH_SCALE_MIN = 0.6
+LINE_WIDTH_SCALE_MAX = 1.5
+LINE_WIDTH_SCALE_DEFAULT = 1.0
+LINE_WIDTH_TIERS: tuple[float, ...] = (0.7, 1.0, 1.4)
+
+
+def quantize_line_width_scale(value: float) -> float:
+    """把任意倍率吸附到最近的一档线宽；越界先钳回允许区间。
+
+    档位是产品决定（细/标准/粗），模型层只保证落点合法：脏值与越界值
+    一律回到最近档，不让界面与持久化出现第四种线宽。
+    """
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = LINE_WIDTH_SCALE_DEFAULT
+    if not math.isfinite(number):
+        number = LINE_WIDTH_SCALE_DEFAULT
+    clamped = min(LINE_WIDTH_SCALE_MAX, max(LINE_WIDTH_SCALE_MIN, number))
+    # 距离相同时取较小的一档：1.05 这类中点值不因四舍五入跳到更粗的一侧。
+    return min(LINE_WIDTH_TIERS, key=lambda tier: (abs(tier - clamped), tier))
+
 
 @dataclass(frozen=True, slots=True)
 class CanvasSpec:
@@ -968,6 +993,8 @@ class CanvasSpec:
     scale_styles: bool = True
     # 导出图文的相对大小；随画布缩放开启时乘在样式倍率上。
     text_scale: float = TEXT_SCALE_DEFAULT
+    # 线宽倍率：只作用于描边宽度，与字号倍率彼此独立（两者不互相牵制）。
+    line_width_scale: float = LINE_WIDTH_SCALE_DEFAULT
 
     def __post_init__(self) -> None:
         # Qt 的 QComboBox.currentData() 可能把 StrEnum 返回为普通字符串；
@@ -984,6 +1011,17 @@ class CanvasSpec:
         if not math.isfinite(scale) or not (TEXT_SCALE_MIN <= scale <= TEXT_SCALE_MAX):
             raise ValueError("文字倍率必须在 0.8–1.3 之间")
         object.__setattr__(self, "text_scale", scale)
+        width_value = self.line_width_scale
+        if isinstance(width_value, bool) or not isinstance(
+            width_value, (int, float)
+        ):
+            raise ValueError("线宽倍率必须是 0.6–1.5 的数字")
+        width_scale = float(width_value)
+        if not math.isfinite(width_scale) or not (
+            LINE_WIDTH_SCALE_MIN <= width_scale <= LINE_WIDTH_SCALE_MAX
+        ):
+            raise ValueError("线宽倍率必须在 0.6–1.5 之间")
+        object.__setattr__(self, "line_width_scale", width_scale)
         # 两档布局都由布局算法保证版框在画布内；模型层不再重复限制，
         # 也允许旧调用传入手工版框（保留能力，无 UI 入口）。
         object.__setattr__(self, "margin_mm", _nonnegative(self.margin_mm, "画布边距"))

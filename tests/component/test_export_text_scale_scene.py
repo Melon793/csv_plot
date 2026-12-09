@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import QRectF
+from PySide6.QtGui import QPainter, QPicture
 
 from src.core.export_math import MM_PER_INCH, plot_frames_for_layout
 from src.core.export_models import (
@@ -101,6 +102,37 @@ def test_scene_text_scale_multiplies_style_scale(demo_snapshot) -> None:
     )
     assert scene._style_scale == pytest.approx(1.8)
     assert scene._px_to_mm == pytest.approx(PX_TO_MM * 1.8)
+
+def _axis_tick_labels(scene, snapshot, name: str = "left") -> list[str]:
+    """读成品轴上实际画出的刻度标签（与绘制同一套判定）。"""
+
+    plot_id = snapshot.plots[0].plot_id
+    axis = scene.plot_items[plot_id].getAxis(name)
+    picture = QPicture()
+    painter = QPainter(picture)
+    try:
+        _axis_spec, _tick_specs, text_specs = axis.generateDrawSpecs(painter)
+    finally:
+        painter.end()
+    return [spec[2] for spec in text_specs]
+
+
+def test_text_scale_keeps_tick_density(demo_snapshot) -> None:
+    """字号变化不再改刻度间隔与标签数量。
+
+    pyqtgraph 用「标签总高 ÷ 轴长」估算拥挤度，字号一大就整级丢掉更细的
+    刻度（实测 130% 时 Y 轴从 1 单位一格退化成 5 单位一格）；导出场景按
+    100% 的参考字号判定，密度只由数据范围与轴长决定。
+    """
+
+    labels = []
+    for scale in (0.8, 1.0, 1.3):
+        scene = SnapshotScene(demo_snapshot, _canvas(200.0, text_scale=scale))
+        labels.append(sorted(_axis_tick_labels(scene, demo_snapshot)))
+
+    assert labels[0] == labels[1] == labels[2]
+    assert len(labels[1]) > 3
+
 
 def test_scene_text_scale_one_matches_legacy_formulas(demo_snapshot) -> None:
     snapshot = _legend_snapshot(demo_snapshot)

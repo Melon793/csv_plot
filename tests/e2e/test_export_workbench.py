@@ -173,21 +173,21 @@ def test_text_scale_controls_do_not_touch_main_window(
     snapshot = service.controller.snapshot
     assert snapshot is not None
     original = QSize(mw.size())
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
 
-    assert row.larger_button.isEnabled()
-    row.larger_button.click()
+    assert card.larger_button.isEnabled()
+    card.larger_button.click()
     qapp.processEvents()
     assert mw.size() == original
     assert service.controller.snapshot is snapshot
     assert wb.canvas_spec.text_scale == pytest.approx(1.1)
-    assert "110%" in row.value_label.text()
+    assert "110%" in card.value_label.text()
 
-    row.reset_button.click()
+    card.reset_button.click()
     qapp.processEvents()
     assert mw.size() == original
     assert wb.canvas_spec.text_scale == pytest.approx(1.0)
-    assert "100%" in row.value_label.text()
+    assert "100%" in card.value_label.text()
 
     spec = replace(wb.canvas_spec, text_scale=1.3)
     scene = SnapshotScene(snapshot, spec)
@@ -207,8 +207,8 @@ def test_text_scale_controls_do_not_touch_main_window(
     qapp.processEvents()
     mw._on_export_workbench_shortcut()
     qtbot.waitUntil(lambda: service.workbench.isVisible())
-    assert row.larger_button.isEnabled()
-    assert row.smaller_button.isEnabled()
+    assert card.larger_button.isEnabled()
+    assert card.smaller_button.isEnabled()
     mw.showNormal()
     qapp.processEvents()
 

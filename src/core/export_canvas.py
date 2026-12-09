@@ -18,6 +18,7 @@ from src.core.export_models import (
     TEXT_SCALE_MAX,
     TEXT_SCALE_MIN,
     TEXT_SCALE_STEP,
+    quantize_line_width_scale,
     CanvasLayoutMode,
     CanvasPreset,
     CanvasSpec,
@@ -82,4 +83,5 @@ def canvas_spec_from_preferences(
         layout_mode=preferences.layout_mode,
         scale_styles=preferences.scale_styles,
         text_scale=_quantize_text_scale(preferences.text_scale),
+        line_width_scale=quantize_line_width_scale(preferences.line_width_scale),
     )

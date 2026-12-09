@@ -11,7 +11,7 @@ from shiboken6 import delete
 
 from src.core.settings import ConfigKey
 from src.ui.export.export_workbench_service import ExportWorkbenchService
-from src.ui.export.text_scale_row import HINT_FIXED, HINT_SCALING
+from src.ui.export.text_scale_card import HINT_FIXED, HINT_SCALING
 from tests.fixtures.data_factory import make_export_snapshot
 
 pytestmark = pytest.mark.usefixtures("qapp", "app_settings")
@@ -77,69 +77,72 @@ def test_text_scale_step_and_reset_without_touching_source(
     assert snapshot is not None
     size = host.size()
     calls = capture_spy.calls
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
 
-    assert row.smaller_button.isEnabled()
-    assert row.larger_button.isEnabled()
-    assert not row.reset_button.isEnabled()
-    assert row.value_label.text() == "100%"
+    assert card.smaller_button.isEnabled()
+    assert card.larger_button.isEnabled()
+    assert not card.reset_button.isEnabled()
+    assert card.value_label.text() == "100%"
 
-    row.larger_button.click()
+    card.larger_button.click()
     qapp.processEvents()
     assert wb.canvas_spec.text_scale == pytest.approx(1.1)
-    assert row.value_label.text() == "110%"
+    assert card.value_label.text() == "110%"
     assert host.size() == size
     assert capture_spy.calls == calls
     assert app.controller.snapshot is snapshot
-    assert row.reset_button.isEnabled()
+    assert card.reset_button.isEnabled()
 
-    row.reset_button.click()
+    card.reset_button.click()
     qapp.processEvents()
     assert wb.canvas_spec.text_scale == pytest.approx(1.0)
-    assert row.value_label.text() == "100%"
-    assert not row.reset_button.isEnabled()
+    assert card.value_label.text() == "100%"
+    assert not card.reset_button.isEnabled()
 
 
 def test_text_scale_bounds_disable_arrows(qapp, qtbot, capture_spy, host) -> None:
     wb, _source = _open_source(qtbot, host)
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
     for _ in range(3):
-        row.larger_button.click()
+        card.larger_button.click()
     assert wb.canvas_spec.text_scale == pytest.approx(1.3)
-    assert not row.larger_button.isEnabled()
-    assert "已到最大" in row.larger_button.toolTip()
+    assert not card.larger_button.isEnabled()
+    assert "已到最大" in card.larger_button.toolTip()
 
     for _ in range(5):
-        row.smaller_button.click()
+        card.smaller_button.click()
     assert wb.canvas_spec.text_scale == pytest.approx(0.8)
-    assert not row.smaller_button.isEnabled()
-    assert "已到最小" in row.smaller_button.toolTip()
+    assert not card.smaller_button.isEnabled()
+    assert "已到最小" in card.smaller_button.toolTip()
 
 
 def test_text_scale_fixed_mode_disables_controls(qapp, qtbot, capture_spy, host) -> None:
     wb, _source = _open_source(qtbot, host)
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
     wb.canvas_panel.scale_styles_check.setChecked(False)
-    assert row.value_label.text() == "固定"
-    assert row.hint_label.text() == HINT_FIXED
-    for button in (row.smaller_button, row.larger_button, row.reset_button):
+    assert card.value_label.text() == "固定"
+    assert card.hint_label.text() == HINT_FIXED
+    for button in (card.smaller_button, card.larger_button, card.reset_button):
         assert not button.isEnabled()
         assert "固定 96DPI" in button.toolTip()
 
     wb.canvas_panel.scale_styles_check.setChecked(True)
-    assert row.value_label.text() == "100%"
-    assert row.hint_label.text() == HINT_SCALING
-    assert row.larger_button.isEnabled()
+    assert card.value_label.text() == "100%"
+    assert card.hint_label.text() == HINT_SCALING
+    assert card.larger_button.isEnabled()
 
 
 def test_text_scale_controls_need_a_canvas(qapp, qtbot) -> None:
     app = ExportWorkbenchService.get_instance()
     wb = app.open(None)
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
     assert wb.canvas_view is None
-    assert row.isVisibleTo(wb) is False
-    assert row.value_label.text() == "—"
-    for button in (row.smaller_button, row.larger_button, row.reset_button):
+    # 没有画布就没有倍率概念：入口按钮禁用，卡片本身收起。
+    assert not wb.ribbon.text_scale_button.isEnabled()
+    assert wb.ribbon.text_scale_button.text() == "字号/线宽"
+    assert card.isHidden()
+    assert card.value_label.text() == "—"
+    for button in (card.smaller_button, card.larger_button, card.reset_button):
         assert not button.isEnabled()
         assert "先捕获快照" in button.toolTip()
 
@@ -151,7 +154,7 @@ def test_text_scale_survives_source_closed_with_old_snapshot(
     delete(source)
     qapp.processEvents()
     assert wb.canvas_view is not None
-    assert wb.canvas_panel.text_scale_row.larger_button.isEnabled()
+    assert wb.canvas_panel.text_scale_card.larger_button.isEnabled()
 
 
 def test_text_scale_works_on_maximized_host(qapp, qtbot, capture_spy, host) -> None:
@@ -159,10 +162,10 @@ def test_text_scale_works_on_maximized_host(qapp, qtbot, capture_spy, host) -> N
     qapp.processEvents()
     assert host.isMaximized()
     wb, _source = _open_source(qtbot, host)
-    row = wb.canvas_panel.text_scale_row
-    assert row.larger_button.isEnabled()
-    assert row.smaller_button.isEnabled()
-    row.larger_button.click()
+    card = wb.canvas_panel.text_scale_card
+    assert card.larger_button.isEnabled()
+    assert card.smaller_button.isEnabled()
+    card.larger_button.click()
     assert wb.canvas_spec.text_scale == pytest.approx(1.1)
 
 
@@ -177,46 +180,130 @@ def test_text_scale_persists_in_preferences(
     )
     monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
     wb, _source = _open_source(qtbot)
-    row = wb.canvas_panel.text_scale_row
-    row.larger_button.click()
+    card = wb.canvas_panel.text_scale_card
+    card.larger_button.click()
 
     assert json.loads(state["raw"])["text_scale"] == pytest.approx(1.1)
 
     ExportWorkbenchService._reset_for_tests()
     service = ExportWorkbenchService.get_instance()
     wb = service.open(_source)
-    row = wb.canvas_panel.text_scale_row
+    card = wb.canvas_panel.text_scale_card
     assert wb.canvas_spec.text_scale == pytest.approx(1.1)
-    assert row.value_label.text() == "110%"
+    assert card.value_label.text() == "110%"
 
 
-def test_text_scale_row_hides_hint_when_narrow(qapp, qtbot, capture_spy) -> None:
-    """窄窗（<720pt）只收行内说明，步进器仍在。"""
+def test_text_scale_hint_stays_in_popover(qapp, qtbot, capture_spy) -> None:
+    """说明文字在固定宽度的浮层里，窄窗不再收起；浮层打开后可见。"""
 
     wb, _source = _open_source(qtbot)
     wb.resize(640, 560)
     wb.show()
     for _ in range(4):
         qapp.processEvents()
-    row = wb.canvas_panel.text_scale_row
-    assert row.isVisible()
-    assert row.hint_label.isHidden()
-    assert row.larger_button.isVisible()
-    assert row.larger_button.isEnabled()
+    card = wb.canvas_panel.text_scale_card
+    assert card.hint_label.isHidden() is False
+    assert card.larger_button.isEnabled()
+
+    wb.ribbon.text_scale_button.click()
+    assert wb.text_scale_popover.isVisible()
+    assert card.hint_label.isVisible()
+    assert card.larger_button.isVisible()
 
     wb.resize(900, 620)
     for _ in range(4):
         qapp.processEvents()
-    assert row.hint_label.isVisible()
+    assert card.hint_label.isHidden() is False
 
 
-def test_canvas_button_label_does_not_append_text_scale(qapp, qtbot, capture_spy) -> None:
-    """D3：倍率搬进独立行后，顶栏「画布」文案恒为 preset · 宽×高 单位。"""
+def test_line_width_tier_switches_and_updates_top_bar(
+    qapp, qtbot, capture_spy, host
+) -> None:
+    """线宽三档：切档写进 spec，顶栏按钮带出档位名。"""
+
+    wb, _source = _open_source(qtbot, host)
+    card = wb.canvas_panel.text_scale_card
+    button = wb.ribbon.text_scale_button
+    assert wb.canvas_spec.line_width_scale == pytest.approx(1.0)
+    assert button.text() == "字号/线宽 · 100%"
+    assert card.tier_row.buttons[1.0].isChecked()
+
+    card.tier_row.buttons[1.4].click()
+    qapp.processEvents()
+    assert wb.canvas_spec.line_width_scale == pytest.approx(1.4)
+    assert card.tier_row.buttons[1.4].isChecked()
+    assert not card.tier_row.buttons[1.0].isChecked()
+    assert button.text() == "字号/线宽 · 100% · 粗"
+
+    card.tier_row.buttons[0.7].click()
+    qapp.processEvents()
+    assert wb.canvas_spec.line_width_scale == pytest.approx(0.7)
+    assert button.text() == "字号/线宽 · 100% · 细"
+
+
+def test_line_width_tier_is_independent_of_text_scale(
+    qapp, qtbot, capture_spy, host
+) -> None:
+    """两个控件互不牵制：步进字号不动线宽档位。"""
+
+    wb, _source = _open_source(qtbot, host)
+    card = wb.canvas_panel.text_scale_card
+    card.tier_row.buttons[1.4].click()
+    qapp.processEvents()
+    card.larger_button.click()
+    qapp.processEvents()
+    assert wb.canvas_spec.text_scale == pytest.approx(1.1)
+    assert wb.canvas_spec.line_width_scale == pytest.approx(1.4)
+    assert card.value_label.text() == "110%"
+
+
+def test_line_width_tier_persists_in_preferences(
+    qapp, qtbot, monkeypatch, capture_spy
+) -> None:
+    state = {"raw": ""}
+    fake_settings = SimpleNamespace(
+        get_value=lambda _key, default=None: state["raw"] or default,
+        set_value=lambda _key, value: state.__setitem__("raw", value),
+        sync=lambda: True,
+    )
+    monkeypatch.setattr("src.ui.export.workbench.AppSettings", lambda: fake_settings)
+    wb, _source = _open_source(qtbot)
+    wb.canvas_panel.text_scale_card.tier_row.buttons[1.4].click()
+
+    assert json.loads(state["raw"])["line_width_scale"] == pytest.approx(1.4)
+
+    ExportWorkbenchService._reset_for_tests()
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(_source)
+    assert wb.canvas_spec.line_width_scale == pytest.approx(1.4)
+    assert wb.canvas_panel.text_scale_card.tier_row.buttons[1.4].isChecked()
+
+
+def test_canvas_button_label_shows_preset_only(qapp, qtbot, capture_spy) -> None:
+    """顶栏「画布」只留比例名；精确尺寸常驻状态栏右下。"""
 
     wb, _source = _open_source(qtbot)
     button = wb.ribbon.canvas_menu_button
-    assert "·" in button.text()
-    assert "%" not in button.text()
-    wb.canvas_panel.text_scale_row.larger_button.click()
+    assert "·" not in button.text()
+    assert "mm" not in button.text()
+    readout = wb.size_readout.text()
+    assert "×" in readout
+    assert "mm" in readout
+    wb.canvas_panel.text_scale_card.larger_button.click()
     qapp.processEvents()
+    assert "·" not in button.text()
     assert "%" not in button.text()
+
+
+def test_text_scale_button_shows_current_scale(qapp, qtbot, capture_spy) -> None:
+    """顶栏「字号/线宽」按钮带当前倍率，固定态标「固定」。"""
+
+    wb, _source = _open_source(qtbot)
+    button = wb.ribbon.text_scale_button
+    assert button.text() == "字号/线宽 · 100%"
+    wb.canvas_panel.text_scale_card.larger_button.click()
+    qapp.processEvents()
+    assert button.text() == "字号/线宽 · 110%"
+    wb.canvas_panel.scale_styles_check.setChecked(False)
+    qapp.processEvents()
+    assert button.text() == "字号/线宽 · 固定"

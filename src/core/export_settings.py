@@ -10,6 +10,9 @@ import math
 from src.core.export_math import preset_size
 from src.core.export_models import (
     DEFAULT_EXPORT_ELEMENTS,
+    LINE_WIDTH_SCALE_DEFAULT,
+    LINE_WIDTH_SCALE_MAX,
+    LINE_WIDTH_SCALE_MIN,
     TEXT_SCALE_DEFAULT,
     TEXT_SCALE_MAX,
     TEXT_SCALE_MIN,
@@ -42,6 +45,7 @@ class ExportPreferences:
     ratio_locked: bool = True
     scale_styles: bool = True
     text_scale: float = TEXT_SCALE_DEFAULT
+    line_width_scale: float = LINE_WIDTH_SCALE_DEFAULT
     include_elements: frozenset[str] = field(
         default_factory=lambda: DEFAULT_EXPORT_ELEMENTS
     )
@@ -214,6 +218,12 @@ def parse_export_preferences(raw: object) -> ExportPreferences:
             minimum=TEXT_SCALE_MIN,
             maximum=TEXT_SCALE_MAX,
         ),
+        line_width_scale=_number(
+            data.get("line_width_scale"),
+            LINE_WIDTH_SCALE_DEFAULT,
+            minimum=LINE_WIDTH_SCALE_MIN,
+            maximum=LINE_WIDTH_SCALE_MAX,
+        ),
         include_elements=_elements(data.get("include_elements")),
         budget=_budget(data.get("budget")),
     )
@@ -284,6 +294,12 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             minimum=TEXT_SCALE_MIN,
             maximum=TEXT_SCALE_MAX,
         ),
+        line_width_scale=_number(
+            preferences.line_width_scale,
+            LINE_WIDTH_SCALE_DEFAULT,
+            minimum=LINE_WIDTH_SCALE_MIN,
+            maximum=LINE_WIDTH_SCALE_MAX,
+        ),
         include_elements=(
             _elements(list(elements))
             if isinstance(elements, (set, frozenset, list, tuple))
@@ -313,6 +329,7 @@ def export_preferences_to_json(preferences: ExportPreferences) -> str:
             "ratio_locked": normalized.ratio_locked,
             "scale_styles": normalized.scale_styles,
             "text_scale": normalized.text_scale,
+            "line_width_scale": normalized.line_width_scale,
             "include_elements": sorted(normalized.include_elements),
             "budget": {
                 "pixel_limit": normalized.budget.pixel_limit,

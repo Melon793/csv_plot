@@ -162,6 +162,7 @@ class CanvasView(QGraphicsView):
         style_changed = (
             canvas.scale_styles != self.canvas.scale_styles
             or canvas.text_scale != self.canvas.text_scale
+            or canvas.line_width_scale != self.canvas.line_width_scale
         )
         rebuild = geometry_changed or style_changed
         ranges = self.current_ranges() if rebuild else None

@@ -65,6 +65,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         ratio_locked=False,
         scale_styles=False,
         text_scale=1.2,
+        line_width_scale=1.4,
         include_elements=frozenset({"curves", "legend"}),
         budget=RasterBudget(
             pixel_limit=50_000_000,
@@ -90,6 +91,7 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         "ratio_locked",
         "scale_styles",
         "text_scale",
+        "line_width_scale",
         "include_elements",
         "budget",
     }
@@ -127,6 +129,11 @@ def test_preferences_roundtrip_all_non_sensitive_fields() -> None:
         ("text_scale", True),
         ("text_scale", "1.1"),
         ("text_scale", float("nan")),
+        ("line_width_scale", 0.59),
+        ("line_width_scale", 1.51),
+        ("line_width_scale", True),
+        ("line_width_scale", "1.4"),
+        ("line_width_scale", float("nan")),
         ("include_elements", "curves"),
         ("include_elements", ["curves", "unknown"]),
         ("include_elements", ["curves", 1]),
