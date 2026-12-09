@@ -348,6 +348,33 @@ class _StatusSegment(QLabel):
 _widget_logger = get_logger("widget")
 
 
+def _safe_int(value, default=0):
+    """int() 容错：脏模板里的非整数不得抛异常（bool 也不算数）。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _plot_matches_proposal(plot, proposal, page_index):
+    """还原出的子图是否与提案自带的 (页序, 格序) 对得上。
+
+    顺序还原靠「与 propose_identities 同序」这一隐式约定，约定一改就可能
+    把别名写到错误子图（= 画错数据）。这里用提案自带的格子索引交叉校验，
+    对不上就不信任顺序还原。
+    """
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is not None:
+        if getattr(plot, "cell_index", None) != cell_index:
+            return False
+    raw_page = _safe_int(getattr(proposal, "page_index", 0), default=0)
+    if page_index is not None and raw_page != page_index:
+        return False
+    return True
+
+
 def _plot_by_cell(config, proposal):
     """按 (页序, 格序) 定位提案所属的子图。
 
@@ -355,7 +382,7 @@ def _plot_by_cell(config, proposal):
     该字段（曲线身份采集时按格记录）。跨拷贝也成立。
     """
     pages = config.pages if config.pages else [None]
-    page_index = int(getattr(proposal, "page_index", 0) or 0)
+    page_index = _safe_int(getattr(proposal, "page_index", 0), default=0)
     if not 0 <= page_index < len(pages):
         return None
     page = pages[page_index]
@@ -401,8 +428,13 @@ def _plots_for_proposals(config, proposals):
     out: list = []
     for index, proposal in enumerate(proposals):
         plot = None
+        page_index = None
         if index < len(flat) and flat[index][2] == proposal.template_name:
-            plot = flat[index][1]
+            page_index, plot, _curve = flat[index]
+            if not _plot_matches_proposal(plot, proposal, page_index):
+                # 顺序还原与提案自带的位置对不上 → 不信任顺序，改按格子
+                # 定位；仍对不上就宁可不写（写错子图 = 画错数据）。
+                plot = _plot_by_cell(config, proposal)
         else:
             plot = _plot_by_cell(config, proposal)
         out.append(plot)

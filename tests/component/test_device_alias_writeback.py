@@ -332,6 +332,86 @@ def test_alias_in_every_plot_resolves_to_the_same_channel(tmp_path):
         la.close()
         lb.close()
 
+def test_two_plots_mapped_to_different_ecus_keep_their_own_alias(tmp_path):
+    """两个子图改指到不同 ECU 时，各自保留自己的别名（画错数据口径）。
+
+    复评补强：别名是**按子图**存的，同一曲线名在两个子图指向不同通道时，
+    两个子图必须各绑各的 —— 不能互相覆盖，也不能都绑到同一个。
+    """
+    from src.core.template_identity import resolve_identities
+    from src.data.mdf_lazy_loader import MDFLazyLoader
+    from src.ui.main_window import MainWindow
+
+    a = _write_mdf(tmp_path / "a.mf4", [("G0", [("Press", "ECU_A", "Dev1")])])
+    b = _write_mdf(tmp_path / "b.mf4", [
+        ("G0", [("Press", "ECU_A", "Dev1")]),
+        ("G1", [("Press", "ECU_B", "Dev2")]),
+    ])
+    la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+    try:
+        config = PlotSessionConfig(pages=[PlotPageConfig(plots=[
+            PlotConfig(curves=["Press"], cell_index=0),
+            PlotConfig(curves=["Press"], cell_index=1),
+        ])])
+        proposals = [
+            CurveProposal(
+                template_name="Press", status="remapped",
+                target="Press_ECU_A_Dev1", page_index=0, cell_index=0,
+            ),
+            CurveProposal(
+                template_name="Press", status="remapped",
+                target="Press_ECU_B_Dev2", page_index=0, cell_index=1,
+            ),
+        ]
+        fake = SimpleNamespace(
+            loader=lb,
+            _logger=logging.getLogger("test.device_alias"),
+            plot_config_manager=SimpleNamespace(
+                template_manager=_FakeTemplateManager()
+            ),
+        )
+        ok = MainWindow._record_device_aliases(
+            fake, config, "tid", "模板名", "描述", proposals,
+            {0: "Press_ECU_A_Dev1", 1: "Press_ECU_B_Dev2"},
+        )
+        assert ok is True
+
+        resolved, _remap, _demoted = resolve_identities(config, lb)
+        curves = [plot.curves for plot in resolved.pages[0].plots]
+        assert curves == [
+            ["Press_ECU_A_Dev1"],
+            ["Press_ECU_B_Dev2"],
+        ], curves
+    finally:
+        la.close()
+        lb.close()
+
+
+def test_record_device_aliases_tolerates_dirty_proposal_positions():
+    """脏提案（页序非整数 / 格序越界）不得抛异常，也不得写错子图。
+
+    复评补强：定位不到子图时宁可不写 —— 写错子图等于画错数据。
+    """
+    from src.ui.main_window import MainWindow
+
+    fake, manager = _fake_main({
+        "Press_ECU_A_Dev1": {"ecu": "ECU_A", "device": "Dev1"},
+    })
+    config = PlotSessionConfig(pages=[PlotPageConfig(plots=[
+        PlotConfig(curves=["Press"], cell_index=0),
+    ])])
+    proposals = [CurveProposal(
+        template_name="Press", status="remapped",
+        target="Press_ECU_A_Dev1", page_index="abc", cell_index=99,
+    )]
+
+    ok = MainWindow._record_device_aliases(
+        fake, config, "tid", "模板名", "描述", proposals,
+        {0: "Press_ECU_A_Dev1"},
+    )
+    assert ok is False
+    assert manager.saved == {}
+
 def test_record_device_aliases_survives_save_failure():
     """落盘失败只记日志：模板已套用，不得因此把套用判成失败。"""
     from src.ui.main_window import MainWindow
