@@ -3803,6 +3803,7 @@ class MainWindow(QMainWindow):
             names,
             getattr(self, "units", {}) or {},
             self.list_widget.source_index,
+            self.list_widget.name_index,
         )
         info_label.set_full_text(line)
         info_label.setToolTip(tooltip)

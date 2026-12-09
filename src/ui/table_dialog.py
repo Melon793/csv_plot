@@ -50,10 +50,11 @@ from src.ui import theme
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
     bare_name,
+    load_original_name_index,
     load_source_index,
     source_short_label,
 )
-from src.ui.tooltip_text import var_tooltip
+from src.ui.tooltip_text import identity_tooltip
 from src.core.logger import get_logger
 
 logger = get_logger("ui.table_dialog")
@@ -195,8 +196,14 @@ class PandasTableModel(QAbstractTableModel):
         # 才需要，故懒加载。
         self._loader = loader
         self._source_index_cache: dict | None = None
+        # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
+        self._name_index = load_original_name_index(loader)
         self._bare_counts = (
-            Counter(bare_name(str(col), loader) for col in df.columns)
+            Counter(
+                bare_name(str(col), loader, index=self._name_index)
+                for col in df.columns
+            )
             if loader is not None
             else Counter()
         )
@@ -231,7 +238,13 @@ class PandasTableModel(QAbstractTableModel):
             col_name = str(self._df.columns[section])
             # D14：数据表读原始值，不跟随编辑器显示换算（游标/标记统计已用投影值）
             return (
-                var_tooltip(col_name, self._units.get(col_name, ""))
+                identity_tooltip(
+                    self._loader,
+                    col_name,
+                    self._units.get(col_name, ""),
+                    self._source_index(),
+                    self._name_index,
+                )
                 + "\n数值为原始值，不含编辑器中的显示换算"
             )
         if role != Qt.ItemDataRole.DisplayRole:
@@ -258,7 +271,7 @@ class PandasTableModel(QAbstractTableModel):
         """
         if self._loader is None:
             return col_name
-        base = bare_name(col_name, self._loader)
+        base = bare_name(col_name, self._loader, index=self._name_index)
         if base == col_name:
             return col_name
         if self._bare_counts.get(base, 0) <= 1:
@@ -774,6 +787,23 @@ class DataTableDialog(QMainWindow):
             len(getattr(loader, "var_names", None) or ()),
         )
 
+    def _identity_indexes(self) -> tuple[dict, dict]:
+        """(来源索引, 原始名索引) 快照，按数据源身份缓存。
+
+        loader 的两个索引接口每次调用都会整表复制（真实文件 1.2 万条），
+        而定位下拉每加一列就整体重建一次；不缓存会把打开多变量表的耗时
+        放大到秒级。数据源身份变化时自动失效。
+        """
+        loader = self._resolve_loader()
+        key = self._loader_identity(loader)
+        cached = getattr(self, "_identity_index_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2]
+        source_index = load_source_index(loader)
+        name_index = load_original_name_index(loader)
+        self._identity_index_cache = (key, source_index, name_index)
+        return source_index, name_index
+
     def _ensure_loader_consistent(self):
         """数据源已变更但未走过置路径时，在入口处重置 tab 状态。
 
@@ -848,6 +878,17 @@ class DataTableDialog(QMainWindow):
         if not units:
             loader = self._resolve_loader()
             units = getattr(loader, "units", None) or {} if loader is not None else {}
+        loader = self._resolve_loader()
+        source_index, name_index = self._identity_indexes()
+        # 同一裸名可能出现在多个 tab（同名兄弟）：此时补来源短标签，
+        # 否则下拉里会出现若干条一模一样的条目，用户无从分辨
+        bare_counts: Counter = Counter()
+        for gi in sorted(self._group_tabs.keys()):
+            state = self._group_tabs[gi]
+            for col in state.df.columns:
+                if col == "time":
+                    continue
+                bare_counts[bare_name(col, loader, index=name_index)] += 1
         for gi in sorted(self._group_tabs.keys()):
             state = self._group_tabs[gi]
             for col in state.df.columns:
@@ -855,11 +896,20 @@ class DataTableDialog(QMainWindow):
                     continue
                 unit = units.get(col, "")
                 unit_text = f" [{unit}]" if unit and unit != "-" else ""
-                combo.addItem(f"{col}{unit_text} — G{gi}", (col, gi))
+                # 显示名走裸名 + 来源短标签；内部名只留在 itemData 的逻辑键里
+                base = bare_name(col, loader, index=name_index)
+                label = base
+                if bare_counts.get(base, 0) > 1:
+                    badge = source_short_label(loader, col, source_index)
+                    if badge:
+                        label = f"{base} ·{badge}"
+                combo.addItem(f"{label}{unit_text}", (col, gi))
                 # 弹窗宽度固定，长变量名会右截断；ToolTipRole 随 combo 模型进 completer 弹窗
                 combo.setItemData(
                     combo.count() - 1,
-                    var_tooltip(col, unit),
+                    identity_tooltip(
+                        loader, col, unit, source_index, name_index
+                    ),
                     Qt.ItemDataRole.ToolTipRole,
                 )
         combo.lineEdit().setText(text)

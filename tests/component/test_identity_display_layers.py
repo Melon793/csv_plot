@@ -22,7 +22,7 @@ from src.core.curve_proposal import (
     ProposalCandidate,
 )
 from src.ui.dialogs.identity_confirm_dialog import IdentityConfirmDialog
-from src.ui.identity_labels import bare_name
+from src.ui.identity_labels import bare_name, load_original_name_index
 from src.ui.table_dialog import PandasTableModel
 from src.ui.variable_list import MyTableWidget
 from src.ui.widgets.variable_search_bar import VariableSearchBar
@@ -72,6 +72,10 @@ class _Loader:
     def get_source_index(self):
         return {key: dict(value) for key, value in self._index.items()}
 
+    def get_original_name_index(self):
+        """显示名 → 原始名（与 loader 契约一致）。"""
+        return {name: meta.original_name for name, meta in self._metas.items()}
+
     def get_series(self, name):
         count = self._points.get(name, 0)
         return pd.Series([float(i) for i in range(count)], name=name)
@@ -118,6 +122,55 @@ class TestBareNameFallback:
         assert bare_name(DATA_NAME, loader, identity={"original_name": "X"}) == (
             "Torque"
         )
+
+
+class TestOriginalNameIndex:
+    """原始名索引兜底：meta 取不到时查表，而不是按名称形状猜。"""
+
+    def test_index_lookup_replaces_regex_guess(self):
+        """meta 取不到时按索引查表：新形态不再被原样漏给用户。
+
+        索引按**显示名**建键（loader 的显示名 → 原始通道名），
+        因此只在 loader 关闭（meta 路径失效）时才有意义。
+        """
+
+        class _Closed(_Loader):
+            """loader 已关闭：get_metadata 必然失败。"""
+
+            def get_metadata(self, name):
+                raise KeyError(name)
+
+        index = load_original_name_index(_Loader())
+        assert bare_name(DATA_NAME, _Closed(), index=index) == "Torque"
+        # 没有索引时只剩正则兜底：新形态剥不动，内部名原样漏出
+        assert bare_name(DATA_NAME, _Closed()) == "Torque_G0_Dev1"
+
+    def test_missing_interface_degrades_to_empty(self):
+        class _NoIndex:
+            pass
+
+        assert load_original_name_index(_NoIndex()) == {}
+        assert load_original_name_index(None) == {}
+
+    def test_broken_loader_degrades_to_empty(self):
+        class _Broken:
+            def get_original_name_index(self):
+                raise RuntimeError("closed")
+
+        assert load_original_name_index(_Broken()) == {}
+
+    def test_meta_wins_over_index(self):
+        """meta 在手时以 meta 为准，索引只是兜底。"""
+        loader = _Loader()
+        index = {DATA_NAME: "WRONG"}
+        assert bare_name(DATA_NAME, loader, index=index) == "Torque"
+
+
+def test_mdf_loader_exposes_original_name_index(mdf_loader):
+    """真实 MDF loader 必须提供原始名索引（显示层兜底契约）。"""
+    index = mdf_loader.get_original_name_index()
+    assert index
+    assert all(isinstance(v, str) and v for v in index.values())
 
 
 class TestVariableListBadge:

@@ -25,10 +25,11 @@ from src.core.keyword_match import KeywordMatcher
 from src.ui import theme
 from src.ui.identity_labels import (
     bare_name,
+    load_original_name_index,
     load_source_index,
     source_short_label,
 )
-from src.ui.tooltip_text import var_tooltip
+from src.ui.tooltip_text import identity_tooltip
 
 from src.core.logger import get_logger
 from PySide6.QtWidgets import (
@@ -188,8 +189,12 @@ class VariableSearchBar(QWidget):
         # C4：内部名不得外泄 —— 候选显示名走裸名 +（同名兄弟的）来源徽标
         self._loader = loader
         self._source_index = load_source_index(loader)
+        # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
+        self._name_index = load_original_name_index(loader)
         self._bare_counts = Counter(
-            bare_name(name, loader) for name in self._all_var_names
+            bare_name(name, loader, index=self._name_index)
+            for name in self._all_var_names
         )
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
         self._all_validity_unknown: bool = all(v == -2 for v in self._validity.values())
@@ -521,7 +526,7 @@ class VariableSearchBar(QWidget):
         用户会看到一串后缀。裸名在组内重名时会重复，因此重复时补来源
         短标签，与变量列表（C3）保持同一口径。
         """
-        base = bare_name(var_name, self._loader)
+        base = bare_name(var_name, self._loader, index=self._name_index)
         if self._bare_counts.get(base, 0) > 1:
             badge = source_short_label(
                 self._loader, var_name, self._source_index
@@ -594,7 +599,15 @@ class VariableSearchBar(QWidget):
 
             item = QListWidgetItem(self._build_display_text(var_name, is_existing))
             # 提示不带 "(已添加)" 后缀：状态只影响显示文本，不影响完整名
-            item.setToolTip(var_tooltip(var_name, self._units.get(var_name, "")))
+            item.setToolTip(
+                identity_tooltip(
+                    self._loader,
+                    var_name,
+                    self._units.get(var_name, ""),
+                    self._source_index,
+                    self._name_index,
+                )
+            )
             item.setData(Qt.ItemDataRole.UserRole, var_name)
             item.setData(Qt.ItemDataRole.UserRole + 1, valid)
             item.setData(Qt.ItemDataRole.UserRole + 2, is_existing)

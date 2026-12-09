@@ -918,6 +918,22 @@ class MDFLazyLoader:
                 getattr(self._mdf, "header", None), self._HEADER_ATTRS
             )
 
+    def get_original_name_index(self) -> dict[str, str]:
+        """返回 显示名 → 原始通道名 的索引（显示层降级兜底）。
+
+        与 ``get_source_index`` 同形：一次性取整表，调用方缓存后在 loader
+        关闭时仍能还原裸名（``get_metadata`` 在关闭后必然抛错）。
+
+        Returns:
+            dict[str, str]: 显示名 → 原始通道名（副本）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            return {
+                meta.name: (meta.original_name or meta.name)
+                for meta in self._metadata
+            }
+
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
 
