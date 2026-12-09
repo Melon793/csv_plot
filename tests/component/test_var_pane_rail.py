@@ -429,7 +429,7 @@ class TestRailHygiene:
         隐藏按钮前后最小宽之差只允许是布局 spacing；若按钮贡献了自身宽度
         （mac QPushButton minimumSizeHint ~80px / 上限 28px），差值 ≥ 28。
         宽度只守 ≤ 上限：精确 28 是 mac 字体度量下的自然宽，Windows 实测 24
-        （2026-11-23 win10_env），自然宽更窄是合法平台差异。
+        （2026-11-23 Windows 10 验证机），自然宽更窄是合法平台差异。
         """
         mw, _ = rail_env
         with_btn = mw.minimumSizeHint().width()

@@ -185,7 +185,7 @@ ON_ACCENT = on_accent_for(ACCENT)
 # QSS padding **不是 1:1**，各平台叠的底座不同（实测"文字墨迹→可见边框"）：
 #   macOS   1px 2px → 6.5 / 6.5 / 6.5 / 6.5 pt
 #   Windows 1px 2px → 6 / 7 / 6 / 8 px @96dpi（windowsvista，12px 字体）
-# Windows 侧更紧（win10_env 实测），改数值前两个平台都要量，别按声明值想象。
+# Windows 侧更紧（Windows 10 验证机实测），改数值前两个平台都要量，别按声明值想象。
 #
 # 刻意**不画边框和圆角**：QToolTip 的浮层是不透明方窗（实测
 # WA_TranslucentBackground=False、windowOpacity=0.949），自绘圆角会在方窗里露出
