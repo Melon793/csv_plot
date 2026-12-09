@@ -590,10 +590,14 @@ class TestAffordance:
         QApplication.processEvents()
         img = mw.left_widget.grab().toImage()
         # 采样点须避开竖排文案：2026-12-09 起文案由「变/量」（高 32）改为
-        # 「展/开/变/量/区」（高 85，占 y=36–121），原采样点 y=100
-        # 已落在文字笔画上。改采 y=200（文案下方、条身空白处）。
-        assert img.pixelColor(14, 200).name() == theme.TINT_SOFT.lower()
-        assert img.pixelColor(27, 200).name() == theme.BORDER_SOFT.lower()
+        # 「展/开/变/量/区」（高 85），原写死的 y=100 已落在文字笔画上。
+        # 采样点改为**从标签几何推导**（标签底 + 20），不写死绝对值 ——
+        # 字体更高/更矮的平台都成立。
+        label = mw.var_pane_rail._title_label
+        sample_y = label.mapTo(mw, label.rect().topLeft()).y() + label.height() + 20
+        assert img.height() > sample_y, "rail 高度不足以取样"
+        assert img.pixelColor(14, sample_y).name() == theme.TINT_SOFT.lower()
+        assert img.pixelColor(27, sample_y).name() == theme.BORDER_SOFT.lower()
 
 
 # ---------------------------------------------------------------------------
