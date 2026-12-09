@@ -317,6 +317,48 @@ def test_excluded_value_uses_strikethrough_and_muted_color(popup):
     assert "text-decoration" not in dropped.styleSheet()
 
 
+def test_no_match_keeps_search_field_natural_height(popup):
+    """无匹配时浮层缩到最小高度，但搜索框不得被压矮。
+
+    浮层最小高度 160 比布局自身最小高度还矮；旧实现直接缩到 160，
+    布局把搜索框从 29px 压到 18px，输入文字上下被裁。
+    """
+
+    widget, _state = popup
+    widget.refresh(_index(200))
+    widget.show_below(QPushButton("anchor"))
+    widget.search_input.setText("绝不会命中的关键词")
+
+    natural = widget.search_input.sizeHint().height()
+    assert widget.search_input.height() >= natural, "搜索框被挤矮，文字会被裁"
+    assert (
+        widget.height() >= widget.layout().minimumSize().height()
+    ), "浮层高度低于布局最小高度，chrome 会被压缩"
+
+
+def test_value_checkbox_indicator_is_self_drawn(popup):
+    """值行指示器自绘：左缘描边必须是实墨。
+
+    原生 macOS 指示器只有 1 物理像素且颜色极浅，左缘发虚似被裁；
+    Windows 3D 凹凸边左右深浅不一。改为自绘后跨平台一致。
+    """
+
+    from src.ui.widgets.source_filter_popup import _ValueCheckBox
+
+    widget, _state = popup
+    widget.refresh({"a": {"device": "Dev1"}})
+    widget.show_below(QPushButton("anchor"))
+    check = widget.sections()[0].value_check("Dev1")
+    assert isinstance(check, _ValueCheckBox)
+
+    image = check.grab().toImage()
+    darkest = 255
+    for y in range(image.height()):
+        for x in range(min(4, image.width())):
+            darkest = min(darkest, image.pixelColor(x, y).lightness())
+    assert darkest < 160, f"勾选框左缘描边太浅/缺失（最暗 {darkest}）"
+
+
 def test_paused_exclusion_is_pending_not_applied(popup):
     """P1-02：维度未启用时点掉的子项只是**待排除**，不得画成已排除。
 

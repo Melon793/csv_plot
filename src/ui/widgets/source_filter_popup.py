@@ -27,7 +27,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
@@ -279,6 +279,99 @@ class _ClickableLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+class _ValueCheckBox(QCheckBox):
+    """值行勾选框：指示器自绘（1px 描边圆角方框 + 白勾），不用原生指示器。
+
+    原生指示器在 macOS 2x 上边框只有 1 物理像素、颜色极浅，左缘看起来
+    发虚甚至像被裁掉；Windows 的 3D 凹凸边也会把左右画成一深一浅。
+    这里与 RibbonButton 同口径自绘：14px 圆角方框、品牌蓝勾选底，
+    跨平台一致。文字颜色与删除线仍由每行 QSS 写入 palette/font，
+    本类只接管指示器与文本绘制。
+    """
+
+    INDICATOR_SIZE = 14.0
+    INDICATOR_GAP = 6.0
+    _RADIUS = 3.0
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(text, parent)
+        self._focus_visible = False
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """焦点环只在键盘来源时出现（与 RibbonButton 同口径）。"""
+
+        super().focusInEvent(event)
+        self._focus_visible = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        self.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._focus_visible = False
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            contents = self.contentsRect()
+            size = self.INDICATOR_SIZE
+            x = contents.left() + 0.5
+            y = contents.top() + (contents.height() - size) / 2.0 + 0.5
+            box = QRectF(x, y, size, size)
+
+            if self._focus_visible:
+                painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(
+                    box.adjusted(-2.5, -2.5, 2.5, 2.5),
+                    self._RADIUS + 2,
+                    self._RADIUS + 2,
+                )
+
+            checked = self.isChecked()
+            painter.setPen(
+                QPen(QColor(theme.ACCENT if checked else theme.TEXT_MUTED), 1.0)
+            )
+            painter.setBrush(
+                QColor(theme.ACCENT) if checked else QColor(theme.BG)
+            )
+            painter.drawRoundedRect(box, self._RADIUS, self._RADIUS)
+
+            if checked:
+                pen = QPen(QColor("#FFFFFF"), 1.7)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                path = QPainterPath()
+                path.moveTo(box.left() + size * 0.28, box.top() + size * 0.54)
+                path.lineTo(box.left() + size * 0.44, box.top() + size * 0.72)
+                path.lineTo(box.left() + size * 0.74, box.top() + size * 0.32)
+                painter.drawPath(path)
+
+            painter.setFont(self.font())
+            painter.setPen(
+                self.palette().color(QPalette.ColorRole.WindowText)
+            )
+            text_rect = QRectF(
+                box.right() + self.INDICATOR_GAP,
+                contents.top(),
+                contents.width() - size - self.INDICATOR_GAP,
+                contents.height(),
+            )
+            painter.drawText(
+                text_rect,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                self.text(),
+            )
+        finally:
+            painter.end()
+
+
 class _Section(QWidget):
     """单维度：启用开关 + 折叠 + 值勾选列表。"""
 
@@ -524,7 +617,7 @@ class _Section(QWidget):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(4, 1, 4, 1)
             row_layout.setSpacing(6)
-            check = QCheckBox(label, row)
+            check = _ValueCheckBox(label, row)
             check.setToolTip(label)
             check.setChecked(value not in excluded)
             check.toggled.connect(
@@ -740,10 +833,16 @@ class SourceFilterPopup(QFrame):
 
         QScrollArea 的 sizeHint 很小，直接用 popup 的 sizeHint 会得到一个
         远小于内容的高度（内容被裁 + 冒滚动条），所以要把列表内容高度加回来。
+        高度下限取「布局自身的最小高度」：``setMinimumHeight(160)`` 比布局
+        最小高度还矮，无匹配时会被压到 160，把搜索框从 29px 挤到 18px，
+        输入文字上下被裁。
         """
         chrome = self.sizeHint().height() - self._scroll.sizeHint().height()
+        floor = max(
+            self.minimumHeight(), self.layout().minimumSize().height()
+        )
         height = max(
-            self.minimumHeight(), min(chrome + self._content_height(), max_h)
+            floor, min(chrome + self._content_height(), max_h)
         )
         width = max(
             380, self.sizeHint().width(), self.layout().minimumSize().width()
