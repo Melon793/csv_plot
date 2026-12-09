@@ -286,6 +286,56 @@ class TestSearchBar:
         bar.deleteLater()
 
 
+class TestSearchBarMatching:
+    """R1：编辑器搜索栏只匹配裸名（与左栏同口径）。"""
+
+    def _bar(self, qapp):
+        loader = _Loader()
+        bar = VariableSearchBar(
+            list(loader.var_names),
+            {},
+            {name: 1 for name in loader.var_names},
+            None,
+            loader=loader,
+        )
+        return bar
+
+    def _names(self, bar):
+        return [
+            bar.candidate_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(bar.candidate_list.count())
+        ]
+
+    def test_bare_name_matches_all_siblings(self, qapp):
+        """贴裸名命中全部同名兄弟（与左栏一致）。"""
+        bar = self._bar(qapp)
+        bar.search_edit.setText("torque")
+        bar._refresh_list()
+        assert set(self._names(bar)) == {
+            DATA_NAME,
+            EMPTY_NAME,
+            OTHER_GROUP_NAME,
+        }
+        bar.deleteLater()
+
+    def test_internal_name_does_not_match(self, qapp):
+        """内部名不参与匹配。"""
+        bar = self._bar(qapp)
+        bar.search_edit.setText("torque_g0")
+        bar._refresh_list()
+        assert bar.candidate_list.count() == 0
+        bar.deleteLater()
+
+    def test_source_terms_do_not_match(self, qapp):
+        """ECU / 设备 / 来源不进搜索语料（只加裸名这一个匹配源）。"""
+        bar = self._bar(qapp)
+        for term in ("ecu_a", "dev1", "g1"):
+            bar.search_edit.setText(term)
+            bar._refresh_list()
+            assert bar.candidate_list.count() == 0, term
+        bar.deleteLater()
+
+
 class TestR8Defaults:
     def test_default_target_avoids_zero_data_channel(self, qtbot):
         """默认目标指向 0 点通道时，必须改指到有数据的同名兄弟。"""

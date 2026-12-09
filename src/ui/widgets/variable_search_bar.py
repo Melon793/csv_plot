@@ -183,7 +183,6 @@ class VariableSearchBar(QWidget):
         """
         super().__init__(parent)
         self._all_var_names: list[str] = list(var_names)
-        self._lower_names: list[str] = [n.lower() for n in self._all_var_names]
         self._units: dict[str, str] = dict(units) if units else {}
         self._validity: dict[str, int] = dict(validity) if validity else {}
         # C4：内部名不得外泄 —— 候选显示名走裸名 +（同名兄弟的）来源徽标
@@ -192,6 +191,12 @@ class VariableSearchBar(QWidget):
         # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
         # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
         self._name_index = load_original_name_index(loader)
+        # R1：匹配源**只有裸名**（与左栏一致）：内部名不参与匹配，
+        # ECU / 设备 / 来源同样不进搜索语料
+        self._lower_names: list[str] = [
+            bare_name(name, loader, index=self._name_index).lower()
+            for name in self._all_var_names
+        ]
         self._bare_counts = Counter(
             bare_name(name, loader, index=self._name_index)
             for name in self._all_var_names
@@ -388,6 +393,7 @@ class VariableSearchBar(QWidget):
         var_names: list[str],
         units: dict[str, str],
         validity: dict[str, int],
+        loader=None,
     ):
         """就地更新数据源（数据重载/新加载场景）
 
@@ -395,10 +401,27 @@ class VariableSearchBar(QWidget):
         全量重建（重新过滤+排序）。数据集已替换，重建列表与滚动条复位
         是正确语义。
 
+        loader 是**新数据源**：换文件后 loader 实例已替换，旧 loader 的
+        裸名 / 来源索引全部失效，不刷新就会拿旧文件的裸名去匹配新变量。
+        缺省时保留当前 loader（只换变量集合的调用方）。
+
         由 PlotVariableEditorDialog.refresh_data_source 在加载完成后调用。
         """
         self._all_var_names = list(var_names)
-        self._lower_names = [n.lower() for n in self._all_var_names]
+        if loader is not None:
+            self._loader = loader
+            self._source_index = load_source_index(loader)
+            self._name_index = load_original_name_index(loader)
+        # R1：匹配源**只有裸名**（与左栏一致）
+        self._lower_names = [
+            bare_name(name, self._loader, index=self._name_index).lower()
+            for name in self._all_var_names
+        ]
+        # 同名兄弟计数随数据源变化（徽标显示的依据）
+        self._bare_counts = Counter(
+            bare_name(name, self._loader, index=self._name_index)
+            for name in self._all_var_names
+        )
         self._units = dict(units) if units else {}
         self._validity = dict(validity) if validity else {}
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
@@ -460,6 +483,10 @@ class VariableSearchBar(QWidget):
 
         与左侧变量列表 hide_non_matching 的 AND 逻辑不同：搜索栏用 OR，
         让用户输入多个关键字时能扩大搜索范围而非收窄。
+
+        R1：匹配语料**只有裸名**（_lower_names 由裸名小写而来），与左栏
+        口径完全一致。内部名不参与匹配，ECU / 设备 / 来源也不进语料；
+        同名兄弟的裸名相同，贴裸名会命中全部同名兄弟。
         """
         q = query.strip()
         if not q:
