@@ -106,6 +106,63 @@ class TestL0:
         assert remap == {}
 
 
+class TestDeviceAlias:
+    """R5：L0.5 设备别名唯一命中。"""
+
+    def test_alias_picks_the_aliased_device(self):
+        """别名 + 裸名唯一命中：直接落到用户映射过的设备。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {"Press_G0": "Press_G1"}
+        assert resolved.pages[0].plots[0].curves == ["Press_G1"]
+        assert demoted == []
+
+    def test_alias_works_without_identity_entry(self):
+        """旧模板无身份条目：别名按裸名 + 设备命中。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_B", "device": "Dev2"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {"Press_G0": "Press_G2"}
+
+    def test_ambiguous_alias_does_not_guess(self):
+        """同设备同裸名多候选 → 别名不构成唯一证据，一律不猜。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "degC", "Dev1", "ECU_A"),
+        })
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+
+    def test_alias_without_device_info_is_ignored(self):
+        """空别名等于没写：不得改变原有级联结果。"""
+        cfg = session(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {}},
+        ))
+        loader = FakeLoader({
+            "Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+        })
+        _resolved, remap, _demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+
+
 class TestD9:
     def _swapped_loader(self):
         # BL-1 场景：组序对调后 Press_G0 同名仍在但单位 bar↔degC

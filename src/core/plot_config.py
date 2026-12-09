@@ -50,6 +50,11 @@ class PlotConfig:
     #: 只存一份，由 curve_identities[*].group_ref 引用。可选字段——仅非空
     #: 才写键；旧档缺省读作空 dict，旧版软件读新模板忽略未知键，往返零影响。
     group_fingerprints: dict = field(default_factory=dict)
+    #: R5 设备别名：{曲线键: {ecu, device}}。用户在映射弹窗里为某条曲线
+    #: 选定的设备，作为下次套用的「唯一命中证据」（L0.5 设备别名优先命中）。
+    #: 可选字段——仅非空才写键；旧档缺省读作空 dict，旧版软件读新模板
+    #: 忽略未知键，往返零影响。
+    device_aliases: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         """序列化为字典（可选字段仅有值才写，保持旧档兼容）"""
@@ -72,6 +77,10 @@ class PlotConfig:
         if self.group_fingerprints:
             data["group_fingerprints"] = {
                 str(k): dict(v) for k, v in self.group_fingerprints.items()
+            }
+        if self.device_aliases:
+            data["device_aliases"] = {
+                str(k): dict(v) for k, v in self.device_aliases.items()
             }
         return data
 
@@ -123,6 +132,7 @@ class PlotConfig:
             group_fingerprints=parse_group_fingerprints(
                 data.get("group_fingerprints")
             ),
+            device_aliases=parse_device_aliases(data.get("device_aliases")),
         )
 
 
@@ -269,6 +279,29 @@ def parse_group_fingerprints(raw) -> dict:
             entry["truncated"] = trunc
         if entry:
             out[str(key)] = entry
+    return out
+
+
+def parse_device_aliases(raw) -> dict:
+    """device_aliases 容错解析（R5）。
+
+    非 dict → 空；键 str 化；条目非 dict 丢弃；ecu / device 仅收非空 str；
+    两者皆空的条目丢弃（没有命中证据的别名等于没写）。未知键忽略。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for key, val in raw.items():
+        if not isinstance(val, dict):
+            continue
+        entry: dict[str, str] = {}
+        for fld in ("ecu", "device"):
+            text = val.get(fld)
+            if isinstance(text, str) and text.strip():
+                entry[fld] = text.strip()
+        if not entry:
+            continue
+        out[str(key)] = entry
     return out
 
 

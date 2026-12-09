@@ -36,6 +36,35 @@ def _config(*plots, group_fingerprints=None):
     )
 
 
+class TestDeviceAliasProposals:
+    """R5：设备别名参与提案（映射写回模板 → 下次按设备优先命中）。"""
+
+    def test_old_template_without_identity_still_produces_mapping_proposal(self):
+        """旧模板（无身份条目）也要走映射弹窗：提案非恒等即触发 R8。"""
+        cfg = _config(PlotConfig(curves=["Press_G0"]))
+        loader = FakeLoader({
+            "Press": mdf_info("Press", "bar", "Dev1", "ECU_A")
+        })
+        proposals = propose_identities(cfg, loader)
+        assert len(proposals) == 1
+        assert proposals[0].status != "exact"
+        assert proposals[0].target == "Press"
+
+    def test_alias_in_template_drives_the_proposal(self):
+        """模板里的设备别名参与解析：提案直接落到别名指定的设备。"""
+        cfg = _config(PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_B", "device": "Dev2"}},
+        ))
+        loader = FakeLoader({
+            "Press_G1": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+            "Press_G2": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+        })
+        proposals = propose_identities(cfg, loader)
+        assert proposals[0].target == "Press_G2"
+        assert proposals[0].status == "remapped"
+
+
 class TestProposeIdentities:
     def test_all_exact(self):
         cfg = _config(PlotConfig(curves=["Press_G0", "Speed"]))

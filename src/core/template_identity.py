@@ -301,6 +301,48 @@ class _Resolver:
                 out.append(cand)
         return out
 
+    def _l05_alias_candidates(
+        self,
+        name: str,
+        alias: dict,
+        identity: dict | None = None,
+        *,
+        respect_claim: bool = True,
+    ) -> list[str]:
+        """L0.5：设备别名唯一命中（R5 设备映射）。
+
+        别名 = {ecu, device}：用户在映射弹窗里为这条曲线选定的设备。
+        命中条件：当前变量的来源 (ecu, device) 与别名一致，且**裸名**与
+        模板曲线的裸名一致。必须恰好 1 个候选才算命中 —— 别名是「唯一
+        命中证据」，多候选一律不猜（与 L1/L2 同口径）。
+        """
+        self._build_index()
+        ecu = str(alias.get("ecu") or "").strip()
+        device = str(alias.get("device") or "").strip()
+        if not ecu and not device:
+            return []
+        keys: list[str] = []
+        if identity:
+            original = identity.get("original_name")
+            if isinstance(original, str) and original:
+                keys.append(original)
+        keys.append(name)
+        keys.append(_SUFFIX_RE.sub("", name))
+        seen: dict[str, None] = {}
+        for key in keys:
+            for cand in self._by_original.get(key, []):
+                info = self._info(cand)
+                current = identity_from_channel_info(info) if info else None
+                if current is None or current.get("kind") != "mdf":
+                    continue
+                if ecu and str(current.get("ecu") or "").strip() != ecu:
+                    continue
+                if device and str(current.get("device") or "").strip() != device:
+                    continue
+                if not respect_claim or self._claimed.get(cand) in (None, name):
+                    seen.setdefault(cand, None)
+        return list(seen)
+
     def _l2_candidates(self, key: str, name: str, *, respect_claim: bool = True) -> list[str]:
         self._build_index()
         seen: dict[str, None] = {}
@@ -508,6 +550,7 @@ class _Resolver:
         blocked_names: set[str] | None = None,
         group_fp: dict | None = None,
         siblings: list[str] | None = None,
+        alias: dict | None = None,
     ) -> tuple[str, bool]:
         """curves 侧解析：返回 (当前显示名, 是否 D9 矛盾降占位)。
 
@@ -525,13 +568,16 @@ class _Resolver:
             # R2 / R3 的结果依赖指纹内容、同 plot 名字集合与 claim 状态，
             # 无法用轻量 memo key 安全表达，直接绕过 memo。
             return self._resolve_uncached(
-                name, identity, blocked, group_fp, siblings
+                name, identity, blocked, group_fp, siblings, alias
             )
         memo_key = (
             name, tuple(sorted(identity.items())) if identity else None, blocked,
+            tuple(sorted(alias.items())) if alias else None,
         )
         if memo_key not in self._memo:
-            self._memo[memo_key] = self._resolve_uncached(name, identity, blocked)
+            self._memo[memo_key] = self._resolve_uncached(
+                name, identity, blocked, alias=alias
+            )
         return self._memo[memo_key]
 
     def resolve_name(
@@ -540,10 +586,11 @@ class _Resolver:
         identity: dict | None,
         siblings: list[str] | None = None,
         group_fp: dict | None = None,
+        alias: dict | None = None,
     ) -> str:
         """invalid_curves 侧解析：只换名，不降占位（已是占位）。"""
         return self.resolve_curve(
-            name, identity, group_fp=group_fp, siblings=siblings
+            name, identity, group_fp=group_fp, siblings=siblings, alias=alias
         )[0]
 
     def _resolve_uncached(
@@ -553,6 +600,7 @@ class _Resolver:
         blocked: frozenset[str],
         group_fp: dict | None = None,
         siblings: list[str] | None = None,
+        alias: dict | None = None,
     ) -> tuple[str, bool]:
         # 注意：group_fp 必须是调用方按本 plot 的 group_ref 显式传入的
         # 指纹，resolver 不做全局查找（不同 plot 的同名 g0 会串味）。
@@ -574,6 +622,18 @@ class _Resolver:
                 logger.info("L0 一致性校验未通过，降级重解析: %s", name)
             else:
                 conflict = True
+        # L0.5：设备别名唯一命中（R5）。用户在映射弹窗里选定的设备是
+        # 「唯一命中证据」，优先于 L1 指纹与 L2 名字启发式。
+        if alias:
+            cands = [
+                cand for cand in self._l05_alias_candidates(
+                    name, alias, identity
+                )
+                if cand not in blocked
+            ]
+            if len(cands) == 1:
+                self._claim(cands[0], name)
+                return cands[0], False
         # L1：身份指纹唯一命中（D12）
         if identity is not None:
             cands = [
@@ -718,6 +778,8 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
     for plot in plots:
         identities = plot.curve_identities or {}
         fingerprints = plot.group_fingerprints or {}
+        # L0.5 设备别名（R5）：{曲线键: {ecu, device}}
+        aliases = plot.device_aliases or {}
         # R3 的作用域是单个 plot：不同 plot 的同名 _G 数字属于不同组，
         # 不能跨 plot 合并。
         siblings = list(plot.curves) + list(plot.invalid_curves)
@@ -739,6 +801,8 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
                 group_fp=group_fp,
                 # R3 只在没有可用组指纹时参与；有指纹时保持 memo 可用
                 siblings=None if group_fp is not None else siblings,
+                # L0.5 设备别名（R5）：用户映射过的设备优先命中
+                alias=aliases.get(name),
             )
             _record_remap(name, new)
             if new != name:
@@ -766,6 +830,8 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
         # R2（评审 P1-4）：占位曲线也必须用当前 plot 的指纹，禁止沿用上个
         # plot 的循环变量——否则多子图时统一取最后一个 plot 的组指纹。
         fingerprints = plot.group_fingerprints or {}
+        # L0.5 设备别名（R5）
+        aliases = plot.device_aliases or {}
         new_curves, demoted_here, local = curve_results[id(plot)]
         siblings = list(plot.curves) + list(plot.invalid_curves)
         new_invalid: list[str] = []
@@ -782,6 +848,7 @@ def resolve_identity_snapshot(config: PlotSessionConfig, loader) -> ResolvedIden
                 identity,
                 siblings=None if group_fp is not None else siblings,
                 group_fp=group_fp,
+                alias=aliases.get(name),
             )
             _record_remap(name, new)
             if new != name:
