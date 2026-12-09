@@ -162,16 +162,22 @@ def test_search_filters_values_and_shows_matched_count(popup):
 
 
 def test_popup_chrome_is_self_drawn_panel_with_ghost_toolbar(popup):
-    """浮层壳自绘直角投影；批量操作走 ghost 工具条，「完成」为主色实心。"""
+    """浮层壳走 QSS（不透明直角 + 1px 描边，无投影）；批量操作走 ghost 工具条。
+
+    旧实现自绘 10 层方形投影，在浅底色上形成一圈深灰环，被误读为
+    「黑色边框」；现与页签目录浮层一致：不透明窗 + 1px 描边。
+    """
     from PySide6.QtCore import Qt
 
     widget, _state = popup
 
-    assert widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert widget.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    assert not widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     assert widget.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert widget.search_input.placeholderText() == "搜索设备 / ECU / 报文…"
 
     qss = widget.styleSheet()
+    assert "#sourceFilterPopup" in qss
     assert "QPushButton#ghostSmall" in qss
     assert "QPushButton#primaryAction" in qss
 

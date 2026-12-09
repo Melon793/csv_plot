@@ -16,9 +16,10 @@ MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CA
 供 tooltip、底部信息条与身份匹配使用。BLF 的报文维度（P1）是独立键
 ``message``：值同质（DBC 报文，带 ID/名称）、可搜索，不恢复 MDF 组维度。
 
-外观：壳（圆角 + 投影 + 边框）自绘，批量操作只保留「清除筛选」+ 主色
-「完成」；未勾选行为次要色 + 删除线；底部实时显示筛选后变量数。浮层尺寸
-完全由内容决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+外观：壳走 QSS（不透明直角 + 1px 描边，与页签目录浮层一致，不画投影），
+批量操作只保留「清除筛选」+ 主色「完成」；未勾选行为次要色 + 删除线；
+底部实时显示筛选后变量数。浮层尺寸完全由内容决定（上限 0.6 屏高，
+超出滚动），不提供拖拽调整大小。
 """
 
 from __future__ import annotations
@@ -54,9 +55,10 @@ DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
 
-#: 面板自绘投影外边距。Qt::Popup 无窗口框，拿不到平台阴影，整块壳由
-#: ``paintEvent`` 自绘（见 SourceFilterPopup）；直角外形与页签目录浮层一致。
-PANEL_MARGIN = 10
+#: 面板边缘：贴窗口边绘制，不再为自绘投影留透明边。
+#: 旧实现留了 10px 透明边 + 10 层方形半透明黑矩形当投影，浅底上形成
+#: 一圈 8–10px 深灰环（最深处 ≈ #BABABA），被用户误读为「黑色边框」；
+#: 改为与页签目录浮层（plot_tabs.py）一致的不透明直角 + 1px 描边。
 
 #: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
 _SWITCH_OFF = "#E1E5EA"
@@ -75,6 +77,8 @@ _ACCENT_DARK = theme.lighten_hex(theme.ACCENT, 0.87)
 #: 浮层是无框 Popup 面板，原生 Aqua 按钮与全应用的扁平语言（rail / tab strip /
 #: chip）不是同一套，且原生壳在无框浮层里尺寸档位不可控。
 _PANEL_QSS = (
+    f"#sourceFilterPopup {{ background: {theme.BG};"
+    f" border: 1px solid {theme.CHIP_OFF_BD}; }}"
     f"QLineEdit {{ border: 1px solid {theme.CHIP_OFF_BD};"
     " border-radius: 6px; padding: 5px 8px; font-size: 12px;"
     f" background: {theme.BG}; }}"
@@ -675,8 +679,9 @@ class _Section(QWidget):
 class SourceFilterPopup(QFrame):
     """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
 
-    壳（直角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
-    拿不到平台阴影。浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
+    壳走 QSS（不透明直角 + 1px 描边），与页签目录浮层一致；不画投影：
+    旧的自绘投影在浅底色上形成一圈深灰环，会被误读为「黑色边框」。
+    浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
     不提供拖拽调整大小。
     """
 
@@ -691,19 +696,14 @@ class SourceFilterPopup(QFrame):
         }
         self._has_any_source = False
         self.setObjectName("sourceFilterPopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowFlags(
             Qt.WindowType.Popup
             | Qt.WindowType.FramelessWindowHint
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 6,
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 8,
-        )
+        layout.setContentsMargins(10, 6, 10, 8)
         layout.setSpacing(6)
 
         title = QLabel("筛选", self)
@@ -784,24 +784,6 @@ class SourceFilterPopup(QFrame):
         )
         self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
-
-    # -- 壳自绘 -------------------------------------------------------
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        """直角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        margin = PANEL_MARGIN
-        rect = QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for i in range(margin, 0, -1):
-            spread = i * 0.55
-            shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
-            painter.setBrush(QColor(0, 0, 0, 7))
-            painter.drawRect(shadow)
-        painter.setBrush(QColor(theme.BG))
-        painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
-        painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
-        painter.end()
 
     # -- 外部接口 -----------------------------------------------------
     def refresh(self, source_index: dict | None) -> None:
