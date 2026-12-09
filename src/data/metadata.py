@@ -37,6 +37,10 @@ class VarMetadata:
     # 且与 nominal_raster_s 可能不一致（实测标称 1 kHz 而实际 100 Hz）。
     effective_rate_hz: Optional[float] = None
     # 跨通道组重名时 name 会被改写为 f"{original_name}_G{gi}"，
+    # 组内重名（同一通道组内多个同名通道）时还会追加来源标识
+    # f"{original_name}_G{gi}_{device}"（device 为净化后的来源标识）；
+    # 来源无法区分时退到 f"{original_name}_G{gi}_~{channel_index}"
+    # （注意组号与通道号之间还有一个下划线）；
     # 此字段保留改写前的原始通道名；非重名场景与 name 相同。
     original_name: str = ""
     is_enum: bool = False
@@ -45,6 +49,15 @@ class VarMetadata:
     is_time_of_day: bool = False
     validity: int = UNKNOWN
     enum_map: Optional[dict[int, str]] = None
+    # 名称改写原因（机器可读代码，UI 层再翻成文案）：
+    #   ""                未改写
+    #   "cross_group"     跨通道组重名 -> f"{original_name}_G{gi}"
+    #   "within_group"    组内重名 -> f"{original_name}_G{gi}_{device}"
+    #   "within_group_ch" 组内重名且来源无法区分
+    #                     -> f"{original_name}_G{gi}_~{{channel_index}}"
+    # 放在末尾：仓内构造点全是关键字调用，但外部若按位置构造，
+    # 插在中间会让后面的字段整体错位（评审 F9）。
+    rename_reason: str = ""
 
 
 # ---------------------------------------------------------------------------

@@ -180,6 +180,15 @@ class NoHoverDelegate(QStyledItemDelegate):
         if not original_name:
             return
 
+        # C3：同名兄弟追加来源短标签。只画在界面上 —— UserRole+3 仍是纯
+        # 裸名，搜索与排序都以裸名为准。
+        internal_name = index.data(Qt.ItemDataRole.UserRole + 1)
+        badge = ""
+        if internal_name:
+            getter = getattr(table_widget, "source_badge", None)
+            if callable(getter):
+                badge = getter(internal_name)
+
         # 如果有效性标识，绘制彩色方块
         text_rect = option.rect
         if color:
@@ -203,7 +212,7 @@ class NoHoverDelegate(QStyledItemDelegate):
             text_rect = option.rect.adjusted(6, 0, -6, 0)
 
         # 绘制文本
-        self._draw_text(painter, option, original_name, text_rect)
+        self._draw_text(painter, option, f"{original_name}{badge}", text_rect)
 
     def _draw_text_column(self, painter, option, index):
         """绘制普通文本列（单位、序号）"""
@@ -267,6 +276,8 @@ class MyTableWidget(QTableWidget):
         self._row_display_names = []  # 裸名（R5 搜索 / 展示用）
         self._loader = None
         self._source_index = {}
+        # C3：裸名计数（>1 说明有同名兄弟，列表里要加来源徽标）
+        self._bare_counts: Counter = Counter()
         self._is_full_table = False  # 是否已填充全量表
         self._current_name_keywords = []
         self._current_unit_keywords = []
@@ -477,6 +488,20 @@ class MyTableWidget(QTableWidget):
                 self._current_units,
                 source_filter=self._current_source_filter,
             )
+
+    def source_badge(self, name: str) -> str:
+        """同名兄弟的来源短标签徽标（" ·Dev1"）；非同名兄弟返回空串。
+
+        C3：组内重名修复后，同一通道组里多条通道裸名相同，光看名字分不
+        出是哪条总线。徽标只在「裸名重复」时出现，避免每行都挂一串噪声。
+        """
+        loader = self._loader
+        if loader is None:
+            return ""
+        if self._bare_counts.get(bare_name(name, loader), 0) <= 1:
+            return ""
+        label = source_short_label(loader, name, self._source_index)
+        return f" ·{label}" if label else ""
 
     def _selected_var_names(self) -> list:
         """返回当前选中的变量名（按行去重，保持选择顺序）。"""
@@ -719,6 +744,10 @@ class MyTableWidget(QTableWidget):
         self.setRowCount(len(var_names))
         self._loader = loader
         self._source_index = dict(source_index or {})
+        # C3：同名兄弟的裸名计数（决定是否追加来源徽标）
+        self._bare_counts = Counter(
+            bare_name(name, loader) for name in var_names
+        )
 
         # 创建列表并排序: 先按validity降序, 然后按原顺序 (使用stable sort)
         items = list(

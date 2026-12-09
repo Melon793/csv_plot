@@ -438,7 +438,25 @@ def _can_message_rows(can: dict) -> list:
     ]
 
 
-def _from_channel_info(loader, var_name, generation, source_kind="mdf") -> VarInfoSnapshot:
+def _rename_reason_text(meta) -> str:
+    """「名称改写原因」文案：按机器可读的 `rename_reason` 分支。
+
+    C1 之后有三种改写：跨组重名（追加组号）、组内重名（追加来源标识）、
+    组内重名且来源不可用（追加通道号）。文案必须跟着字段走，不能按显示
+    名的形状反推 —— 字面名与派生名的形状完全一样。
+
+    未知原因（BLF 等未写该字段的路径）沿用旧措辞，不臆造新说法。
+    """
+    reason = str(getattr(meta, "rename_reason", "") or "")
+    group = getattr(meta, "group_index", "")
+    if reason == "within_group":
+        return "同一通道组内重名，已追加来源标识以便区分"
+    if reason == "within_group_ch":
+        return "同一通道组内重名且来源标识不可用，已追加通道号以便区分"
+    return f"跨通道组重名（组 {group}），已追加组序号后缀以便区分"
+
+
+def _from_channel_info(loader, var_name, generation, source_kind="mdf"):
     # get_channel_info 全部取自加载期已解析的内存块结构，零磁盘 I/O
     info = loader.get_channel_info(var_name)
     meta = info["meta"]
@@ -490,12 +508,7 @@ def _from_channel_info(loader, var_name, generation, source_kind="mdf") -> VarIn
     ]
     if renamed:
         basic.append(("原始通道名", original))
-        basic.append(
-            (
-                "名称改写原因",
-                f"跨通道组重名（组 {meta.group_index}），已追加组序号后缀以便区分",
-            )
-        )
+        basic.append(("名称改写原因", _rename_reason_text(meta)))
     basic += [
         ("单位", _fmt(meta.unit)),
         ("通道注释", _fmt(_one_line(aux_text))),

@@ -473,6 +473,7 @@ class PlotVariableEditorDialog(QDialog):
                 validity=getattr(main_window, "data_validity", None) or {},
                 plot_widget=self.plot_widget,
                 parent=self,
+                loader=main_window.loader,
             )
             self.search_bar.variable_selected.connect(self._on_variable_selected)
             self.search_bar.variable_removed.connect(self._on_variable_removed)

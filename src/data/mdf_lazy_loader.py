@@ -94,7 +94,6 @@ class MDFLazyLoader:
         self._enum_cache: dict[str, dict[int, str]] = {}
         self._metadata: list[VarMetadata] = []
         self._var_to_meta: dict[str, VarMetadata] = {}
-        self._original_to_aggregated: dict[tuple[int, str], str] = {}
         self._group_master_ci: dict[int, int] = {}
         self._current_group_index: int = 0
         # 身份一致性（R2/R5）：组指纹与来源索引跟随 loader 实例缓存；
@@ -305,37 +304,182 @@ class MDFLazyLoader:
     # Aggregation & conflict resolution
     # ------------------------------------------------------------------
 
-    def _build_aggregated_properties(self):
-        flat_metas: list[VarMetadata] = []
-        name_counts: dict[str, int] = {}
-        name_groups: dict[str, list[int]] = {}
+    @staticmethod
+    def _sanitize_token(text: str) -> str:
+        """把来源标识净化成可安全嵌入变量名的片段。
 
+        仅保留字母数字与 `. _ -`，其余字符（空格、冒号、井号等）转 `_`，
+        首尾 `_` 去掉。`~` 也映射成 `_`：`~` 是「通道号段」的专用
+        字符（见 :meth:`_within_group_tokens`），设备名里不可能残留它，
+        于是「设备段」与「通道号段」的形态互斥。
+        """
+        if not text:
+            return ""
+        out = []
+        for ch in str(text):
+            out.append(ch if (ch.isalnum() or ch in "._-") else "_")
+        return "".join(out).strip("_")
+
+    def _name_members(self) -> dict:
+        """一次遍历预计算 `(组号, 原名) -> 组内同名通道列表`。
+
+        避免在每个通道的循环里做 O(组内通道数) 线性扫描：真实文件
+        12151 通道下 per-channel 扫描要 1.5s（把加载总耗时拉到 2.5 倍），
+        预计算只要 2ms。
+        """
+        members: dict = {}
+        for gi, metas in self._raw_metadata.items():
+            for meta in metas:
+                if meta.is_time_channel:
+                    continue
+                members.setdefault((gi, meta.name), []).append(meta)
+        return members
+
+    def _within_group_tokens(self, members: dict | None = None) -> dict:
+        """为组内重名的每个通道算出标识片段。
+
+        组内重名（同一 Channel Group 内多个同名通道）时用来源设备区分：
+        取 SI.path 的 path，经 :meth:`_sanitize_token` 净化。
+        设备缺失或互异时**整组**退到通道号（不混用两种形态）。
+
+        通道号段写成 `~{channel_index}`：`_sanitize_token` 把 `~` 映射成
+        `_`，因此设备 token 不可能含 `~`，两种形态互斥（守卫后缀
+        `_C{n}` 与设备 token 的残余歧义无法消除，正确性由唯一性守卫保证）。
+        """
+        tokens: dict = {}
+        if members is None:
+            members = self._name_members()
+
+        for (gi, _pure_name), metas in members.items():
+            if len(metas) < 2:
+                continue
+            devs = []
+            for meta in metas:
+                chans = getattr(self._mdf.groups[gi], "channels", None) or []
+                ci = meta.channel_index
+                if ci < 0 or ci >= len(chans):
+                    devs.append("")
+                    continue
+                src = getattr(chans[ci], "source", None)
+                path = str(getattr(src, "path", "") or "").strip()
+                devs.append(self._sanitize_token(path))
+            # 设备为空或互异失败 -> 整组退到通道号
+            use_device = (
+                bool(devs) and all(devs) and len(set(devs)) == len(devs)
+            )
+            for meta, dev in zip(metas, devs):
+                tokens[(gi, meta.channel_index)] = (
+                    dev if use_device else f"~{meta.channel_index}"
+                )
+        return tokens
+
+    def _build_aggregated_properties(self):
+        """构建聚合后的显示名与元数据。
+
+        命名规则（三级）：
+
+        1. 全局唯一的通道 -> 裸名（原名）；
+        2. 跨组重名（组内唯一）-> `原名_G{gi}`（既有契约，不变）；
+        3. 组内重名 -> `原名_G{gi}_{来源标识}`（设备；缺失或重复时用
+           `~{channel_index}`）。
+
+        唯一性守卫按**通道**判定（`is_literal` = 本通道的裸名全局唯一），
+        而不是按名字字符串：派生名可能恰好与某个字面名同名，这时要改的
+        是派生名，字面名必须保住。
+
+        裁决分两趟：先按**内容键**排序后统一分配 `_C{n}` 后缀，使「谁保留
+        干净名」与文件里的通道顺序无关；再按文件原顺序写元数据 ——
+        变量列表顺序是用户可见的，不能重排。
+        """
+        name_counts: dict[str, int] = {}
         for gi, group_metas in self._raw_metadata.items():
             for meta in group_metas:
                 if meta.is_time_channel:
                     continue
-                flat_metas.append(meta)
                 name_counts[meta.name] = name_counts.get(meta.name, 0) + 1
-                if meta.name not in name_groups:
-                    name_groups[meta.name] = []
-                name_groups[meta.name].append(gi)
 
         conflict_names = {k for k, v in name_counts.items() if v > 1}
 
+        members = self._name_members()
+        group_tokens = self._within_group_tokens(members)
+
+        # 字面名优先保号：全局唯一通道的裸名先占位，派生名撞上时改派生名。
+        reserved = {n for n, c in name_counts.items() if c == 1}
+        taken: set[str] = set(reserved)
+
+        # ---- 第 1 趟：算出每个通道的基础显示名 ------------------------
+        entries: list[tuple] = []
+        for gi, group_metas in self._raw_metadata.items():
+            for meta in group_metas:
+                if meta.is_time_channel:
+                    continue
+                pure_name = meta.name
+                token = ""
+                if pure_name in conflict_names:
+                    if len(members.get((gi, pure_name), ())) == 1:
+                        # 跨组重名（既有行为不变）
+                        base = f"{pure_name}_G{gi}"
+                    else:
+                        # 组内重名：追加来源标识
+                        token = group_tokens.get(
+                            (gi, meta.channel_index),
+                            f"~{meta.channel_index}",
+                        )
+                        base = f"{pure_name}_G{gi}_{token}"
+                else:
+                    base = pure_name
+                # is_literal 表示「本通道自己拥有这个裸名」（全局唯一）
+                is_literal = name_counts[pure_name] == 1
+                # 内容键：基础名 -> 裸名 -> 设备 token -> 组号 -> 通道号。
+                # 前三项是内容（与文件里的摆放顺序无关），后两项是确定性兜底。
+                sort_key = (base, pure_name, token, gi, meta.channel_index)
+                entries.append(
+                    (sort_key, gi, meta, base, is_literal, pure_name)
+                )
+
+        entries.sort(key=lambda item: item[0])
+
+        # ---- 第 2 趟：确定性裁决（只决定「谁叫什么」）----------------
+        assigned: dict[tuple[int, int], str] = {}
+        for _key, gi, meta, base, is_literal, pure_name in entries:
+            display_name = base
+            if not is_literal and display_name in taken:
+                counter = 1
+                while True:
+                    candidate = f"{base}_C{counter}"
+                    if candidate not in taken and candidate not in reserved:
+                        break
+                    counter += 1
+                display_name = candidate
+            taken.add(display_name)
+            assigned[(gi, meta.channel_index)] = display_name
+
+        # ---- 第 3 趟：按文件原顺序写元数据 ---------------------------
         self._metadata = []
         self._var_to_meta = {}
-        self._original_to_aggregated = {}
 
         for gi, group_metas in self._raw_metadata.items():
             for meta in group_metas:
                 if meta.is_time_channel:
                     continue
                 pure_name = meta.name
-                if pure_name in conflict_names:
-                    display_name = f"{pure_name}_G{gi}"
-                else:
-                    display_name = pure_name
-
+                display_name = assigned.get((gi, meta.channel_index), pure_name)
+                rename_reason = ""
+                if display_name != pure_name:
+                    if len(members.get((gi, pure_name), ())) == 1:
+                        rename_reason = "cross_group"
+                    else:
+                        # 形态判定用 token 表，不靠显示名里是否含 "~{ci}"：
+                        # 通道**原名**本身可能带 "~"（如通道就叫 Odd~2），
+                        # 那时派生名里也会出现 "~ci"，按字符串判会误分类。
+                        token = group_tokens.get(
+                            (gi, meta.channel_index)
+                        ) or f"~{meta.channel_index}"
+                        rename_reason = (
+                            "within_group_ch"
+                            if token.startswith("~")
+                            else "within_group"
+                        )
                 aggregated_meta = VarMetadata(
                     name=display_name,
                     unit=meta.unit,
@@ -352,10 +496,10 @@ class MDFLazyLoader:
                     is_time_of_day=meta.is_time_of_day,
                     validity=UNKNOWN,
                     enum_map=meta.enum_map,
+                    rename_reason=rename_reason,
                 )
                 self._metadata.append(aggregated_meta)
                 self._var_to_meta[display_name] = aggregated_meta
-                self._original_to_aggregated[(gi, pure_name)] = display_name
 
         self._compute_global_time_range()
 
@@ -646,7 +790,8 @@ class MDFLazyLoader:
         """返回变量所属的 channel group 索引。
 
         Args:
-            display_name: 变量的显示名称（可能含 _G{gi} 后缀）
+            display_name: 变量的显示名称（可能含 ``_G{gi}`` 后缀；
+                组内重名时是 ``_G{gi}_{来源标识}``）
 
         Returns:
             int: channel group 索引
@@ -776,10 +921,15 @@ class MDFLazyLoader:
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group}`` 的来源索引（R5）。
 
-        数据来源是 asammdf 原始 channel / channel_group / header 块，**不遍历
-        ``_metadata``**：``VarMetadata`` 不含 SI 字段，且 display_names 等块
-        属性只有原始通道对象上才有。首次调用时一次遍历并缓存；结果随
-        loader 实例自然失效（换 loader 即重建）。
+        遍历聚合后的 ``_metadata``（含显示名与组内通道号），再按
+        ``(group_index, channel_index)`` 定位原始 channel 取 SI 块；
+        display_names 等块属性只有原始通道对象上才有，因此仍要回到原始
+        对象读取。首次调用时一次遍历并缓存；结果随 loader 实例自然失效
+        （换 loader 即重建）。
+
+        **返回基数的变化**：C1 之前按 ``(组号, 原名)`` 建索引，组内同名会
+        互相覆盖，返回条数是「塌缩后条数」；现在按通道建索引，返回条数
+        等于**通道数**（真实文件 12150 条）。
 
         解析口径与 ``mdf_attribution.source_fields`` 共用：
         - 设备：SI.path 优先，缺失时回退通道名后缀；
@@ -798,39 +948,38 @@ class MDFLazyLoader:
             )
             devices = parse_hd_devices(header.get("comment"))
             index: dict[str, dict] = {}
-            for gi, metas in self._raw_metadata.items():
+            cg_cache: dict[int, dict] = {}
+            for meta in self._metadata:
+                gi = meta.group_index
                 group_obj = self._mdf.groups[gi]
-                cg = getattr(group_obj, "channel_group", None)
-                cg_info = {
-                    "acq_name": getattr(cg, "acq_name", "") or "",
-                    "comment": getattr(cg, "comment", "") or "",
-                }
-                channels = getattr(group_obj, "channels", None) or []
-                for meta in metas:
-                    if meta.is_time_channel:
-                        continue
-                    ci = meta.channel_index
-                    if ci < 0 or ci >= len(channels):
-                        continue
-                    display = self._original_to_aggregated.get((gi, meta.name))
-                    if display is None:
-                        continue
-                    ch = channels[ci]
-                    src = getattr(ch, "source", None)
-                    channel_info = {
-                        "name": getattr(ch, "name", "") or "",
-                        "source": (
-                            {
-                                "name": getattr(src, "name", "") or "",
-                                "path": getattr(src, "path", "") or "",
-                            }
-                            if src is not None
-                            else {}
-                        ),
+                cg_info = cg_cache.get(gi)
+                if cg_info is None:
+                    cg = getattr(group_obj, "channel_group", None)
+                    cg_info = {
+                        "acq_name": getattr(cg, "acq_name", "") or "",
+                        "comment": getattr(cg, "comment", "") or "",
                     }
-                    fields = source_fields(channel_info, cg_info, devices)
-                    if fields:
-                        index[display] = fields
+                    cg_cache[gi] = cg_info
+                channels = getattr(group_obj, "channels", None) or []
+                ci = meta.channel_index
+                if ci < 0 or ci >= len(channels):
+                    continue
+                ch = channels[ci]
+                src = getattr(ch, "source", None)
+                channel_info = {
+                    "name": getattr(ch, "name", "") or "",
+                    "source": (
+                        {
+                            "name": getattr(src, "name", "") or "",
+                            "path": getattr(src, "path", "") or "",
+                        }
+                        if src is not None
+                        else {}
+                    ),
+                }
+                fields = source_fields(channel_info, cg_info, devices)
+                if fields:
+                    index[meta.name] = fields
             self._source_index = index
             return {k: dict(v) for k, v in index.items()}
 
@@ -839,8 +988,9 @@ class MDFLazyLoader:
 
         必须读 self._metadata（聚合后）而不是 _raw_metadata：后者存的是文件里的
         原始通道名，跨组重名时表格列名是 Press_G0/Press_G1（见
-        _build_aggregated_properties 的 conflict_names 分支），用原始名去
-        get_series 会 KeyError。时间通道在聚合时已被排除，无需再过滤。
+        _build_aggregated_properties 的 conflict_names 分支），组内重名时是
+        Press_G0_CAN_Monitoring_1（追加来源标识），用原始名去 get_series 会
+        KeyError。时间通道在聚合时已被排除，无需再过滤。
 
         未知 group 返回空列表（与 get_group_time_array 对越界 group 的宽容处理
         一致）。但注意：数据源已 close 时 _ensure_open 仍抛 KeyError，"不必

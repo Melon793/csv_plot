@@ -69,6 +69,9 @@ from src.core.plot_config import PlotSessionConfig
 logger = get_logger(__name__)
 
 _SUFFIX_RE = re.compile(r"_G\d+$")
+#: 新形态后缀：组内重名时是 ``_G{gi}_{来源标识}``，来源标识可能是设备名
+#: （净化后只含字母数字与 ``. _ -``）或通道号段 ``~{ci}``。
+_NEW_SUFFIX_RE = re.compile(r"_G\d+(?:_[A-Za-z0-9_.~\-]+)?$")
 _R3_GROUP_RE = re.compile(r"_G(\d+)$")
 
 #: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
@@ -227,6 +230,9 @@ class _Resolver:
         self._current_set = set(var_names)
         self._info_cache: dict = {}
         self._by_original: dict[str, list[str]] | None = None
+        #: 反向映射：当前显示名 -> 原始通道名（裸名）。与 _by_original 同源，
+        #: 用于「求裸名键」时精确取名，避免按名字形状猜。
+        self._rev: dict[str, str] = {}
         self._by_qualified: dict[str, list[str]] = {}
         self._claimed: dict[str, str] = {}  # 当前名 → 模板名
         self._memo: dict = {}
@@ -245,6 +251,7 @@ class _Resolver:
         if self._by_original is not None:
             return
         by_original: dict[str, list[str]] = {}
+        rev: dict[str, str] = {}
         for name in self._var_names:
             info = self._info(name)
             if info is None:
@@ -254,12 +261,14 @@ class _Resolver:
             if not isinstance(on, str) or not on:
                 continue
             by_original.setdefault(on, []).append(name)
+            rev[name] = on
             can = info.get("can")
             if isinstance(can, dict):
                 frame = can.get("message_name")
                 if isinstance(frame, str) and frame:
                     self._by_qualified.setdefault(f"{frame}.{on}", []).append(name)
         self._by_original = by_original
+        self._rev = rev
 
     def _claim(self, target: str, template_name: str) -> bool:
         owner = self._claimed.get(target)
@@ -313,11 +322,40 @@ class _Resolver:
             return []
         return list(self._by_original.get(on, []))
 
+    def _bare_keys(self, name: str) -> tuple[str, ...]:
+        """求裸名键（候选列举专用；见计划 §B.9 / §C.2）。
+
+        1. **当前文件的显示名** -> 反向映射取其 `original_name`（精确，无歧义）；
+        2. **模板侧名字** -> 用新形态正则剥离，且剥出的键必须是当前文件
+           `original_name` 索引（`_by_original`）中的合法键；
+        3. **模板侧名字** -> 旧正则 `_G\\d+$`（旧模板兼容，保持既有行为）。
+
+        `仅用于候选列举（R8 提案的候选列表）：L2 的查找键不用它 ——`
+        `L2 会把「同名通道自身」重新绑给自己，绕过 D9 的 fail-closed 契约。`
+
+        不采用「按名字形状猜」：字面名 `Press_G1` 与派生名 `Press_G1`
+        形状完全相同，只有 loader 在构造时知道真相。
+        """
+        self._build_index()
+        keys: list[str] = [name]
+        rev = self._rev.get(name)
+        if rev:
+            keys.append(rev)
+        else:
+            stripped = _NEW_SUFFIX_RE.sub("", name)
+            if stripped != name and stripped in self._by_original:
+                keys.append(stripped)
+            else:
+                legacy = _SUFFIX_RE.sub("", name)
+                if legacy != name:
+                    keys.append(legacy)
+        return tuple(dict.fromkeys(keys))
+
     def name_candidates(self, name: str) -> list[str]:
         """按名字 / 剥 ``_G\\d+$`` 后缀名查当前候选（不按指纹过滤）。"""
         self._build_index()
         seen: dict[str, None] = {}
-        for key in (name, _SUFFIX_RE.sub("", name)):
+        for key in self._bare_keys(name):
             for cand in self._by_original.get(key, []):
                 seen.setdefault(cand, None)
         return list(seen)

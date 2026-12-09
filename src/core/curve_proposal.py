@@ -60,6 +60,10 @@ class ProposalCandidate:
     source: dict = field(default_factory=dict)
     score: float = 0.0
     occupied: bool = False
+    # C5：该候选通道的**实际数据点数**；-1 表示未探测。
+    # meta.sample_count 是所在通道组的 cycles（同一组内取值相同），
+    # 分不出「有数据」与「预留空组」，因此只能实测 get_series()。
+    points: int = -1
 
 
 @dataclass
@@ -83,6 +87,9 @@ class CurveProposal:
     cell_index: int | None = None
     plot_ref: object | None = None
     group_ref: str = ""
+    # C4：模板侧身份条目（含 original_name）。模板名往往不在当前 loader
+    # 里，界面显示裸名时需要它兜底，否则内部名会被原样漏给用户。
+    identity: dict | None = None
 
 
 def _resolver_for(loader):
@@ -277,6 +284,7 @@ def propose_resolutions(
                 cell_index=context.cell_index,
                 plot_ref=context.plot_ref,
                 group_ref=context.group_ref,
+                identity=identity,
             )
         )
     _mark_occupied(proposals)
