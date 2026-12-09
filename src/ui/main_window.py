@@ -39,11 +39,7 @@ from src.ui.widgets.plot_tabs import (  # noqa: E402
 )
 from src.ui.widgets.status_drawer import CanDbDrawer  # noqa: E402
 from src.ui.widgets.var_pane_rail import RailSplitter, VarPaneRail  # noqa: E402
-from src.ui.widgets.chrome_button import (  # noqa: E402
-    ChromeButton,
-    native_push_height,
-)
-from src.ui.widgets.ribbon_button import RibbonButton  # noqa: E402
+from src.ui.widgets.ribbon_button import RibbonButton, SoftBarButton  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
@@ -93,6 +89,16 @@ EMPTY_PLOT_WIDGETS: list[PlotContainerWidget] = []
 #: 拖拽悬停自动探出暂存区（D-A4）：默认关，真机验过才允许打开
 _SHELF_AUTO_PEEK = False
 
+#: 左栏窄于该宽度时「多开」收成纯图标（30px），避免文字被裁。
+#:
+#: 阈值来历（实测校准）：标题行可用宽 = 左栏宽 − 10（VBox 左右 margin 各 5）；
+#: 满宽需求 = 标签 51 + 间距 4×2 + 多开 71 + ? 28 + « 28 = 186
+#: → 左栏 ≥ 196 时三枚可满宽；低于此直接切 compact，不允许中间态。
+#: 阈值取 196（而非 190）：实测 190 会留下 1px 中间态（左栏正好 190 时
+#: 「多开」被挤到 67、文字被裁）；196 起所有宽度都只有「满宽 71」或
+#: 「compact 30」两种形态，零裁切。
+LEFT_HEADER_COMPACT_WIDTH = 196
+
 
 class _ElideStatusBar(QStatusBar):
     """状态栏不参与窗口最小宽度。
@@ -109,56 +115,37 @@ class _ElideStatusBar(QStatusBar):
         return hint
 
 
-class _CompactTitleButton(QPushButton):
-    """标题行窄按钮（«/?）：不参与窗口最小宽度（同 _ElideStatusBar 的裁宽度手法）。
+class _VarCollapseChip(SoftBarButton):
+    """左栏标题行 «：与 rail » 同族的矢量双 chevron；展开黑、折叠蓝。
 
-    mac 风格 QPushButton 的 minimumSizeHint 约 80px，「«」直接进标题行会
-    把左栏 minimumSizeHint 顶大、整窗最小宽跟着顶大（收窄窗口被钳、暂存区
-    胶囊锚点出屏）。实测只裁 minimumSizeHint 还不够：默认 Minimum 策略无
-    ShrinkFlag，qSmartMinSize 会改用 sizeHint —— 必须配合 Preferred 等带
-    ShrinkFlag 的策略（见创建处）才真正把最小宽贡献归零。
+    颜色随态契约沿用旧 _TitleCollapseChip：展开＝正文黑（不抢注意力），
+    折叠＝品牌蓝（与 rail » 同族）。« 只在展开态可见，折叠态的蓝是状态语义
+    而非可见色。
+
+    壳改为与右侧顶栏同一个描边壳变体（RibbonButton bar 变体）：
+    原生 mac 大按钮（32px 高）会让整行撑到 44px，与右侧 32px 顶栏错位。
     """
 
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
-
-
-class _TitleCollapseChip(ChromeButton):
-    """标题行«（F3）：与 rail » 同族矢量双 chevron＋平台自然高。
-
-    颜色随态（2026-11-23 作者反馈）：展开态＝默认正文黑（不抢注意力），
-    折叠态才用品牌蓝（与 rail » 同族）。« 仅在展开态可见，故常态见黑。
-    旧形态是原生文本 glyph（灰、小），与 rail » 的矢量蓝 glyph 不同族
-    （真机报障）。最小宽贡献裁 0（同 _CompactTitleButton 手法）防顶大
-    整窗最小宽；宽上限 rail 同宽由创建处 setMaximumWidth 收。
-    """
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
+    def __init__(self, parent=None):
+        # 显式构造：SoftBarButton 的首参是 text，父对象必须走 keyword，
+        # 否则 parent 会被当成 text 传进去。
+        super().__init__(
+            # 构造器里的 tooltip 只是占位短文案；创建处必须在构造后
+            # setToolTip 覆盖，否则 test_var_pane_rail.py:422-423 的
+            # Ctrl+B / Ctrl+O 断言会红。
+            "",
+            "collapse",
+            "折叠变量区 (Ctrl+B)",
+            width=VAR_PANE_RAIL_WIDTH,
+            fixed=True,
+            parent=parent,
+        )
 
     def _glyph_color(self):
         if not self.isEnabled():
             return QColor(theme.TEXT_MUTED)
         collapsed = getattr(self.window(), "_var_pane_collapsed", False)
         return QColor(theme.ACCENT if collapsed else theme.TEXT_PRIMARY)
-
-    def _draw_glyph(self, painter, color):
-        center = QPointF(self.rect().center())
-        pen = QPen(color, 1.5)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        for dx in (-2.5, 2.5):  # 双 chevron 镜像（«），与 rail » 同尺度
-            painter.drawLine(
-                center + QPointF(dx + 1.5, -4.0), center + QPointF(dx - 1.5, 0.0)
-            )
-            painter.drawLine(
-                center + QPointF(dx - 1.5, 0.0), center + QPointF(dx + 1.5, 4.0)
-            )
 
 
 class _FunnelChip(QToolButton):
@@ -1757,7 +1744,14 @@ class MainWindow(QMainWindow):
         left_layout.setContentsMargins(5, 0, 5, 0)
 
         title_layout = QHBoxLayout()
-        title_layout.setContentsMargins(0, 0, 0, 0)
+        # 上边距 2px：与右侧 top_bar.setContentsMargins(0, 2, 5, 2) 同口径，
+        # 按钮顶边落在 y=2，与右侧顶栏同线（行高 = 2 + 28 + 间距2 = 32）。
+        title_layout.setContentsMargins(0, 2, 0, 0)
+        # 间距显式钉 2：与右侧 top_bar.setSpacing(2) 同口径。
+        # 不显式设置时 Qt 解析出的 effective spacing 依赖平台默认
+        # （macOS Fusion=2，Windows 可能是 6），会让
+        # LEFT_HEADER_COMPACT_WIDTH 的推导失效。
+        title_layout.setSpacing(2)
 
         left_layout_title = QLabel("变量列表", left_widget)
         font = left_layout_title.font()
@@ -1768,36 +1762,38 @@ class MainWindow(QMainWindow):
         title_layout.addStretch(1)
 
         # D1/D-a P1：折叠入口在标题行最右（? 之后，addWidget 见下）。
-        # F3：与 rail » 同族矢量 ACCENT glyph＋平台自然高（旧文本 glyph
-        # 灰小、与»蓝大不一致，真机报障）。副作用提示进 tooltip：折叠后
-        # 变量搜索/拖变量进图不可用、导入按钮看不见，导入文件可用 Ctrl+O
-        self.var_collapse_btn = _TitleCollapseChip(content)
-        self.var_collapse_btn.setFixedHeight(native_push_height())
-        # Preferred（带 ShrinkFlag）＋裁过的 minimumSizeHint → 最小宽贡献 0；
-        # 上限收到 rail 同宽：常态 28px，极限窄窗允许被压缩（Ctrl+B 与手柄
-        # 双击仍在，折叠入口不丢）
-        self.var_collapse_btn.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
-        self.var_collapse_btn.setMaximumWidth(VAR_PANE_RAIL_WIDTH)
+        # F3：与 rail » 同族矢量双 chevron。副作用提示进 tooltip：折叠后
+        # 变量搜索/拖变量进图不可用、导入按钮看不见，导入文件可用 Ctrl+O。
+        # 壳改为与右侧顶栏同一个描边壳变体：原生 mac 大按钮（32px 高）会让
+        # 整行撑到 44px，与右侧 32px 顶栏错位（实测）。
+        self.var_collapse_btn = _VarCollapseChip(content)
+        # 构造器里的 tooltip 是占位短文案，这里覆盖成完整文案
+        # （test_var_pane_rail.py:422-423 依赖 Ctrl+B 与 Ctrl+O）。
         self.var_collapse_btn.setToolTip(
             "折叠变量区 (Ctrl+B)\n折叠后变量搜索/拖拽不可用；导入文件可用 Ctrl+O"
         )
         # addWidget 在 ? 之后（D-a P1：标题行最右），见下
 
-        self.clone_btn = QPushButton("多开", left_widget)
-        self.clone_btn.setToolTip("启动一个新的独立实例（不复制当前数据）")
+        # 「多开」：图标 + 文字，与右侧顶栏同款（newwin ＝ 方框 + 右上外侧加号）。
+        # 带文字 → Preferred 策略，窄栏下可被压缩（配合 compact 降级）。
+        self.clone_btn = SoftBarButton(
+            "多开",
+            "newwin",
+            "启动一个新的独立实例（不复制当前数据）",
+            parent=left_widget,
+        )
         title_layout.addWidget(self.clone_btn)
         self.clone_btn.setVisible(True)
 
-        # ? 与 « 同口径窄化（作者反馈：Win 上 ? 也偏宽）：裁最小宽贡献＋
-        # 上限 rail 同宽，避免 mac/Win PushButton 最小宽顶大整窗最小宽
-        self.help_btn_small = _CompactTitleButton("?", left_widget)
-        self.help_btn_small.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        # 「？」纯图标钮：宽度即语义（rail 同宽 28），fixed=True 不被压缩。
+        self.help_btn_small = SoftBarButton(
+            "",
+            "help",
+            "帮助文档",
+            width=VAR_PANE_RAIL_WIDTH,
+            fixed=True,
+            parent=left_widget,
         )
-        self.help_btn_small.setMaximumWidth(VAR_PANE_RAIL_WIDTH)
-        self.help_btn_small.setToolTip("帮助文档")
         title_layout.addWidget(self.help_btn_small)
 
         # D-a P1（拍板）：折叠入口放标题行**最右**（? 之后）——VS Code/
@@ -1877,9 +1873,7 @@ class MainWindow(QMainWindow):
         left_stack.addWidget(content)
         # 细边栏页：QStackedLayout 自动隐藏非当前页，不会以未布局子控件
         # 身份在 (0,0) 冒出来（同 curve_shelf_btn 的教训）
-        self.var_pane_rail = VarPaneRail(
-            left_widget, chip_height=native_push_height()
-        )
+        self.var_pane_rail = VarPaneRail(left_widget)
         left_stack.addWidget(self.var_pane_rail)
         left_stack.setCurrentIndex(0)
         self.left_widget = left_widget
@@ -1958,6 +1952,30 @@ class MainWindow(QMainWindow):
         """
 
         QTimer.singleShot(0, self._sync_top_bar_compact)
+
+    def _sync_left_header_compact(self) -> None:
+        """左栏被拖窄时把「多开」收成纯图标。
+
+        延到下一轮事件循环再判宽度：父窗口 resizeEvent 里分隔条子控件的
+        宽度还是上一轮的旧值（要等本轮布局才重排），照旧值判定会停在
+        错误的折叠态 —— 与 _schedule_top_bar_compact 同一口径。
+        """
+
+        clone = getattr(self, "clone_btn", None)
+        if clone is None or not widget_alive(clone):
+            return
+        if getattr(self, "_var_pane_collapsed", False):
+            return
+        pane = getattr(self, "left_widget", None)
+        if pane is None or not widget_alive(pane):
+            return
+        # 读 left_widget.width()（布局后的真实左栏宽），**不读
+        # main_splitter.sizes()[0]**：折叠态 sizes[0] 是 rail 的 28px，
+        # 与展开态左栏宽不是同一口径，会误判。
+        clone.set_compact(pane.width() < LEFT_HEADER_COMPACT_WIDTH)
+
+    def _schedule_left_header_compact(self) -> None:
+        QTimer.singleShot(0, self._sync_left_header_compact)
 
     def _init_right_panel(self):
         self.plot_widget = QWidget(self.main_splitter)
@@ -3128,6 +3146,8 @@ class MainWindow(QMainWindow):
         # 拖分隔条也会改绘图区宽度，而窗口本身没变（不触发 resizeEvent）：
         # 不跟着判定，窄窗就永远停在展开态。
         self._schedule_top_bar_compact()
+        # 左栏被拖窄时「多开」要收成纯图标
+        self._schedule_left_header_compact()
 
     def _ensure_splitter_ready(self):
         if self._startup_constructing or not hasattr(self, "layout_manager"):
@@ -3143,6 +3163,7 @@ class MainWindow(QMainWindow):
         self._reposition_status_drawers()
         self.layout_manager._handle_resize(event)
         self._schedule_top_bar_compact()
+        self._schedule_left_header_compact()
         if sys.platform == "win32" and self.isMaximized():
             if not getattr(self, "_in_sync_resize", False):
                 self._in_sync_resize = True

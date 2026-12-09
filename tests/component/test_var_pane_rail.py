@@ -466,18 +466,24 @@ class TestRailHygiene:
         assert widgets[-3:] == [mw.clone_btn, mw.help_btn_small, mw.var_collapse_btn]
 
     def test_collapse_btn_same_glyph_family_as_rail_chip(self, rail_env):
-        """F3＋2026-11-23：« 与 rail » 同族矢量＋同高；颜色随态＝展开黑/折叠蓝。"""
+        """F3＋2026-11-23：« 与 rail » 同族矢量＋同高；颜色随态＝展开黑/折叠蓝。
+
+        2026-12-09（左栏工具条改造）：« 改用与右侧顶栏同一个描边壳变体
+        （RibbonButton bar 变体），不再是 ChromeButton 原生壳，故断言类改为
+        SoftBarButton；WA_MacNormalSize 是平台原生壳的尺寸档，自绘壳无此
+        概念，改断言高度＝28（与 rail 芯片同高）。颜色随态契约不变。
+        """
         from src.ui import theme
-        from src.ui.widgets.chrome_button import ChromeButton
+        from src.ui.widgets.ribbon_button import SoftBarButton
 
         mw, _ = rail_env
         btn = mw.var_collapse_btn
-        assert isinstance(btn, ChromeButton)
+        assert isinstance(btn, SoftBarButton)
         # 展开态（« 可见）＝默认正文黑，不抢注意力
         assert not mw._var_pane_collapsed
         assert btn._glyph_color().name().upper() == theme.TEXT_PRIMARY.upper()
         assert btn.height() == mw.var_pane_rail.expand_btn.height()
-        assert btn.testAttribute(Qt.WidgetAttribute.WA_MacNormalSize)  # F4
+        assert btn.height() == 28  # 与右侧顶栏按钮同高
         # 折叠态才用品牌蓝（与 rail » 同族）
         mw.layout_manager.set_var_pane_collapsed(True, reason="test")
         assert btn._glyph_color().name().upper() == theme.ACCENT.upper()
@@ -502,24 +508,25 @@ class TestAffordance:
         assert ":hover" in ss
 
     def test_expand_chip_is_accent_button(self, rail_env):
-        """C10a（D-e）新语义：原生壳＋ACCENT 矢量 glyph，取代 QSS 实色壳。
+        """C10a（D-e）新语义：描边壳＋ACCENT 矢量 glyph。
 
-        旧断言（QSS 含 ACCENT/border-radius）随 chrome 归平台更新，
-        计划 §5.1 披露；品牌蓝改在 glyph 内容色上断言。
+        2026-12-09（左栏工具条改造）：» 芯片与标题行 « 换成同一个描边壳变体
+        （« 与 » 是同一枚折叠按钮的两个态，必须同族），故断言类改为
+        SoftBarButton、尺寸 24×24 → 28×28（rail 同宽、与右侧顶栏按钮同高）；
+        平台原生壳的 mac 尺寸档断言随之作废。品牌蓝只作内容的契约不变。
         """
         from src.ui import theme
-        from src.ui.widgets.chrome_button import ChromeButton
+        from src.ui.widgets.ribbon_button import SoftBarButton
 
         mw, _ = rail_env
         chip = mw.var_pane_rail.expand_btn
-        assert isinstance(chip, ChromeButton)
+        assert isinstance(chip, SoftBarButton)
         assert not chip.styleSheet()
         assert chip._glyph_color().name().upper() == theme.ACCENT.upper()
-        # F2：芯片跟标题«同高（平台自然高），宽仍 24；不再置 Mini 属性
-        # （mac 自然高 32＝Large 档默认高→圆角；置 Mini 反而落方壳）
-        assert chip.width() == 24
+        # 芯片定 28×28 ＝ rail 同宽，且与标题 « 同高
+        assert chip.width() == 28
+        assert chip.height() == 28
         assert chip.height() == mw.var_collapse_btn.height()
-        assert not chip.testAttribute(Qt.WidgetAttribute.WA_MacMiniSize)
 
     def test_handle_is_grip_handle(self, rail_env):
         from src.ui.widgets.var_pane_rail import RailSplitter, _GripHandle
@@ -582,8 +589,11 @@ class TestAffordance:
             QApplication.sendEvent(w, QEvent(QEvent.Type.Leave))
         QApplication.processEvents()
         img = mw.left_widget.grab().toImage()
-        assert img.pixelColor(14, 100).name() == theme.TINT_SOFT.lower()
-        assert img.pixelColor(27, 100).name() == theme.BORDER_SOFT.lower()
+        # 采样点须避开竖排文案：2026-12-09 起文案由「变/量」（高 32）改为
+        # 「展/开/变/量/区」（高 85，占 y=36–121），原采样点 y=100
+        # 已落在文字笔画上。改采 y=200（文案下方、条身空白处）。
+        assert img.pixelColor(14, 200).name() == theme.TINT_SOFT.lower()
+        assert img.pixelColor(27, 200).name() == theme.BORDER_SOFT.lower()
 
 
 # ---------------------------------------------------------------------------
