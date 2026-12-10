@@ -439,7 +439,7 @@ class CursorManager:
             label = pg.TextItem(
                 color=(0, 0, 0), fill=pg.mkBrush(255, 255, 255, 255), anchor=(0, 0.5)
             )
-            # 白底默认不透明（渲染时降为 90α 以透出曲线）；
+            # 白底默认不透明（渲染时降为 205α：曲线隐约可见但不压字）；
             # 身份色由 _render_label_layout 设置的左侧全色条承担。
             # 边框在渲染时按曲线色设 1.5px：浅灰对白底对比仅 1.49 几乎不可见，
             # 曲线色 5.0+ 才能把文本框从白底里勾出来（main 原色）。
@@ -1733,8 +1733,9 @@ class CursorManager:
                 fmt.setLeftMargin(7)
                 doc.rootFrame().setFrameFormat(fmt)
 
-            # 身份色：左侧 4px 全色条 + 90α 白底 + 曲线色描边（A1' 调整版）。
-            # 色条不透明全色承担身份；白底 90α(≈35% 白) 让曲线/网格透上来；
+            # 身份色：左侧 4px 全色条 + 205α 白底 + 曲线色描边（A1' 调整版）。
+            # 色条不透明全色承担身份；白底 205α(≈80% 白) 让曲线/网格隐约透上来，
+            # 又不至于像 90α 那样让曲线直接压在数字上导致读数发虚难读；
             # 描边用曲线色 1.5px（main 原色），把文本框从白底里勾出来。
             # pinned 项描边改虚线；缓存键必须并入 pinned，否则颜色不变时
             # 虚线/实线切换不会生效。
@@ -1743,7 +1744,7 @@ class CursorManager:
                     or text_item._cached_chip_key != chip_key):
                 c = pg.mkColor(layout.color)
                 white = pg.mkColor("#FFFFFF")
-                white.setAlpha(90)
+                white.setAlpha(205)
                 grad = QLinearGradient(0.0, 0.0, 5.0, 0.0)
                 grad.setColorAt(0.0, c)
                 grad.setColorAt(0.79, c)
