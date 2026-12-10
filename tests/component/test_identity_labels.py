@@ -181,6 +181,26 @@ class TestTooltips:
         assert "428k 点" in text
         assert "_G" not in text
 
+    def test_tooltip_name_index_restores_bare_name_after_loader_gone(self):
+        """name_index 是原始名索引，loader 失效后靠它还原裸名。
+
+        来源索引（index）的值是 dict，查表取不到裸名；两个索引语义不同，
+        不可互换。loader 关闭后 get_metadata 抛错，正则兜底剥不动来源段
+        （_ECU_A_Dev1），内部名会原样漏给用户。
+        """
+        loader = _DestroyedLoader()
+        name_index = {"Press_ECU_A_Dev1": "Press"}
+        text = tooltip_text(
+            loader, "Press_ECU_A_Dev1", index={}, name_index=name_index
+        )
+        assert text.startswith("Press"), text
+        assert "Press_ECU_A_Dev1" not in text, text
+
+    def test_tooltip_without_name_index_still_degrades_safely(self):
+        """不传 name_index 时行为不变：退正则兜底，不抛异常。"""
+        loader = _DestroyedLoader()
+        assert tooltip_text(loader, "Press_G5") == "Press"
+
     def test_attribution_tooltip_reuses_rows(self):
         info = {
             "channel": {"name": "WaterTemp\\XCP:1"},

@@ -3678,13 +3678,32 @@ class MainWindow(QMainWindow):
         from src.ui.identity_labels import bare_name
 
         loader = getattr(self, "loader", None)
+
+        # 模板侧曲线名（unmatched 里的）常常**不在当前 loader 里** ——
+        # 换录制后同名通道的显示名形态会变（来源段 / 通道号段 / 兜底序号）。
+        # 此时 bare_name 的 meta 路径取不到裸名，会退到正则兜底；正则只剥
+        # ``_~{ci}`` 与 ``_G{gi}``，剥不掉来源段 ``_ECU_Dev``，内部名就
+        # 原样漏给用户（违反 identity_labels 的「界面永远不显示内部名」）。
+        #
+        # 模板侧的身份条目（curve_identities）带 original_name，与名称形状
+        # 无关，优先用它兜底。
+        identities = {}
+        for page in getattr(config, "normalized_pages", lambda: [])():
+            for plot in getattr(page, "plots", []) or []:
+                for key, entry in (getattr(plot, "curve_identities", {}) or {}).items():
+                    identities.setdefault(key, entry)
+
+        def _bare(n: str) -> str:
+            entry = identities.get(n)
+            return bare_name(n, loader, identity=entry)
+
         matched_str = (
-            ", ".join(sorted(bare_name(n, loader) for n in matched))
+            ", ".join(sorted(_bare(n) for n in matched))
             if matched
             else "无"
         )
         unmatched_str = (
-            ", ".join(sorted(bare_name(n, loader) for n in unmatched))
+            ", ".join(sorted(_bare(n) for n in unmatched))
             if unmatched
             else "无"
         )

@@ -298,6 +298,38 @@ def test_same_name_siblings_in_swapped_groups_never_cross_bind(tmp_path):
     assert all(v["fixable"] for v in lost), lost
 
 
+def test_conflict_group_added_at_front_does_not_cross_bind(tmp_path):
+    """冲突组**在前面**新增 -> _C{n} 序号重排 -> 也不能交叉绑定。
+
+    ``mdf_lazy_loader`` 的 ``_C{n}`` 分配排序键末位是组号，名字跟**组序**
+    绑定。新增一组排在前面时，原 ``Press_~1``（AuxA 组）会变成
+    ``Press_~1_C1``（AuxA 组），而新的 ``Press_~1`` 归属 AuxC 组 ——
+    模板键漂移。
+
+    组指纹（组内裸名集合）与组序无关，能识别这种漂移；L0 恒等命中时
+    用组指纹交叉校验后，漂移的键降占位走 R8，而不是静默绑到别的通道。
+
+    对照：新增在**末尾**时序号不重排、已有键不变，两种情况都不得张冠李戴。
+    """
+    verdicts = _custom_case(
+        tmp_path, "prepend_group",
+        [
+            ("G0", [("Press", "", "", "bar"), ("AuxA", "", "", "")]),
+            ("G1", [("Press", "", "", "bar"), ("AuxB", "", "", "")]),
+        ],
+        [
+            ("G0", [("Press", "", "", "bar"), ("AuxC", "", "", "")]),
+            ("G1", [("Press", "", "", "bar"), ("AuxA", "", "", "")]),
+            ("G2", [("Press", "", "", "bar"), ("AuxB", "", "", "")]),
+        ],
+    )
+    wrong = [v for v in verdicts if v["verdict"] == "wrong"]
+    assert not wrong, f"曲线绑到了另一个变量：{wrong}"
+    lost = [v for v in verdicts if v["verdict"] == "lost"]
+    assert lost, "序号重排导致键漂移时必须降占位（fail-closed）"
+    assert all(v["fixable"] for v in lost), lost
+
+
 def test_same_name_unit_drift_is_bound_but_visible(tmp_path):
     """同名同 ECU 但单位变了：按「唯一即信」照画，但属性漂移必须可查。
 

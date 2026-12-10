@@ -9,6 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtWidgets import QMessageBox
 
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
 from src.core.template_identity import resolve_identities
@@ -207,3 +208,89 @@ def test_v3_artifact_source_not_collected(tmp_path):
         assert "device" not in entry
     finally:
         loader.close()
+
+# ---------------------------------------------------------------------------
+# 低匹配弹窗的显示层：内部名不得漏给用户（评审 P2-3）
+# ---------------------------------------------------------------------------
+
+
+def test_low_match_dialog_shows_bare_names_not_internal_names(monkeypatch):
+    """低匹配弹窗给的是裸名，不是内部名。
+
+    模板侧曲线名（unmatched 里的）常常**不在当前 loader 里** —— 换录制
+    后同名通道的显示名形态会变（来源段 / 通道号段 / 兜底序号）。此时
+    bare_name 的 meta 路径取不到裸名，退到正则兜底；正则只剥 ``_~{ci}``
+    与 ``_G{gi}``，剥不掉来源段 ``_ECU_Dev``，内部名就原样漏给用户。
+
+    模板侧身份条目（curve_identities）带 original_name，与名称形状无关，
+    应当优先用它兜底。
+    """
+    from src.ui.main_window import MainWindow
+
+    template_name = "Press_ECU_A_Dev1"
+    config = PlotSessionConfig(pages=[PlotPageConfig(plots=[PlotConfig(
+        curves=[template_name],
+        curve_identities={
+            template_name: {
+                "original_name": "Press",
+                "kind": "mdf",
+                "device": "Dev1",
+                "ecu": "ECU_A",
+            },
+        },
+    )])])
+
+    captured: dict = {}
+
+    class _FakeBox:
+        """替身 QMessageBox：保留 Icon / ButtonRole 等静态成员，只换行为。"""
+
+        Icon = QMessageBox.Icon
+        ButtonRole = QMessageBox.ButtonRole
+        StandardButton = QMessageBox.StandardButton
+
+        def __init__(self, parent=None):
+            captured["box"] = self
+            self._buttons = []
+
+        def setWindowTitle(self, _t):
+            pass
+
+        def setText(self, _t):
+            pass
+
+        def setDetailedText(self, t):
+            captured["text"] = t
+
+        def setIcon(self, _i):
+            pass
+
+        def addButton(self, *a, **k):
+            # 真实 QMessageBox.addButton 返回按钮对象；返回 None 会让
+            # 「clicked == force_btn」恒真（None == None），误走进强制分支
+            btn = object()
+            self._buttons.append(btn)
+            return btn
+
+        def exec(self):
+            return 0
+
+        def clickedButton(self):
+            # 第二个加入的是「取消」：走取消分支，弹窗不做后续动作
+            return self._buttons[1] if len(self._buttons) > 1 else None
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr("src.ui.main_window.QMessageBox", _FakeBox)
+
+    # 宿主替身：弹窗走「取消」分支（clicked != force_btn），不需要后续动作
+    mw = SimpleNamespace(loader=None, _last_template_id="tpl")
+    MainWindow._show_match_low_dialog(
+        mw, "模板A", config, 0.5, {"Press_~1"}, {template_name},
+    )
+
+    text = captured.get("text", "")
+    assert text, "应弹出确认框"
+    assert template_name not in text, f"内部名泄漏给用户：{text}"
+    assert "Press" in text, f"应显示裸名 Press：{text}"

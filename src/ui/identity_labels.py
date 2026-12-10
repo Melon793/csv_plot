@@ -253,12 +253,26 @@ def _format_rate(meta) -> str:
 
 
 def tooltip_text(
-    loader, name: str, index: dict | None = None, unit: str = ""
+    loader, name: str, index: dict | None = None, unit: str = "",
+    name_index: dict | None = None,
 ) -> str:
-    """单行来源提示：裸名 / ECU / 设备 / 组 / 采样率 / 点数，不含内部名。"""
+    """单行来源提示：裸名 / ECU / 设备 / 组 / 采样率 / 点数，不含内部名。
+
+    两个索引语义不同，**不可互换**：
+
+    - ``index`` 是**来源索引**（显示名 → {ecu, device, group}），只喂
+      ``source_info``；
+    - ``name_index`` 是**原始名索引**（显示名 → 裸名），喂 ``bare_name``。
+
+    原先这里只有 ``index`` 一个形参，裸名走 ``bare_name(name, loader)``：
+    既拿不到「loader 关闭后仍能还原裸名」的兜底，又让读者以为来源索引
+    会传给 ``bare_name``（值是 dict 而非 str，查表恒空 → 静默退正则）。
+    与 :func:`display_label` / ``src.ui.tooltip_text.identity_tooltip``
+    的 ``index`` + ``name_index`` 双形参口径对齐。
+    """
     meta = _meta(loader, name)
     info = source_info(loader, name, index)
-    parts = [bare_name(name, loader)]
+    parts = [bare_name(name, loader, index=name_index)]
     for key in ("ecu", "device", "group"):
         value = str(info.get(key) or "").strip()
         if value:

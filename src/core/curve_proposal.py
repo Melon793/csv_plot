@@ -72,8 +72,16 @@ class ProposalCandidate:
 class CurveProposal:
     """单条曲线的匹配提案。
 
-    ``template_name`` 是模板 / 旧数据里的显示名（只作内部键）；界面展示
-    必须走 ``identity_labels`` 转成裸名 + 来源标签，不得出现 ``_G``。
+    ``template_name`` 是**模板侧**的曲线名（模板 / 旧数据里的显示名形态），
+    与当前数据里的候选名 ``target`` 是两个命名空间，不可混用：
+
+    - 它是 R3/R8 的作用域单位 —— 同一 plot 内的同名 `_G{数字}` 属于不同组，
+      不能跨 plot 合并；
+    - 它可能带来源段 / 通道号段等后缀（换录制后形态会变），**不是**裸名；
+      界面展示必须走 ``identity_labels`` 转成裸名 + 来源标签，
+      不得出现 ``_G``。
+
+    供提案内部做键使用（见 :func:`_conflicting_targets`），不直接上屏。
     """
 
     template_name: str

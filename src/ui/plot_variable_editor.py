@@ -63,6 +63,7 @@ from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
     bare_name,
     identity_line,
+    load_original_name_index,
     source_short_label,
     tooltip_text,
 )
@@ -418,6 +419,9 @@ class PlotVariableEditorDialog(QDialog):
         # 增量刷新时一次算好，行构造复用，避免逐行复制整份来源索引。
         self._identity_loader = None
         self._identity_index: dict = {}
+        #: 原始名索引快照（显示名 → 裸名）：loader 关闭后 get_metadata 必然失败，
+        #: 此时靠它还原裸名（正则兜底剥不动来源段，会漏内部名）。
+        self._name_index: dict = {}
         self._bare_counts: Counter = Counter()
 
         # C4 列宽引擎（D1+D10）：双弹性列 + 定宽列 + 最小宽 + 横滚兜底 +
@@ -899,16 +903,21 @@ class PlotVariableEditorDialog(QDialog):
                 index = get_index() or {}
             except (KeyError, AttributeError, RuntimeError):
                 index = {}
+        # 原始名索引快照：与来源索引同形但语义不同（显示名 → 裸名）。
+        # loader 关闭后 get_metadata 抛错，靠它还原裸名。
+        name_index = load_original_name_index(loader)
         counts = Counter(
-            bare_name(name, loader) for name in self._identity_plot_names()
+            bare_name(name, loader, index=name_index)
+            for name in self._identity_plot_names()
         )
         self._identity_loader = loader
         self._identity_index = index
+        self._name_index = name_index
         self._bare_counts = counts
 
     def _row_base_text(self, var_name: str, unit: str) -> str:
         """变量名列基础文本：裸名 (单位)，永不含 ``_G``。"""
-        base = bare_name(var_name, self._identity_loader)
+        base = bare_name(var_name, self._identity_loader, index=self._name_index)
         return f"{base} ({unit})" if unit else base
 
     def _source_badge_suffix(self, var_name: str) -> str:
@@ -916,7 +925,9 @@ class PlotVariableEditorDialog(QDialog):
         loader = self._identity_loader
         if loader is None:
             return ""
-        if self._bare_counts.get(bare_name(var_name, loader), 0) <= 1:
+        if self._bare_counts.get(
+            bare_name(var_name, loader, index=self._name_index), 0
+        ) <= 1:
             return ""
         label = source_short_label(loader, var_name, self._identity_index)
         return f" ·{label}" if label else ""
@@ -928,13 +939,15 @@ class PlotVariableEditorDialog(QDialog):
         except RuntimeError:
             unit = ""
         return identity_tooltip(
-            self._identity_loader, var_name, unit, self._identity_index
+            self._identity_loader, var_name, unit, self._identity_index,
+            self._name_index,
         )
 
     def _row_source_line(self, var_name: str) -> str:
         """纯文本来源行：裸名 · ECU · 设备 · 组 · 采样率 · 点数。"""
         return tooltip_text(
-            self._identity_loader, var_name, index=self._identity_index
+            self._identity_loader, var_name, index=self._identity_index,
+            name_index=self._name_index,
         )
 
     def _legend_tooltip(self, var_name: str, default_name: str) -> str:

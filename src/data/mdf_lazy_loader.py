@@ -319,7 +319,7 @@ class MDFLazyLoader:
 
         仅保留字母数字与 `. _ -`，其余字符（空格、冒号、井号等）转 `_`，
         首尾 `_` 去掉。`~` 也映射成 `_`：`~` 是「通道号段」的专用
-        字符（见 :meth:`_within_group_tokens`），设备名里不可能残留它，
+        字符（见 :meth:`_conflict_tokens`），设备名里不可能残留它，
         于是「设备段」与「通道号段」的形态互斥。
         """
         if not text:
@@ -343,44 +343,6 @@ class MDFLazyLoader:
                     continue
                 members.setdefault((gi, meta.name), []).append(meta)
         return members
-
-    def _within_group_tokens(self, members: dict | None = None) -> dict:
-        """为组内重名的每个通道算出标识片段。
-
-        组内重名（同一 Channel Group 内多个同名通道）时用来源设备区分：
-        取 SI.path 的 path，经 :meth:`_sanitize_token` 净化。
-        设备缺失或互异时**整组**退到通道号（不混用两种形态）。
-
-        通道号段写成 `~{channel_index}`：`_sanitize_token` 把 `~` 映射成
-        `_`，因此设备 token 不可能含 `~`，两种形态互斥（守卫后缀
-        `_C{n}` 与设备 token 的残余歧义无法消除，正确性由唯一性守卫保证）。
-        """
-        tokens: dict = {}
-        if members is None:
-            members = self._name_members()
-
-        for (gi, _pure_name), metas in members.items():
-            if len(metas) < 2:
-                continue
-            devs = []
-            for meta in metas:
-                chans = getattr(self._mdf.groups[gi], "channels", None) or []
-                ci = meta.channel_index
-                if ci < 0 or ci >= len(chans):
-                    devs.append("")
-                    continue
-                src = getattr(chans[ci], "source", None)
-                path = str(getattr(src, "path", "") or "").strip()
-                devs.append(self._sanitize_token(path))
-            # 设备为空或互异失败 -> 整组退到通道号
-            use_device = (
-                bool(devs) and all(devs) and len(set(devs)) == len(devs)
-            )
-            for meta, dev in zip(metas, devs):
-                tokens[(gi, meta.channel_index)] = (
-                    dev if use_device else f"~{meta.channel_index}"
-                )
-        return tokens
 
     def _conflict_tokens(self, conflict_names: set[str], members: dict) -> dict:
         """重名通道的「设备段」标识：{ecu}_{device} / {device} / ~{ci}。
