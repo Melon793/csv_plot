@@ -324,6 +324,63 @@ def test_the_note_column_mirrors_the_user_remark(blf_flow, tmp_path):
         AppSettings().set_blf_db_note(str(dbc), "")
 
 
+def test_long_database_names_keep_the_action_buttons_inside_the_drawer(
+    blf_flow, tmp_path
+):
+    """长库名不得把抽屉内容顶出 600 px。
+
+    内容区不横向滚动（页脚是常驻操作区），body 最小宽一旦超过抽屉宽度，
+    右侧「重选…」入口与表格后几列就被裁出视口 —— 用户会以为「换库功能
+    被去掉了」（真身还在，只是看不见）。
+    """
+    host, _manager, _threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=20, buses=(0,))
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        host.loader = loader
+        host.resize(1200, 700)
+        host.show()
+        QApplication.processEvents()
+
+        drawer = host._can_db_drawer
+        assert drawer.open_for(host) is True
+        QApplication.processEvents()
+
+        names = [f"DEMO_{i:02d}_" + "x" * 40 + ".dbc" for i in range(7)]
+        host.can_db_banner.show_normal(
+            db_count=len(names), frame_count=683,
+            signal_count=11744, db_names=names,
+        )
+        QApplication.processEvents()
+
+        scroll = drawer._root.itemAt(0).widget()
+        body = scroll.widget()
+        assert body.minimumSizeHint().width() <= drawer.width(), (
+            "body 最小宽超过抽屉宽度 → 右侧动作按钮会被裁出视口"
+        )
+
+        def right_edge(widget):
+            pos = widget.mapTo(drawer, QPoint(0, 0))
+            return pos.x() + widget.width()
+
+        assert right_edge(drawer.reselect_btn) <= drawer.width()
+        assert right_edge(drawer.banner.reselect_btn) <= drawer.width()
+
+        drawer.db_toggle.click()
+        QApplication.processEvents()
+        assert drawer._database_list_expanded is True, (
+            "展开被回滚（窗口太矮），下面的宽度断言就白测了"
+        )
+        # 展开后内容变高 → 纵向滚动条出现 → 视口变窄；滚动区不会立刻把
+        # widget 缩回来，等布局落定（抽屉自己的重定位路径）再断言宽度关系
+        drawer._activate_content_layout()
+        QApplication.processEvents()
+        assert drawer.table.width() <= scroll.viewport().width()
+    finally:
+        host.close()
+        loader.close()
+
+
 # ---------------------------------------------------------------------------
 # 动作转发：先收抽屉，再交给 manager
 # ---------------------------------------------------------------------------

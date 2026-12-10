@@ -21,7 +21,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QWidget
 
 from src.core.config import (
+    BLF_BANNER_DB_NAME_LIMIT,
     BLF_BANNER_HEIGHT,
+    BLF_BANNER_NAME_BUDGET,
     BLF_BANNER_NAME_ELLIDE_AT,
     BLF_BANNER_STYLE_NORMAL,
     BLF_BANNER_STYLE_TRUNCATED,
@@ -31,6 +33,7 @@ from src.core.config import (
 )
 from src.data.blf_loader import BLFLazyLoader
 from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
+from src.ui.widgets import can_db_banner as banner_mod
 from src.ui.widgets.can_db_banner import CanDbBanner, _ellide
 from tests.fixtures.data_factory import write_blf_pair, write_dbc
 
@@ -181,6 +184,72 @@ def test_long_database_names_are_elided_but_keep_their_extension(banner):
     assert _ellide("short.dbc") == "short.dbc"
 
 
+def test_many_long_db_names_do_not_raise_the_banner_minimum_width(banner):
+    """长库名不得把横幅的最小宽顶爆。
+
+    QLabel 的默认最小宽等于整段文字宽度（实测 7 个 46 字符库名 → 2328 px），
+    抽屉上限只有 600 px 且内容区不横向滚动：body 被撑开后，右侧「重选…」
+    与表格后几列全被裁出视口，用户会以为「换库功能被删了」。
+    """
+    names = [f"DEMO_{i:02d}_" + "x" * 40 + ".dbc" for i in range(7)]
+    banner.show_normal(
+        db_count=len(names), frame_count=683,
+        signal_count=11744, db_names=names,
+    )
+    # 修复前 2328 px；修复后 ~198 px（120 显式最小宽 + 定宽按钮）
+    assert banner.minimumSizeHint().width() <= 320
+
+
+def test_at_most_three_database_names_are_listed_in_the_banner(banner):
+    """横幅一行放不下全部库名：只列前几个，其余带过；完整清单在 tooltip。"""
+    names = [f"DEMO_{i:02d}.dbc" for i in range(7)]
+    banner.show_normal(
+        db_count=len(names), frame_count=1,
+        signal_count=2, db_names=names,
+    )
+    text = _label(banner)
+    limit = BLF_BANNER_DB_NAME_LIMIT
+    assert f"DEMO_{limit - 1:02d}.dbc" in text
+    assert f"DEMO_{limit:02d}.dbc" not in text
+    assert "…" in text
+    # 完整清单仍在 tooltip：横幅这一行是有限的，出口不能跟着一起少
+    tip = banner.info_label.toolTip()
+    assert all(n in tip for n in names)
+
+
+def test_the_banner_name_line_stays_inside_its_character_budget(banner):
+    """单名长度与名字个数必须一起算：横幅文字格只有 ~450 px。
+
+    只调其中一个，另一行的库名照样撑破这一格（评审 P1）。
+    按 HTML 源串长度计：库名里的 '&' 会被转义成 '&amp;'，渲染宽度按原文
+    算，但源串会变长 —— 所以这条断言用纯 ASCII 库名。
+    """
+    names = [f"DEMO_{i:02d}_" + "x" * 40 + ".dbc" for i in range(7)]
+    banner.show_normal(
+        db_count=len(names), frame_count=1,
+        signal_count=2, db_names=names,
+    )
+    line = _label(banner).split("<br>")[-1]
+    assert len(line) <= BLF_BANNER_NAME_BUDGET
+
+
+def test_the_name_line_survives_a_collapsed_budget(monkeypatch, banner):
+    """预算被改到装不下名字时，也不能吐出整段名字。
+
+    _ellide 的截断下限是 2 个字符：limit ≤ 1 时 text[-0:] 等于整个名字，
+    截断反而变成「…整段名字」，横幅会突然被撑宽。
+    """
+    monkeypatch.setattr(banner_mod, "BLF_BANNER_NAME_BUDGET", 4)
+    names = [f"DEMO_{i:02d}_" + "x" * 40 + ".dbc" for i in range(3)]
+    banner.show_normal(
+        db_count=len(names), frame_count=1,
+        signal_count=2, db_names=names,
+    )
+    line = _label(banner).split("<br>")[-1]
+    assert all(n not in line for n in names), "预算塌了也不能把整段名字吐出来"
+    assert len(line) <= 16
+
+
 def test_database_names_are_escaped_in_every_state(banner):
     """A8：info_label 是 RichText，文件名里的 & / < 不能当标记吞掉。"""
     name = "A&B<2>.dbc"
@@ -261,8 +330,12 @@ def test_a_blf_with_unmatched_ids_lands_on_the_orange_state(blf_flow, blf_pair):
         n = len(loader.unmatched_ids)
         assert host._can_segment.isHidden() is False, "§6.3：段与 banner 同步显隐"
         assert f"{n} 个 ID 未匹配" in host._can_segment.text()
-        # tooltip 是 banner 两行全文（含库名清单）的稳定出口
-        assert host._can_segment.toolTip() == host.can_db_banner.info_label.text()
+        # tooltip 是「段摘要 + 全量库名」的稳定出口：纯文本，不含 HTML 标记
+        # （banner.info_label.text() 是 RichText：'<br>' 会被解析成换行、
+        #  '<a href>' 会被解析成一个用不上的锚点）
+        tip = host._can_segment.toolTip()
+        assert "<br>" not in tip and "<a href" not in tip
+        assert os.path.basename(str(dbc)) in tip
         assert f"{n} 个报文 ID 未在数据库中定义" in _label(host.can_db_banner)
         assert os.path.basename(str(dbc)) in _label(host.can_db_banner)
     finally:

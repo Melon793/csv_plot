@@ -2935,13 +2935,19 @@ class FileLoaderManager(MainWindowBaseManager):
                     signal_count=database.signal_count, db_names=db_names,
                 )
                 seg_text = f"CAN：{len(db_names)} 库 · {database.signal_count} 信号"
-        # tooltip 给 banner 两行全文（含库名清单），段被宽度收纳时仍有出口
+        # tooltip 是「段摘要 + 全量库名」的稳定出口：段被宽度收纳时、或横幅
+        # 只列前几个库名时，完整清单只能从这里出。
+        # 不用 banner.info_label.text() —— 那是 RichText：'<br>' 会被解析成
+        # 换行、'<a href="unmatched">' 会被解析成一个用不上的锚点。纯文本
+        # 才读得懂，tooltip 里也不必渲染一个点不动的链接。
         errors = sum((getattr(loader, "error_frames", None) or {}).values())
         if errors:
             # 错误帧不产生采样点，但必须让人知道「日志里有错误帧」——
             # 总线质量问题的第一现场证据，别让它只落在 debug 日志里。
             seg_text = f"{seg_text} · 错误帧 {errors:,}"
-        self.mw._update_can_segment(seg_text, tip=banner.info_label.text())
+        names_tip = ", ".join(db_names)
+        tip = f"{seg_text}\n{names_tip}" if names_tip else seg_text
+        self.mw._update_can_segment(seg_text, tip=tip)
 
     def reselect_can_database(self) -> None:
         """§5.6：重选 DBC / ARXML。原始 payload 与数据库解耦，**不重扫报文**，
