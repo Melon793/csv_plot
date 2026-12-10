@@ -155,6 +155,9 @@ a = Analysis(
         "can",
         "can.io",
         "can.io.blf",
+        # python-can 顶层依赖 asyncio（can/__init__.py → can.listener /
+        # can.notifier），显式点名，避免静态分析一旦漏掉就让产物读不了 BLF。
+        "asyncio",
         "canmatrix",
         "canmatrix.formats",
         # canmatrix.formats 用 importlib.import_module("canmatrix.formats." + 名字)
@@ -214,7 +217,12 @@ a = Analysis(
         "mailcap",
         "smtpd",
         "email.mime",
-        "asyncio",
+        # 注意：asyncio **不能**排除。python-can 的 can/__init__.py 顶层就
+        # `from .listener import ...` / `from .notifier import Notifier`，而
+        # listener / notifier 顶层 `import asyncio`。排除掉之后，打包版
+        # `from can import BLFReader` 会抛 ModuleNotFoundError: No module
+        # named 'asyncio'，表现为「读不了 BLF」，且与报错文案完全对不上
+        # （文案写的是「python-can 未安装」），几乎无法归因。
         "wsgiref",
         "cgi",
         "cgitb",

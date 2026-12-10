@@ -56,6 +56,42 @@ logger = get_logger("data.blf")
 # 太大会让「一次 flush」在取消路径上成为不可中断的长尾。
 _BUCKET_BLOCK_ROWS = 8192
 
+#: python-can 整个缺失时的处置建议（源码环境）
+_CAN_MISSING_HINT = "python-can 库未安装。请运行: uv add python-can>=4.4"
+#: python-can 在、但它自己的运行时依赖缺失时的处置建议。必须与上面那条分开：
+#: 典型场景是打包版把 asyncio 排除掉了（python-can 的 can/__init__.py 顶层就
+#: `from .listener import ...` / `from .notifier import Notifier`，这两个模块
+#: 顶层 `import asyncio`），此时报「python-can 未安装」会把人引到死胡同 ——
+#: 打包版里没有 uv / pyproject，那条命令永远无效。
+_CAN_RUNTIME_MISSING_HINT = (
+    "python-can 已安装，但运行时缺少依赖模块 {module}。\n"
+    "源码环境请执行: uv sync；打包版请使用官方发布版"
+    "（自建产物需检查打包配置是否误排除了该模块）。"
+)
+
+
+def _can_import_error(exc: ImportError) -> ImportError:
+    """把 ``import can`` 的失败包装成**可诊断**的错误。
+
+    只有真正缺的是 ``can`` 本身，才提示去装 python-can；其他情况一律暴露
+    真实的缺失模块名（``ModuleNotFoundError.name``），否则用户会被引导去
+    装一个其实已经装好的库。
+
+    Args:
+        exc: 原始 ImportError（只有 ModuleNotFoundError 才有 ``name`` 属性）。
+
+    Returns:
+        带诊断信息的 :class:`ImportError`，由调用方 ``raise ... from exc`` 抛出。
+    """
+    missing = getattr(exc, "name", None)
+    if missing in (None, "", "can"):
+        detail = f"{_CAN_MISSING_HINT}\n原始错误: {exc}"
+    else:
+        detail = (
+            f"{_CAN_RUNTIME_MISSING_HINT.format(module=missing)}\n原始错误: {exc}"
+        )
+    return ImportError(detail)
+
 
 def _safe_tell(handle, fallback: int) -> int:
     """读取句柄当前位置，句柄已被关闭时返回 ``fallback``。
@@ -105,7 +141,7 @@ def prescan_blf_frames(path: str, *, should_cancel=None,
     try:
         from can import BLFReader
     except ImportError as e:
-        raise ImportError(f"{BLFLazyLoader._CAN_IMPORT_ERROR}\n原始错误: {e}") from e
+        raise _can_import_error(e) from e
 
     counts: Counter = Counter()
     total = 0
@@ -365,7 +401,9 @@ class BLFLazyLoader:
     # 时间戳缓存同样按字节压一道上限（每条约 8 B/帧）。
     MAX_TIME_CACHE_BYTES = 64 * 1024 * 1024
 
-    _CAN_IMPORT_ERROR = "python-can 库未安装。请运行: uv add python-can>=4.4"
+    _CAN_IMPORT_ERROR = _CAN_MISSING_HINT
+    #: 运行时依赖缺失（而非 python-can 本身缺失）时的文案，模板变量 {module}
+    _CAN_RUNTIME_IMPORT_ERROR = _CAN_RUNTIME_MISSING_HINT
 
     def __init__(
         self,
@@ -478,7 +516,7 @@ class BLFLazyLoader:
         try:
             from can import BLFReader
         except ImportError as e:
-            raise ImportError(f"{self._CAN_IMPORT_ERROR}\n原始错误: {e}") from e
+            raise _can_import_error(e) from e
 
         buckets: dict[tuple[int, int, bool], _MessageBucket] = {}
         total = 0
