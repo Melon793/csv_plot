@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import html
 import math
+import sys
 from collections import Counter
 from copy import deepcopy
 from typing import Any, TYPE_CHECKING
@@ -79,6 +80,19 @@ _PEN_STYLE_MAP = {
     "dash": Qt.PenStyle.DashLine,
     "dot": Qt.PenStyle.DotLine,
 }
+
+
+# 图例色块 ■/□ 是富文本字符，大小由平台默认 UI 字体的字形决定：
+# zh-CN Windows 的 Microsoft YaHei UI 9pt 下 U+25A0 只有 0.50em / 0.67 帽高，
+# macOS 的 SF 13pt 为 0.73em / 1.0 帽高（win10_env 与本机实测）。仅 Windows 把
+# 色块字符钉到系统自带的 Segoe UI Symbol（0.75em / 1.0 帽高），9pt 下从 6x6
+# 提升到约 9x9 逻辑 px（行高 15→16）；其它平台保持原 HTML 逐字节不变。
+# CSS 值用双引号：外层 HTML 的 style 属性是单引号，不能再用单引号。
+def _legend_square_font_css(platform: str) -> str:
+    return 'font-family:"Segoe UI Symbol"; ' if platform == "win32" else ""
+
+
+_LEGEND_SQUARE_FONT_CSS = _legend_square_font_css(sys.platform)
 
 
 # 平直曲线（窗口内 min==max）的跨度阈值：小于它按单点判可见
@@ -405,7 +419,8 @@ class MultiCurveManager:
                 legend_items.append(
                     f"<a href='{COLOR_SCHEME}:///{encoded}' "
                     f"style='color: {color}; text-decoration: none;'>"
-                    f"<span style='font-weight: bold;'>■</span></a>&nbsp;"
+                    f"<span style='{_LEGEND_SQUARE_FONT_CSS}"
+                    f"font-weight: bold;'>■</span></a>&nbsp;"
                     f"<a href='{ANCHOR_SCHEME}:///{encoded}' "
                     f"style='color: {color}; text-decoration: none;'>"
                     f"{legend_text}</a>"
@@ -414,7 +429,8 @@ class MultiCurveManager:
                 legend_items.append(
                     f"<a href='{COLOR_SCHEME}:///{encoded}' "
                     f"style='text-decoration: none;'>"
-                    f"<span style='color: {color}; opacity: 0.5;'>□</span></a>&nbsp;"
+                    f"<span style='{_LEGEND_SQUARE_FONT_CSS}"
+                    f"color: {color}; opacity: 0.5;'>□</span></a>&nbsp;"
                     f"<a href='{ANCHOR_SCHEME}:///{encoded}' "
                     f"style='text-decoration: none;'>"
                     f"<span style='color: gray;'>{legend_text}</span></a>"

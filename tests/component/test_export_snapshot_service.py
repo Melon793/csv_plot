@@ -10,8 +10,11 @@ import pandas as pd
 import pyqtgraph as pg
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPen
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPen,
+    QTextCursor, QTextDocument,
+)
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem, QTextBrowser
 
 from src.core.export_math import MM_PER_INCH
 from src.core.export_models import (
@@ -28,7 +31,7 @@ from src.core.export_models import (
     Size2D,
 )
 from src.ui.export.renderer import CanvasPainter
-from src.ui.export.snapshot_scene import SnapshotScene
+from src.ui.export.snapshot_scene import SnapshotScene, _physical_html
 from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
 from src.ui.widgets.plot_container import PlotContainerWidget
 from tests.fixtures.data_factory import make_timeseries
@@ -649,6 +652,41 @@ def test_capture_preserves_source_legend_html_and_geometry(source_container) -> 
         rendered_text.boundingRect().height()
         < unconverted.boundingRect().height() / 2.0
     )
+
+
+def test_legend_square_family_survives_tohtml_and_physical(qapp) -> None:
+    """图例色块 family 经 toHtml → _physical_html → QTextDocument 仍保留。
+
+    评审 Major 1：真实捕获取 legend_label.toHtml()，导出只重写 font-size；
+    这里在无 Segoe UI Symbol 的 macOS 上也能验证字符串与 charFormat 往返。
+    """
+    html = (
+        "<a href='color:///x' style='color:#1658DB;'>"
+        "<span style='font-family:\"Segoe UI Symbol\"; font-weight: bold;'>■</span>"
+        "</a>&nbsp;speed"
+    )
+    browser = QTextBrowser()
+    browser.setFont(QFont("Tahoma", 9))
+    browser.setHtml(html)
+    serialized = browser.toHtml()
+    assert "Segoe UI Symbol" in serialized
+
+    physical = _physical_html(serialized, px_to_mm=1.0)
+    assert "Segoe UI Symbol" in physical
+    converted = _physical_html(
+        '<span style=\'font-size:12px\'>x</span>', px_to_mm=1.0
+    )
+    assert "9pt" in converted and "12px" not in converted
+
+    doc = QTextDocument()
+    doc.setHtml(physical)
+    cursor = QTextCursor(doc)
+    cursor.movePosition(QTextCursor.MoveOperation.Start)
+    cursor.movePosition(
+        QTextCursor.MoveOperation.NextCharacter,
+        QTextCursor.MoveMode.KeepAnchor,
+    )
+    assert "Segoe UI Symbol" in cursor.charFormat().fontFamilies()
 
 
 def test_capture_normalizes_plot_and_legend_in_scene_coordinates(
