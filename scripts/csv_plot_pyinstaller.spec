@@ -191,6 +191,8 @@ a = Analysis(
         "PySide6.QtWidgets",
         "PySide6.QtOpenGL",
         "PySide6.QtOpenGLWidgets",
+        # 导出工作台的矢量渲染要用 QtSvg（renderer.py 顶层 import），显式点名
+        "PySide6.QtSvg",
     ],
     hookspath=[],
     hooksconfig={},
@@ -270,7 +272,10 @@ a = Analysis(
         "PySide6.QtBluetooth",
         "PySide6.QtNetwork",
         "PySide6.QtSql",
-        "PySide6.QtSvg",
+        # 注意：PySide6.QtSvg **不能**排除。src/ui/export/renderer.py 顶层
+        # `from PySide6.QtSvg import QSvgGenerator`（矢量导出），pyqtgraph 的
+        # SVGExporter 也依赖它。排除掉之后，打开导出工作台会直接崩：
+        # ModuleNotFoundError: No module named 'PySide6.QtSvg'。
         "PySide6.QtSvgWidgets",
         "PySide6.QtTest",
         "PySide6.QtXml",

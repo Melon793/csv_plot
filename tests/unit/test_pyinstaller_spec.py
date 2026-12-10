@@ -1,24 +1,33 @@
-"""打包配置的防回归守卫：spec 的 excludes 不得切断 python-can 的导入链。
+"""打包配置的防回归守卫：spec 的 excludes 不得切断任何一条导入链。
 
 背景
 ----
-打包版曾把 ``asyncio`` 放进 PyInstaller 的 ``excludes``，而 python-can 的
-``can/__init__.py`` 顶层就 ``from .listener import ...`` / ``from .notifier
-import Notifier``，这两个模块顶层 ``import asyncio``。于是打包产物里
-``from can import BLFReader`` 抛 ``ModuleNotFoundError: No module named
-'asyncio'``，用户看到的却是「python-can 库未安装。请运行: uv add python-can」——
-根因与表象完全对不上，排查成本极高（详见 .qoder/ 下的打包方案记录）。
+打包版前后出现过两次同源事故，都是「excludes 排掉了运行时真正需要的模块」：
+
+1. ``asyncio`` 被排除，而 python-can 的 ``can/__init__.py`` 顶层就
+   ``from .listener import ...`` / ``from .notifier import Notifier``，这两个
+   模块顶层 ``import asyncio`` → 打包版 ``from can import BLFReader`` 抛
+   ``ModuleNotFoundError: No module named 'asyncio'``，表现为「读不了 BLF」，
+   而报错文案却写「python-can 库未安装」，根因与表象完全对不上。
+2. ``PySide6.QtSvg`` 被排除，而 ``src/ui/export/renderer.py`` 顶层就
+   ``from PySide6.QtSvg import QSvgGenerator`` → 打包版打开导出工作台直接崩：
+   ``ModuleNotFoundError: No module named 'PySide6.QtSvg'``。
 
 守卫方式
 --------
-用 AST 静态分析算出 ``import can`` 会拉进来的**标准库**依赖闭包（只跟 can
-包内部与标准库，第三方库不追），断言它与 spec 的 ``excludes`` 不相交。
-以后谁再往 excludes 里加标准库模块，只要踩到 python-can 的依赖链就会立刻
-失败，而不是等打包产物到用户手里才炸。
+两条互补的不变量：
 
-只守标准库、不守 can 包自身的模块：spec 故意逐个排除 23 个硬件后端子模块
-（``can.interfaces.*``），它们在 ``can/interfaces/__init__.py`` 里只是
-``BACKENDS`` 字典中的名字，按需导入，排除是安全的。
+- **应用自身**：扫 ``src/**.py`` 的绝对 import，断言 excludes 不覆盖其中任何一个
+  （含其子模块）。这条能抓住上面第 2 次事故，以及未来任何新增的 PySide6 /
+  第三方 import。
+- **第三方传递依赖**：用 AST 静态分析算出 ``import can`` 的标准库依赖闭包，
+  断言与 excludes 不相交。这条能抓住上面第 1 次事故 —— 应用代码里看不到
+  ``asyncio``，只有顺着 python-can 的导入链才看得出来。
+
+只守「被排除的包 vs 被 import 的模块」，不守「被排除的子模块 vs 它的父包」：
+spec 故意逐个排除 23 个 ``can.interfaces.*`` 硬件后端，它们在
+``can/interfaces/__init__.py`` 里只是 ``BACKENDS`` 字典中的名字、按需导入，
+排除不影响 ``import can`` 本身。
 """
 
 from __future__ import annotations
@@ -49,6 +58,30 @@ def _spec_excludes() -> set[str]:
             if kw.arg == "excludes":
                 return set(ast.literal_eval(kw.value))
     raise AssertionError("spec 里找不到 excludes 列表")
+
+
+def _app_imported_modules() -> dict[str, set[str]]:
+    """``src/**.py`` 里所有绝对 import 的模块名 → 引入位置。"""
+    used: dict[str, set[str]] = {}
+    for py in sorted((ROOT / "src").rglob("*.py")):
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:  # pragma: no cover - 源码语法异常
+            continue
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module]
+                names += [f"{node.module}.{a.name}" for a in node.names]
+            for name in names:
+                if name.split(".")[0] in ("src", "__future__"):
+                    continue
+                used.setdefault(name, set()).add(
+                    f"{py.relative_to(ROOT)}:{node.lineno}"
+                )
+    return used
 
 
 def _can_package_dir() -> Path:
@@ -128,6 +161,31 @@ def _can_stdlib_closure() -> dict[str, set[str]]:
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in _spec_excludes()
+
+
+def test_qtsvg_is_not_excluded():
+    """QtSvg 被排除 = 打包版打不开导出工作台（renderer.py 顶层要 QSvgGenerator）。"""
+    assert "PySide6.QtSvg" not in _spec_excludes()
+
+
+def test_excludes_does_not_cut_app_import_chain():
+    """excludes 不得覆盖 src/ 里 import 的任何模块（含其子模块）。
+
+    冲突判定：exclude E 与 import M 冲突，当且仅当 E == M 或 M 以 "E." 开头
+    （排除一个包，它的子模块会一起消失）。反之，排除子模块不影响 import
+    父包 —— spec 排除 23 个 ``can.interfaces.*`` 硬件后端靠的就是这条。
+    """
+    excludes = _spec_excludes()
+    used = _app_imported_modules()
+    conflicts: dict[str, list[str]] = {}
+    for name in used:
+        for e in excludes:
+            if e == name or name.startswith(e + "."):
+                conflicts.setdefault(e, []).append(name)
+    assert not conflicts, (
+        "spec 的 excludes 覆盖了应用代码真正 import 的模块，打包版会抛 "
+        f"ModuleNotFoundError: {conflicts}"
+    )
 
 
 def test_excludes_does_not_cut_python_can_import_chain():
