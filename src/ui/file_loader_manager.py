@@ -1832,9 +1832,8 @@ class FileLoaderManager(MainWindowBaseManager):
             QMessageBox.critical(self.mw, "错误", "文件不存在，无法重新加载")
             return
 
-        # 重载会替换 curves / invalid_curves 字典对象（需求 §2.2）：
-        # 栈里的旧命令全部作废，必须清栈。
-        self._clear_undo_stack("重新加载数据")
+        # 注：撤销栈的清空不在这里做 —— 重载同样可能失败或在选库/选表
+        # 弹窗被取消，此时数据并未替换。统一放在 _swap_loader。
 
         self._reload_in_progress = True
         self.mw.reload_btn.setEnabled(False)
@@ -1894,9 +1893,9 @@ class FileLoaderManager(MainWindowBaseManager):
             )
             self.mw.load_btn.setEnabled(True)
             return
-        # 导入会替换 curves / invalid_curves 字典对象（需求 §2.2）：
-        # 栈里的旧命令全部作废，必须清栈。
-        self._clear_undo_stack("导入数据")
+        # 注：撤销栈的清空不在这里做 —— 本函数后续有 CAN 选库弹窗、Excel
+        # 选表弹窗等**可取消**交互，用户点取消时数据并未替换。
+        # 清栈统一放在 _swap_loader（数据真正被替换的唯一收敛点）。
         is_mdf_file = file_ext in (".mf4", ".mdf", ".dat")
         is_blf_file = file_ext == ".blf"
         is_excel_file = file_ext in (".xlsx", ".xlsm")
@@ -3521,8 +3520,20 @@ class FileLoaderManager(MainWindowBaseManager):
         self.mw.reload_btn.setEnabled(True)
 
     def _swap_loader(self, new_loader, is_reload: bool = False):
-        """释放旧数据并应用新 loader（同步/异步路径共用）"""
+        """释放旧数据并应用新 loader（同步/异步路径共用）
+
+        撤销栈在此清空（而非在 ``_load_file`` 开头）：
+        导入流程在真正替换数据前有多个**可取消**交互 —— CAN 选库弹窗、
+        Excel 选表弹窗。早前把清栈放在 ``_load_file`` 开头，会让用户在
+        弹窗点「取消」后，撤销历史已被清空而数据并未替换：既无法撤销回
+        导入前状态，也没有任何提示。
+
+        这里与 ``_release_old_data`` 同处 —— 后者的契约是「仅在新 loader
+        成功后调用」，此处正是「数据真正被替换」的唯一收敛点（同步与
+        异步加载路径都经由 ``_swap_loader``）。
+        """
         self._release_old_data()
+        self._clear_undo_stack("重新加载数据" if is_reload else "导入数据")
         self.mw.loader = new_loader
         self._apply_loader(is_reload=is_reload)
 

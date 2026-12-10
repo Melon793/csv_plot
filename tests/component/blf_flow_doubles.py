@@ -95,6 +95,12 @@ class BlfFlowHost(QMainWindow):
         self._is_loading_new_data = False
         #: 加载反馈流水（main 侧挂钩 4：BLF 分派前 begin、失败/取消/F/错误端 end）
         self.feedback_calls: list = []
+        #: 撤销栈清空流水：记录清空时机与原因，用于验证「取消导入不清栈」
+        self.undo_cleared: list = []
+
+    def _clear_undo_stack(self, reason: str = "") -> None:
+        """记录撤销栈清空调用（真实实现见 main_window）。"""
+        self.undo_cleared.append(reason)
 
     # --- 加载反馈：真实现会动状态横幅与忙碌光标，最小宿主只记录 ---------------
 

@@ -278,6 +278,23 @@ def test_three_tier_renaming(dual_bus_loader):
     # original_name 永远是裸信号名（导出/搜索按它匹配）
     for n in prefixed:
         assert loader.get_metadata(n).original_name == "EngineSpeed"
+    # rename_reason 必须与实际显示名自洽（identity_labels.is_renamed() 的唯一判据，
+    # 取值错了界面会把「没改名」说成「改名了」，反之亦然）：
+    #   带报文名前缀 -> frame_prefix；带 _C{n} 兜底 -> collision_suffix
+    assert loader.get_metadata("EngineData.EngineSpeed").rename_reason == (
+        "frame_prefix"
+    )
+    assert loader.get_metadata("EngineData.EngineSpeed_C1").rename_reason == (
+        "collision_suffix"
+    )
+    # 未改名的通道必须为空串；改名原因必须与名字形态自洽：
+    #   带 _C{n} 兜底 -> collision_suffix；其余带前缀者 -> frame_prefix
+    for n in names:
+        reason = loader.get_metadata(n).rename_reason
+        if "_C" in n:
+            assert reason == "collision_suffix", (n, reason)
+        else:
+            assert reason == "frame_prefix", (n, reason)
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +439,9 @@ def test_single_bus_names_only_get_the_frame_prefix(loader_and_paths):
     # 单总线：前缀已唯一，不该再多缀 _G
     assert "EngineData.EngineSpeed" in names
     assert "BrakeData.EngineSpeed" in names
-    assert not any(n.endswith("_G0") for n in names), names
+    # R3 起兜底序号是 _C{n}（不含组号）；单总线不应出现兜底序号。
+    # 原断言查 _G0 后缀 —— 分支改名后恒真、失去检测力。
+    assert not any("_C" in n for n in names), names
     # 只出现一次的信号保留裸名
     assert "CoolantTemp" in names
 
@@ -459,6 +478,34 @@ def test_source_index_honours_alias_and_rebinds(tmp_path):
         assert loader.get_source_index()[name]["device"] == "CAN1 Chassis"
     finally:
         loader.close()
+
+
+def test_original_name_index_is_invalidated_after_rebuild(dual_bus_loader):
+    """重建元数据后原始名索引必须失效重建（评审 P2-1）。
+
+    ``_build_metadata`` 会重置 ``_source_index``，但曾漏掉
+    ``_original_name_index``：重绑数据库后显示名变了，缓存仍指向旧名字 ——
+    新名查不到；loader 关闭后 ``bare_name()`` 退到正则兜底，把内部显示名
+    当裸名输出（内部名泄漏给用户）。
+
+    ``_source_index`` 已有明确的失效契约（注释「随 _build_metadata 重建
+    失效」），本用例把同一契约钉在原始名索引上。
+    """
+    loader = dual_bus_loader
+    before = loader.get_original_name_index()
+    assert before, "索引不应为空"
+
+    # 直接观察缓存字段：重建元数据后它必须被置空（None），
+    # 下次访问才重建。这样陈旧的旧字典不会被继续返回。
+    assert loader._original_name_index is not None
+    loader._build_metadata()
+    assert loader._original_name_index is None, (
+        "_build_metadata 未使原始名索引失效：重绑后缓存仍指向旧显示名，"
+        "新名查不到，且 loader 关闭后会把内部显示名当裸名输出"
+    )
+
+    after = loader.get_original_name_index()
+    assert set(after) == set(before), "重建后索引键集应一致"
 
 
 def test_source_index_covers_both_buses_for_same_id(dual_bus_loader):

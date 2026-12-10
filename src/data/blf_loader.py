@@ -696,6 +696,11 @@ class BLFLazyLoader:
         # 来源索引派生自元数据 / bucket.frame；bind 成功与两条回滚路径都会
         # 走到这里，故把唯一失效点放在本方法开头，避免三处漏清。
         self._source_index = None
+        # 原始名索引（显示名 -> 裸名）同样派生自元数据：重绑数据库会改变
+        # 显示名，缓存陈旧会让新名查不到、且 loader 关闭后 bare_name()
+        # 退到正则兜底，把内部显示名当裸名输出（内部名泄漏给用户）。
+        # MDF 侧 mdf_lazy_loader.py 已在同一位置重置，此处对齐。
+        self._original_name_index = None
         unmatched: list[tuple[int, int, bool, int]] = []
 
         candidates: list[tuple[int, _MessageBucket, CanSignalSpec, str]] = []
