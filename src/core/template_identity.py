@@ -668,6 +668,7 @@ class _Resolver:
     def _l0_group_fp_consistent(
         self,
         name: str,
+        identity: dict | None,
         group_fp: dict | None,
     ) -> bool:
         """L0 恒等命中时，用组指纹区分「同裸名同单位」的兄弟通道。
@@ -697,7 +698,11 @@ class _Resolver:
             return True
         if not cand_fp:
             return True
-        detail = score_candidate(group_fp, cand_fp)
+        cand_identity = identity_from_channel_info(self._info(name))
+        detail = score_candidate(
+            group_fp, cand_fp, template_identity=identity,
+            candidate_identity=cand_identity,
+        )
         # 阈值复用 R2 的 GROUP_FP_MIN_SCORE，两处口径一致：
         # 只在「明显不是同一组」时否决，避免误伤正常的轻微变化。
         return detail.get("score", 0.0) >= GROUP_FP_MIN_SCORE
@@ -725,7 +730,7 @@ class _Resolver:
                 if (
                     info is not None
                     and _d9_consistent(identity, info)
-                    and self._l0_group_fp_consistent(name, group_fp)
+                    and self._l0_group_fp_consistent(name, identity, group_fp)
                 ):
                     self._claim(name, name)
                     return name, False
