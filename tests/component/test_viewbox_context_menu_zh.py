@@ -1,9 +1,10 @@
 """CustomViewBox 右键菜单结构测试（offscreen）。
 
 菜单完全自建（不再继承 pyqtgraph 的 ViewBoxMenu）：
-- 顶层顺序固定：按 X 调节 Y / 游标 → 数据三项 → 布局两项 → 导出 → 清除；
+- 顶层顺序固定：按 X 调节 Y / 游标 → 数据三项 → 调整高度 → 清除；
+- 重排 / 导出的可见入口只在顶栏，右键菜单不得重复出现；
 - pyqtgraph 的 View All / X/Y axis / Plot Options / Mouse Mode 不再出现；
-- 导出改为复用 Scene 原生动作（scene.showExportDialog 能力保留）；
+- Scene 原生 showExportDialog 能力保留但不进菜单；
 - 缓存同一个 QMenu、每次右键清空重排，反复右键不累积对象。
 
 游标选项的显示文案改为中文后，`request_set_cursor_mode` 仍必须发英文
@@ -16,6 +17,7 @@
 import pytest
 
 from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QAction
 
 from tests.fixtures.waits import flush_deferred_deletes
 from src.ui.widgets.custom_viewbox import (
@@ -163,18 +165,19 @@ def test_menu_uses_chinese_labels(view_box):
 
 
 def test_pyqtgraph_default_items_removed(view_box):
-    """原生项全部退出菜单；导出保留为 Scene 动作并汉化"""
+    """原生项全部退出菜单；导出可见入口只在顶栏。"""
     menu = view_box.getMenu(_FakeMenuEvent())
     actions = {a.text(): a for a in menu.actions() if not a.isSeparator()}
 
     for native in ("View All", "X axis", "Y axis", "Mouse Mode", "Plot Options"):
         assert native not in actions, f"原生菜单项 {native!r} 未移除"
     assert "Export..." not in actions
-    assert ZH_EXPORT in actions
+    assert ZH_EXPORT not in actions, "导出入口已收在顶栏，右键菜单不得重复出现"
 
     scene = view_box.scene()
     assert scene.contextMenu == [], "原生导出项仍会被 Scene 自动追加"
-    assert scene._csv_plot_export_action is actions[ZH_EXPORT]
+    native_action = scene._csv_plot_export_action
+    assert native_action is not None
 
     # 停用的只是 PlotItem 菜单入口，ctrlMenu 本身原样保留
     plot_item = view_box.plot_widget.plot_item
@@ -182,8 +185,23 @@ def test_pyqtgraph_default_items_removed(view_box):
     assert plot_item.ctrlMenu is not None
 
 
-def test_export_action_keeps_native_chain(view_box):
-    """导出项仍走 Scene.showExportDialog；真实追加链路不会重复塞原生项"""
+def test_export_action_early_return_clears_native_menu(view_box):
+    """早退分支也要清空 contextMenu，否则原生 Export 会被追加成双入口。"""
+
+    scene = view_box.scene()
+    if hasattr(scene, "_csv_plot_export_action"):
+        del scene._csv_plot_export_action
+    native = QAction("原生导出", scene)
+    third_party = QAction("第三方项")
+    scene.contextMenu = [third_party, native]
+
+    assert view_box._export_action() is None
+    # 只摘除 Scene 自建的原生项，第三方项保持原样。
+    assert scene.contextMenu == [third_party]
+
+
+def test_native_export_stays_detached_and_capability_kept(view_box):
+    """原生导出项不追加进菜单；Scene 底层导出能力仍可单独触发。"""
     vb = view_box
     ev = _FakeMenuEvent(accepted_item=vb)
     menu = vb.getMenu(ev)
@@ -202,17 +220,18 @@ def test_export_action_keeps_native_chain(view_box):
         # 复现 ViewBox.mouseClickEvent → addParentContextMenus 的真实顺序
         scene.addParentContextMenus(vb, menu, ev)
         texts = [a.text() for a in menu.actions()]
-        assert texts.count(ZH_EXPORT) == 1, "导出项被重复追加"
+        assert texts.count(ZH_EXPORT) == 0, "导出入口不得出现在右键菜单里"
         assert "Plot Options" not in texts
+        assert "Export..." not in texts
 
-        next(a for a in menu.actions() if a.text() == ZH_EXPORT).trigger()
+        scene._csv_plot_export_action.trigger()
         assert fake.shown == [vb]
     finally:
         scene.exportDialog = None
 
 
 def test_top_level_order_is_fixed(view_box):
-    """顶层顺序固定：视图 → 数据 → 布局 → 导出 → 清除"""
+    """顶层顺序固定：视图 → 数据 → 调整高度 → 清除；重排/导出只在顶栏"""
     menu = view_box.getMenu(_FakeMenuEvent())
     texts = [a.text() for a in menu.actions()]
 
@@ -225,12 +244,11 @@ def test_top_level_order_is_fixed(view_box):
         ZH_VAR_EDITOR,
         "",
         ZH_ADJUST_HEIGHT,
-        ZH_ARRANGE_LAYOUT,
-        "",
-        ZH_EXPORT,
         "",
         ZH_CLEAR_PLOT,
     ]
+    assert ZH_ARRANGE_LAYOUT not in texts
+    assert ZH_EXPORT not in texts
 
 
 def test_get_menu_is_idempotent(view_box):

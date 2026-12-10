@@ -383,6 +383,23 @@ class TemplateEditorDialog(QDialog):
                                 "            truncated: "
                                 + ("true" if truncated else "false")
                             )
+                # R5：设备别名必须随全文再生成携带——漏写等于「编辑 → 保存」
+                # 清空用户映射过的设备，下次套用又要手工映射一遍（与
+                # curve_identities / group_fingerprints 同类事故防线）。
+                aliases = plot.get("device_aliases") or {}
+                if isinstance(aliases, dict) and aliases:
+                    lines.append("        # 设备别名：用户映射过的设备，套用时优先命中")
+                    lines.append("        device_aliases:")
+                    for name, entry in aliases.items():
+                        if not isinstance(entry, dict) or not entry:
+                            continue
+                        lines.append(f"          {cls._yaml_scalar(name)}:")
+                        for fld in ("ecu", "device"):
+                            if entry.get(fld):
+                                lines.append(
+                                    f"            {fld}: "
+                                    + cls._yaml_scalar(entry[fld])
+                                )
                 # P1-L：格子索引必须随全文再生成携带——漏写等于「编辑 → 保存」
                 # 抹掉空格子对位信息，套用时曲线整体前移错位（上轮 P1-10）
                 cell_index = plot.get("cell_index")

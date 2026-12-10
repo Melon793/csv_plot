@@ -23,6 +23,7 @@ from src.core.config import (
     MIN_INDEX_LENGTH,
     compute_global_x_limits,
     is_grouped_loader,
+    safe_qt_op,
 )
 from src.core.logger import get_logger
 import numpy as np
@@ -55,6 +56,20 @@ def set_y_autorange(vb: pg.ViewBox) -> None:
     vb.setAutoVisible(x=False, y=True)
     vb.enableAutoRange(axis=vb.YAxis, enable=True)
     vb.queueUpdateAutoRange()
+    # 打「用户显式开启」标记：pyqtgraph 建图默认 autoRange[1] 就是「开」，
+    # 与用户按 Ctrl+Y 打开的状态无法从标志本身区分。首绘路径据此决定要不要
+    # 保住跟随（见 multi_curve_manager 的 y_guard）。
+    vb._y_follow_explicit = True
+
+
+def y_follow_explicit(vb: pg.ViewBox) -> bool:
+    """用户是否显式开启过「Y 跟随可见段」（Ctrl+Y）。
+
+    pyqtgraph 建图默认 ``autoRange[1]`` 就是「开」，与用户按 Ctrl+Y 打开的
+    状态无法从标志本身区分；只有 ``set_y_autorange``（Ctrl+Y 的唯一入口）
+    会打标，故以该标记为准。
+    """
+    return bool(getattr(vb, "_y_follow_explicit", False))
 
 
 @contextmanager
@@ -102,6 +117,7 @@ class AxisManager:
             axis.showLabel(True)
         else:
             axis.showLabel(False)
+        safe_qt_op(pw.notify_source_candidate, "轴标签")
 
     def auto_range(
         self,
@@ -548,11 +564,17 @@ class AxisManager:
         pw.view_box.setYRange(y_min_view, y_max_view, padding=DEFAULT_PADDING_VAL_Y)
 
     def _reset_plot_limits(self) -> None:
-        """重置绘图限制"""
+        """重置绘图限制。
+
+        程序化清空数据不是用户改范围：setYRange 按 pyqtgraph 默认语义会关掉
+        Y autoRange，删空/回放回空后用户 Ctrl+Y 跟随的标记就再也读不回来
+        （撤销时 y_autorange_preserved 读到的 was_on 已是 False）。
+        """
         pw = self.pw
         try:
             pw.plot_item.setLimits(yMin=None, yMax=None)
-            pw.view_box.setYRange(0, 1, padding=DEFAULT_PADDING_VAL_Y)
+            with y_autorange_preserved(pw.view_box):
+                pw.view_box.setYRange(0, 1, padding=DEFAULT_PADDING_VAL_Y)
             # 游标域回到全局数据域（而非无界）；无权威源时内部回退 [None, None]
             self.apply_cursor_x_domain()
         except Exception:

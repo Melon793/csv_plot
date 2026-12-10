@@ -56,9 +56,13 @@ def loader_b(dup_first):
 
 class TestGroupFingerprint:
     def test_fingerprint_stable_across_group_order(self, loader_a, loader_b):
-        """同一组在两份文件里 gi 不同 → names_hash 相同。"""
-        gi_a = loader_a.get_var_group_index("Press_G0")  # NormalGroup
-        gi_b = loader_b.get_var_group_index("Press_G1")  # NormalGroup
+        """同一组在两份文件里 gi 不同 → names_hash 相同。
+
+        显示名不再带组号，所以**同一个名字**在两份文件里的 gi 不同：
+        组序对调后 NormalGroup 从 gi 0 挪到 gi 1，名字却稳如泰山。
+        """
+        gi_a = loader_a.get_var_group_index("Press_ECU_A_Dev1")  # NormalGroup
+        gi_b = loader_b.get_var_group_index("Press_ECU_A_Dev1")  # NormalGroup
         assert gi_a != gi_b
         fp_a = loader_a.get_group_fingerprint(gi_a)
         fp_b = loader_b.get_group_fingerprint(gi_b)
@@ -69,17 +73,17 @@ class TestGroupFingerprint:
     def test_time_channel_excluded(self, loader_a):
         """主时间通道不进指纹：NormalGroup = Press + State + Label。"""
         fp = loader_a.get_group_fingerprint(
-            loader_a.get_var_group_index("Press_G0")
+            loader_a.get_var_group_index("Press_ECU_A_Dev1")
         )
         assert len(fp["names_hash"]) == 3
         assert fp["truncated"] is False
 
     def test_duplicate_group_fingerprint_differs(self, loader_a):
         fp_normal = loader_a.get_group_fingerprint(
-            loader_a.get_var_group_index("Press_G0")
+            loader_a.get_var_group_index("Press_ECU_A_Dev1")
         )
         fp_dup = loader_a.get_group_fingerprint(
-            loader_a.get_var_group_index("Press_G1")
+            loader_a.get_var_group_index("Press_ECU_B_Dev2")
         )
         assert fp_normal["names_hash"] != fp_dup["names_hash"]
         assert fp_dup["acq_name"] == "DupGroup"
@@ -95,7 +99,7 @@ class TestGroupFingerprint:
             loader.close()
 
     def test_returned_dict_is_copy(self, loader_a):
-        gi = loader_a.get_var_group_index("Press_G0")
+        gi = loader_a.get_var_group_index("Press_ECU_A_Dev1")
         fp = loader_a.get_group_fingerprint(gi)
         fp["names_hash"].append("junk")
         fp["acq_name"] = "mutated"
@@ -111,12 +115,12 @@ class TestGroupFingerprint:
 class TestSourceIndex:
     def test_si_fields_per_group(self, loader_a):
         index = loader_a.get_source_index()
-        assert index["Press_G0"] == {
+        assert index["Press_ECU_A_Dev1"] == {
             "device": "Dev1",
             "ecu": "ECU_A",
             "group": "NormalGroup",
         }
-        assert index["Press_G1"] == {
+        assert index["Press_ECU_B_Dev2"] == {
             "device": "Dev2",
             "ecu": "ECU_B",
             "group": "DupGroup",
@@ -134,20 +138,21 @@ class TestSourceIndex:
         loader = MDFLazyLoader(str(path))
         try:
             index = loader.get_source_index()
-            assert "Press_G0" in index
+            # v3 无 SI 块概念 → 设备段不可用 → 显示名退到通道号形态
+            assert "Press_~1" in index
             # v3 无 acq_name 概念，组名回退到 channel group 注释
-            assert "ecu" not in index["Press_G0"]
-            assert index["Press_G0"]["group"] == "synthetic test group"
+            assert "ecu" not in index["Press_~1"]
+            assert index["Press_~1"]["group"] == "synthetic test group"
         finally:
             loader.close()
 
     def test_returned_dict_is_copy(self, loader_a):
         first = loader_a.get_source_index()
-        first["Press_G0"]["device"] = "mutated"
-        first["Press_G0"]["extra"] = "x"
+        first["Press_ECU_A_Dev1"]["device"] = "mutated"
+        first["Press_ECU_A_Dev1"]["extra"] = "x"
         second = loader_a.get_source_index()
-        assert second["Press_G0"]["device"] == "Dev1"
-        assert "extra" not in second["Press_G0"]
+        assert second["Press_ECU_A_Dev1"]["device"] == "Dev1"
+        assert "extra" not in second["Press_ECU_A_Dev1"]
 
     def test_closed_loader_raises(self, normal_first):
         loader = MDFLazyLoader(str(normal_first))

@@ -51,7 +51,7 @@ uv sync --group dev
 |---|---|---|
 | `uv run pytest -m unit` | 日常开发高频回归（秒级） | 1188 passed / ~8.4s（`-n 0` 串行 11.9s） |
 | `uv run pytest -m "unit or component"` | 提交前自检 | 2671 passed / ~15.8s（串行合计 ~59.5s） |
-| `uv run pytest` | CI 全量（默认并行） | 2924 passed / ~33s（`-n 0` 串行 ~135s） |
+| `uv run pytest` | 全量（默认并行，封顶 6 worker） | 5159 passed / ~98s（2026-12-10 实测；`-n 0` 串行未重测） |
 | `uv run pytest -m e2e` | e2e 冒烟（含真实主窗口） | 253 passed / ~19.1s（`-n 0` 串行 74.0s） |
 | `uv run pytest --cov=src --cov-report=term-missing` | 覆盖率（含未覆盖行号） | 总体 79%（2026-10-30 口径） |
 | `uv run pytest -m component -k legend -n 0` | 精准过滤（marker + 关键字；小筛选并行反而慢） | 153 passed / ~3.4s |
@@ -78,10 +78,10 @@ unit 11.9s → 8.4s）。选型结论：
   `keyboardModifiers()`，残留 Shift 被当成扩选 → 选中为空（xdist 下固定几例随机失败，
   串行顺序恰好不触发）。`tests/conftest.py::pytest_runtest_setup` 每例前用一次 NoModifier
   合成点击复位；产品侧程序化整行选中统一走 `src/ui/table_selection.select_table_row`；
-- 本机 10 核（4 性能核）：日常直接用默认 `-n auto`；需要给后台任务留余量时再显式 `-n 4`
-  （更慢，不作默认）。另：同时跑两套全量（或与并行会话的 pytest 并发）会互相拖死，
-  一次只跑一套；
-- **Windows 基线（2026-11-22，`win10_env` 2 vCPU / Python 3.12.16 / PySide6 6.12.0 /
+- 本机 10 核（4 性能核）：默认 `-n auto` 已由 conftest 封顶 6（留 4 核余量给
+  GUI/编辑器）。同时跑两套全量会互相拖死——现由全量互斥锁强制串行（见 §2.2），
+  抢不到锁以退出码 75 快速失败，子集/单例调试不受影响；
+- **Windows 基线（2026-11-22，Windows 10 验证机 2 vCPU / Python 3.12.16 / PySide6 6.12.0 /
   pandas 3.1.1，`-n auto` = 2 worker）**：`2921 passed / 4 failed / 1 skipped / 127.2s`。
   4 个失败均为既有平台差异、非 3.12 切换引入：字体更宽导致轴抽屉 485>440、预览行
   459<540；用例硬编码 POSIX 路径（`/Volumes/...` 被归一成 `C:\Volumes\...`）；
@@ -102,6 +102,36 @@ unit 11.9s → 8.4s）。选型结论：
 | `--durations=20` + `>1s` 点名 | 每轮收尾都列最慢 20 条；另有 `SLOW_TEST_SECONDS = 1.0` 的钩子（`tests/conftest.py`）把超过 1s 的用例红字点名——当前最慢单例 **1.42s**（`test_blf_import_flow::test_a_given_up_restart_clears_the_force_dialog_flags`），已触及点名线；紧随其后的 0.68s（多标签页标记区间域）与 0.42s 仍在余量内。该例是首条超线用例，下轮若继续增长应优先优化 |
 
 > 护栏的"点名"钩子在 xdist 下由控制器汇总各 worker 的报告，只打印一次（已实测）。
+
+### 2.2 并发运行与锁
+
+多个会话/终端同时跑全量时，`-n auto` 的 worker 会叠加（2 套 × 6 = 12 进程抢 10 核），
+`--timeout=120` 会把资源饥饿放大成偶发超时失败。现由 `tests/pytest_lock.py` 加一把
+**全机互斥锁**（同用户、跨 worktree 生效）：
+
+- **判定"全量"**：无位置参数（走 `testpaths`）、`pytest tests`（参数覆盖 testpaths）、
+  `cd tests && pytest` 三种入口都会加锁；显式路径/nodeid 子集、`-k`/`-m`、
+  `--collect-only` 一律放行。
+- **冲突行为**：默认快速失败，退出码 **75**，stderr 打印持有者 PID / 开始时间 /
+  已跑时长 / 命令行，不排队挂住调用方。需要排队：
+  `CSV_PLOT_TEST_LOCK_WAIT=60 uv run pytest`。
+- **`--lf/--ff/--sw` 不豁免**：上一轮被中断的会话会让 `lastfailed` 几乎包含全集
+  （2026-12-10 实测 `--lf` 跑了 220s）。要快速反馈请带子集路径：
+  `uv run pytest tests/unit --lf`。
+- **重入保护**：持锁会话内再起 pytest（测试内嵌套）会继承 `CSV_PLOT_TEST_LOCK_HELD`
+  跳过加锁，不会自死锁。
+- **逃生门**：`CSV_PLOT_TEST_NO_LOCK=1`（仅明确知情时）。锁文件不可创建时只告警、
+  不阻断测试。
+- **返回码速查**：0 全绿 / 1 测试失败 / 3 内部错误 / **75 = 另一会话在跑全量**。
+
+实测（2026-12-10，macOS 10 逻辑核）：
+
+- 全量 A 进行中，裸全量 / `pytest tests` / `cd tests && pytest` 三个入口均在 ≤1s 内以
+  退出码 75 结束；`CSV_PLOT_TEST_LOCK_WAIT=5` 等待 5s 后同样 75；
+- 同一时段子集与 `--co` 正常运行；A 的 `-n auto` 实际 worker 数 = 6；
+- 干净全量：5159 passed / ~98s；
+- Windows 10 验证机（Python 3.12）：`tests/unit/test_pytest_lock.py` 24 passed
+  （含双进程互斥与等待-获取路径）。
 
 ## 3. 目录结构与分层设计
 

@@ -19,7 +19,7 @@ from src.ui import theme
 # 右键菜单完全自建：保留一个本 ViewBox 的缓存 QMenu，每次右键清空重排。
 # pyqtgraph 的 PlotItem / GraphicsScene 会在 getMenu 返回后往菜单尾部追加
 # 「Plot Options」与「Export...」，这里在首次取菜单时摘走原生导出项并停用
-# PlotItem 菜单，能力保留（scene.showExportDialog），只是入口改由我们排布。
+# PlotItem 菜单，能力保留（scene.showExportDialog），可见入口统一收在顶栏。
 ZH_JUMP_TO_DATA = "跳转至变量数值表"
 ZH_AUTO_Y_IN_X = "按 X 范围调节 Y 轴"
 ZH_CURSOR_MENU = "游标选项"
@@ -28,9 +28,10 @@ ZH_HIDE_CURSOR_VALUE = "隐藏游标数值"
 ZH_COPY_NAME = "复制变量名"
 ZH_VAR_EDITOR = "绘图变量编辑器"
 ZH_ADJUST_HEIGHT = "调整高度"
+# 重排 / 导出在顶栏常驻，右键菜单不再重复；文案常量与信号保留供回滚。
 ZH_ARRANGE_LAYOUT = "重排子图"
 ZH_RESET_ALL_HEIGHT = "全部重置为 100%"
-ZH_EXPORT = "导出图片…"
+ZH_EXPORT = "导出工作台…"
 ZH_CLEAR_PLOT = "清除当前子图"
 
 # 点击 / 扫选的判定线：取平台「开始拖动」距离（QStyleHints.startDragDistance，
@@ -71,6 +72,7 @@ class CustomViewBoxSignals(QObject):
     request_copy_name = Signal(object)  # plot_widget
     request_variable_editor = Signal(object)  # plot_widget
     request_arrange_layout = Signal(object)  # plot_widget
+    request_export_workbench = Signal(object)  # plot_widget
 
 
 class CustomViewBox(pg.ViewBox):
@@ -92,6 +94,7 @@ class CustomViewBox(pg.ViewBox):
         self.context_x: float | None = None
         self.plot_widget = None
         self._context_menu: QMenu | None = None
+        self._workbench_export_action: QAction | None = None
         # 右键扫选会话：_scan_active 在 Esc 取消后仍要吞掉剩余拖拽事件，
         # 所以不能只靠 _scan_band 判活
         self._scan_active = False
@@ -495,6 +498,9 @@ class CustomViewBox(pg.ViewBox):
         menu = self._ensure_context_menu()
         self._clear_context_menu(menu)
         self._detach_native_menus()
+        # 重排 / 导出的可见入口在顶栏，这里不再重复；但原生 Scene 导出项
+        # 仍要摘离，否则 pyqtgraph 会把英文「Export...」追加进菜单尾部。
+        self._export_action()
 
         auto_y_act = QAction(ZH_AUTO_Y_IN_X, menu)
         auto_y_act.triggered.connect(self._emit_auto_y)
@@ -522,18 +528,7 @@ class CustomViewBox(pg.ViewBox):
 
         menu.addSeparator()
         menu.addMenu(self._build_adjust_height_menu(menu))
-
-        arrange_act = QAction(ZH_ARRANGE_LAYOUT, menu)
-        arrange_act.triggered.connect(
-            lambda: self.signals.request_arrange_layout.emit(self.plot_widget)
-        )
-        menu.addAction(arrange_act)
-
         menu.addSeparator()
-        export_act = self._export_action()
-        if export_act is not None:
-            menu.addAction(export_act)
-            menu.addSeparator()
 
         clear_act = QAction(ZH_CLEAR_PLOT, menu)
         clear_act.triggered.connect(
@@ -586,8 +581,19 @@ class CustomViewBox(pg.ViewBox):
         except (AttributeError, RuntimeError):
             pass
 
+    def _export_workbench_action(self) -> QAction:
+        """导出工作台动作（暂未挂进菜单；入口在顶栏，保留动作供回滚）。"""
+        act = self._workbench_export_action
+        if act is None:
+            act = QAction(ZH_EXPORT, self)
+            act.triggered.connect(
+                lambda: self.signals.request_export_workbench.emit(self.plot_widget)
+            )
+            self._workbench_export_action = act
+        return act
+
     def _export_action(self):
-        """取 Scene 原生的导出动作，把它从自动追加列表里摘出来自用。
+        """摘走 Scene 原生导出动作，保留底层 showExportDialog 能力但不展示。
 
         首次调用后清空 ``scene.contextMenu``，之后每次右键复用同一个动作；
         导出实现仍是 ``scene.showExportDialog``（入口换了，能力不动）。
@@ -600,6 +606,11 @@ class CustomViewBox(pg.ViewBox):
             acts = list(getattr(scene, "contextMenu", None) or [])
             # 只认 Scene 自建的那个动作；列表被第三方改写时不误改别人的项
             if not acts or acts[0].parent() is not scene:
+                # 早退也必须摘掉 Scene 原生导出项，否则它会作为父级菜单追加
+                # 进来，与工作台入口形成双入口；第三方项保持原样。
+                scene.contextMenu = [
+                    action for action in acts if action.parent() is not scene
+                ]
                 return None
             act = acts[0]
             scene.contextMenu = []

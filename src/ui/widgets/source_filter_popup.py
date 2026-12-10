@@ -16,9 +16,10 @@ MDF 的采集组维度已移除：实测组值可达 310 个且语义混杂（CA
 供 tooltip、底部信息条与身份匹配使用。BLF 的报文维度（P1）是独立键
 ``message``：值同质（DBC 报文，带 ID/名称）、可搜索，不恢复 MDF 组维度。
 
-外观：壳（圆角 + 投影 + 边框）自绘，批量操作只保留「清除筛选」+ 主色
-「完成」；未勾选行为次要色 + 删除线；底部实时显示筛选后变量数。浮层尺寸
-完全由内容决定（上限 0.6 屏高，超出滚动），不提供拖拽调整大小。
+外观：壳走 QSS（不透明直角 + 1px 描边，与页签目录浮层一致，不画投影），
+批量操作只保留「清除筛选」+ 主色「完成」；未勾选行为次要色 + 删除线；
+底部实时显示筛选后变量数。浮层尺寸完全由内容决定（上限 0.6 屏高，
+超出滚动），不提供拖拽调整大小。
 """
 
 from __future__ import annotations
@@ -26,8 +27,15 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import (
+    QPoint,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
@@ -54,9 +62,17 @@ DIMENSION_KEYS = tuple(key for key, _label in DIMENSIONS)
 #: 每个维度默认创建的高频值行数。
 TOP_VALUES = 12
 
-#: 面板自绘投影外边距。Qt::Popup 无窗口框，拿不到平台阴影，整块壳由
-#: ``paintEvent`` 自绘（见 SourceFilterPopup）；直角外形与页签目录浮层一致。
-PANEL_MARGIN = 10
+#: 行区「把已排除值补进已加载行」的上限。
+#: 反选等批量动作会把整组的值一次性翻成「排除」，若不设限，成百上千个已排除
+#: 值会全被塞回行区（多维度大源场景会卡住）。12 行足够把刚被反选掉的项顶进
+#: 视野，其余靠「显示全部」查看。正常场景（搜索时取消勾选的非前 12 项）
+#: 远小于此上限，行为不变。
+MAX_EXTRA_EXCLUDED_ROWS = 12
+
+#: 面板边缘：贴窗口边绘制，不再为自绘投影留透明边。
+#: 旧实现留了 10px 透明边 + 10 层方形半透明黑矩形当投影，浅底上形成
+#: 一圈 8–10px 深灰环（最深处 ≈ #BABABA），被用户误读为「黑色边框」；
+#: 改为与页签目录浮层（plot_tabs.py）一致的不透明直角 + 1px 描边。
 
 #: 启用开关的轨道底色（关闭态）与暂停维度的整组透明度。
 _SWITCH_OFF = "#E1E5EA"
@@ -75,6 +91,8 @@ _ACCENT_DARK = theme.lighten_hex(theme.ACCENT, 0.87)
 #: 浮层是无框 Popup 面板，原生 Aqua 按钮与全应用的扁平语言（rail / tab strip /
 #: chip）不是同一套，且原生壳在无框浮层里尺寸档位不可控。
 _PANEL_QSS = (
+    f"#sourceFilterPopup {{ background: {theme.BG};"
+    f" border: 1px solid {theme.CHIP_OFF_BD}; }}"
     f"QLineEdit {{ border: 1px solid {theme.CHIP_OFF_BD};"
     " border-radius: 6px; padding: 5px 8px; font-size: 12px;"
     f" background: {theme.BG}; }}"
@@ -100,6 +118,53 @@ _PANEL_QSS = (
     "QPushButton#moreAction { border: none; background: transparent;"
     f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
     " padding: 2px 4px; }"
+    "QPushButton#groupAction { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 3px; }"
+    f"QPushButton#groupAction:hover {{ background: {theme.CHIP_OFF_BG};"
+    " border-radius: 4px; }"
+    f"QPushButton#groupAction:pressed {{ background: {_GHOST_PRESSED}; }}"
+    # 组级动作成对（「全选 / 反选」互斥），贴成一个视觉组：
+    # 左按钮只圆左侧、右按钮只圆右侧，悬停时两块底色连成一个整块。
+    "QPushButton#groupActionLead { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 3px 2px 5px;"
+    " border-top-left-radius: 4px; border-bottom-left-radius: 4px; }"
+    "QPushButton#groupActionLead:hover { background: "
+    f"{theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#groupActionLead:pressed {{ background: {_GHOST_PRESSED}; }}"
+    "QPushButton#groupActionTail { border: none; background: transparent;"
+    f" color: {theme.ACCENT}; font-size: 11px; text-align: left;"
+    " padding: 2px 5px 2px 3px;"
+    " border-top-right-radius: 4px; border-bottom-right-radius: 4px; }"
+    "QPushButton#groupActionTail:hover { background: "
+    f"{theme.CHIP_OFF_BG}; }}"
+    f"QPushButton#groupActionTail:pressed {{ background: {_GHOST_PRESSED}; }}"
+)
+
+#: 浮层内滚动条：细条圆角灰 thumb、透明轨道、无箭头按钮。
+#: 无框的 Qt::Popup 里原生滚动条会退化成「1px 黑框 + 两端小钩」
+#: （轨道/thumb 都是白色，只剩描边），看起来像一条奇怪的框线；
+#: 且内容右缘紧贴滚动条。自绘后风格与图例滚动条一致，右缘留白另在
+#: 列表 body 的右内边距里给出。
+_SCROLLBAR_QSS = (
+    "QScrollBar:vertical { background: transparent; width: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:vertical { background: #C9CFD8; min-height: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:vertical:hover { background: #AEB6C0; }"
+    "QScrollBar:horizontal { background: transparent; height: 12px;"
+    " margin: 0; }"
+    "QScrollBar::handle:horizontal { background: #C9CFD8; min-width: 24px;"
+    " border-radius: 3px; margin: 2px; }"
+    "QScrollBar::handle:horizontal:hover { background: #AEB6C0; }"
+    "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+    " height: 0; }"
+    "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
+    " width: 0; }"
+    "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,"
+    "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
+    " background: transparent; }"
 )
 
 
@@ -206,6 +271,29 @@ class SourceFilterState:
             # 空来源（""）也要排除：全不选 = 结果为空
             self.excluded[key] = set(present) | {""}
 
+    def select_all_in(self, key: str) -> None:
+        """单个维度全选：该维度全部来源恢复为「保留」。
+
+        与逐项勾选同口径：**不**自动启用该维度。维度仍处于暂停态时，
+        清除的是「待排除」项，结果同样不参与筛选 —— 启用与否只由组头开关
+        决定（保持「开关是唯一启停入口」这条不变量）。
+        """
+        self.excluded[key].clear()
+
+    def invert_in(self, key: str, present: set[str]) -> None:
+        """单个维度反选：该维度内「保留 ↔ 排除」互换。
+
+        present 是该维度在当前数据里的全部来源值（含空来源），动作作用于
+        **整组**而非搜索命中的子集。与逐项勾选同口径：**不**自动启用该维度。
+
+        present 为空（该维度当前没有来源值）时是 no-op：否则差集运算会把
+        已有排除项静默清空。
+        """
+        present = set(present)
+        if not present:
+            return
+        self.excluded[key] = present - self.excluded[key]
+
     def reconcile(self, counts: dict[str, Counter]) -> list[str]:
         """新数据对账：维度无值则停用；有值但旧选择不存在则恢复全选。
 
@@ -265,6 +353,49 @@ class _Switch(QAbstractButton):
         painter.end()
 
 
+class _ElidedLabel(QLabel):
+    """单行省略标签：空间不足时以省略号收尾，全文放进 tooltip。
+
+    组头的摘要（「未启用 · 保留 14 / 14（14 项待排除）」）在浮层最小宽度
+    下可能比可用空间长。原生 QLabel 不会省略，只会把后面的组级动作按钮
+    挤出浮层右缘（按钮不可见 = 功能不可达）。这里自绘省略文本：摘要
+    让位，按钮恒可见，全文可悬停查看。
+    """
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        self._full_text = text
+        self.setToolTip(text)
+        super().setText(text)
+
+    def fullText(self) -> str:  # noqa: N802 - Qt 命名
+        return getattr(self, "_full_text", super().text())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+        """不因文本宽度撑大：横向压缩交给省略处理。"""
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+            painter.setFont(self.font())
+            metrics = painter.fontMetrics()
+            elided = metrics.elidedText(
+                self.fullText(),
+                Qt.TextElideMode.ElideRight,
+                max(0, self.contentsRect().width()),
+            )
+            painter.drawText(
+                self.contentsRect(),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                elided,
+            )
+        finally:
+            painter.end()
+
+
 class _ClickableLabel(QLabel):
     """可点击标签：组名点击等价于切换启用开关（与原 QCheckBox 标签一致）。"""
 
@@ -277,6 +408,99 @@ class _ClickableLabel(QLabel):
         ):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class _ValueCheckBox(QCheckBox):
+    """值行勾选框：指示器自绘（1px 描边圆角方框 + 白勾），不用原生指示器。
+
+    原生指示器在 macOS 2x 上边框只有 1 物理像素、颜色极浅，左缘看起来
+    发虚甚至像被裁掉；Windows 的 3D 凹凸边也会把左右画成一深一浅。
+    这里与 RibbonButton 同口径自绘：14px 圆角方框、品牌蓝勾选底，
+    跨平台一致。文字颜色与删除线仍由每行 QSS 写入 palette/font，
+    本类只接管指示器与文本绘制。
+    """
+
+    INDICATOR_SIZE = 14.0
+    INDICATOR_GAP = 6.0
+    _RADIUS = 3.0
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(text, parent)
+        self._focus_visible = False
+
+    def focusInEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        """焦点环只在键盘来源时出现（与 RibbonButton 同口径）。"""
+
+        super().focusInEvent(event)
+        self._focus_visible = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        self.update()
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._focus_visible = False
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            contents = self.contentsRect()
+            size = self.INDICATOR_SIZE
+            x = contents.left() + 0.5
+            y = contents.top() + (contents.height() - size) / 2.0 + 0.5
+            box = QRectF(x, y, size, size)
+
+            if self._focus_visible:
+                painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(
+                    box.adjusted(-2.5, -2.5, 2.5, 2.5),
+                    self._RADIUS + 2,
+                    self._RADIUS + 2,
+                )
+
+            checked = self.isChecked()
+            painter.setPen(
+                QPen(QColor(theme.ACCENT if checked else theme.TEXT_MUTED), 1.0)
+            )
+            painter.setBrush(
+                QColor(theme.ACCENT) if checked else QColor(theme.BG)
+            )
+            painter.drawRoundedRect(box, self._RADIUS, self._RADIUS)
+
+            if checked:
+                pen = QPen(QColor("#FFFFFF"), 1.7)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                path = QPainterPath()
+                path.moveTo(box.left() + size * 0.28, box.top() + size * 0.54)
+                path.lineTo(box.left() + size * 0.44, box.top() + size * 0.72)
+                path.lineTo(box.left() + size * 0.74, box.top() + size * 0.32)
+                painter.drawPath(path)
+
+            painter.setFont(self.font())
+            painter.setPen(
+                self.palette().color(QPalette.ColorRole.WindowText)
+            )
+            text_rect = QRectF(
+                box.right() + self.INDICATOR_GAP,
+                contents.top(),
+                contents.width() - size - self.INDICATOR_GAP,
+                contents.height(),
+            )
+            painter.drawText(
+                text_rect,
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                self.text(),
+            )
+        finally:
+            painter.end()
 
 
 class _Section(QWidget):
@@ -325,12 +549,39 @@ class _Section(QWidget):
         self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.title_label.setToolTip("启用 / 暂停该维度的来源筛选")
         header.addWidget(self.title_label)
-        self.summary = QLabel("未启用", self)
+        self.summary = _ElidedLabel("未启用", self)
         self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
         self.summary.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         header.addWidget(self.summary, 1)
+        # 组级批量动作：对标参考工具的 Select All / Invert Selection。
+        # 用文字链接而非图标 —— 含义直白、无障碍标签免费，且与已有的
+        # 「显示全部 N 项」同族。放在组头行内右侧（紧跟摘要）既省垂直空间，
+        # 又填掉组头右侧原本的空档。
+        #
+        # 两个动作互斥成对（「全选」与「反选」），故嵌进零间距子容器贴成
+        # 一个视觉组：默认 6px 布局间距 + 双方各 4px 内边距会让两段文字
+        # 隔开 15px，看着像两个不相干的入口。贴合成组后文字间距 8px，
+        # 悬停时两块底色经互补圆角连成一整块。
+        self._action_row = QWidget(self)
+        self._action_row.setObjectName("groupActionRow")
+        action_layout = QHBoxLayout(self._action_row)
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.setSpacing(0)
+        self.select_all_btn = QPushButton("全选", self._action_row)
+        self.select_all_btn.setObjectName("groupActionLead")
+        self.select_all_btn.setFlat(True)
+        self.select_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.select_all_btn.clicked.connect(self._on_select_all)
+        action_layout.addWidget(self.select_all_btn, 0)
+        self.invert_btn = QPushButton("反选", self._action_row)
+        self.invert_btn.setObjectName("groupActionTail")
+        self.invert_btn.setFlat(True)
+        self.invert_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.invert_btn.clicked.connect(self._on_invert)
+        action_layout.addWidget(self.invert_btn, 0)
+        header.addWidget(self._action_row, 0)
         layout.addLayout(header)
 
         self.body = QWidget(self)
@@ -397,6 +648,7 @@ class _Section(QWidget):
             f"color: {theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY};"
             " font-size: 12px;"
         )
+        self._sync_action_tooltips()
 
     def has_real_values(self) -> bool:
         """该维度是否存在非空来源值（空来源不算可筛选项）。"""
@@ -427,6 +679,47 @@ class _Section(QWidget):
         )
         self.sync()
         self._on_change()
+
+    def _on_select_all(self) -> None:
+        """组级全选：全部来源恢复为「保留」（不改变维度启用状态）。"""
+        if not self.has_real_values():
+            return
+        self._state.select_all_in(self.key)
+        self._after_batch()
+
+    def _on_invert(self) -> None:
+        """组级反选：保留 ↔ 排除互换（不改变维度启用状态）。"""
+        if not self.has_real_values():
+            return
+        self._state.invert_in(self.key, set(self._counts))
+        self._after_batch()
+
+    def _after_batch(self) -> None:
+        """批量动作后重建行区并回传变更。
+
+        必须重建而不是只 sync()：反选会把**未加载**的值也翻成「排除」，
+        这些值需要出现在行区里（受 MAX_EXTRA_EXCLUDED_ROWS 上限约束），
+        只同步勾选态会让它们在界面上凭空消失。
+        """
+        self._rebuild_body()
+        self.sync()
+        self.expanded.emit()
+        self._on_change()
+
+    def _sync_action_tooltips(self) -> None:
+        """组级动作的提示：写清作用范围是「整组」而非搜索子集。"""
+        total = len([value for value in self._counts if value])
+        self.select_all_btn.setToolTip(
+            f"全选：本组全部 {total} 个来源恢复为保留"
+            "（按整组生效，不受搜索影响）"
+        )
+        tip = (
+            f"反选：本组 {total} 个来源的保留状态互换"
+            "（按整组生效，不受搜索影响）"
+        )
+        if not self._state.enabled.get(self.key):
+            tip += "；该维度当前未启用，结果暂不参与筛选"
+        self.invert_btn.setToolTip(tip)
 
     def _sync_summary(self) -> None:
         present = set(self._counts)
@@ -507,14 +800,20 @@ class _Section(QWidget):
         )
         excluded = self._state.excluded.get(self.key, set())
         shown = filtered[:limit]
+        hidden_excluded = 0
         if not self._search:
-            # 稳定排序下已排除值不再置顶：把它们补进已加载行，保证可回勾
+            # 稳定排序下已排除值不再置顶：把它们补进已加载行，保证可回勾。
+            # 反选等批量动作会把整组一次性翻成「排除」，不设限就会创建上千
+            # 个控件，故按 MAX_EXTRA_EXCLUDED_ROWS 截断；被截断的部分用
+            # 提示行明说，不能静默吞行（否则用户以为排除项凭空消失）。
             loaded = {value for value, _count in shown}
-            shown = shown + [
+            backfill = [
                 item
                 for item in filtered[limit:]
                 if item[0] in excluded and item[0] not in loaded
             ]
+            hidden_excluded = max(0, len(backfill) - MAX_EXTRA_EXCLUDED_ROWS)
+            shown = shown + backfill[:MAX_EXTRA_EXCLUDED_ROWS]
         for value, count in shown:
             label = "（无来源）" if not value else value
             # 行 = 勾选框（占满）+ 右侧计数；整行 hover 浅底，热区不只字面
@@ -524,7 +823,7 @@ class _Section(QWidget):
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(4, 1, 4, 1)
             row_layout.setSpacing(6)
-            check = QCheckBox(label, row)
+            check = _ValueCheckBox(label, row)
             check.setToolTip(label)
             check.setChecked(value not in excluded)
             check.toggled.connect(
@@ -537,6 +836,16 @@ class _Section(QWidget):
             self._add_body_widget(row)
             self._value_checks.append(check)
             self._value_map.append((value, check))
+        if hidden_excluded:
+            # 被上限截断的已排除值：明说还有多少项没露出来
+            hint = QLabel(
+                f"另有 {hidden_excluded} 项已排除，点「显示全部」查看",
+                self.body,
+            )
+            hint.setStyleSheet(
+                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            )
+            self._add_body_widget(hint)
         if not self._search and len(filtered) > limit:
             more = QPushButton(
                 f"显示全部 {len(filtered)} 项", self.body
@@ -557,8 +866,9 @@ class _Section(QWidget):
 class SourceFilterPopup(QFrame):
     """来源筛选浮层；外部只需 ``refresh(source_index)`` + ``show_below``。
 
-    壳（直角 + 投影 + 边框）由 :meth:`paintEvent` 自绘：Qt::Popup 无窗口框，
-    拿不到平台阴影。浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
+    壳走 QSS（不透明直角 + 1px 描边），与页签目录浮层一致；不画投影：
+    旧的自绘投影在浅底色上形成一圈深灰环，会被误读为「黑色边框」。
+    浮层尺寸完全由内容决定（上限 0.6 屏高，超出滚动），
     不提供拖拽调整大小。
     """
 
@@ -573,19 +883,14 @@ class SourceFilterPopup(QFrame):
         }
         self._has_any_source = False
         self.setObjectName("sourceFilterPopup")
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowFlags(
             Qt.WindowType.Popup
             | Qt.WindowType.FramelessWindowHint
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 6,
-            PANEL_MARGIN + 10,
-            PANEL_MARGIN + 8,
-        )
+        layout.setContentsMargins(10, 6, 10, 8)
         layout.setSpacing(6)
 
         title = QLabel("筛选", self)
@@ -622,7 +927,8 @@ class SourceFilterPopup(QFrame):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget(scroll)
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        # 右缘留 8px：计数值/摘要不贴滚动条（4px 行内边距 + 8px 留白）。
+        body_layout.setContentsMargins(0, 0, 8, 0)
         body_layout.setSpacing(2)
         for key, label in DIMENSIONS:
             section = _Section(key, label, state, self._emit_changed)
@@ -660,27 +966,11 @@ class SourceFilterPopup(QFrame):
         self._result_label.setVisible(False)
         layout.addWidget(self._result_label)
 
-        self.setStyleSheet(_PANEL_QSS + theme.transparent_scroll_style())
+        self.setStyleSheet(
+            _PANEL_QSS + _SCROLLBAR_QSS + theme.transparent_scroll_style()
+        )
         self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
-
-    # -- 壳自绘 -------------------------------------------------------
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        """直角面板 + 投影 + 发丝边框（不调 super：壳完全自绘）。"""
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        margin = PANEL_MARGIN
-        rect = QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for i in range(margin, 0, -1):
-            spread = i * 0.55
-            shadow = rect.adjusted(-spread, -spread + 2, spread, spread + 2)
-            painter.setBrush(QColor(0, 0, 0, 7))
-            painter.drawRect(shadow)
-        painter.setBrush(QColor(theme.BG))
-        painter.setPen(QPen(QColor(theme.CHIP_OFF_BD), 1))
-        painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
-        painter.end()
 
     # -- 外部接口 -----------------------------------------------------
     def refresh(self, source_index: dict | None) -> None:
@@ -740,10 +1030,16 @@ class SourceFilterPopup(QFrame):
 
         QScrollArea 的 sizeHint 很小，直接用 popup 的 sizeHint 会得到一个
         远小于内容的高度（内容被裁 + 冒滚动条），所以要把列表内容高度加回来。
+        高度下限取「布局自身的最小高度」：``setMinimumHeight(160)`` 比布局
+        最小高度还矮，无匹配时会被压到 160，把搜索框从 29px 挤到 18px，
+        输入文字上下被裁。
         """
         chrome = self.sizeHint().height() - self._scroll.sizeHint().height()
+        floor = max(
+            self.minimumHeight(), self.layout().minimumSize().height()
+        )
         height = max(
-            self.minimumHeight(), min(chrome + self._content_height(), max_h)
+            floor, min(chrome + self._content_height(), max_h)
         )
         width = max(
             380, self.sizeHint().width(), self.layout().minimumSize().width()

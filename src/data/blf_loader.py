@@ -401,6 +401,8 @@ class BLFLazyLoader:
         #: 显示名 → {device, ecu, group, message}（R5/P1）。随 _build_metadata
         #: 重建失效；惰性构建，避免每次打开筛选浮层重扫 5k 元数据。
         self._source_index: Optional[dict[str, dict]] = None
+        # 「显示名 → 原始名」索引按 loader 实例缓存（整表 1.2 万条）。
+        self._original_name_index: Optional[dict[str, str]] = None
         self._buckets: list[_MessageBucket] = []
         self._raw_groups: dict[int, list[VarMetadata]] = {}
         self._group_labels: dict[int, str] = {}
@@ -763,6 +765,11 @@ class BLFLazyLoader:
         # 来源索引派生自元数据 / bucket.frame；bind 成功与两条回滚路径都会
         # 走到这里，故把唯一失效点放在本方法开头，避免三处漏清。
         self._source_index = None
+        # 原始名索引（显示名 -> 裸名）同样派生自元数据：重绑数据库会改变
+        # 显示名，缓存陈旧会让新名查不到、且 loader 关闭后 bare_name()
+        # 退到正则兜底，把内部显示名当裸名输出（内部名泄漏给用户）。
+        # MDF 侧 mdf_lazy_loader.py 已在同一位置重置，此处对齐。
+        self._original_name_index = None
         unmatched: list[tuple[int, int, bool, int]] = []
 
         candidates: list[tuple[int, _MessageBucket, CanSignalSpec, str]] = []
@@ -781,17 +788,13 @@ class BLFLazyLoader:
             for sig in frame.signals:
                 candidates.append((gi, bucket, sig, sig.name))
 
-        # 命名策略（三轮退化）：裸信号名全局唯一时直接用；重名时用「报文名.信号名」
+        # 命名策略（两轮退化）：裸信号名全局唯一时直接用；重名时用「报文名.信号名」
         # 保证跨报文可辨；仍重名（同一信号出现在多个通道/多份库的同 ID 报文）时
-        # 追加组序号，与 MDFLazyLoader 的 _G{gi} 约定一致。
+        # 追加确定性序号。**名字里不含组号** —— 组号随文件漂移，进了名字
+        # 模板就不可移植（R3）。
         bare_counts: dict[str, int] = {}
         for _, _, _, bare in candidates:
             bare_counts[bare] = bare_counts.get(bare, 0) + 1
-        qualified_counts: dict[str, int] = {}
-        for _, _, sig, bare in candidates:
-            if bare_counts[bare] > 1:
-                q = f"{sig.frame_name}.{bare}"
-                qualified_counts[q] = qualified_counts.get(q, 0) + 1
 
         group_metas: dict[int, list[VarMetadata]] = {}
         for gi, bucket, sig, bare in candidates:
@@ -803,11 +806,15 @@ class BLFLazyLoader:
                 bucket.frame.cycle_time_s if bucket.frame is not None else None
             )
             display = bare if bare_counts[bare] == 1 else f"{sig.frame_name}.{bare}"
-            if qualified_counts.get(display, 0) > 1:
-                display = f"{display}_G{gi}"
+            collided = False
             if display in self._var_to_meta:
-                # 同组内报文名+信号名也撞了（多库合并的同 ID 帧），最后一道兜底
-                display = f"{display}_G{gi}"
+                # 同名撞车（多库合并的同 ID 帧等）：追加确定性序号兜底。
+                # 不用组号：组号随文件漂移，进了名字模板就不可移植（R3）。
+                counter = 1
+                while f"{display}_C{counter}" in self._var_to_meta:
+                    counter += 1
+                display = f"{display}_C{counter}"
+                collided = True
 
             meta = VarMetadata(
                 name=display,
@@ -822,6 +829,13 @@ class BLFLazyLoader:
                     1.0 / bucket.mean_cycle_s if bucket.mean_cycle_s else None
                 ),
                 original_name=bare,
+                # 同名信号跨报文/跨总线出现时展示名被改写；原因给机器可读的
+                # 标记（BLF 侧是「报文名前缀」，MDF 侧是来源段 / 通道号段）。
+                # 改名原因分两种：追加了报文名前缀 / 追加了兜底序号。
+                rename_reason=(
+                    "collision_suffix" if collided
+                    else ("frame_prefix" if display != bare else "")
+                ),
                 is_enum=sig.is_enum,
                 is_time_channel=False,
                 validity=UNKNOWN,
@@ -1227,6 +1241,21 @@ class BLFLazyLoader:
         label = f"0x{bucket.can_id:X}" + ("E" if bucket.extended else "")
         name = bucket.frame.name if bucket.frame is not None else ""
         return f"{label} {name}" if name else label
+
+    def get_original_name_index(self) -> dict[str, str]:
+        """返回 显示名 → 原始信号名 的索引（显示层降级兜底）。
+
+        与 ``get_source_index`` 同形：一次性取整表，调用方缓存后在 loader
+        关闭时仍能还原裸名（``get_metadata`` 在关闭后必然抛错）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            if self._original_name_index is None:
+                self._original_name_index = {
+                    meta.name: (meta.original_name or meta.name)
+                    for meta in self._metadata
+                }
+            return dict(self._original_name_index)
 
     def get_source_index(self) -> dict[str, dict]:
         """返回 显示名 → ``{device, ecu, group, message}`` 的来源索引（R5/P1）。

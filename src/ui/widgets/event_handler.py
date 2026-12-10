@@ -15,6 +15,7 @@ from typing import Any, TYPE_CHECKING
 
 from src.core.config import safe_callback, UI_DEBOUNCE_DELAY_MS
 from src.core.logger import get_logger
+from src.ui.identity_labels import copy_bare_names
 
 logger = get_logger(__name__)
 
@@ -276,16 +277,50 @@ class EventHandler:
                     ctx = pw.plot_context
                     ncols = getattr(ctx, "grid_cols", 0) or ctx._plot_col_max_default
                     row, _ = divmod(idx, ncols)
-                    pw.plot_context.set_row_height(row, pct)
+                    self._push_row_height_command(
+                        pw, lambda: ctx.set_row_height(row, pct)
+                    )
                     break
 
     def _on_vb_set_all_row_height(self, pct):
         """ViewBox 信号：设置所有行高"""
         if self.pw.plot_context and hasattr(self.pw.plot_context, "set_all_row_height"):
-            self.pw.plot_context.set_all_row_height(pct)
+            self._push_row_height_command(
+                self.pw, lambda: self.pw.plot_context.set_all_row_height(pct)
+            )
+
+    def _push_row_height_command(self, pw, action) -> None:
+        """行高改动入撤销栈（页级结构命令，需求 v0.7 §5.1 #7）。
+
+        行高真正落在当前页上（``layout_manager.set_row_height`` 取
+        ``mw.current_page``），故快照也取当前页。
+        """
+        from src.ui.undo_commands import (
+            PageVisibilityCommand,
+            clear_undo_stack,
+            push_undo_command,
+            snapshot_page_layout,
+        )
+
+        mw = pw.window() if pw is not None else None
+        page = getattr(mw, "current_page", None)
+        before = snapshot_page_layout(page)
+        try:
+            action()
+        except Exception:
+            # 行高已改但不入栈：现场与栈内快照对不上 → 清栈（需求 FR8：
+            # 禁止「既不入栈也不清栈」）。异常继续上抛，保持原有可见行为。
+            clear_undo_stack(mw, "调整行高失败")
+            raise
+        after = snapshot_page_layout(page)
+        if before is None or after is None or after == before:
+            return
+        push_undo_command(
+            mw, PageVisibilityCommand("调整行高", page, before, after)
+        )
 
     def _on_vb_copy_name(self, pw):
-        """ViewBox 信号：复制变量名"""
+        """ViewBox 信号：复制变量名（裸名，R2）"""
         if not pw:
             return
         var_names = []
@@ -294,7 +329,11 @@ class EventHandler:
         if var_names:
             from PySide6.QtWidgets import QApplication
 
-            QApplication.clipboard().setText(" ".join(var_names))
+            host = pw.window() if hasattr(pw, "window") else None
+            loader = getattr(host, "loader", None)
+            QApplication.clipboard().setText(
+                copy_bare_names(loader, var_names)
+            )
 
     def _on_vb_var_editor(self, pw):
         """ViewBox 信号：打开变量编辑器（统一走 PlotWidget.open_variable_editor）"""
@@ -313,6 +352,15 @@ class EventHandler:
         if opener is not None:
             opener(pw)
 
+    def _on_vb_export_workbench(self, pw):
+        """ViewBox 信号：打开当前子图的非模态导出工作台。"""
+        if not pw:
+            return
+        host = pw.window()
+        opener = getattr(host, "open_export_workbench", None)
+        if opener is not None:
+            opener(pw)
+
     def _connect_viewbox_signals(self):
         """连接 ViewBox 信号"""
         vb = self.pw.view_box
@@ -328,6 +376,7 @@ class EventHandler:
         vb.signals.request_copy_name.connect(self._on_vb_copy_name)
         vb.signals.request_variable_editor.connect(self._on_vb_var_editor)
         vb.signals.request_arrange_layout.connect(self._on_vb_arrange_layout)
+        vb.signals.request_export_workbench.connect(self._on_vb_export_workbench)
 
     def _cancel_ui_refresh(self, *types):
         """取消 UI 刷新"""

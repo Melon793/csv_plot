@@ -164,8 +164,9 @@ class TestDrawPathsPreserveUserAutoRange:
     _set_safe_y_range / setYRange 按 pyqtgraph 默认语义 disableAutoRange，
     加曲线与显隐/删除路径要经 y_autorange_preserved 复原标记；首绘例外
     （此时标志多半是建图默认「开」，不是用户意图，见下方反向对照）。
-    重绘（clear_plot_item 后）不在本守卫范围：clear_plot_item 自己就会
-    关掉标志，reload 场景的 Ctrl+Y 保留属另一层问题（记录为 P2）。
+    清空 / 删空 / 回放回空走 _reset_plot_limits 的 setYRange，同样会关标志；
+    该入口内部已套守卫，清空动作本身与 reload 批量重建都不再丢标记
+    （原 P2 已收口；清空后手动加首条曲线仍按首绘例外关标志）。
     """
 
     @pytest.fixture()
@@ -229,4 +230,27 @@ class TestDrawPathsPreserveUserAutoRange:
         qapp.processEvents()
         assert pw.add_variable_to_plot("y")
         qapp.processEvents()
+        assert bool(pw.view_box.state["autoRange"][1]) is False
+
+    def test_reset_plot_limits_keeps_y_autorange(self, two_cols, qapp):
+        """删空 / 清空 / 回放回空走的 reset 不得废除用户显式开启的跟随。"""
+        pw = two_cols
+        assert pw.plot_variable("y")
+        set_y_autorange(pw.view_box)
+        qapp.processEvents()
+        assert bool(pw.view_box.state["autoRange"][1]) is True
+
+        pw._reset_plot_limits()
+
+        assert bool(pw.view_box.state["autoRange"][1]) is True
+
+    def test_reset_plot_limits_leaves_autorange_off(self, two_cols, qapp):
+        """反向对照：没开跟随的图，reset 后也不得被守卫打开。"""
+        pw = two_cols
+        assert pw.plot_variable("y")
+        qapp.processEvents()
+        assert bool(pw.view_box.state["autoRange"][1]) is False
+
+        pw._reset_plot_limits()
+
         assert bool(pw.view_box.state["autoRange"][1]) is False

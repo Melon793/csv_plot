@@ -321,7 +321,8 @@ class CursorSyncManager(MainWindowBaseManager):
             self.mw.cursor_mode = "1 free cursor"
             self.mw.pinned_x_values = []
         self.mw.cursor_btn.setChecked(checked)
-        self.mw.cursor_btn.setText("隐藏游标" if checked else "显示游标")
+        # 按钮文案恒为「游标」：勾选态由 accent 字色 + 浅底双通道表达，
+        # 改文案会让图标条宽度随状态跳动。
         if checked:
             # 须在 setChecked(True) 之后：sync_crosshair 入口检查按钮状态
             self._place_free_cursor_on_open()
@@ -611,11 +612,22 @@ class CursorSyncManager(MainWindowBaseManager):
             if self._defers_scene_write(widget):
                 self._mark_dirty(widget)
         self.mw.layout_manager.request_mark_stats_refresh(immediate=True)
+        # 清页是结构性动作（需求 D3 / FR8）：不入栈，但旧命令一律作废。
+        self._clear_undo_stack("清空当前页")
         if curves:
             self.mw._announce_cleared_plots("已清空当前页", curves)
         else:
             self.mw._broadcast(f"已清空当前页 · {invalid} 个失效占位")
         return True
+
+    def _clear_undo_stack(self, reason: str) -> None:
+        """清空主窗口的撤销栈（结构性动作之后，幂等）。
+
+        组件测试用的宿主替身没有撤销栈，故按 hasattr 兜底。
+        """
+        clear = getattr(self.mw, "_clear_undo_stack", None)
+        if callable(clear):
+            clear(reason)
 
     def clear_all_plots(self):
         """程序化全局清空，不弹确认框（重选库/关末页/测试等路径）。"""
@@ -638,6 +650,8 @@ class CursorSyncManager(MainWindowBaseManager):
         self.mw._enum_text_maps = {}
         self.mw.saved_mark_range = None
         self.mw.layout_manager.request_mark_stats_refresh(immediate=True)
+        # 全局清空是结构性动作（需求 D3 / FR8）：不入栈，但旧命令一律作废。
+        self._clear_undo_stack("清空全部页")
         self.mw._announce_cleared_plots("已清除全部页", cleared)
 
     def collect_global_x_range(
@@ -763,7 +777,7 @@ class CursorSyncManager(MainWindowBaseManager):
             # D2 入口守卫：按钮/快捷键之外若有其它调用方也一并挡住；
             # 程序化路径（announce=False，模板恢复）静默跳过
             if announce:
-                self.mw._show_status_message("X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）")
+                self.mw._show_status_message("X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）")
             return
 
         target = page if page is not None else getattr(self.mw, "current_page", None)
@@ -799,7 +813,7 @@ class CursorSyncManager(MainWindowBaseManager):
         else:
             apply_page_x_limits(self.mw)
         if announce:
-            self.mw._show_status_message("已按全部可见曲线自动缩放 XY 轴")
+            self.mw._show_status_message("已全览：按全部可见曲线适配 XY 轴")
 
     def auto_range_all_plots(self):
         """兼容旧名：语义已是「当前页全部子图」。"""

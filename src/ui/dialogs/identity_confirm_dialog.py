@@ -11,6 +11,8 @@ Esc 取消本次修改。输入即过滤：裸名 / ECU / 设备 / 组名，空�
 
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -35,7 +37,7 @@ from src.core.curve_proposal import (
     CurveProposal,
     recheck_conflicts,
 )
-from src.ui.identity_labels import bare_name, display_label
+from src.ui.identity_labels import bare_name, display_label, source_info
 
 _STATUS_TEXT = {
     STATUS_EXACT: ("匹配", "#ecfdf5", "#0f766e"),
@@ -45,6 +47,13 @@ _STATUS_TEXT = {
     STATUS_CONFLICT: ("冲突", "#fff7ed", "#b45309"),
 }
 _PLACEHOLDER_TEXT = "（未匹配 / 设为占位）"
+# C5：单次弹窗内允许的候选点数探测次数上限。探测要真的读盘
+# （get_series），候选集很大时必须封顶，否则弹窗会卡住。实测真实
+# 文件里每个歧义组最多 4 个兄弟，16 已足够覆盖。
+_PROBE_BUDGET = 16
+#: 探测的**时间**预算（秒）。单通道实测 4~26 ms，只限次数挡不住
+#: 「次数不多但每条都很慢」的情形，用时间兜底才能保证弹窗不被冻结。
+_PROBE_TIME_BUDGET = 0.4
 
 
 def _sort_key(proposal: CurveProposal):
@@ -172,6 +181,18 @@ class IdentityConfirmDialog(QDialog):
         self._status_labels: list[QLabel] = []
         self._user_set: set[int] = set()
         self._source_index_cache = self._load_source_index()
+        # C5：候选点数探测缓存 / 探测预算 / 有效默认目标（按行）
+        self._points_cache: dict[str, int] = {}
+        self._probe_budget = _PROBE_BUDGET
+        self._probe_started = time.perf_counter()
+        self._effective_targets: dict[int, str] = {}
+        # 同一模板名出现在多个子图时必须拿到**同一目标**（curve_proposal
+        # 的「同名模板在多子图复用是正常资产」契约）：裁决按模板名缓存。
+        self._redirect_by_template: dict[str, str] = {}
+        # 已被别的曲线占用的目标：改指默认时不得撞上，否则立刻变成冲突
+        self._claimed_targets = {
+            proposal.target for proposal in self._proposals if proposal.target
+        }
         self._row_names = self._template_labels()
 
         title = f"匹配确认 · 模板「{template_name}」" if template_name else "匹配确认"
@@ -182,7 +203,11 @@ class IdentityConfirmDialog(QDialog):
     # ---- 构建 -------------------------------------------------------
     def _template_labels(self) -> list[str]:
         bare = [
-            bare_name(proposal.template_name, self._loader)
+            bare_name(
+                proposal.template_name,
+                self._loader,
+                identity=proposal.identity,
+            )
             for proposal in self._proposals
         ]
         counts: dict[str, int] = {}
@@ -207,7 +232,177 @@ class IdentityConfirmDialog(QDialog):
         except (KeyError, AttributeError):
             return {}
 
-    def _entries_for(self, proposal: CurveProposal):
+    # ---- C5：候选点数探测与默认目标 ---------------------------------
+
+    def _probe_points(self, name: str) -> int:
+        """探测候选通道的**实际数据点数**（C5）。
+
+        `meta.sample_count` 是所在通道组的 cycles，同组兄弟取值相同，
+        分不出「有数据」与「预留空组」；加载后的 validity 全是未知。
+        只能用 `get_series()` 实际取数。探测是尽力而为：任何异常都按
+        0 点处理，绝不能让弹窗开不起来。
+
+        Returns:
+            数据点数；-1 表示**未探测**（预算耗尽 / 无可用 loader），
+            -2 表示**读取失败**（点数未知，不能当成 0 点）。
+        """
+        cached = self._points_cache.get(name)
+        if cached is not None:
+            return cached
+        if self._probe_budget <= 0:
+            return -1
+        if time.perf_counter() - self._probe_started > _PROBE_TIME_BUDGET:
+            return -1
+        get_series = getattr(self._loader, "get_series", None)
+        if not callable(get_series):
+            self._points_cache[name] = -1
+            return -1
+        self._probe_budget -= 1
+        try:
+            series = get_series(name)
+            count = int(len(series)) if series is not None else 0
+        except Exception:
+            # 读取失败 ≠ 0 点：一次 I/O 异常不能把「有数据」的通道说成空
+            # 通道，更不能因此把默认目标改指到别的通道上去。
+            count = -2
+        self._points_cache[name] = count
+        return count
+
+    def _group_of(self, name: str):
+        """通道所属的 channel group 序号；取不到时返回 None。"""
+        get_meta = getattr(self._loader, "get_metadata", None)
+        if not callable(get_meta):
+            return None
+        try:
+            meta = get_meta(name)
+        except (KeyError, AttributeError):
+            return None
+        if meta is None:
+            return None
+        return getattr(meta, "group_index", None)
+
+    def _candidate_groups(self, candidates) -> tuple[dict, list]:
+        """候选按裸名分组；返回 (分组表, 组首次出现顺序)。
+
+        探测与排序只按**裸名**分组：跨组同名兄弟也值得标出点数（用户
+        需要看到「这条总线是空的」）。真正的**改指**另有 channel group
+        约束（见 `_prepare_candidates`）—— 跨组兄弟分属不同的 master
+        时间轴，可读但不可改指（评审 F2）。
+        """
+        groups: dict[str, list[int]] = {}
+        order: list[str] = []
+        for idx, cand in enumerate(candidates):
+            key = bare_name(cand.name, self._loader)
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(idx)
+        return groups, order
+
+    def _source_changed(self, old: str, new: str) -> bool:
+        """改指前后设备 / ECU 归属是否不同（用于如实披露改指代价）。"""
+        old_info = source_info(self._loader, old, self._source_index_cache)
+        new_info = source_info(self._loader, new, self._source_index_cache)
+        for key in ("device", "ecu"):
+            a = str(old_info.get(key) or "").strip()
+            b = str(new_info.get(key) or "").strip()
+            if a and b and a != b:
+                return True
+        return False
+
+    def _prepare_candidates(self, proposal: CurveProposal) -> str:
+        """C5：标注候选点数、有数据的排前，并给出**默认目标**。
+
+        组内同名兄弟在旧模板里被折叠成一条曲线；C1 之后它们各自独立，
+        于是算法可能把这条曲线默认指向其中**零数据**的那条 —— 用户不
+        确认就直接点「确认套用」，就会留下一条静默空曲线。
+
+        三条硬约束（缺一不可）：
+
+        1. **status 闸门**：`STATUS_EXACT` 表示模板名与当前显示名恒等、
+           且已通过 D9 一致性校验（设备 / ECU / 单位 / 指纹全等），此时
+           改指等于推翻身份结论 —— 一律不探测、不改指（评审 F1）。
+        2. **组收敛**：只在**同一 channel group** 内的同名兄弟之间改指。
+           跨组同名兄弟分属不同 master 时间轴，改指等于换轴（F2）。
+        3. **模板名共享**：同一模板名出现在多个子图时必须拿到同一目标
+           （`curve_proposal` 的「同名模板在多子图复用是正常资产」
+           契约），裁决结果按模板名缓存复用（F3）。
+
+        Returns:
+            有效默认目标（未改指时就是 `proposal.target`）。
+        """
+        target = proposal.target
+        if proposal.status == STATUS_EXACT:
+            # D9 已校验过身份：不探测、不改指（改指就是推翻身份结论）
+            self._redirect_by_template[proposal.template_name] = target
+            return target
+        candidates = proposal.candidates
+        if candidates:
+            # 探测与排序逐行做（点数按名字缓存，不会重复读盘），
+            # 保证每一行的候选标签都带点数。
+            groups, order = self._candidate_groups(candidates)
+            # 只有「裸名重复」才有歧义需要消解；其余候选探测无收益
+            ambiguous = [key for key in order if len(groups[key]) > 1]
+            if ambiguous:
+                for key in ambiguous:
+                    for idx in groups[key]:
+                        candidates[idx].points = self._probe_points(
+                            candidates[idx].name
+                        )
+                # 组内按点数降序（稳定排序：同点数保持原顺序）
+                new_order: list[int] = []
+                for key in order:
+                    idxs = groups[key]
+                    if len(idxs) > 1:
+                        idxs = sorted(
+                            idxs,
+                            key=lambda j: -max(int(candidates[j].points), 0),
+                        )
+                    new_order.extend(idxs)
+                proposal.candidates[:] = [candidates[j] for j in new_order]
+        cached = self._redirect_by_template.get(proposal.template_name)
+        if cached is not None:
+            # 同一模板名已裁决过：复用首次结果，多子图拿到同一目标
+            return cached
+        if not candidates:
+            self._redirect_by_template[proposal.template_name] = target
+            return target
+
+        # 默认目标：原目标 0 点且**同组**同名兄弟里有数据 -> 改指
+        if not target:
+            self._redirect_by_template[proposal.template_name] = target
+            return target
+        points = self._points_cache.get(target)
+        if points is None or points != 0:
+            self._redirect_by_template[proposal.template_name] = target
+            return target
+        target_bare = bare_name(target, self._loader)
+        target_group = self._group_of(target)
+        best = None
+        for cand in proposal.candidates:
+            if cand.name == target:
+                continue
+            if bare_name(cand.name, self._loader) != target_bare:
+                continue
+            if self._group_of(cand.name) != target_group:
+                # 跨组兄弟：master 时间轴不同，改指等于换轴，不许改
+                continue
+            if int(cand.points) <= 0:
+                continue
+            if cand.name in self._claimed_targets:
+                # 别的曲线已经占着这个目标：改指过去会立刻变成冲突，
+                # 不如保持原样并让用户自己选（标签里已标出 0 点）。
+                continue
+            if best is None or int(cand.points) > int(best.points):
+                best = cand
+        if best is None:
+            self._redirect_by_template[proposal.template_name] = target
+            return target
+        self._claimed_targets.add(best.name)
+        self._redirect_by_template[proposal.template_name] = best.name
+        return best.name
+
+    def _entries_for(self, proposal: CurveProposal, target: str = ""):
         entries = [("", _PLACEHOLDER_TEXT)]
         rows: list[tuple[str, float, bool]] = []
         names: set[str] = set()
@@ -217,14 +412,21 @@ class IdentityConfirmDialog(QDialog):
                 rows.append((cand.name, cand.score, cand.occupied))
         if proposal.target and proposal.target not in names:
             rows.insert(0, (proposal.target, proposal.confidence, False))
+            names.add(proposal.target)
+        if target and target not in names:
+            rows.insert(0, (target, proposal.confidence, False))
+            names.add(target)
         for name, score, occupied in rows:
             label = display_label(
                 self._loader, name, with_badge=True, index=self._source_index_cache
             )
-            if name == proposal.target:
+            if name == target:
                 label = "★ " + label
             if score > 0:
                 label += f"  {score:.2f}"
+            points = self._points_cache.get(name)
+            if points is not None and points >= 0:
+                label += "  无数据" if points == 0 else f"  {points} 点"
             if occupied:
                 label += "（已被占用）"
             entries.append((name, label))
@@ -291,8 +493,10 @@ class IdentityConfirmDialog(QDialog):
             status = QLabel()
             self._status_labels.append(status)
             self._table.setCellWidget(row, 1, status)
+            target = self._prepare_candidates(proposal)
+            self._effective_targets[row] = target
             combo = _TargetCombo(
-                self._entries_for(proposal), proposal.target, self._table
+                self._entries_for(proposal, target), target, self._table
             )
             combo.targetChanged.connect(
                 lambda _target, bound=row: self._on_changed(bound)
@@ -305,6 +509,14 @@ class IdentityConfirmDialog(QDialog):
             basis = proposal.basis
             if proposal.changes:
                 basis = f"{basis} · {' / '.join(proposal.changes)}"
+            if target != proposal.target:
+                basis = (
+                    f"{basis} · 原推荐目标无数据，"
+                    "已默认改指到有数据的同名通道"
+                )
+                if self._source_changed(proposal.target, target):
+                    # 改指可能换到另一条总线：必须如实说出来
+                    basis += "（设备归属不同）"
             if proposal.confidence:
                 basis = f"{basis} · {proposal.confidence:.2f}"
             item = QTableWidgetItem(basis)
@@ -438,7 +650,11 @@ class IdentityConfirmDialog(QDialog):
                 sibling.group_ref,
             ) != group_id:
                 continue
-            bare = bare_name(sibling.template_name, self._loader)
+            bare = bare_name(
+                sibling.template_name,
+                self._loader,
+                identity=sibling.identity,
+            )
             matches = [
                 cand.name
                 for cand in sibling.candidates
@@ -536,17 +752,19 @@ class IdentityConfirmDialog(QDialog):
         for row, proposal in enumerate(self._proposals):
             if row in self._user_set:
                 continue
+            target = self._effective_targets.get(row, proposal.target)
             if (
                 proposal.status != STATUS_EXACT
-                and proposal.target
+                and target
                 and proposal.confidence >= threshold
             ):
-                self._combos[row].set_target(proposal.target)
+                self._combos[row].set_target(target)
         self._refresh()
 
     def accept_all(self):
         for row, proposal in enumerate(self._proposals):
             if row in self._user_set:
                 continue
-            self._combos[row].set_target(proposal.target)
+            target = self._effective_targets.get(row, proposal.target)
+            self._combos[row].set_target(target)
         self._refresh()

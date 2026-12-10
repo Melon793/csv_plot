@@ -111,6 +111,37 @@ class TestExtractTx:
             "Lambda actual value sensor 1"
         )
 
+    def test_self_closed_empty_tx_yields_empty_string(self):
+        """自闭合空正文标签：实测真实 mf4 里 67% 的通道是它。
+
+        它不是成对标签，成对正则匹配不到 —— 漏判就会把整段 <CNcomment>
+        XML 当正文直出到变量信息窗口的「通道注释」行（缺陷现象）。
+        """
+        raw = (
+            '<CNcomment xmlns="http://www.asam.net/mdf/v4"><TX/>'
+            "<names><display>BMSI_st_BatSt</display></names>"
+            "<raster>0.10000000000000001</raster></CNcomment>"
+        )
+        assert A.extract_tx(raw) == ""
+
+    def test_self_closed_tx_with_space_yields_empty_string(self):
+        """<TX /> 带空格的形态同样按空正文处理。"""
+        raw = '<CNcomment xmlns="http://www.asam.net/mdf/v4"><TX /></CNcomment>'
+        assert A.extract_tx(raw) == ""
+
+    def test_text_starting_with_angle_bracket_is_preserved(self):
+        """正文本来就可能以 '<' 开头：不得被 XML 兜底误伤。"""
+        assert A.extract_tx("< 5 degC margin") == "< 5 degC margin"
+
+    def test_unparsed_xml_with_known_root_is_dropped(self):
+        """兜底：以已知 XML 根标签开头 = 没解析开的 XML，丢弃而非直出。
+
+        只认已知根标签（CNcomment / HDcomment），不认裸 '<'，否则会把
+        "< 5 degC margin" 这类合法正文误伤。
+        """
+        assert A.extract_tx("<CNcomment><foo/></CNcomment>") == ""
+        assert A.extract_tx("<HDcomment><foo/></HDcomment>") == ""
+
     def test_double_escaped_tx_is_unwrapped_repeatedly(self):
         """asammdf 写 MDF3 的 header 注释时会套两层（实测）。"""
         raw = (

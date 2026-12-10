@@ -79,6 +79,8 @@ class PlotPage:
         self.title = title
         #: 每次切页/关页自增，迟到回调据此作废（设计文档 §5.2 / R4）
         self.epoch = 0
+        #: 页是否已被 dispose；导出工作台据此区分「容器重建」与「整页关闭」
+        self.disposed = False
 
         self.widget = QWidget(parent)
         self.plot_layout = QGridLayout(self.widget)
@@ -109,6 +111,8 @@ class PlotPage:
         self._axis_width_dirty = False
         #: 交互期只增不减；上下文变化（reload/显隐/切页/布局）才允许收缩
         self._axis_width_allow_shrink = True
+        #: 当前防抖窗口内是否出现过“上下文可收缩”请求；跨轮补算的唯一依据
+        self._axis_width_shrink_deferred = False
         #: 调度序号：尾沿防抖 + 迟到回调作废（epoch 只挡跨页，挡不住同页重排）
         self._axis_width_sync_token = 0
         #: 非活动页几何变化后待补对齐（§6.2）
@@ -411,7 +415,31 @@ class PlotPage:
             container.setVisible(row < rows and col < cols)
         self.sync_xlink_after_visibility_change(rows, cols)
         self.adjust_stretch_and_range(rows, cols)
-        self.schedule_axis_width_sync()
+        self.schedule_axis_width_sync(context=True)
+        self._notify_layout_changed()
+
+    def _notify_layout_changed(self) -> None:
+        for container in self.plot_widgets:
+            pw = getattr(container, "plot_widget", None)
+            notify = getattr(pw, "notify_source_candidate", None)
+            if not callable(notify):
+                continue
+            try:
+                notify("页面布局")
+            except RuntimeError:
+                continue
+
+    def _notify_axis_width_changed(self) -> None:
+        """轴宽落定后通知导出会话（捕获前 flush 会抑制本次通知）。"""
+        for container in self.plot_widgets:
+            pw = getattr(container, "plot_widget", None)
+            notify = getattr(pw, "notify_source_candidate", None)
+            if not callable(notify):
+                continue
+            try:
+                notify("轴宽")
+            except RuntimeError:
+                continue
 
     def sync_xlink_after_visibility_change(self, rows: int, cols: int) -> None:
         """可见性变更后建立/断开本页 link（不跨页建 link）。"""
@@ -702,18 +730,32 @@ class PlotPage:
     # ------------------------------------------------------------------
     # Y 轴左边缘宽度自适应（列级实测 + 量化/死区）
     # ------------------------------------------------------------------
-    def schedule_axis_width_sync(self, delay_ms: int | None = None, *, allow_shrink: bool = True) -> None:
+    def schedule_axis_width_sync(
+        self,
+        delay_ms: int | None = None,
+        *,
+        allow_shrink: bool = True,
+        context: bool = False,
+    ) -> None:
         """页级静默防抖（尾沿）；回调按 epoch/token 作废。交互中由回调自行推迟。
 
         ``allow_shrink=False`` 用于交互结束：放大后的宽度不在缩放往返中回缩。
-        同一防抖窗口内多次调度按"或"合并，并以最后一次调度重新计时——
-        连续拖窗口/拖分隔条期间不会每 400ms 落一次宽。
+        同一防抖窗口内多次调度按 ``allow_shrink`` 与合并，并以最后一次调度
+        重新计时——连续拖窗口/拖分隔条期间不会每 400ms 落一次宽。
+
+        ``context=True`` 仅用于会改变可见曲线集合/轴标签内容/数据版本的
+        上下文变化（显隐、增删、reload、切页）。只有这类请求允许在交互
+        结束后跨轮补算收缩；纯几何触发（拖分隔条、窗口 resize）只受
+        solve_width 的上限约束，不登记补算，避免交互尾部被几何调度误缩回。
         """
         if self._pending_axis_width_sync:
-            self._axis_width_allow_shrink = self._axis_width_allow_shrink or allow_shrink
+            if context and allow_shrink:
+                self._axis_width_shrink_deferred = True
+            self._axis_width_allow_shrink = self._axis_width_allow_shrink and allow_shrink
         else:
             self._pending_axis_width_sync = True
             self._axis_width_allow_shrink = bool(allow_shrink)
+            self._axis_width_shrink_deferred = bool(context and allow_shrink)
         self._axis_width_sync_token += 1
         token = self._axis_width_sync_token
         epoch = self.epoch
@@ -749,23 +791,8 @@ class PlotPage:
             groups.setdefault(index % grid_cols, []).append(container)
         return groups
 
-    def _run_axis_width_sync(self, epoch: int, token: int | None = None) -> None:
-        """同列取可见图候选宽度的 max，统一写入；隐藏页只置脏不写。"""
-        if token is not None and token != self._axis_width_sync_token:
-            return  # 已有更新的调度，本次作废
-        if epoch != self.epoch or not widget_alive(self.widget):
-            # 迟到回调必须释放 pending，否则同页后续调度永久被吞，宽度僵死
-            self._pending_axis_width_sync = False
-            self._axis_width_dirty = True
-            return
-        self._pending_axis_width_sync = False
-        allow_shrink = self._axis_width_allow_shrink
-        if self.widget.isHidden():
-            self._axis_width_dirty = True
-            return
-        if self._has_active_interaction():
-            self.schedule_axis_width_sync(allow_shrink=allow_shrink)
-            return
+    def _apply_axis_width_targets(self, allow_shrink: bool) -> bool:
+        """按列测量并写入目标宽度；返回是否真的改写。"""
         changed = False
         for containers in self._collect_visible_plot_containers().values():
             candidates = []
@@ -788,19 +815,83 @@ class PlotPage:
                     continue
                 axis.setWidth(target)
                 changed = True
-        if changed:
-            self.schedule_xlink_sync(50)
+        return changed
 
-    def flush_axis_width_sync(self) -> None:
-        """同步收敛挂起的宽度同步（导出捕获前调用，仍受交互/隐藏守卫）。
+    def _run_axis_width_sync(
+        self,
+        epoch: int,
+        token: int | None = None,
+        *,
+        notify: bool = True,
+        force: bool = False,
+        drain_deferred: bool = False,
+    ) -> bool:
+        """同列取可见图候选宽度的 max，统一写入；隐藏页只置脏不写。
+
+        返回本轮是否真的改变了任何轴宽，供 flush 调用方判断是否需要重新
+        复核（避免同一轮反复整页捕获）。
+        """
+        if token is not None and token != self._axis_width_sync_token:
+            return False  # 已有更新的调度，本次作废
+        if epoch != self.epoch or not widget_alive(self.widget):
+            # 迟到回调必须释放 pending，否则同页后续调度永久被吞，宽度僵死
+            self._pending_axis_width_sync = False
+            self._axis_width_shrink_deferred = False
+            self._axis_width_dirty = True
+            return False
+        self._pending_axis_width_sync = False
+        allow_shrink = self._axis_width_allow_shrink
+        # _axis_width_shrink_deferred 只代表“窗口内出现过 context=True 的可收缩
+        # 请求”，与几何 True 无关；交互守卫需要原样保留它，不能从 allow_shrink
+        # 反推。先捕获再清零，保证隐藏/交互分支不会把请求带到下个窗口。
+        context_shrink_requested = self._axis_width_shrink_deferred
+        deferred_shrink = context_shrink_requested and not allow_shrink
+        self._axis_width_shrink_deferred = False
+        if self.widget.isHidden():
+            # 隐藏页测量宽度不可靠：即使 force 也不能强写布局。
+            self._axis_width_dirty = True
+            return False
+        if not force and self._has_active_interaction():
+            # 交互中只增不减；几何来源的 True 直接丢弃（保守），
+            # 只有 context=True 的收缩请求穿到交互结束后补算。
+            self.schedule_axis_width_sync(allow_shrink=False)  # context=False
+            self._axis_width_shrink_deferred = context_shrink_requested
+            return False
+        changed = self._apply_axis_width_targets(allow_shrink)
+        if deferred_shrink:
+            if drain_deferred:
+                # flush 捕获路径：同调用内排空，捕获后不再有定时器改宽
+                changed = self._apply_axis_width_targets(True) or changed
+            else:
+                # 当轮严格 no-shrink；下一事件循环补一轮上下文收缩。
+                # 必须携带 context=True：若 0ms 内恰好开始新交互，守卫才能
+                # 把请求继续传递下去；正常落地时 allow=True 使
+                # deferred_shrink=False，不会多算。
+                self.schedule_axis_width_sync(0, context=True)
+        if changed:
+            if notify:
+                self._notify_axis_width_changed()
+            self.schedule_xlink_sync(50)
+        return changed
+
+    def flush_axis_width_sync(self, *, force: bool = False) -> bool:
+        """同步收敛挂起的宽度同步（导出捕获前调用）。
 
         ``fixed_width_px`` 在导出语义指纹内：若捕获后迟到的宽度落定再改值，
         变更中心会误报「源已变更」，故捕获入口先 flush。执行前递增 token，
-        已排队的旧定时器随即作废（交互中会自行重排新的同步）。
+        已排队的旧定时器随即作废（交互中会自行重排新的同步）。flush 期间
+        不通知导出会话，避免在捕获过程中重入候选复核。
+
+        ``force=True`` 只跳过交互守卫，仍保留隐藏页守卫（隐藏页宽度不可信）。
+        返回是否真的改变了宽度。
         """
+
         if self._pending_axis_width_sync:
             self._axis_width_sync_token += 1
-            self._run_axis_width_sync(self.epoch)
+            return self._run_axis_width_sync(
+                self.epoch, notify=False, force=force, drain_deferred=True
+            )
+        return False
 
     # ------------------------------------------------------------------
     # 切页范围跟随（§5.2）
@@ -1024,6 +1115,7 @@ class PlotPage:
                 self.plot_layout.setRowStretch(candidate, max(1, pct // 25))
             else:
                 self.plot_layout.setRowStretch(candidate, 0)
+        self._notify_layout_changed()
 
     def set_all_row_height(self, percentage: int) -> None:
         for row in range(self.rows_max):
@@ -1039,6 +1131,7 @@ class PlotPage:
                 self.plot_layout.setRowStretch(row, max(1, pct // 25))
             else:
                 self.plot_layout.setRowStretch(row, 0)
+        self._notify_layout_changed()
 
     def get_row_height(self, row: int) -> int:
         return self.row_height_factors.get(row, 100)
@@ -1156,6 +1249,7 @@ class PlotPage:
         if self._pending_axis_width_sync:
             self._axis_width_sync_token += 1
             self._pending_axis_width_sync = False
+            self._axis_width_shrink_deferred = False
             self._axis_width_dirty = True
 
     # ------------------------------------------------------------------
@@ -1163,6 +1257,7 @@ class PlotPage:
     # ------------------------------------------------------------------
     def dispose(self) -> None:
         """关闭标签页：标记销毁 → 摘场景 → 删页容器。"""
+        self.disposed = True
         self.epoch += 1
         self.cancel_pending()
         self.clear_matrix()

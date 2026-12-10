@@ -120,7 +120,8 @@ def test_no_copy_all_button_and_no_validity_rows(loaded_window, qapp):
     """本轮定稿：撤掉「复制全部」按钮与有效性/变量数行，用例钉住防回潮。"""
     drawer = _open(loaded_window, qapp)
 
-    assert {b.text() for b in drawer.findChildren(QPushButton)} == {"打开", "复制"}
+    # 子集语义而非集合相等：页脚新增了「文件详情…」按钮（跳转到文件级
+    assert {"打开", "复制"} <= {b.text() for b in drawer.findChildren(QPushButton)}
     keys = {key for key, _ in drawer._rows}
     for banned in ("有效变量", "常量变量", "无效变量", "变量数", "有效性", "数据质量"):
         assert banned not in keys

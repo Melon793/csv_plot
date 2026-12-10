@@ -74,6 +74,15 @@ def _config_with_group_fingerprints() -> PlotSessionConfig:
     )
 
 
+def _config_with_device_aliases() -> PlotSessionConfig:
+    return PlotSessionConfig(
+        pages=[PlotPageConfig(plots=[PlotConfig(
+            curves=["Press_G0"],
+            device_aliases={"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}},
+        )])]
+    )
+
+
 def _editor(manager, qtbot, config=None, edit_template_id=None):
     dlg = TemplateEditorDialog(
         manager, current_config=config, edit_template_id=edit_template_id
@@ -125,6 +134,37 @@ def test_edit_save_roundtrip_keeps_identities(manager, qtbot):
         assert "orphan" in plot["curve_identities"]
     finally:
         editor2.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_generated_yaml_carries_device_aliases(manager, qtbot):
+    """R5：设备别名必须随全文再生成携带（漏写＝编辑保存清空映射）。"""
+    editor = _editor(manager, qtbot, _config_with_device_aliases())
+    try:
+        payload = yaml.safe_load(editor._yaml_edit.toPlainText())
+        aliases = payload["pages"][0]["plots"][0]["device_aliases"]
+        assert aliases == {"Press_G0": {"ecu": "ECU_A", "device": "Dev1"}}
+    finally:
+        editor.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_edit_save_roundtrip_keeps_device_aliases(manager, qtbot):
+    """编辑 → 保存 → 设备别名仍在。"""
+    saved_ids: list[str] = []
+    editor = _editor(manager, qtbot, _config_with_device_aliases())
+    try:
+        editor.template_saved.connect(saved_ids.append)
+        editor._name_edit.setText("别名模板")
+        editor._save_btn.click()
+        assert saved_ids, "保存必须成功"
+        template = manager.get_template(saved_ids[-1])
+        plot = template.config["pages"][0]["plots"][0]
+        assert plot["device_aliases"] == {
+            "Press_G0": {"ecu": "ECU_A", "device": "Dev1"}
+        }
+    finally:
+        editor.deleteLater()
         flush_deferred_deletes()
 
 

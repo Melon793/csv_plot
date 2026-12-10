@@ -540,6 +540,11 @@ class CurveShelfWidget(QListWidget):
 
         copy_mode = is_copy_modifier(event.keyboardModifiers())
         origin = self._origin_label_for(source)
+        # 暂存区条目集改动不可逆（同名覆盖 / 剪切延迟删源）：统一清栈
+        # （需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(self._host_window(), "曲线入暂存区")
         # 快照必须在 drop 调用栈内读完（源端删除延迟一拍）
         added: list[str] = []
         updated = 0
@@ -579,6 +584,9 @@ class CurveShelfWidget(QListWidget):
 
     def _drop_from_variable_list(self, event, names: list[str]) -> None:
         """变量列表来源：名字入区，默认样式，复制语义。"""
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(self._host_window(), "曲线入暂存区")
         updated = 0
         for name in names:
             if self.add_entry(ShelfEntry.from_name(name)) == "updated":
@@ -795,6 +803,10 @@ class CurveShelfWidget(QListWidget):
         host = self._host_window()
         if self._reject_when_loading("退回暂存变量"):
             return []
+        # 退回会改原图的曲线集：栈里的旧命令一律作废（需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(host, "退回暂存变量")
 
         groups: dict[int, tuple[Any, str, list[ShelfEntry]]] = {}
         skipped: list[str] = []

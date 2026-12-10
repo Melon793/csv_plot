@@ -1,7 +1,9 @@
-"""绘图变量编辑器变量名排序防回归（自然排序/仅选中行/撤销快照）。
+"""绘图变量编辑器变量名排序防回归（自然排序/仅选中行/统一撤销栈）。
 
 排序链路与"上移/下移"一致：改 curves 字典顺序 → load_current_curves 重建表格，
 因此断言同时覆盖表格行序与 plot_widget.curves 顺序两侧。
+
+排序的撤销走**统一撤销栈**（不再有单层「撤销上次排序」）。
 """
 
 import types
@@ -83,34 +85,58 @@ def test_sort_selected_only_keeps_unselected_positions(sort_env):
     assert dlg._selected_var_names() == {"AI05_2", "AI05_4"}
 
 
+def test_sort_pushes_one_command_to_the_undo_stack(sort_env):
+    """排序入统一撤销栈：一条命令，动作名说清排的是哪一档。"""
+    dlg, pw = sort_env
+    stack = pw.window().undo_stack
+    assert stack.undo_depth() == 0
+
+    dlg._sort_variables()
+    assert stack.undo_depth() == 1
+    assert stack.peek_undo_label() == "按名称升序排列"
+
+    dlg._sort_variables(descending=True)
+    assert stack.undo_depth() == 2
+    assert stack.peek_undo_label() == "按名称降序排列"
+
+
 def test_undo_restores_order_before_sort(sort_env):
-    dlg, _ = sort_env
-    dlg._sort_variables()
-    dlg._undo_last_sort()
-    assert dlg._table_order() == NAMES
-    # 单层撤销：用后即清
-    assert dlg._last_sort_order is None
-
-
-def test_resorting_sorted_list_keeps_original_snapshot(sort_env):
-    """已有序时重复排序为无操作，不覆盖快照（撤销仍回初始序）"""
-    dlg, _ = sort_env
-    dlg._sort_variables()
-    snapshot = dlg._last_sort_order
-    assert snapshot == NAMES
+    """撤销排序：回到排序前的行序（表格与 curves 两侧都还原）。"""
+    dlg, pw = sort_env
+    stack = pw.window().undo_stack
     dlg._sort_variables()
     assert dlg._table_order() == ASC
-    assert dlg._last_sort_order == snapshot
+
+    assert stack.undo() is not None
+    assert dlg._table_order() == NAMES
+    assert list(pw.curves.keys()) == NAMES
 
 
-def test_manual_move_invalidates_undo_snapshot(sort_env):
-    """上移/下移后快照已过期，必须作废，否则'撤销'会连带回滚手动移动"""
-    dlg, _ = sort_env
+def test_resorting_sorted_list_is_a_noop(sort_env):
+    """已有序时重复排序是无操作：不改行序，也不再入栈。"""
+    dlg, pw = sort_env
+    stack = pw.window().undo_stack
     dlg._sort_variables()
-    assert dlg._last_sort_order is not None
+    depth = stack.undo_depth()
+
+    dlg._sort_variables()
+    assert dlg._table_order() == ASC
+    assert stack.undo_depth() == depth
+
+
+def test_manual_move_is_its_own_undo_command(sort_env):
+    """上移/下移是独立的栈命令：排序 + 手动移动可逐条撤销。"""
+    dlg, pw = sort_env
+    stack = pw.window().undo_stack
+    dlg._sort_variables()
     dlg.var_table.selectRow(0)
     dlg._move_selected_row(1)
-    assert dlg._last_sort_order is None
+    assert stack.undo_depth() == 2
+
+    stack.undo()
+    assert dlg._table_order() == ASC
+    stack.undo()
+    assert dlg._table_order() == NAMES
 
 
 def test_sort_menu_action_states(sort_env):
@@ -123,7 +149,6 @@ def test_sort_menu_action_states(sort_env):
     }
     assert states["asc"] and states["desc"]
     assert not states["sel"]  # 无选中
-    assert not states["undo"]  # 未排序过
     _select_rows(dlg, [0, 1])
     dlg._update_sort_menu_actions(dlg.sort_menu)
     states = {
@@ -132,14 +157,6 @@ def test_sort_menu_action_states(sort_env):
         if a.data() is not None
     }
     assert states["sel"]
-    dlg._sort_variables()
-    dlg._update_sort_menu_actions(dlg.sort_menu)
-    states = {
-        a.data(): a.isEnabled()
-        for a in dlg.sort_menu.actions()
-        if a.data() is not None
-    }
-    assert states["undo"]
 
 
 def test_context_menu_shares_sort_action_group(sort_env):
@@ -149,7 +166,7 @@ def test_context_menu_shares_sort_action_group(sort_env):
     dlg._add_sort_actions(menu)
     dlg._update_sort_menu_actions(menu)
     assert [a.data() for a in menu.actions() if a.data() is not None] == [
-        "asc", "desc", "sel", "undo",
+        "asc", "desc", "sel",
     ]
 
 

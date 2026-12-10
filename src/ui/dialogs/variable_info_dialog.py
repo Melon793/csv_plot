@@ -76,6 +76,13 @@ from src.core.config import (
 from src.core.logger import get_logger
 from src.core.gc_guard import no_autogc
 from src.ui import theme
+from src.ui.identity_labels import (
+    bare_name,
+    is_renamed,
+    load_original_name_index,
+    load_source_index,
+    source_short_label,
+)
 from src.data import var_info
 from src.data.metadata import VALID, CONST, INVALID
 from src.utils.paths import STYLE_POSIX, STYLE_WINDOWS, format_for_copy
@@ -616,6 +623,21 @@ class VarInfoPage(QWidget):
 
         layout.addLayout(self._build_toolbar())
 
+    def _display_title(self, name: str) -> str:
+        """页头标题：裸名 + 来源短标签。
+
+        内部名（含 _G 组号）不外泄；同名兄弟靠来源短标签区分，
+        标签取不到时退回裸名，绝不显示内部名。
+        """
+        loader = self._dialog._resolve_loader()
+        source_index, name_index = self._dialog._identity_indexes()
+        base = bare_name(name, loader, index=name_index)
+        # 徽标只在存在同名兄弟时出现（C3 口径）：唯一变量不挂噪声
+        if not is_renamed(loader, name):
+            return base
+        badge = source_short_label(loader, name, source_index)
+        return f"{base} ·{badge}" if badge else base
+
     def _build_header(self) -> QHBoxLayout:
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -625,7 +647,7 @@ class VarInfoPage(QWidget):
         self.color_chip.setFixedSize(14, 14)
         bar.addWidget(self.color_chip)
 
-        self.title_label = QLabel(self.var_name)
+        self.title_label = QLabel(self._display_title(self.var_name))
         font = self.title_label.font()
         font.setBold(True)
         font.setPointSize(font.pointSize() + 1)
@@ -656,6 +678,14 @@ class VarInfoPage(QWidget):
         btn_plot.setToolTip("在当前布局中找到首个空白绘图区并绘制本变量")
         btn_plot.clicked.connect(self._on_add_to_plot)
         bar.addWidget(btn_plot)
+
+        # 第二入口：文件级明细的独立窗。变量信息页的「文件信息」分区
+        # 内容不变（那 18 行仍完整保留，Markdown 导出也不受影响），
+        # 这里只是多一个跳转。
+        btn_detail = QPushButton("文件详情…")
+        btn_detail.setToolTip("查看完整的文件级信息（版本 / 溯源 / 起始时间…）")
+        btn_detail.clicked.connect(self._on_open_file_detail)
+        bar.addWidget(btn_detail)
 
         bar.addStretch(1)
 
@@ -717,7 +747,7 @@ class VarInfoPage(QWidget):
                 f"border: 1px solid {color.darker(130).name()};"
             )
 
-        self.title_label.setText(snapshot.name)
+        self.title_label.setText(self._display_title(snapshot.name))
         self.summary_label.setText(
             f"{snapshot.unit} · {snapshot.length} 点 · {snapshot.dtype or '-'} · "
             f"{var_info.validity_label(snapshot.validity)}"
@@ -850,6 +880,21 @@ class VarInfoPage(QWidget):
             self._dialog._notify("变量已失效，无法添加")
             return
         add_variables_to_blank_plot([self.var_name], mw, msg_parent=self)
+
+    def _on_open_file_detail(self) -> None:
+        """打开「文件详情」窗（与抽屉页脚按钮共用同一个窗）。
+
+        直接用主窗口引用，不绕 _get_main_window() —— 后者是三级回退，
+        多窗口场景下可能拿到非预期的主窗口（组件测试的 FakeMainWindow
+        也有 loader 属性，极易被误认）。
+        """
+        mw = self._dialog._owner_window()
+        if mw is None:
+            return
+        opener = getattr(mw, "_open_file_detail_dialog", None)
+        if opener is None:
+            return
+        opener()
 
     def _on_refresh_stats(self) -> None:
         self._dialog.recompute(self.var_name, force=True)
@@ -1145,9 +1190,56 @@ class VariableInfoDialog(QDialog):
             return parent
         return None
 
+    def _owner_window(self):
+        """取**确定属于本窗口的**主窗口。
+
+        与 _get_main_window 的区别：后者是三级回退（owner → activeWindow →
+        parent），activeWindow 那级可能拿到**另一个** QMainWindow（只要它有
+        loader 属性就算），组件测试里的 FakeMainWindow 恰好有 loader 属性。
+        弹窗要的是当前数据源的主窗口，故只认 owner_ref 与 parent，不走那级
+        回退 —— 拿不到就不开窗，而不是开到一个错的窗口。
+        """
+        if self._owner_ref is not None:
+            window = self._owner_ref()
+            if window is not None and hasattr(window, "loader"):
+                return window
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "loader"):
+            return parent
+        return None
+
     def _resolve_loader(self):
         mw = self._get_main_window()
         return getattr(mw, "loader", None) if mw is not None else None
+
+    def _identity_indexes(self) -> tuple[dict, dict]:
+        """(来源索引, 原始名索引) 快照，按数据源身份缓存。
+
+        loader 侧已按实例缓存建表，这里再缓存一份是为了避免每次调用都整表
+        拷贝；每个标签页的标题都要取一次。换 loader 实例（重载）时失效。
+        """
+        loader = self._resolve_loader()
+        # 缓存键用 **loader 对象身份**：重载会换一个新 loader（路径与变量
+        # 数可能完全一样），只按 (类型, 路径, 变量数) 判等会命中旧快照，
+        # 把上一个文件的裸名/来源显示到新数据上。
+        cached = getattr(self, "_identity_index_cache", None)
+        if cached is not None and cached[0] is loader:
+            return cached[1], cached[2]
+        source_index = load_source_index(loader)
+        name_index = load_original_name_index(loader)
+        self._identity_index_cache = (loader, source_index, name_index)
+        return source_index, name_index
+
+    def _display_name(self, name: str) -> str:
+        """界面显示名：裸名 + 来源短标签（内部名不外泄）。"""
+        loader = self._resolve_loader()
+        source_index, name_index = self._identity_indexes()
+        base = bare_name(name, loader, index=name_index)
+        # 徽标只在存在同名兄弟时出现（C3 口径）：唯一变量不挂噪声
+        if not is_renamed(loader, name):
+            return base
+        badge = source_short_label(loader, name, source_index)
+        return f"{base} ·{badge}" if badge else base
 
     def _generation(self) -> int:
         mw = self._get_main_window()
@@ -1254,11 +1346,12 @@ class VariableInfoDialog(QDialog):
         self._revalidate_current_page()
 
     def _tab_title(self, name: str, snapshot) -> str:
-        """标签标题带上单位，便于同名不同单位的变量区分。"""
+        """标签标题带裸名与单位，便于同名不同单位的变量区分。"""
+        base = self._display_name(name)
         if snapshot is None:
-            return f"{name} (失效)"
+            return f"{base} (失效)"
         unit = snapshot.unit
-        return f"{name} [{unit}]" if unit and unit != "-" else name
+        return f"{base} [{unit}]" if unit and unit != "-" else base
 
     def _safe_snapshot(self, loader, name, generation):
         """快照构建失败（变量不存在 / 数据异常）时返回 None 而不抛。

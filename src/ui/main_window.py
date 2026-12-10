@@ -17,8 +17,10 @@ from src.core.config import (  # noqa: E402
     widget_alive,
 )
 from src.core.settings import AppSettings  # noqa: E402
+from src.core.undo_stack import DEFAULT_UNDO_LIMIT, UndoStack  # noqa: E402
 from src.ui import theme  # noqa: E402
 from src.ui.drop_overlay import DropOverlay  # noqa: E402
+from src.ui.undo_commands import focus_in_text_editor  # noqa: E402
 from src.ui.variable_list import MyTableWidget  # noqa: E402
 from src.ui.variable_list import selection_summary  # noqa: E402
 from src.ui.widgets.source_filter_popup import (  # noqa: E402
@@ -37,10 +39,7 @@ from src.ui.widgets.plot_tabs import (  # noqa: E402
 )
 from src.ui.widgets.status_drawer import CanDbDrawer  # noqa: E402
 from src.ui.widgets.var_pane_rail import RailSplitter, VarPaneRail  # noqa: E402
-from src.ui.widgets.chrome_button import (  # noqa: E402
-    ChromeButton,
-    native_push_height,
-)
+from src.ui.widgets.ribbon_button import RibbonButton, SoftBarButton  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
@@ -90,6 +89,16 @@ EMPTY_PLOT_WIDGETS: list[PlotContainerWidget] = []
 #: 拖拽悬停自动探出暂存区（D-A4）：默认关，真机验过才允许打开
 _SHELF_AUTO_PEEK = False
 
+#: 左栏窄于该宽度时「多开」收成纯图标（30px），避免文字被裁。
+#:
+#: 阈值来历（实测校准）：标题行可用宽 = 左栏宽 − 10（VBox 左右 margin 各 5）；
+#: 满宽需求 = 标签 51 + 间距 4×2 + 多开 71 + ? 28 + « 28 = 186
+#: → 左栏 ≥ 196 时三枚可满宽；低于此直接切 compact，不允许中间态。
+#: 阈值取 196（而非 190）：实测 190 会留下 1px 中间态（左栏正好 190 时
+#: 「多开」被挤到 67、文字被裁）；196 起所有宽度都只有「满宽 71」或
+#: 「compact 30」两种形态，零裁切。
+LEFT_HEADER_COMPACT_WIDTH = 196
+
 
 class _ElideStatusBar(QStatusBar):
     """状态栏不参与窗口最小宽度。
@@ -106,56 +115,37 @@ class _ElideStatusBar(QStatusBar):
         return hint
 
 
-class _CompactTitleButton(QPushButton):
-    """标题行窄按钮（«/?）：不参与窗口最小宽度（同 _ElideStatusBar 的裁宽度手法）。
+class _VarCollapseChip(SoftBarButton):
+    """左栏标题行 «：与 rail » 同族的矢量双 chevron；展开黑、折叠蓝。
 
-    mac 风格 QPushButton 的 minimumSizeHint 约 80px，「«」直接进标题行会
-    把左栏 minimumSizeHint 顶大、整窗最小宽跟着顶大（收窄窗口被钳、暂存区
-    胶囊锚点出屏）。实测只裁 minimumSizeHint 还不够：默认 Minimum 策略无
-    ShrinkFlag，qSmartMinSize 会改用 sizeHint —— 必须配合 Preferred 等带
-    ShrinkFlag 的策略（见创建处）才真正把最小宽贡献归零。
+    颜色随态契约沿用旧 _TitleCollapseChip：展开＝正文黑（不抢注意力），
+    折叠＝品牌蓝（与 rail » 同族）。« 只在展开态可见，折叠态的蓝是状态语义
+    而非可见色。
+
+    壳改为与右侧顶栏同一个描边壳变体（RibbonButton bar 变体）：
+    原生 mac 大按钮（32px 高）会让整行撑到 44px，与右侧 32px 顶栏错位。
     """
 
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
-
-
-class _TitleCollapseChip(ChromeButton):
-    """标题行«（F3）：与 rail » 同族矢量双 chevron＋平台自然高。
-
-    颜色随态（2026-11-23 作者反馈）：展开态＝默认正文黑（不抢注意力），
-    折叠态才用品牌蓝（与 rail » 同族）。« 仅在展开态可见，故常态见黑。
-    旧形态是原生文本 glyph（灰、小），与 rail » 的矢量蓝 glyph 不同族
-    （真机报障）。最小宽贡献裁 0（同 _CompactTitleButton 手法）防顶大
-    整窗最小宽；宽上限 rail 同宽由创建处 setMaximumWidth 收。
-    """
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
+    def __init__(self, parent=None):
+        # 显式构造：SoftBarButton 的首参是 text，父对象必须走 keyword，
+        # 否则 parent 会被当成 text 传进去。
+        super().__init__(
+            # 构造器里的 tooltip 只是占位短文案；创建处必须在构造后
+            # setToolTip 覆盖，否则 test_var_pane_rail.py:422-423 的
+            # Ctrl+B / Ctrl+O 断言会红。
+            "",
+            "collapse",
+            "折叠变量区 (Ctrl+B)",
+            width=VAR_PANE_RAIL_WIDTH,
+            fixed=True,
+            parent=parent,
+        )
 
     def _glyph_color(self):
         if not self.isEnabled():
             return QColor(theme.TEXT_MUTED)
         collapsed = getattr(self.window(), "_var_pane_collapsed", False)
         return QColor(theme.ACCENT if collapsed else theme.TEXT_PRIMARY)
-
-    def _draw_glyph(self, painter, color):
-        center = QPointF(self.rect().center())
-        pen = QPen(color, 1.5)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        for dx in (-2.5, 2.5):  # 双 chevron 镜像（«），与 rail » 同尺度
-            painter.drawLine(
-                center + QPointF(dx + 1.5, -4.0), center + QPointF(dx - 1.5, 0.0)
-            )
-            painter.drawLine(
-                center + QPointF(dx - 1.5, 0.0), center + QPointF(dx + 1.5, 4.0)
-            )
 
 
 class _FunnelChip(QToolButton):
@@ -357,6 +347,100 @@ class _StatusSegment(QLabel):
 
 _widget_logger = get_logger("widget")
 
+
+def _safe_int(value, default=0):
+    """int() 容错：脏模板里的非整数不得抛异常（bool 也不算数）。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _plot_matches_proposal(plot, proposal, page_index):
+    """还原出的子图是否与提案自带的 (页序, 格序) 对得上。
+
+    顺序还原靠「与 propose_identities 同序」这一隐式约定，约定一改就可能
+    把别名写到错误子图（= 画错数据）。这里用提案自带的格子索引交叉校验，
+    对不上就不信任顺序还原。
+    """
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is not None:
+        if getattr(plot, "cell_index", None) != cell_index:
+            return False
+    raw_page = _safe_int(getattr(proposal, "page_index", 0), default=0)
+    if page_index is not None and raw_page != page_index:
+        return False
+    return True
+
+
+def _plot_by_cell(config, proposal):
+    """按 (页序, 格序) 定位提案所属的子图。
+
+    cell_index 是页内扁平索引（row*grid_cols+col），页内唯一；提案自带
+    该字段（曲线身份采集时按格记录）。跨拷贝也成立。
+    """
+    pages = config.pages if config.pages else [None]
+    page_index = _safe_int(getattr(proposal, "page_index", 0), default=0)
+    if not 0 <= page_index < len(pages):
+        return None
+    page = pages[page_index]
+    plots = (
+        page.plots if page is not None
+        else (getattr(config, "plots", None) or [])
+    )
+    cell_index = getattr(proposal, "cell_index", None)
+    if cell_index is None:
+        return None
+    for plot in plots:
+        if getattr(plot, "cell_index", None) == cell_index:
+            return plot
+    return None
+
+
+def _plots_for_proposals(config, proposals):
+    """按提案顺序还原每个提案所属的子图（R5 写回设备别名用）。
+
+    propose_identities 按 (页, 子图, 曲线) 顺序产出提案，这里用同一顺序
+    还原。**不能按曲线名找子图**：同一曲线名可能出现在多个子图（同一
+    变量画在两格），按名字找只认第一个 —— 别名就只落到那一个子图，
+    另一个子图下次套用回落 L1/R2，绑到**同名但不同 ECU** 的通道上
+    （画错数据）。
+
+    Returns:
+        list: 与 proposals 等长的子图列表；无法还原的位置为 None。
+    """
+    pages = config.pages if config.pages else [None]
+    flat: list[tuple[int, object, str]] = []
+    seen: set[int] = set()
+    for page_index, page in enumerate(pages):
+        plots = (
+            page.plots if page is not None
+            else (getattr(config, "plots", None) or [])
+        )
+        for plot in plots:
+            if id(plot) in seen:
+                continue
+            seen.add(id(plot))
+            for curve_name in (plot.curves or []):
+                flat.append((page_index, plot, curve_name))
+    out: list = []
+    for index, proposal in enumerate(proposals):
+        plot = None
+        page_index = None
+        if index < len(flat) and flat[index][2] == proposal.template_name:
+            page_index, plot, _curve = flat[index]
+            if not _plot_matches_proposal(plot, proposal, page_index):
+                # 顺序还原与提案自带的位置对不上 → 不信任顺序，改按格子
+                # 定位；仍对不上就宁可不写（写错子图 = 画错数据）。
+                plot = _plot_by_cell(config, proposal)
+        else:
+            plot = _plot_by_cell(config, proposal)
+        out.append(plot)
+    return out
+
+
 class MainWindow(QMainWindow):
     """
     主窗口类
@@ -374,9 +458,17 @@ class MainWindow(QMainWindow):
         "cursor": "cursor_btn",
         "mark_region": "mark_region_btn",
         "grid_layout": "grid_layout_btn",
+        "arrange": "arrange_btn",
         "curve_shelf": "curve_shelf_btn",
+        "export": "export_btn",
     }
     _ASSET_ACTIONS = frozenset({"clear_plots", "curve_shelf"})
+    #: 动作闸门的返回码 → 面向用户的中文原因（tooltip 直接给用户看，不能暴露机器码）
+    _ACTION_BLOCK_REASON_TEXT = {
+        "loading": "正在加载数据，请稍候",
+        "no_data": "没有数据",
+        "no_visible_plot": "当前页没有可导出的可见子图",
+    }
     # 加载期间右区文案的秒表步进，只用于"还在干活吗"，不表示百分比
     LOAD_ELAPSED_TICK_MS = 1000
 
@@ -766,10 +858,13 @@ class MainWindow(QMainWindow):
             # 隐藏期间被跳过的 Y 轴宽度自适应：切回后静默补算一次
             if getattr(page, "_axis_width_dirty", False):
                 page._axis_width_dirty = False
-                page.schedule_axis_width_sync()
+                page.schedule_axis_width_sync(context=True)
         finally:
             self.setUpdatesEnabled(True)
             page.widget.update()
+
+        # 页面矩阵已就绪：同步导出按钮等依赖「可见容器」的启用态。
+        self.sync_action_buttons()
 
     def _align_restored_page_range(self, page: PlotPage) -> None:
         """消费模板恢复遗留的 _range_dirty：视图对齐恢复后的数据域。
@@ -825,6 +920,8 @@ class MainWindow(QMainWindow):
         finally:
             self.plot_tabs.blockSignals(False)
         self.activate_page(page)
+        # 新建页是结构性动作（需求 D11 / FR8）：不入栈，但旧命令作废。
+        self._clear_undo_stack("新建绘图页")
         self._broadcast(f"已新建「{page.title}」", "info")
         return page
 
@@ -955,6 +1052,9 @@ class MainWindow(QMainWindow):
         if total_failed:
             detail_parts.append(f"{total_failed} 条失败")
         detail = "，".join(detail_parts) if detail_parts else "空白布局"
+        # 复制页是结构性动作（需求 D11 / FR8）：页级结构命令不入栈，
+        # 但旧命令依赖的页状态已变，栈一并清掉。
+        self._clear_undo_stack("复制绘图页")
         self._broadcast(
             f"已复制「{src_title}」→「{new_page.title}」（{detail}）", "info"
         )
@@ -1047,6 +1147,9 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        # 批量关页是结构性动作（需求 D3 / FR8）：确认后即清栈。
+        # 下面的逐页 close_page 也会各清一次——清栈幂等，无副作用。
+        self._clear_undo_stack("批量关闭绘图页")
         closed = 0
         for page in targets:
             if self.close_page(page, confirm=False):
@@ -1091,6 +1194,10 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
+
+        # 关页是结构性动作（需求 D3 / FR8）：页内的曲线与占位都没了，
+        # 栈里的旧命令一律作废。末页分支走 clear_all_plots，那里也会清。
+        self._clear_undo_stack("关闭绘图页")
 
         is_current = page is self._current_page
         index = self.plot_tabs.indexOf(page.widget)
@@ -1143,10 +1250,19 @@ class MainWindow(QMainWindow):
                 self, "重命名绘图页", f"已存在名为「{title}」的绘图页，请换一个名称"
             )
             return
+        old_title = page.title
         page.title = title
         tab_index = self.plot_tabs.indexOf(page.widget)
         if tab_index >= 0:
             self.plot_tabs.setTabText(tab_index, title)
+        from src.ui.undo_commands import PageRenameCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageRenameCommand(
+                f"重命名为「{title}」", self, page, old_title, title
+            ),
+        )
 
     def _on_tab_moved(self, from_index: int, to_index: int) -> None:
         """拖动标签后同步 pages 顺序（按页对象搬运，不重排容器）。"""
@@ -1154,8 +1270,15 @@ class MainWindow(QMainWindow):
             return
         if not (0 <= from_index < len(self.pages) and 0 <= to_index < len(self.pages)):
             return
+        before = list(self.pages)
         page = self.pages.pop(from_index)
         self.pages.insert(to_index, page)
+        from src.ui.undo_commands import PageReorderCommand, push_undo_command
+
+        push_undo_command(
+            self,
+            PageReorderCommand("移动绘图页", self, before, list(self.pages)),
+        )
 
     def page_index(self, page: PlotPage | None) -> int:
         if page is None:
@@ -1189,6 +1312,10 @@ class MainWindow(QMainWindow):
         )
         if not available:
             return "no_data"
+        if action == "export":
+            page = getattr(self, "_current_page", None)
+            if page is None or not page.visible_containers():
+                return "no_visible_plot"
         if action == "auto_range" and self._x_axis_locked:
             return "x_locked"
         return None
@@ -1206,15 +1333,35 @@ class MainWindow(QMainWindow):
         auto_range_btn = getattr(self, "auto_range_btn", None)
         if auto_range_btn is not None:
             auto_range_btn.setToolTip(
-                "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+                "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
                 if self._x_axis_locked
-                else "自动缩放XY轴 (Ctrl+Shift+Y)"
+                else "全览：按全部可见曲线适配 XY 轴 (Ctrl+Shift+Y)"
+            )
+        # 导出按钮：禁用时 tooltip 直接给中文原因（与「清空当前页」菜单同口径）。
+        export_btn = getattr(self, "export_btn", None)
+        if export_btn is not None:
+            reason = self._action_block_reason("export")
+            export_btn.setToolTip(
+                self._ACTION_BLOCK_REASON_TEXT.get(reason, "") or self._export_btn_tooltip
             )
         set_shelf_enabled = getattr(
             getattr(self, "plot_tabs", None), "set_shelf_enabled", None
         )
         if callable(set_shelf_enabled):
             set_shelf_enabled(self.can_execute("curve_shelf"))
+        # 「清空当前页」入口已迁到页签右键菜单：菜单项的可用态与 tooltip
+        # 跟同一份闸门走。
+        set_clear_page_enabled = getattr(
+            getattr(self, "plot_tabs", None), "set_clear_page_enabled", None
+        )
+        if callable(set_clear_page_enabled):
+            reason = self._action_block_reason("clear_plots")
+            set_clear_page_enabled(
+                reason is None, self._ACTION_BLOCK_REASON_TEXT.get(reason, "")
+            )
+        # 加载态变化也走这里（begin/end_load_feedback）：不刷新的话，栈空时
+        # 两枚撤销 / 重做按钮的 tooltip 会永远停在「正在加载数据，请稍候」。
+        self._refresh_undo_buttons()
 
     def set_action_availability(
         self, analysis: bool, *, asset_actions: bool | None = None
@@ -1244,7 +1391,7 @@ class MainWindow(QMainWindow):
         """锁定状态的唯一写入口：抽屉锁 chip / Ctrl+Shift+X / 自动解锁。
 
         广播面（§1）：全部页子图（含非当前页/隐藏页）的鼠标掩码与 plot 级
-        标志、导航尺 set_locked、自动缩放按钮、状态栏 x 轴段、状态栏播报。
+        标志、导航尺 set_locked、全览按钮、状态栏 x 轴段、状态栏播报。
         锁定时捕获当前页 master 的 X 范围并立即同步全部页；锁定态切页也以
         该全局窗口为准。新建子图的锁定继承由 plot_page._new_plot_container
         补种。
@@ -1495,6 +1642,8 @@ class MainWindow(QMainWindow):
         # 构造期兜底（C4）：页创建前对这些字段的读写都落在 _bootstrap_state
         self._startup_constructing = True
         self._bootstrap_state: dict = {}
+        #: 撤销 / 重做栈（需求 D2：深度 50）。必须早于顶栏按钮与快捷键注册。
+        self.undo_stack = UndoStack(limit=DEFAULT_UNDO_LIMIT)
         self.pages: list[PlotPage] = []
         self._current_page: PlotPage | None = None
         #: MRU 上一激活页（T3 Ctrl+Tab 对比翻切）；关页时若命中则清空
@@ -1689,7 +1838,14 @@ class MainWindow(QMainWindow):
         left_layout.setContentsMargins(5, 0, 5, 0)
 
         title_layout = QHBoxLayout()
-        title_layout.setContentsMargins(0, 0, 0, 0)
+        # 上边距 2px：与右侧 top_bar.setContentsMargins(0, 2, 5, 2) 同口径，
+        # 按钮顶边落在 y=2，与右侧顶栏同线（行高 = 2 + 28 + 间距2 = 32）。
+        title_layout.setContentsMargins(0, 2, 0, 0)
+        # 间距显式钉 2：与右侧 top_bar.setSpacing(2) 同口径。
+        # 不显式设置时 Qt 解析出的 effective spacing 依赖平台默认
+        # （macOS Fusion=2，Windows 可能是 6），会让
+        # LEFT_HEADER_COMPACT_WIDTH 的推导失效。
+        title_layout.setSpacing(2)
 
         left_layout_title = QLabel("变量列表", left_widget)
         font = left_layout_title.font()
@@ -1700,41 +1856,43 @@ class MainWindow(QMainWindow):
         title_layout.addStretch(1)
 
         # D1/D-a P1：折叠入口在标题行最右（? 之后，addWidget 见下）。
-        # F3：与 rail » 同族矢量 ACCENT glyph＋平台自然高（旧文本 glyph
-        # 灰小、与»蓝大不一致，真机报障）。副作用提示进 tooltip：折叠后
-        # 变量搜索/拖变量进图不可用、导入按钮看不见，导入文件可用 Ctrl+O
-        self.var_collapse_btn = _TitleCollapseChip(content)
-        self.var_collapse_btn.setFixedHeight(native_push_height())
-        # Preferred（带 ShrinkFlag）＋裁过的 minimumSizeHint → 最小宽贡献 0；
-        # 上限收到 rail 同宽：常态 28px，极限窄窗允许被压缩（Ctrl+B 与手柄
-        # 双击仍在，折叠入口不丢）
-        self.var_collapse_btn.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
-        self.var_collapse_btn.setMaximumWidth(VAR_PANE_RAIL_WIDTH)
+        # F3：与 rail » 同族矢量双 chevron。副作用提示进 tooltip：折叠后
+        # 变量搜索/拖变量进图不可用、导入按钮看不见，导入文件可用 Ctrl+O。
+        # 壳改为与右侧顶栏同一个描边壳变体：原生 mac 大按钮（32px 高）会让
+        # 整行撑到 44px，与右侧 32px 顶栏错位（实测）。
+        self.var_collapse_btn = _VarCollapseChip(content)
+        # 构造器里的 tooltip 是占位短文案，这里覆盖成完整文案
+        # （test_var_pane_rail.py:422-423 依赖 Ctrl+B 与 Ctrl+O）。
         self.var_collapse_btn.setToolTip(
             "折叠变量区 (Ctrl+B)\n折叠后变量搜索/拖拽不可用；导入文件可用 Ctrl+O"
         )
         # addWidget 在 ? 之后（D-a P1：标题行最右），见下
 
-        self.clone_btn = QPushButton("分身", left_widget)
-        self.clone_btn.setToolTip("启动独立实例")
+        # 「多开」：图标 + 文字，与右侧顶栏同款（newwin ＝ 方框 + 右上外侧加号）。
+        # 带文字 → Preferred 策略，窄栏下可被压缩（配合 compact 降级）。
+        self.clone_btn = SoftBarButton(
+            "多开",
+            "newwin",
+            "启动一个新的独立实例（不复制当前数据）",
+            parent=left_widget,
+        )
         title_layout.addWidget(self.clone_btn)
         self.clone_btn.setVisible(True)
 
-        # ? 与 « 同口径窄化（作者反馈：Win 上 ? 也偏宽）：裁最小宽贡献＋
-        # 上限 rail 同宽，避免 mac/Win PushButton 最小宽顶大整窗最小宽
-        self.help_btn_small = _CompactTitleButton("?", left_widget)
-        self.help_btn_small.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        # 「？」纯图标钮：宽度即语义（rail 同宽 28），fixed=True 不被压缩。
+        self.help_btn_small = SoftBarButton(
+            "",
+            "help",
+            "帮助文档",
+            width=VAR_PANE_RAIL_WIDTH,
+            fixed=True,
+            parent=left_widget,
         )
-        self.help_btn_small.setMaximumWidth(VAR_PANE_RAIL_WIDTH)
-        self.help_btn_small.setToolTip("帮助文档")
         title_layout.addWidget(self.help_btn_small)
 
         # D-a P1（拍板）：折叠入口放标题行**最右**（? 之后）——VS Code/
         # JetBrains 同口径，视图控制贴着它操纵的 splitter 边界，不混进
-        # 「分身/?」动作组中间
+        # 「多开/?」动作组中间
         title_layout.addWidget(self.var_collapse_btn)
 
         left_layout.addLayout(title_layout)
@@ -1809,9 +1967,7 @@ class MainWindow(QMainWindow):
         left_stack.addWidget(content)
         # 细边栏页：QStackedLayout 自动隐藏非当前页，不会以未布局子控件
         # 身份在 (0,0) 冒出来（同 curve_shelf_btn 的教训）
-        self.var_pane_rail = VarPaneRail(
-            left_widget, chip_height=native_push_height()
-        )
+        self.var_pane_rail = VarPaneRail(left_widget)
         left_stack.addWidget(self.var_pane_rail)
         left_stack.setCurrentIndex(0)
         self.left_widget = left_widget
@@ -1829,6 +1985,92 @@ class MainWindow(QMainWindow):
         self._was_maximized = False
         self._was_fullscreen = False
 
+    def _make_top_bar_separator(self) -> QWidget:
+        """顶部条里的 1px 竖向发丝线（页面组与视图组的分界）。"""
+
+        line = QWidget(self.plot_widget)
+        line.setFixedSize(1, 18)
+        line.setAutoFillBackground(True)
+        palette = line.palette()
+        palette.setColor(line.backgroundRole(), QColor(theme.SEP_ON_BAR))
+        line.setPalette(palette)
+        return line
+
+    def _top_bar_expanded_width(self) -> int:
+        """顶部条展开态所需宽度（含 32px 余量）：窄窗折叠的判据。
+
+        口径与计划 §5 第 2 笔一致：全部控件的展开宽 + 按钮间距 + margins，
+        再加 32px 余量。发丝线与右 margin 也要算进去，否则阈值会偏乐观
+        几个像素，窄窗下顶栏会被挤压。
+        """
+
+        layout = self._top_bar_layout
+        total = 0
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            widget = item.widget()
+            if widget is None:
+                continue  # 弹性占位（stretch）不占展开宽
+            if isinstance(widget, RibbonButton):
+                total += widget.expanded_width()
+            else:
+                total += widget.sizeHint().width()
+        total += layout.spacing() * max(0, layout.count() - 1)
+        margins = layout.contentsMargins()
+        total += margins.left() + margins.right()
+        return total + 32
+
+    def _sync_top_bar_compact(self) -> None:
+        """绘图区不够宽时把顶部条收成图标态（先收标签，不裁按钮）。"""
+
+        buttons = getattr(self, "_top_bar_buttons", None)
+        if not buttons:
+            return
+        plot_widget = getattr(self, "plot_widget", None)
+        if plot_widget is None or not widget_alive(plot_widget):
+            return
+        compact = plot_widget.width() < self._top_bar_expanded_width()
+        for button in buttons:
+            button.set_compact(compact)
+        # 改完宽度要立刻重排父布局，否则这一帧按钮还占着旧槽位、互相叠压。
+        layout = getattr(self, "_top_bar_layout", None)
+        if layout is not None:
+            layout.activate()
+
+    def _schedule_top_bar_compact(self) -> None:
+        """折叠判定的宽度依赖绘图区，而绘图区是分隔条子控件：
+
+        父窗口 resizeEvent 里 plot_widget.width() 还是上一轮的旧值（分隔条
+        要等本轮布局才重排子控件），照旧值判定会在启动后停在错误的折叠态。
+        故一律延到下一轮事件循环再判定。
+        """
+
+        QTimer.singleShot(0, self._sync_top_bar_compact)
+
+    def _sync_left_header_compact(self) -> None:
+        """左栏被拖窄时把「多开」收成纯图标。
+
+        延到下一轮事件循环再判宽度：父窗口 resizeEvent 里分隔条子控件的
+        宽度还是上一轮的旧值（要等本轮布局才重排），照旧值判定会停在
+        错误的折叠态 —— 与 _schedule_top_bar_compact 同一口径。
+        """
+
+        clone = getattr(self, "clone_btn", None)
+        if clone is None or not widget_alive(clone):
+            return
+        if getattr(self, "_var_pane_collapsed", False):
+            return
+        pane = getattr(self, "left_widget", None)
+        if pane is None or not widget_alive(pane):
+            return
+        # 读 left_widget.width()（布局后的真实左栏宽），**不读
+        # main_splitter.sizes()[0]**：折叠态 sizes[0] 是 rail 的 28px，
+        # 与展开态左栏宽不是同一口径，会误判。
+        clone.set_compact(pane.width() < LEFT_HEADER_COMPACT_WIDTH)
+
+    def _schedule_left_header_compact(self) -> None:
+        QTimer.singleShot(0, self._sync_left_header_compact)
+
     def _init_right_panel(self):
         self.plot_widget = QWidget(self.main_splitter)
         root_layout = QVBoxLayout(self.plot_widget)
@@ -1836,19 +2078,51 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         top_bar = QHBoxLayout()
-        top_bar.setContentsMargins(0, 0, 5, 5)
+        # 上下各留 2px：按钮既不贴窗口上沿，也不压到页签栏顶边的「当前页
+        # 强调线」（该线画在页签顶边，间距 0 时会被读成按钮边框的一部分）。
+        # 按钮高 28px ＋ 上下留白，行高仍是 32px，绘图区一像素不少。
+        top_bar.setContentsMargins(0, 2, 5, 2)
+        # 按钮间距 2px：自绘壳还内缩 2px（给焦点环留外圈），layout 的 2px
+        # 在视觉上就是 6px 白；原 4px 间距看起来有 8px，7 枚排一排偏松。
+        top_bar.setSpacing(2)
 
         # 「时间修正」按钮已撤（作者定）：它与状态栏中段的 x 轴抽屉共用
         # layout_manager.apply_time_correction，对绘图的作用完全同源，而抽屉还
         # 多频率输入、预设档位与应用前预览。对话框本体
         # （layout_manager.open_time_correction_dialog）按口径留着，只是暂无入口。
+        # 「清空当前页」入口已迁到页签右键菜单（§5 第 3 笔）：控件保留但隐藏，
+        # 既有 e2e 仍可点它验证清页语义（撤入口不撤实现）。
         self.clear_all_plots_btn = QPushButton("清空当前页", self.plot_widget)
         self.clear_all_plots_btn.setToolTip(
             "清空当前页的所有子图；有曲线或失效占位时二次确认"
         )
-        top_bar.addWidget(self.clear_all_plots_btn)
+        self.clear_all_plots_btn.hide()
 
-        self._template_menu_btn = QPushButton("模板菜单", self.plot_widget)
+        # 页面组（行列 / 重排 / 模板）：都在左侧，模板带下拉菜单。
+        self.grid_layout_btn = RibbonButton(
+            "行列",
+            "grid",
+            "设置本页可见行列，不改动已有图 (Ctrl+L)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.grid_layout_btn)
+
+        # 「重排」是唯一入口（open_plot_arrange_dialog）：右键菜单的同名项
+        # 已撤，低频布局操作不再占用菜单。
+        self.arrange_btn = RibbonButton(
+            "重排",
+            "arrange",
+            "重排本页子图：按当前行列重新摆放，提交前可预览",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.arrange_btn)
+
+        self._template_menu_btn = RibbonButton(
+            "模板",
+            "template",
+            "保存为模板 / 模板管理器",
+            parent=self.plot_widget,
+        )
         self._template_menu = QMenu(self._template_menu_btn)
         self._template_menu_act_quick = None
         self._template_menu_act_save = self._template_menu.addAction("保存为模板")
@@ -1859,28 +2133,47 @@ class MainWindow(QMainWindow):
         self._template_menu_btn.setMenu(self._template_menu)
         top_bar.addWidget(self._template_menu_btn)
 
-        top_bar.addStretch(1)
+        # 页面组与视图组之间的 1px 发丝线。
+        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.auto_range_btn = QPushButton("自动缩放", self.plot_widget)
-        self.auto_range_btn.setToolTip("自动缩放XY轴 (Ctrl+Shift+Y)")
-
-        self.auto_y_btn = QPushButton("仅调节y轴", self.plot_widget)
-        self.auto_y_btn.setToolTip("自动调节Y轴范围 (Ctrl+Y)")
-
-        self.cursor_btn = QPushButton("显示游标", self.plot_widget)
+        # 视图组（游标 / 标记 / 调Y / 全览）：与页面组用发丝线隔开。
+        self.cursor_btn = RibbonButton(
+            "游标",
+            "cursor",
+            "切换游标显示 (Ctrl+R)",
+            parent=self.plot_widget,
+        )
         self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setToolTip("切换游标显示 (Ctrl+R)")
+        top_bar.addWidget(self.cursor_btn)
 
         self.cursor_values_hidden = False
         self.cursor_mode = "1 free cursor"
         self.pinned_x_values = []
 
-        self.mark_region_btn = QPushButton("标记区域", self.plot_widget)
+        self.mark_region_btn = RibbonButton(
+            "标记",
+            "mark",
+            "切换标记区域 (Ctrl+T)",
+            parent=self.plot_widget,
+        )
         self.mark_region_btn.setCheckable(True)
-        self.mark_region_btn.setToolTip("切换标记区域 (Ctrl+T)")
+        top_bar.addWidget(self.mark_region_btn)
 
-        self.grid_layout_btn = QPushButton("调整行列", self.plot_widget)
-        self.grid_layout_btn.setToolTip("设置本页可见行列，不改动已有图 (Ctrl+L)")
+        self.auto_y_btn = RibbonButton(
+            "调Y",
+            "yaxis",
+            "自动调节Y轴范围 (Ctrl+Y)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.auto_y_btn)
+
+        self.auto_range_btn = RibbonButton(
+            "全览",
+            "fit",
+            "全览：按全部可见曲线适配 XY 轴 (Ctrl+Shift+Y)",
+            parent=self.plot_widget,
+        )
+        top_bar.addWidget(self.auto_range_btn)
 
         # 曲线暂存区：入口已迁到页签栏右端 36×20 胶囊（方案 A）；
         # 旧按钮始终创建以兼容既有测试/回滚，仅在开关关闭时才放进工具栏。
@@ -1890,17 +2183,76 @@ class MainWindow(QMainWindow):
             "曲线暂存区：把图例/变量列表中的曲线拖进来，再拖到目标绘图区"
         )
 
-        top_bar.addWidget(self.grid_layout_btn)
         if _SHELF_CAPSULE_ENTRY:
             # 撤入口不撤实现：按钮仍是 toggle 槽的兼容入口（既有测试/回滚用），
             # 但必须 hide——不 hide 会以未布局子控件身份在 (0,0) 冒出来
             self.curve_shelf_btn.hide()
         else:
             top_bar.addWidget(self.curve_shelf_btn)
-        top_bar.addWidget(self.cursor_btn)
-        top_bar.addWidget(self.mark_region_btn)
-        top_bar.addWidget(self.auto_y_btn)
-        top_bar.addWidget(self.auto_range_btn)
+
+        top_bar.addStretch(1)
+
+        # 右端两枚撤销 / 重做按钮（需求 v0.7 §5.5）：**bar 变体 + 无文字**。
+        #
+        # 变体口径 2026-12-08 由作者拍板（对比图 tmp/2026-12-08/demo_shell_variants.png）：
+        # 原先用 status 变体（裸图标、无壳），与右邻「导出」不是一族；改 bar 变体
+        # 后两枚带上与顶栏其余按钮同款的「白底 + 1px 灰边圆角壳」。
+        #
+        # with_text=False：bar 变体走 _apply_bar_width 的固定宽分支 → 宽仍是
+        # COMPACT_WIDTH(30)，顶栏不因标签多占位置，窄窗折叠阈值不受影响。
+        # 变体本身已带 icon_size = BAR_ICON_SIZE(20) 与
+        # setFixedHeight(BAR_BUTTON_HEIGHT(28))，无需手写覆盖。
+        #
+        # 禁用态仍是裸灰字形、无壳：bar 变体的 disabled 分支不画壳（顶栏既有
+        # 规则：未加载数据时不摆一排空框）。
+        self._undo_btn = RibbonButton(
+            "",
+            "undo",
+            "没有可撤销的操作",
+            variant="bar",
+            with_text=False,
+            parent=self.plot_widget,
+        )
+        self._undo_btn.clicked.connect(self.undo_last_action)
+        top_bar.addWidget(self._undo_btn)
+        self._redo_btn = RibbonButton(
+            "",
+            "redo",
+            "没有可重做的操作",
+            variant="bar",
+            with_text=False,
+            parent=self.plot_widget,
+        )
+        self._redo_btn.clicked.connect(self.redo_last_action)
+        top_bar.addWidget(self._redo_btn)
+
+        # 输出组：导出独立成簇，与撤销 / 重做两枚用 1px 发丝线隔开。
+        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
+        self._export_btn_tooltip = (
+            "打开导出工作台：设定画布尺寸、版式与文字大小，导出 PNG / SVG"
+            f"（{self._shortcut_text('Ctrl+Shift+E')}）"
+        )
+        self.export_btn = RibbonButton(
+            "导出",
+            "export",
+            self._export_btn_tooltip,
+            parent=self.plot_widget,
+        )
+        self.export_btn.clicked.connect(lambda: self.open_export_workbench())
+        top_bar.addWidget(self.export_btn)
+
+        # 窄窗折叠用：只收这 8 枚的标签，占位槽不参与折叠。
+        self._top_bar_buttons = (
+            self.grid_layout_btn,
+            self.arrange_btn,
+            self._template_menu_btn,
+            self.cursor_btn,
+            self.mark_region_btn,
+            self.auto_y_btn,
+            self.auto_range_btn,
+            self.export_btn,
+        )
+        self._top_bar_layout = top_bar
 
         root_layout.addLayout(top_bar)
 
@@ -1994,6 +2346,11 @@ class MainWindow(QMainWindow):
         self._mark_region_shortcut = QShortcut(QKeySequence("Ctrl+T"), self.plot_widget)
         self._mark_region_shortcut.activated.connect(self._on_mark_region_shortcut)
 
+        self._export_workbench_shortcut = QShortcut(QKeySequence("Ctrl+Shift+E"), self)
+        self._export_workbench_shortcut.activated.connect(
+            self._on_export_workbench_shortcut
+        )
+
         self._open_file_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
         self._open_file_shortcut.activated.connect(self._on_open_file_shortcut)
 
@@ -2026,6 +2383,22 @@ class MainWindow(QMainWindow):
         self._var_pane_shortcut.activated.connect(self._on_var_pane_shortcut)
         self._var_search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
         self._var_search_shortcut.activated.connect(self._on_var_search_shortcut)
+
+        # 撤销 / 重做快捷键（需求 v0.7 §5.5）。
+        #
+        # 键位：字面量 "Ctrl+Z" / "Ctrl+Shift+Z"。Qt 在 macOS 上把 Ctrl 映射为
+        # ⌘，故实际触发键是 ⌘Z / ⇧⌘Z，与需求写的 tooltip「（⌘Z）」一致；
+        # 不用 Qt.MetaModifier（那是物理 ⌃ 键），仓库只在 MRU 那处用它 ——
+        # 原因是 ⌘Tab 被系统截走，⌘Z 不存在这种拦截。
+        #
+        # 上下文用 ApplicationShortcut：变量编辑器是非模态独立 Tool 窗口，
+        # 窗口级快捷键在它聚焦时不触发。文本控件聚焦时由 handler 白名单让位。
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._undo_shortcut.activated.connect(self._on_undo_shortcut)
+        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._redo_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._redo_shortcut.activated.connect(self._on_redo_shortcut)
 
     # ------------------------------------------------------------------
     # 状态栏：常驻四块 —— 文件段 / x 轴段（可点开抽屉）/ 消息区 / 日志入口
@@ -2138,6 +2511,7 @@ class MainWindow(QMainWindow):
         self._loading_path = ""
         self._last_load_elapsed = None
         self._file_info_drawer = None
+        self._file_detail_dialog = None
         self._axis_drawer = None
         self._load_elapsed_timer = QTimer(self)
         self._load_elapsed_timer.setInterval(self.LOAD_ELAPSED_TICK_MS)
@@ -2175,6 +2549,29 @@ class MainWindow(QMainWindow):
             self, elapsed_s=self._last_load_elapsed
         ):
             self._broadcast("窗口高度不足，放大主窗口后再查看文件信息", level="warn")
+
+    def _open_file_detail_dialog(self):
+        """文件级明细的独立窗（抽屉页脚与变量信息页共用这一个）。
+
+        加载期不开：内容全部来自即将被换掉的 loader，弹一个正在失效的
+        快照不如不给。与 _open_file_info_drawer 同一口径。
+        """
+        if self.reject_when_loading("查看文件详情"):
+            return
+        if self.loader is None:
+            self._broadcast("尚未加载数据文件", level="warn")
+            return
+
+        if self._file_detail_dialog is None:
+            from src.ui.dialogs.file_detail_dialog import FileDetailDialog
+
+            self._file_detail_dialog = FileDetailDialog(self)
+
+        # 抽屉是 Popup，打开期间抓住鼠标/键盘 grab；先收掉再开窗，
+        # 否则新窗口拿不到焦点（同 CanDbDrawer._forward 的既有做法）。
+        self._close_status_drawers()
+        if not self._file_detail_dialog.open_for(self.loader):
+            self._broadcast("当前文件没有可展示的文件级信息", level="warn")
 
     def _open_axis_drawer(self):
         """中段抽屉：按采样频率/系数/偏移设置 x 轴时间基准，带预览行。
@@ -2310,10 +2707,28 @@ class MainWindow(QMainWindow):
         self._broadcast(f"正在加载数据，请稍候再{action}", level="warn")
         return True
 
+    def _reject_undo_while_loading(self, verb: str) -> bool:
+        """撤销 / 重做专用的加载闸门。
+
+        口径比 :meth:`reject_when_loading` 更严：顶栏按钮的禁用看的是
+        「后台线程在跑」**或**「_status_busy 反馈期」，而同步加载（小 CSV 走
+        同步分支）根本不启后台线程 —— 只看线程会漏放闸门，顶栏按钮灰着、
+        提示「请稍候」，⌘Z 却照样回放指向**旧数据**的快照。
+
+        这里刻意不复用 reject_when_loading：那个闸门还守着拖变量 / 看文件
+        信息等只读或无关紧要的入口，把它们一并拦掉属用户可见语义变更。
+        """
+        if not (
+            self.is_data_loading() or bool(getattr(self, "_status_busy", False))
+        ):
+            return False
+        self._broadcast(f"正在加载数据，请稍候再{verb}", level="warn")
+        return True
+
     def open_plot_arrange_dialog(self, plot_widget=None) -> None:
         """打开「重排子图」对话框；确认后把排列置换应用到各页。
 
-        入口：子图右键菜单「重排子图」（低频操作走右键）。
+        入口：顶栏「重排」按钮。
         提交才动真实页面；取消 = 天然撤销。数据/曲线在对话框打开期间变化时
         ``apply_arrangement`` 会拒绝并提示重开（快照失效守卫）。
         """
@@ -2338,11 +2753,22 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
 
         from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
-        from src.ui.widgets.plot_arrange_commit import apply_arrangement
+        from src.ui.widgets.plot_arrange_commit import (
+            apply_arrangement,
+            arrangement_equivalent,
+            capture_arrangement_permutation,
+        )
+        from src.ui.undo_commands import (
+            PageArrangeCommand,
+            clear_undo_stack,
+            push_undo_command,
+        )
 
         dialog = PlotArrangeDialog(pages, current_page=page, parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        # 重排前的排列先落成置换表：撤销按表复位（需求 D13）
+        before_permutation = capture_arrangement_permutation(pages)
         try:
             summary = apply_arrangement(dialog.snapshot, dialog.result_state())
         except ValueError:
@@ -2351,10 +2777,22 @@ class MainWindow(QMainWindow):
             return
         except Exception:
             _widget_logger.exception("[ARRANGE] 应用排列失败")
+            # 落地阶段失败时页面已是半改状态，栈里的旧命令（页布局 / 行高 /
+            # 行列）随之失效 → 清栈（需求 FR8）
+            clear_undo_stack(self, "重排子图失败")
             self._broadcast("重排子图失败，详见日志", level="warn")
             return
         if not widget_alive(self):
             return
+        after_permutation = capture_arrangement_permutation(pages)
+        # 没改任何东西就不入栈：撤销它会白拆装一次全页
+        if not arrangement_equivalent(before_permutation, after_permutation):
+            push_undo_command(
+                self,
+                PageArrangeCommand(
+                    "重排子图", before_permutation, after_permutation, pages=pages
+                ),
+            )
         cross = summary.get("cross_page", 0)
         hidden = summary.get("hidden", 0)
         self._broadcast(
@@ -2578,7 +3016,7 @@ class MainWindow(QMainWindow):
             self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
         )
         self._template_menu_act_auto_restore.triggered.connect(self._on_auto_restore_toggled)
-        self._refresh_auto_restore_indicator()
+        self._refresh_auto_restore_state()
 
         self._template_settings = AppSettings()
         self._last_template_id = self._template_settings.get_last_template_id()
@@ -2621,6 +3059,9 @@ class MainWindow(QMainWindow):
         self.grid_layout_btn.clicked.connect(
             lambda: self.layout_manager.open_layout_dialog()
         )
+        self.arrange_btn.clicked.connect(
+            lambda: self.open_plot_arrange_dialog(self.plot_widget)
+        )
         self.curve_shelf_btn.toggled.connect(self.toggle_curve_shelf)
         self._grid_layout_shortcut = QShortcut(QKeySequence("Ctrl+L"), self.plot_widget)
         self._grid_layout_shortcut.activated.connect(self._on_grid_layout_shortcut)
@@ -2632,6 +3073,11 @@ class MainWindow(QMainWindow):
         # （仅剩 file_loader_manager 内部调用路径）。
         self.clear_all_plots_btn.clicked.connect(
             self.cursor_sync_manager.request_clear_current_page
+        )
+        # 「清空当前页」入口迁到页签右键菜单（§4 A）：无参信号 + lambda 延迟取
+        # cursor_sync_manager，避免依赖 managers 与 right_panel 的初始化次序。
+        self.plot_tabs.clear_current_page_requested.connect(
+            lambda: self.cursor_sync_manager.request_clear_current_page()
         )
         self.auto_range_btn.clicked.connect(self.cursor_sync_manager.auto_range_all_plots)
         self.auto_y_btn.clicked.connect(self.cursor_sync_manager.auto_y_in_x_range)
@@ -2651,6 +3097,11 @@ class MainWindow(QMainWindow):
 
         # D12：启动恢复变量区宽度/折叠态（须在 manager 接线完成后）
         self.layout_manager.restore_var_pane_state()
+
+        # 撤销栈监听器：栈一变就刷两枚按钮的启用态与 tooltip。
+        # 放在 managers 末尾——此时 _logger 与状态栏都在位。
+        self.undo_stack.add_listener(self._refresh_undo_buttons)
+        self._refresh_undo_buttons()
 
     def _handle_cli_args(self):
         if "--clone-window" in sys.argv:
@@ -2786,6 +3237,11 @@ class MainWindow(QMainWindow):
         
     def _on_splitter_moved(self, pos, index):
         self.layout_manager._on_splitter_moved(pos, index)
+        # 拖分隔条也会改绘图区宽度，而窗口本身没变（不触发 resizeEvent）：
+        # 不跟着判定，窄窗就永远停在展开态。
+        self._schedule_top_bar_compact()
+        # 左栏被拖窄时「多开」要收成纯图标
+        self._schedule_left_header_compact()
 
     def _ensure_splitter_ready(self):
         if self._startup_constructing or not hasattr(self, "layout_manager"):
@@ -2800,6 +3256,8 @@ class MainWindow(QMainWindow):
         self._reapply_status_elision()
         self._reposition_status_drawers()
         self.layout_manager._handle_resize(event)
+        self._schedule_top_bar_compact()
+        self._schedule_left_header_compact()
         if sys.platform == "win32" and self.isMaximized():
             if not getattr(self, "_in_sync_resize", False):
                 self._in_sync_resize = True
@@ -2816,11 +3274,11 @@ class MainWindow(QMainWindow):
 
     def _on_auto_restore_toggled(self, checked):
         self.plot_config_manager.auto_save_manager.set_auto_save_enabled(checked)
-        # 开关状态只体现在模板菜单按钮上：标题按 P0-2 的决定只剩
-        # 「文件名 - 软件名 版本」，不再挂自动保存状态
-        self._refresh_auto_restore_indicator()
-        # 那个 ✓ 只在按钮文字上，勾完就收起菜单的人看不见；这里补一句它会
-        # 对**下一次加载**做什么，而不是只重复开关名
+        # 标题按 P0-2 的决定只剩「文件名 - 软件名 版本」，不挂自动保存状态；
+        # 开关状态由模板菜单里的勾选项承担
+        self._refresh_auto_restore_state()
+        # 勾完就收起菜单的人看不见勾；这里补一句它会对**下一次加载**做什么，
+        # 而不是只重复开关名
         if checked:
             self._broadcast("自动恢复已开启：下次加载数据会沿用当前布局")
         else:
@@ -2841,12 +3299,21 @@ class MainWindow(QMainWindow):
             else "图例来源标签已关闭"
         )
 
-    def _refresh_auto_restore_indicator(self):
+    def _refresh_auto_restore_state(self):
+        """把「自动恢复」的开关状态同步到模板菜单的勾选项与按钮提示。
+
+        状态原先用模板按钮右下角的小勾表达，但它与下拉三角挤在同一条右缘窄带里
+        打架（作者 2026-12-07 反馈），且下拉三角已按作者要求撤掉；故状态只由
+        菜单里的可勾选项承担 —— 开关就在它所属的菜单里，不另加视觉标记。
+        """
+
         enabled = self.plot_config_manager.auto_save_manager.is_auto_save_enabled()
-        if enabled:
-            self._template_menu_btn.setText("模板菜单 ✓")
-        else:
-            self._template_menu_btn.setText("模板菜单")
+        self._template_menu_act_auto_restore.setChecked(enabled)
+        self._template_menu_btn.setToolTip(
+            "保存为模板 / 模板管理器；自动恢复已开启（下次加载沿用当前布局）"
+            if enabled
+            else "保存为模板 / 模板管理器；自动恢复已关闭"
+        )
 
     def save_current_as_template(self):
         """保存当前配置为模板"""
@@ -3029,6 +3496,10 @@ class MainWindow(QMainWindow):
             self._confirm_identity_proposals(
                 name, raw_config, proposals, ratio, unmatched,
                 base_snapshot=snapshot,
+                template_id=template_id,
+                template_description=getattr(
+                    getattr(template, "metadata", None), "description", ""
+                ),
             )
             return
         if ratio >= RATIO_RESET_PLOTS:
@@ -3058,7 +3529,8 @@ class MainWindow(QMainWindow):
 
     def _confirm_identity_proposals(
         self, name, raw_config, proposals, ratio: float, unmatched,
-        *, base_snapshot=None,
+        *, base_snapshot=None, template_id: str = "",
+        template_description: str = "",
     ):
         """R8：确认用户映射后套用；取消直接返回（零副作用）。"""
         from PySide6.QtWidgets import QDialog
@@ -3088,6 +3560,10 @@ class MainWindow(QMainWindow):
         if not accepted:
             self._logger.info(f"模板[{name}]匹配确认取消，未做任何改动")
             return
+        # 保存用副本：解析会改曲线名，模板本体必须保持原样（只加别名）
+        import copy as _copy
+
+        template_config = _copy.deepcopy(raw_config)
         # 按用户映射重建，禁止二次解析覆盖用户选择
         snapshot = build_resolved_snapshot(
             raw_config, proposals, assignments, self.loader,
@@ -3097,6 +3573,11 @@ class MainWindow(QMainWindow):
             self, snapshot.config, identity_snapshot=snapshot
         ):
             self.set_x_axis_locked(False, reason="已应用模板")
+            # R5：映射结果写回模板（device_aliases），下次套用按设备优先命中
+            self._record_device_aliases(
+                template_config, template_id, name, template_description,
+                proposals, assignments,
+            )
             self._logger.info(
                 f"应用模板[{name}]成功（R8 确认），匹配度 {ratio:.0%}"
             )
@@ -3109,6 +3590,65 @@ class MainWindow(QMainWindow):
                 self, "应用失败",
                 f"模板[{name}]应用失败，请检查数据是否已加载。"
             )
+
+    def _record_device_aliases(
+        self, template_config, template_id: str, template_name: str,
+        template_description: str, proposals, assignments,
+    ) -> bool:
+        """R5：把用户在映射弹窗里的设备映射写回模板。
+
+        只记录**改指**且目标带设备信息的条目：别名是「唯一命中证据」，
+        没有设备信息的条目写了也不产生命中，纯噪声。
+
+        写回后模板下次套用先走 L0.5（设备别名优先命中），同一批曲线
+        不必每次都让用户手工映射。
+        """
+        if not template_id or not assignments:
+            return False
+        source_index = {}
+        getter = getattr(self.loader, "get_source_index", None)
+        if callable(getter):
+            try:
+                source_index = getter() or {}
+            except Exception:
+                self._logger.debug("获取来源索引失败", exc_info=True)
+                source_index = {}
+        if not source_index:
+            return False
+        changed = False
+        # 别名按**提案所属的子图**写入：同一曲线名可能出现在多个子图，
+        # 按名字找子图只会写到第一个（另一个子图拿不到别名，下次套用
+        # 会绑到同名但不同 ECU 的通道 —— 画错数据）。
+        plots = _plots_for_proposals(template_config, proposals)
+        for index, proposal in enumerate(proposals):
+            target = assignments.get(index, "")
+            if not target or target == proposal.template_name:
+                continue
+            info = source_index.get(target) or {}
+            ecu = str(info.get("ecu") or "").strip()
+            device = str(info.get("device") or "").strip()
+            if not ecu and not device:
+                continue
+            plot = plots[index] if index < len(plots) else None
+            if plot is None:
+                continue
+            aliases = dict(plot.device_aliases or {})
+            aliases[proposal.template_name] = {"ecu": ecu, "device": device}
+            plot.device_aliases = aliases
+            changed = True
+        if not changed:
+            return False
+        try:
+            self.plot_config_manager.template_manager.save_template(
+                template_config, template_name, template_description, template_id
+            )
+        except Exception as exc:
+            self._logger.warning("写回模板设备别名失败: %s", exc)
+            return False
+        self._logger.info(
+            "模板[%s]已写回设备别名（下次套用按设备优先命中）", template_name
+        )
+        return True
 
     def _quick_apply_template(self):
         tid = self._last_template_id
@@ -3134,8 +3674,20 @@ class MainWindow(QMainWindow):
         identity_snapshot=None,
     ):
         """匹配度过低时弹出详情对话框，允许强制执行"""
-        matched_str = ", ".join(sorted(matched)) if matched else "无"
-        unmatched_str = ", ".join(sorted(unmatched)) if unmatched else "无"
+        # 弹窗是用户可见文本：给裸名，不给内部名（模板名可能是旧形态）。
+        from src.ui.identity_labels import bare_name
+
+        loader = getattr(self, "loader", None)
+        matched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in matched))
+            if matched
+            else "无"
+        )
+        unmatched_str = (
+            ", ".join(sorted(bare_name(n, loader) for n in unmatched))
+            if unmatched
+            else "无"
+        )
 
         msg = (
             f"当前数据的通道与模板[{name}]重合度为 {ratio:.0%}（需 ≥{RATIO_RESET_PLOTS:.0%}）\n\n"
@@ -3178,7 +3730,164 @@ class MainWindow(QMainWindow):
     def _show_status_message(self, message: str):
         """一次性动作的全局反馈（状态栏右区播报，按级别自动回收）。"""
         self._broadcast(message)
-    
+
+    # ------------------------------------------------------------------
+    # 撤销 / 重做（需求 v0.7 §5.2 / §5.5）
+    # ------------------------------------------------------------------
+    def undo_last_action(self) -> None:
+        """撤销栈顶命令（顶栏按钮入口）。"""
+        self._apply_undo_redo("undo")
+
+    def redo_last_action(self) -> None:
+        """重做栈顶命令（顶栏按钮入口）。"""
+        self._apply_undo_redo("redo")
+
+    def _apply_undo_redo(self, action: str) -> None:
+        """撤销 / 重做的统一执行口：按钮与快捷键共用，播报文案收在这里。"""
+        stack = getattr(self, "undo_stack", None)
+        if stack is None:
+            return
+        is_undo = action == "undo"
+        verb = "撤销" if is_undo else "重做"
+        # 加载闸门必须先于空栈判断：加载期被拦下时播报的应是「正在加载数据」，
+        # 而不是「没有可撤销的操作」（栈其实非空，只是此刻不允许回放）。
+        if self._reject_undo_while_loading(verb):
+            return
+        if is_undo and not stack.can_undo:
+            self._show_status_message("没有可撤销的操作")
+            return
+        if not is_undo and not stack.can_redo:
+            self._show_status_message("没有可重做的操作")
+            return
+        depth_before = stack.undo_depth() if is_undo else stack.redo_depth()
+        try:
+            command = stack.undo() if is_undo else stack.redo()
+        except Exception:
+            # 结构类命令失败时现场可能已部分变更（需求 FR1 分级）；
+            # 标量类命令失败则现场未变。两类都在状态栏说明，不静默。
+            self._logger.exception("%s执行失败", verb)
+            self._show_status_message(f"{verb}失败，操作未完成")
+            return
+        if command is None:
+            # 目标失效（页被关 / 子图被销毁）时命令被整条丢弃（栈深变小），
+            # 与「命令执行失败」分开播报：前者不是用户的操作出错。
+            depth_after = stack.undo_depth() if is_undo else stack.redo_depth()
+            if depth_after < depth_before:
+                self._show_status_message(f"{verb}失败：该操作已失效")
+            else:
+                self._show_status_message(f"{verb}失败，操作未完成")
+            return
+        self._show_status_message(f"已{verb}：{command.label}")
+
+    def _clear_undo_stack(self, reason: str = "") -> None:
+        """清空撤销栈（结构性动作之后，幂等）。
+
+        关页 / 清页 / 导入 / 模板套用等动作改了「命令快照依赖的状态」，
+        栈里的旧命令一律作废（需求 FR8：禁止「既不入栈也不清栈」）。
+        """
+        stack = getattr(self, "undo_stack", None)
+        if stack is None:
+            return
+        stack.clear(reason)
+
+    def _undo_shortcut_text(self) -> str:
+        """撤销快捷键的平台写法（macOS ⌘Z，其余 Ctrl+Z）。"""
+        return self._shortcut_text("Ctrl+Z")
+
+    def _redo_shortcut_text(self) -> str:
+        """重做快捷键的平台写法（macOS ⇧⌘Z，其余 Ctrl+Shift+Z）。"""
+        return self._shortcut_text("Ctrl+Shift+Z")
+
+    def _refresh_undo_buttons(self) -> None:
+        """同步两枚撤销 / 重做按钮的启用态与 tooltip。
+
+        栈变化后由栈监听器调用（回放已结束才调，不会中途刷 UI）。
+        """
+        stack = getattr(self, "undo_stack", None)
+        undo_btn = getattr(self, "_undo_btn", None)
+        redo_btn = getattr(self, "_redo_btn", None)
+        if stack is None or undo_btn is None or redo_btn is None:
+            return
+        loading = bool(getattr(self, "_status_busy", False)) or self.is_data_loading()
+        undo_label = stack.peek_undo_label()
+        redo_label = stack.peek_redo_label()
+        undo_btn.setEnabled(bool(undo_label) and not loading)
+        redo_btn.setEnabled(bool(redo_label) and not loading)
+        if loading:
+            undo_btn.setToolTip("正在加载数据，请稍候")
+            redo_btn.setToolTip("正在加载数据，请稍候")
+        elif undo_label:
+            undo_btn.setToolTip(f"撤销：{undo_label}（{self._undo_shortcut_text()}）")
+        else:
+            undo_btn.setToolTip("没有可撤销的操作")
+        if loading:
+            redo_btn.setToolTip("正在加载数据，请稍候")
+        elif redo_label:
+            redo_btn.setToolTip(f"重做：{redo_label}（{self._redo_shortcut_text()}）")
+        else:
+            redo_btn.setToolTip("没有可重做的操作")
+
+    def _on_undo_shortcut(self) -> None:
+        """⌘Z / Ctrl+Z：撤销栈顶命令。"""
+        if focus_in_text_editor():
+            return
+        self.undo_last_action()
+
+    def _on_redo_shortcut(self) -> None:
+        """⇧⌘Z / Ctrl+Shift+Z：重做栈顶命令。"""
+        if focus_in_text_editor():
+            return
+        self.redo_last_action()
+
+    # ------------------------------------------------------------------
+    # 导出工作台入口
+    # ------------------------------------------------------------------
+    def _first_visible_export_source(self):
+        """当前页第一个仍存活的可见子图；无可用子图时返回 None。"""
+
+        page = self.current_page
+        if page is None:
+            return None
+        for container in page.visible_containers():
+            source = getattr(container, "plot_widget", None)
+            if source is not None and widget_alive(source):
+                return source
+        return None
+
+    def open_export_workbench(self, source=None):
+        """打开指定子图；省略 source 时取当前页第一个可见子图。"""
+        if source is None:
+            source = self._first_visible_export_source()
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+        if getattr(source, "plot_widget", None) is None:
+            layout_manager = getattr(self, "layout_manager", None)
+            locator = getattr(layout_manager, "_get_plot_container", None)
+            source = locator(source) if locator is not None else source
+        if source is None or not widget_alive(source):
+            self._show_status_message("没有可导出的可见子图，请先加载数据并绘图")
+            return None
+
+        from src.ui.export.export_workbench_service import ExportWorkbenchService
+
+        service = ExportWorkbenchService.get_instance()
+        self._export_workbench_service = service
+        return service.open(source, main_window=self)
+
+    def _on_export_workbench_shortcut(self):
+        """Ctrl+Shift+E：与按钮共用动作闸门。"""
+        if not self.can_execute("export"):
+            return
+        self.open_export_workbench()
+
+    def _shortcut_text(self, sequence: str) -> str:
+        """按平台原生写法展示快捷键（macOS 为 ⌘⇧E，Windows 为 Ctrl+Shift+E）。"""
+
+        return QKeySequence(sequence).toString(
+            QKeySequence.SequenceFormat.NativeText
+        )
+
     def filter_variables(self):
         """防抖过滤：用户停止输入 180ms 后才真正执行"""
         self._filter_debounce_timer.stop()
@@ -3273,6 +3982,7 @@ class MainWindow(QMainWindow):
             names,
             getattr(self, "units", {}) or {},
             self.list_widget.source_index,
+            self.list_widget.name_index,
         )
         info_label.set_full_text(line)
         info_label.setToolTip(tooltip)
@@ -3312,11 +4022,11 @@ class MainWindow(QMainWindow):
         self.cursor_sync_manager.auto_y_in_x_range()
 
     def _on_auto_range_shortcut(self):
-        """Ctrl+Shift+Y 快捷键：自动缩放XY轴"""
+        """Ctrl+Shift+Y 快捷键：全览（按可见曲线适配 XY 轴）"""
         if not self.can_execute("auto_range"):
             if self._action_block_reason("auto_range") == "x_locked":
                 self._show_status_message(
-                    "X 轴已锁定，自动缩放不可用（按 Ctrl+Shift+X 解锁）"
+                    "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
                 )
             return
         self.cursor_sync_manager.auto_range_all_plots()

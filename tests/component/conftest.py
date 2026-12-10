@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtWidgets import QWidget
 
 from src.core.config import VAR_INFO_COPY_BTN_MARGIN, VAR_INFO_COPY_BTN_SIZE, widget_alive
+from src.core.undo_stack import UndoStack
 from src.data.loader import FastDataLoader
 from src.data.mdf_lazy_loader import MDFLazyLoader
 from src.ui.dialogs.variable_info_dialog import VariableInfoDialog
@@ -16,6 +17,23 @@ from src.ui.table_dialog import DataTableDialog
 from tests.component._vid_shared import FakeMainWindow, _wait_stats
 from tests.fixtures.data_factory import write_csv, write_mdf
 from tests.fixtures.waits import flush_deferred_deletes, settle
+
+
+class FakeCursorSyncManager:
+    """cursor_sync_manager 替身：补撤销 / 重做回放链要碰的最小接口。
+
+    真实实现见 src/ui/cursor_sync_manager.py，依赖主窗口的页与容器；
+    独立 plot widget 只需要「同步 X 范围」与「全局 X 范围」两个口。
+    """
+
+    def __init__(self):
+        self.sync_min_xrange_calls = 0
+
+    def _sync_min_xrange(self) -> None:
+        self.sync_min_xrange_calls += 1
+
+    def collect_global_x_range(self, curves_filter: str = "visible"):
+        return None, None
 
 
 class FakePlotContext:
@@ -32,6 +50,9 @@ class FakePlotContext:
         self._enum_text_maps = {}
         # 清除绘图播报落点：记录 (label, curves)，用例断言"报了什么、报了几条"
         self.cleared_announces = []
+        # 撤销 / 重做回放链要用的两个口（真实实现见 src/app/plot_context.py）
+        self.cursor_sync_manager = FakeCursorSyncManager()
+        self.saved_mark_range = None
 
     def request_mark_stats_refresh(self, immediate: bool = False):
         pass
@@ -62,11 +83,26 @@ class FakeHost(QWidget):
     plot_widget.dropEvent 末尾会调 self.window().layout_manager.
     request_mark_stats_refresh()，独立顶层 widget 缺少该属性会抛
     AttributeError（真实应用中 window() 为 MainWindow，不暴露）。
+
+    另补撤销 / 重做链要用的口：undo_stack（命令入栈落点）、
+    cursor_sync_manager（回放时同步 X 范围）、set_x_axis_locked（锁态还原）、
+    pages（页级命令的目标页）。
     """
 
     def __init__(self):
         super().__init__()
         self.layout_manager = FakeLayoutManager()
+        self.undo_stack = UndoStack()
+        self.cursor_sync_manager = FakeCursorSyncManager()
+        self.pages = []
+        self._x_axis_locked = False
+
+    def set_x_axis_locked(self, locked: bool, reason: str = "") -> None:
+        self._x_axis_locked = bool(locked)
+
+    def _clear_undo_stack(self, reason: str = "") -> None:
+        """清空撤销栈（结构性动作之后）。"""
+        self.undo_stack.clear(reason)
 
 
 @pytest.fixture()
@@ -278,7 +314,11 @@ def page(env):
 # --------------------------------------------------------------------------
 @pytest.fixture()
 def mdf_loader(qapp, tmp_path):
-    """合成 MDF4：G0 Press_G0(bar) 12 点 @0.1s；G1 Press_G1(degC) 6 点 @0.2s。"""
+    """合成 MDF4：G0 组 Press_~1(bar) 12 点 @0.1s；G1 组 Press_~1_C1(degC) 6 点 @0.2s。
+
+    显示名**不含组号**（组号随文件漂移，进了名字模板就不可移植），
+    故两条同名兄弟靠「通道号段 + 兜底序号」区分。
+    """
     path = write_mdf(tmp_path / "tab.mf4", version="4.10", n=12)
     return MDFLazyLoader(str(path))
 

@@ -60,7 +60,7 @@ MAX_PAGES = 16
 
 #: 仅剩一页时的关闭说明（× / 右键 / 页目录行共用一份文案）。
 #: 至少保留一页是硬不变量：交互侧不关页，只指向「清空当前页」这条重来路径。
-LAST_PAGE_CLOSE_HINT = "仅剩一页，无法关闭；如需重来请用「清空当前页」"
+LAST_PAGE_CLOSE_HINT = "仅剩一页，无法关闭；如需重来请用页签右键「清空当前页」"
 
 #: 「＋」预留槽宽度：页签放不下时停到暂存区胶囊左侧，避免压住最后一个页签的关闭按钮
 _PLUS_SLOT_WIDTH = 28
@@ -906,6 +906,7 @@ class PlotTabsWidget(QTabWidget):
         close_other_pages_requested(int): 右键菜单「关闭其他」。
         close_right_pages_requested(int): 右键菜单「关闭右侧」。
         page_selected(int): 页目录下拉里点选某页。
+        clear_current_page_requested(): 右键菜单「清空当前页」。
         shelf_toggle_requested(bool): 点击右端暂存区胶囊。
         shelf_drop_requested(object): 拖拽落在胶囊上，参数为原始 QDropEvent。
         shelf_drag_hovered(bool): 拖拽进入/离开胶囊。
@@ -918,6 +919,7 @@ class PlotTabsWidget(QTabWidget):
     close_other_pages_requested = Signal(int)
     close_right_pages_requested = Signal(int)
     page_selected = Signal(int)
+    clear_current_page_requested = Signal()
     shelf_toggle_requested = Signal(bool)
     shelf_drop_requested = Signal(object)
     shelf_drag_hovered = Signal(bool)
@@ -931,6 +933,9 @@ class PlotTabsWidget(QTabWidget):
         self._tab_info_provider = None
         # 页目录数据源（MainWindow 注入）：() -> [(title, badge, current), ...]
         self._page_list_provider = None
+        # 「清空当前页」菜单项的可用态与禁用原因（由 MainWindow 的动作闸门驱动）
+        self._clear_page_enabled = True
+        self._clear_page_reason = ""
         # 必须在一切 tabBar() 使用之前挂入：布局钩子依赖自定义子类
         self.setTabBar(_TabsBar(self))
         self.setDocumentMode(True)
@@ -1155,6 +1160,12 @@ class PlotTabsWidget(QTabWidget):
         if self._shelf_capsule is not None:
             self._shelf_capsule.setEnabled(bool(enabled))
 
+    def set_clear_page_enabled(self, enabled: bool, reason: str = "") -> None:
+        """「清空当前页」菜单项的可用态与禁用原因（由 MainWindow 的动作闸门驱动）。"""
+
+        self._clear_page_enabled = bool(enabled)
+        self._clear_page_reason = reason or ""
+
     def close_button(self, index: int) -> QToolButton | None:
         """指定页的自绘关闭按钮（测试共用）。"""
         return self.tabBar().tabButton(index, QTabBar.ButtonPosition.RightSide)
@@ -1309,6 +1320,11 @@ class PlotTabsWidget(QTabWidget):
         action = menu.addAction("关闭右侧")
         action.setEnabled(index < self.count() - 1)
         action.triggered.connect(lambda: self.close_right_pages_requested.emit(index))
+        action = menu.addAction("清空当前页")
+        action.setEnabled(self._clear_page_enabled)
+        if not self._clear_page_enabled:
+            action.setToolTip(self._clear_page_reason or "当前不可清空")
+        action.triggered.connect(lambda: self.clear_current_page_requested.emit())
         return menu
 
     def _on_tab_context_menu(self, pos: QPoint) -> None:

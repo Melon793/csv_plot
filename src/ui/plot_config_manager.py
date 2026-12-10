@@ -39,7 +39,9 @@ class PlotConfigManager(QObject):
         """从 MainWindow 导出当前状态为配置对象（模板 v2，设计文档 §6.5）。
 
         关键在于可见性口径：隐藏页整体不可见，``isVisible()`` 恒为 False，
-        必须用 ``isHidden()`` + 页的显式行列，否则整页会被导成空。
+        必须用**页的显式行列**（``cell_visible``）判可见性，否则整页会被导成空。
+        容器的 ``isHidden()`` 是 Qt 的瞬时隐藏态（新页容器「出生即隐藏」），
+        **不得**用它单独判定「该格无资产」（P1-9，详见 ``_cell_visible_for_export``）。
         """
         config = PlotSessionConfig(
             time_factor=main_window.factor,
@@ -62,8 +64,13 @@ class PlotConfigManager(QObject):
             config.layout_rows = main_window._plot_row_current
             config.layout_cols = main_window._plot_col_current
             plots = []
+            # P1-9：同源修法——旧式替身没有 pages，但宿主可能仍有 current_page
+            # （显式行列可用），优先用 cell_visible 判可见性
+            legacy_page = getattr(main_window, "current_page", None)
             for cell_index, container in enumerate(main_window.plot_widgets):
-                if container.isHidden():
+                if not PlotConfigManager._cell_visible_for_export(
+                    container, cell_index, legacy_page
+                ):
                     continue
                 strategy = container.plot_widget.curve_strategy
                 curve_names = strategy.get_curve_names()
@@ -164,6 +171,40 @@ class PlotConfigManager(QObject):
                 plot.curve_identities[name] = entry
 
     @staticmethod
+    def _cell_visible_for_export(container, index, page=None) -> bool:
+        """导出端「该格是否计入产物」的唯一判据。
+
+        P1-9：容器的 ``isHidden()`` 是 **Qt 的瞬时 widget 隐藏态**，不等于
+        「用户显式隐藏该格」——新建页的子图容器「出生即隐藏」（创建时父控件
+        是可见的），要到下一个事件循环轮次才自愈。把它当成显式隐藏会把
+        整页导成空：曲线仍在 ``pw.curves`` 里，却整页从模板/auto-save 里
+        静默消失（无报错、无提示）。
+
+        口径：页面提供 ``cell_visible``（显式行列）时**以它为唯一判据**
+        ——用户显式缩小可见行列的格子仍被排除，网格外的格也不导出；
+        只有页面不提供该能力（旧式替身）时才回退到 ``isHidden()``。
+        """
+        cell_visible = getattr(page, "cell_visible", None) if page is not None else None
+        if callable(cell_visible):
+            return bool(cell_visible(index))
+        return not container.isHidden()
+
+    @staticmethod
+    def _visible_containers(main_window) -> list:
+        """旧式替身路径（无 pages）的可见容器口径——与导出端保持一致。
+
+        P1-9：同源修法。宿主若仍带 ``current_page``（显式行列可用）就按它
+        判可见性；没有才回退 ``isHidden()``。返回顺序保持原样（旧路径按
+        可见容器顺序对位套用模板）。
+        """
+        legacy_page = getattr(main_window, "current_page", None)
+        return [
+            container
+            for index, container in enumerate(main_window.plot_widgets)
+            if PlotConfigManager._cell_visible_for_export(container, index, legacy_page)
+        ]
+
+    @staticmethod
     def _export_page(page) -> PlotPageConfig:
         page_config = PlotPageConfig(
             title=getattr(page, "title", ""),
@@ -172,9 +213,9 @@ class PlotConfigManager(QObject):
             row_height_factors=dict(page.row_height_factors or {}),
         )
         for index, container in enumerate(page.plot_widgets):
-            if container.isHidden():
-                continue
-            if hasattr(page, "cell_visible") and not page.cell_visible(index):
+            # P1-9：判据统一走 _cell_visible_for_export（cell_visible 优先，
+            # 无则回退 isHidden）——容器的瞬时隐藏态不得被当成「无资产」
+            if not PlotConfigManager._cell_visible_for_export(container, index, page):
                 continue
             plot_widget = getattr(container, "plot_widget", None)
             if plot_widget is None:
@@ -338,6 +379,10 @@ class PlotConfigManager(QObject):
         self, main_window, config: PlotSessionConfig, *, identity_snapshot=None
     ) -> bool:
         """将配置应用到 MainWindow（模板 v2：逐页应用）。"""
+        # 模板套用改了曲线集与页布局，旧命令一律作废（需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(main_window, "套用模板")
         try:
             from src.core.template_identity import resolve_identity_snapshot
 
@@ -586,7 +631,9 @@ class PlotConfigManager(QObject):
         self._refresh_axis_segment(main_window)
 
         applied_count = 0
-        visible_containers = [c for c in main_window.plot_widgets if not c.isHidden()]
+        # P1-9：同源修法——可见容器口径与导出端统一（cell_visible 优先，
+        # 无则回退 isHidden），避免瞬时隐藏态把模板曲线套到空处
+        visible_containers = PlotConfigManager._visible_containers(main_window)
         for i, plot_config in enumerate(config.plots):
             if i < len(visible_containers):
                 if self._apply_plot_config(

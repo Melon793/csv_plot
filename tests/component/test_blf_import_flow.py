@@ -295,6 +295,30 @@ def test_path_g_cancelling_the_dialog_aborts_before_any_scan(
     assert AppSettings().get_blf_last_db_paths() == []
 
 
+def test_cancelling_the_import_does_not_clear_the_undo_stack(
+    blf_flow, tmp_path, remembered, dialogs
+):
+    """取消导入不得清空撤销栈（合并前评审 P1-1）。
+
+    导入流程在替换数据前有 CAN 选库弹窗等**可取消**交互。若在弹窗之前
+    就清空撤销栈，用户点「取消」后：数据没换，撤销历史却没了 —— 既无法
+    撤销回导入前状态，也没有任何提示。
+
+    清栈必须与「数据真正被替换」同处（``_swap_loader``）。
+    """
+    host, manager, threads = blf_flow
+    blf, dbc = write_blf_pair(tmp_path, n=16, buses=(0,))
+    remembered(None)
+    dialogs["answers"] = [(QDialog.DialogCode.Rejected, None)]
+
+    manager.load_csv_file(str(blf))
+
+    assert host.loader is None, "取消后数据未替换"
+    assert host.undo_cleared == [], (
+        f"取消导入不得清空撤销栈，实际清空记录：{host.undo_cleared}"
+    )
+
+
 def test_cancelling_mid_scan_is_silent_and_drops_the_late_result(
     blf_flow, tmp_path, remembered, dialogs, monkeypatch
 ):

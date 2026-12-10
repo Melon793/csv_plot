@@ -237,7 +237,7 @@ def test_accept_with_valid_state(dialog):
 
 
 def test_viewbox_arrange_signal_reaches_host(plot_factory):
-    """右键「重排子图」→ ViewBox 信号 → 宿主窗口统一入口。"""
+    """ViewBox 重排信号 → 宿主窗口统一入口（菜单入口已撤，信号保留）。"""
     from PySide6.QtWidgets import QWidget
 
     calls: list = []
@@ -800,13 +800,19 @@ def test_grid_to_tray_growing_tray_settles_to_final_target(qapp):
 
     assert len(tray.chips) == cols + 1
     assert tray.minimumHeight() > min_before, "布局前提：多一张 chip 应换到第二行"
+    # 收拢动画在 end_drag 内同步创建：此刻还没派发事件，动画必然还在飞。
+    # 终点先快照成普通值——动画结束后 C++ 对象会被 deleteLater 掉，
+    # 事后再问 anim.endValue() 会抛 "Internal C++ object already deleted"。
     anim = tray._anims.get(token)
     assert anim is not None, "释放后同一帧内收拢动画应已存在"
+    end_value = anim.endValue()
     settle()
     index = list(tray.chips).index(token)
-    assert anim.endValue() == tray._chip_target(index), "终点必须是最终槽位"
+    target = tray._chip_target(index)
+    assert end_value == target, "终点必须是最终槽位"
+    # 等收拢真的走完（有完成信号），不等固定时长
     assert wait_until(
-        lambda: tray.chips[token].pos() == anim.endValue()
+        lambda: tray.chips[token].pos() == target
     ), "动画结束后 chip 应停在最终槽位"
     dlg.deleteLater()
     _dispose_wide(page)
@@ -814,7 +820,7 @@ def test_grid_to_tray_growing_tray_settles_to_final_target(qapp):
 
 def test_tray_to_grid_shrinking_tray_settles_to_final_icon_target(qapp):
     """托盘→空格且托盘减行/棋盘变高：收拢终点=最终 _icon_target。"""
-    from tests.fixtures.waits import settle
+    from tests.fixtures.waits import settle, wait_until
 
     dlg, page = _open_wide_tray_dialog()
     board, tray = dlg._board, dlg._tray_panel
@@ -840,10 +846,20 @@ def test_tray_to_grid_shrinking_tray_settles_to_final_icon_target(qapp):
     dlg.end_drag(release)
 
     assert tray.minimumHeight() < min_before, "布局前提：少一张 chip 应减行"
-    settle()
+    # 收拢动画在 end_drag 内同步创建（几何已随托盘减行落定）：此刻还没派发
+    # 事件，动画必然还在飞。终点先快照成普通值——动画结束后 C++ 对象会被
+    # deleteLater 掉，事后再问 anim.endValue() 会抛 "already deleted"，
+    # 而隔一段时间回查 _anims 又会拿到 None（动画已结束被摘掉）。
     anim = board._anims.get(token)
-    assert anim is not None
-    assert anim.endValue() == board._icon_target(empty)
+    assert anim is not None, "释放后同一帧内收拢动画应已存在"
+    end_value = anim.endValue()
+    # 等收拢真的走完（有完成信号），不等固定时长：动画一开始就把 icon 摆到
+    # 起点，落到终点才算收拢结束。
+    assert wait_until(
+        lambda: board.icons[token].pos() == board._icon_target(empty)
+    ), "收拢结束后 icon 应停在最终 _icon_target"
+    # 终点必须始终等于最终 _icon_target：几何若在收拢之后才落定，这里会露馅
+    assert end_value == board._icon_target(empty), "收拢终点必须等于最终 _icon_target"
     dlg.deleteLater()
     _dispose_wide(page)
 

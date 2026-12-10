@@ -283,7 +283,7 @@ def test_the_cursor_can_be_toggled_over_a_blf_curve(
     qtbot.keyClick(mw, Qt.Key_R, Qt.KeyboardModifier.ControlModifier)
     qapp.processEvents()
     assert mw.cursor_btn.isChecked(), "Ctrl+R 应打开游标"
-    assert mw.cursor_btn.text() == "隐藏游标"
+    assert mw.cursor_btn.text() == "游标", "按钮文案恒为「游标」，状态看勾选态"
     assert len(pw.curves) == 1, "游标开关不该动曲线"
     assert not dialog_stubs["critical"]
 

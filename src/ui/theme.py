@@ -22,7 +22,11 @@
 「修改布局」15 枚网格方块的三态色（当前布局与将要切换同框，原生布尔态表达
 不了）；tab 条 ×/＋ 的扁平 glyph＋hover 灰圆底（IDE tab strip 语言，与原生
 bevel/autoRaise 冲突，D-g——例外覆盖字形＋hover 壳整体）；_ColorSwatch 选中环
-（当前色通道）；_StatusSegment（状态栏内容面，palette hover）。输入类 QSS
+（当前色通道）；_StatusSegment（状态栏内容面，palette hover）；左栏顶部工具条
+（多开/？/«）与折叠态 rail 的 » 芯片——复用绘图区顶栏**同一个描边壳变体**
+（``widgets/ribbon_button.RibbonButton`` bar 变体），不新增第二套壳语言，
+只是把顶栏既有壳扩展到左栏同位置的同款按钮；原生 mac 大按钮（32px 高）
+无法与 28px 顶栏逐像素同高同位（整行 44px vs 32px）。输入类 QSS
 （搜索框/抽屉输入框）在按钮 scope 之外，不属本判据管辖。
 """
 
@@ -181,7 +185,7 @@ ON_ACCENT = on_accent_for(ACCENT)
 # QSS padding **不是 1:1**，各平台叠的底座不同（实测"文字墨迹→可见边框"）：
 #   macOS   1px 2px → 6.5 / 6.5 / 6.5 / 6.5 pt
 #   Windows 1px 2px → 6 / 7 / 6 / 8 px @96dpi（windowsvista，12px 字体）
-# Windows 侧更紧（win10_env 实测），改数值前两个平台都要量，别按声明值想象。
+# Windows 侧更紧（Windows 10 验证机实测），改数值前两个平台都要量，别按声明值想象。
 #
 # 刻意**不画边框和圆角**：QToolTip 的浮层是不透明方窗（实测
 # WA_TranslucentBackground=False、windowOpacity=0.949），自绘圆角会在方窗里露出

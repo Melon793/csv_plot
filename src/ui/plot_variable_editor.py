@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+import weakref
 from collections import Counter
 from PySide6.QtCore import (
     QEvent,
@@ -71,6 +72,15 @@ from src.ui.widgets.curve_style_panel import exec_curve_panel
 from src.ui.widgets.variable_search_bar import VariableSearchBar
 
 logger = get_logger(__name__)
+
+#: 打开中的编辑器实例（弱引用集合）：撤销回放后要按名恢复表格选中。
+#: 编辑器是非模态 Tool 窗口且每次新建实例，故可能同时有多个。
+_OPEN_EDITORS: "weakref.WeakSet[PlotVariableEditorDialog]" = weakref.WeakSet()
+
+
+def open_editors() -> list:
+    """当前打开（未销毁）的编辑器实例。"""
+    return [editor for editor in _OPEN_EDITORS if widget_alive(editor)]
 
 # 绘制方式 / 数据点下拉选项（itemData 存 data_types 常量，变更时取
 # currentData() 直接透传给 MultiCurveManager）
@@ -390,6 +400,7 @@ class PlotVariableEditorDialog(QDialog):
     def __init__(self, plot_widget, parent=None):
         super().__init__(parent)
         self.plot_widget = plot_widget
+        _OPEN_EDITORS.add(self)
         self.setWindowTitle("绘图变量编辑器")
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setModal(False)
@@ -398,9 +409,6 @@ class PlotVariableEditorDialog(QDialog):
         # closeEvent 与 QDialog 默认关闭链触发的 done() 可能先后收口；
         # 两个入口都调用 _teardown，用一次性守卫保证信号只断一次。
         self._teardown_done = False
-
-        # 最近一次排序前的行序快照（单层，供"撤销上次排序"回退）
-        self._last_sort_order: list[str] | None = None
 
         # 固定列（显示/样式/Factor/Offset）是否已完成首次内容自适应：
         # 仅首帧数据填充后执行一次，后续 reload 不重算（尊重用户手动拖拽）
@@ -465,6 +473,7 @@ class PlotVariableEditorDialog(QDialog):
                 validity=getattr(main_window, "data_validity", None) or {},
                 plot_widget=self.plot_widget,
                 parent=self,
+                loader=main_window.loader,
             )
             self.search_bar.variable_selected.connect(self._on_variable_selected)
             self.search_bar.variable_removed.connect(self._on_variable_removed)
@@ -784,6 +793,7 @@ class PlotVariableEditorDialog(QDialog):
             var_names=list(loader.var_names),
             units=units,
             validity=getattr(main_window, "data_validity", None) or {},
+            loader=loader,
         )
 
     def _on_variable_selected(self, var_name: str):
@@ -793,13 +803,22 @@ class PlotVariableEditorDialog(QDialog):
           保证不会重复添加，此处抑制底层 warning 避免双重提示（双保险）
         - 表格刷新由 curves_changed 信号触发增量更新，无需显式调用
         """
-        success = self.plot_widget.add_variable_to_plot(
-            var_name, show_duplicate_warning=False
+        from src.ui.undo_commands import (
+            CurveAddCommand,
+            push_asset_command,
+            snapshot_plot_assets,
         )
+
+        pw = self.plot_widget
+        before = snapshot_plot_assets(pw)
+        success = pw.add_variable_to_plot(var_name, show_duplicate_warning=False)
         if success:
             # 标记为"本次刚添加"：增量更新样式（置灰），列表不重建不跳动
             if self.search_bar is not None:
                 self.search_bar.mark_added(var_name)
+            push_asset_command(
+                pw.window(), pw, before, CurveAddCommand, f"新增曲线 {var_name}"
+            )
         else:
             # 失败分支仅记录日志（不弹框）：正常路径下搜索栏已跳过已添加项，
             # 失败多见于陈旧快照等异常场景（如重载中间态），便于排查
@@ -829,7 +848,20 @@ class PlotVariableEditorDialog(QDialog):
             return
         # 选中该行并复用核心删除逻辑（不含会话重置）
         select_table_row(self.var_table, target_row)
-        self._remove_selected_variable_impl()
+        removed, before = self._remove_selected_variable_impl()
+        if removed and before is not None:
+            from src.ui.undo_commands import (
+                CurveRemoveCommand,
+                push_asset_command,
+            )
+
+            push_asset_command(
+                self.plot_widget.window(),
+                self.plot_widget,
+                before,
+                CurveRemoveCommand,
+                f"删除曲线 {removed[0]}" if len(removed) == 1 else f"删除 {len(removed)} 条曲线",
+            )
         self.update_button_states()
         # 标记为"本次刚移除"：增量更新标记，变量回原位
         if self.search_bar is not None:
@@ -1434,12 +1466,19 @@ class PlotVariableEditorDialog(QDialog):
         if len(order) <= 1:
             return
 
+        from src.ui.undo_commands import (
+            CurveOrderCommand,
+            push_asset_command,
+            snapshot_plot_assets,
+        )
+
+        pw = self.plot_widget
+        before = snapshot_plot_assets(pw)
         order[current_row], order[target_row] = order[target_row], order[current_row]
-        # 手动移动后行序已变，"撤销上次排序"快照失效，作废之
-        self._last_sort_order = None
         self._apply_curve_order(order)
         self.load_current_curves()
         select_table_row(self.var_table, target_row)
+        push_asset_command(pw.window(), pw, before, CurveOrderCommand, "调整行序")
 
     def _apply_curve_order(self, new_order: list[str]):
         """根据给定顺序重排plot中的曲线"""
@@ -1453,7 +1492,11 @@ class PlotVariableEditorDialog(QDialog):
         for name, info in self.plot_widget.curves.items():
             if name not in reordered:
                 reordered[name] = info
-        self.plot_widget.curves = reordered
+        # 原地重排：换掉 dict 对象会让持有旧引用的订阅者永久失效
+        # （撤销回放也依赖同一 dict 对象，见 undo_commands.restore_plot_assets）
+        curves = self.plot_widget.curves
+        curves.clear()
+        curves.update(reordered)
         self.plot_widget.update_legend()
         # 立即刷新光标显示顺序
         self.plot_widget._clear_cursor_items()
@@ -1474,10 +1517,6 @@ class PlotVariableEditorDialog(QDialog):
         act_sel.triggered.connect(
             lambda: self._sort_variables(descending=False, selected_only=True)
         )
-        menu.addSeparator()
-        act_undo = menu.addAction("撤销上次排序")
-        act_undo.setData("undo")
-        act_undo.triggered.connect(self._undo_last_sort)
 
     def _update_sort_menu_actions(self, menu: QMenu):
         """排序菜单弹出前刷新各动作可用态"""
@@ -1488,8 +1527,6 @@ class PlotVariableEditorDialog(QDialog):
                 action.setEnabled(self.var_table.rowCount() >= 2)
             elif act == "sel":
                 action.setEnabled(len(selected_rows) >= 2)
-            elif act == "undo":
-                action.setEnabled(self._last_sort_order is not None)
 
     def _show_table_context_menu(self, pos):
         """旧右键入口薄壳（撤入口不撤实现）：委托合并单槽 _on_row_context_menu。"""
@@ -1520,9 +1557,8 @@ class PlotVariableEditorDialog(QDialog):
 
         - 全列表排序：所有行参与；失效占位行由 load_current_curves 置回尾部
         - 仅排序选中行：选中行只在其占用的位置槽内重排，未选中行位置不变
-        - 排序前记录单层行序快照供"撤销上次排序"；对已有序列表重复排序时
-          提前返回，不覆盖快照
         - 排序后选中跟随行移动（按变量名恢复选中）
+        - 排序入统一撤销栈（行序是一条栈命令，不再有单层「撤销上次排序」）
         """
         order = self._table_order()
         if len(order) < 2:
@@ -1543,22 +1579,25 @@ class PlotVariableEditorDialog(QDialog):
             new_order = sorted(order, key=natural_sort_key, reverse=descending)
         if new_order == order:
             return
-        self._last_sort_order = order
+        from src.ui.undo_commands import (
+            CurveOrderCommand,
+            push_asset_command,
+            snapshot_plot_assets,
+        )
+
+        pw = self.plot_widget
+        before = snapshot_plot_assets(pw)
         self._apply_curve_order(new_order)
         self.load_current_curves()
         self._reselect_rows_by_names(selected_names)
         self.update_button_states()
-
-    def _undo_last_sort(self):
-        """回退到最近一次排序前的行序（快照用后即清，单层撤销）"""
-        if not self._last_sort_order:
-            return
-        selected_names = self._selected_var_names()
-        self._apply_curve_order(list(self._last_sort_order))
-        self._last_sort_order = None
-        self.load_current_curves()
-        self._reselect_rows_by_names(selected_names)
-        self.update_button_states()
+        push_asset_command(
+            pw.window(),
+            pw,
+            before,
+            CurveOrderCommand,
+            "按名称降序排列" if descending else "按名称升序排列",
+        )
 
     def _reselect_rows_by_names(self, names: set[str]):
         """按变量名集合恢复选中行（排序后选中跟随）"""
@@ -1653,8 +1692,26 @@ class PlotVariableEditorDialog(QDialog):
 
     def _on_legend_name_changed(self, var_name: str, edit: QLineEdit):
         """Legend 名提交：空串=恢复默认（共享入口，播报 parity）。"""
-        self.plot_widget._multi_curve_manager.apply_curve_display_name(
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        target = pw.curves.get(var_name)
+        if target is None:
+            target = (getattr(pw, "invalid_curves", {}) or {}).get(var_name)
+        if target is None:
+            return
+        before = {"display_name": getattr(target, "display_name", "")}
+        changed = self.plot_widget._multi_curve_manager.apply_curve_display_name(
             var_name, edit.text().strip()
+        )
+        if not changed:
+            return
+        after = {"display_name": getattr(target, "display_name", "")}
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"修改 {var_name} 显示名", pw, var_name, before, after
+            ),
         )
 
     def _on_transform_changed(self, var_name: str):
@@ -1666,10 +1723,31 @@ class PlotVariableEditorDialog(QDialog):
         o_edit = self.var_table.cellWidget(row, 5)
         if f_edit is None or o_edit is None:
             return
-        self.plot_widget._multi_curve_manager.apply_curve_transform(
+        pw = self.plot_widget
+        ci = pw.curves.get(var_name)
+        if ci is None:
+            return
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        before = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        changed = self.plot_widget._multi_curve_manager.apply_curve_transform(
             var_name, f_edit.value(), o_edit.value()
         )
-        ci = self.plot_widget.curves.get(var_name)
+        if not changed:
+            return
+        after = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"修改 {var_name} 换算", pw, var_name, before, after
+            ),
+        )
         if ci is not None:
             # 统一回写规范文本（去尾零/夹紧）；聚焦中的框由 set_value 自行跳过
             f_edit.set_value(getattr(ci, "factor", 1.0))
@@ -1714,16 +1792,61 @@ class PlotVariableEditorDialog(QDialog):
         menu.deleteLater()
         if var_name is None:
             return
-        mcm = self.plot_widget._multi_curve_manager
         if chosen is act_name:
-            mcm.apply_curve_display_name(var_name, "")
+            self._reset_display_name(var_name)
         elif chosen is act_xf:
-            mcm.apply_curve_transform(var_name, 1.0, 0.0)
+            self._reset_transform(var_name)
         elif chosen is act_all:
-            mcm.apply_curve_display_name(var_name, "")
-            mcm.apply_curve_transform(var_name, 1.0, 0.0)
+            self._reset_display_name(var_name)
+            self._reset_transform(var_name)
         elif chosen is act_copy:
             QApplication.clipboard().setText(var_name)
+
+    def _reset_display_name(self, var_name: str) -> None:
+        """右键「重置显示名」：清空自定义名并入撤销栈。"""
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        target = pw.curves.get(var_name)
+        if target is None:
+            target = (getattr(pw, "invalid_curves", {}) or {}).get(var_name)
+        if target is None:
+            return
+        before = {"display_name": getattr(target, "display_name", "")}
+        if not pw._multi_curve_manager.apply_curve_display_name(var_name, ""):
+            return
+        after = {"display_name": getattr(target, "display_name", "")}
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"重置 {var_name} 显示名", pw, var_name, before, after
+            ),
+        )
+
+    def _reset_transform(self, var_name: str) -> None:
+        """右键「重置变换」：factor=1 / offset=0 并入撤销栈。"""
+        from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
+
+        pw = self.plot_widget
+        ci = pw.curves.get(var_name)
+        if ci is None:
+            return
+        before = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        if not pw._multi_curve_manager.apply_curve_transform(var_name, 1.0, 0.0):
+            return
+        after = {
+            "factor": getattr(ci, "factor", 1.0),
+            "offset": getattr(ci, "offset", 0.0),
+        }
+        push_undo_command(
+            pw.window(),
+            CurveDisplayCommand(
+                f"重置 {var_name} 换算", pw, var_name, before, after
+            ),
+        )
 
     @staticmethod
     def _draw_mode_tooltip(curve_info) -> str:
@@ -1737,42 +1860,6 @@ class PlotVariableEditorDialog(QDialog):
                 "手动选择其他方式后以手动为准"
             )
         return ""
-
-    def _on_draw_mode_changed(self, var_name: str, draw_mode, label: str):
-        """绘制方式下拉变更：委托 MultiCurveManager 应用到曲线。"""
-        if draw_mode is None or var_name not in self.plot_widget.curves:
-            return
-        applied = self.plot_widget._multi_curve_manager.apply_curve_draw_mode(
-            var_name, draw_mode
-        )
-        if applied:
-            logger.debug(
-                "[EDITOR] 绘制方式变更: var=%s, mode=%s", var_name, draw_mode
-            )
-            self._notify_style_change(var_name, f"绘制方式（{label}）")
-
-    def _on_symbol_policy_changed(self, var_name: str, policy, label: str):
-        """数据点下拉变更：委托 MultiCurveManager 应用到曲线。"""
-        if policy is None or var_name not in self.plot_widget.curves:
-            return
-        applied = self.plot_widget._multi_curve_manager.apply_curve_symbol_policy(
-            var_name, policy
-        )
-        if applied:
-            logger.debug(
-                "[EDITOR] symbol 策略变更: var=%s, policy=%s", var_name, policy
-            )
-            self._notify_style_change(var_name, f"数据点显示（{label}）")
-
-    def _notify_style_change(self, var_name: str, what: str):
-        """样式类变更的状态栏回执（编辑器是顶层 Tool 窗，经 pw 取宿主）。"""
-        pw = self.plot_widget
-        if pw is None:
-            return
-        main_window = pw.window()
-        show = getattr(main_window, "_show_status_message", None)
-        if callable(show):
-            show(f"已更新 {var_name} 的{what}")
 
     def _add_invalid_to_table(self, var_name, ref):
         """添加失效占位行到表格（§6.3）
@@ -1840,15 +1927,44 @@ class PlotVariableEditorDialog(QDialog):
             "[EDITOR] _on_checkbox_changed: var=%s, visible=%s", var_name, is_visible
         )
 
-        if var_name in self.plot_widget.curves:
-            self.plot_widget._multi_curve_manager.apply_curve_visibility(
+        from src.ui.undo_commands import (
+            CurveVisibleCommand,
+            push_undo_command,
+        )
+
+        pw = self.plot_widget
+        if var_name in pw.curves:
+            before = pw.curves[var_name].visible
+            if self.plot_widget._multi_curve_manager.apply_curve_visibility(
                 var_name, is_visible
-            )
+            ):
+                push_undo_command(
+                    pw.window(),
+                    CurveVisibleCommand(
+                        f"切换 {var_name} 显隐",
+                        pw,
+                        var_name,
+                        before,
+                        is_visible,
+                    ),
+                )
             return
 
         invalid = getattr(self.plot_widget, "invalid_curves", None)
         if invalid and var_name in invalid:
+            before = invalid[var_name].visible_preference
             invalid[var_name].visible_preference = is_visible
+            if before != is_visible:
+                push_undo_command(
+                    pw.window(),
+                    CurveVisibleCommand(
+                        f"切换 {var_name} 显隐",
+                        pw,
+                        var_name,
+                        before,
+                        is_visible,
+                    ),
+                )
 
     def on_selection_changed(self):
         """选择改变时的处理：按钮态 + 底部来源提示（R6）。"""
@@ -1958,6 +2074,7 @@ class PlotVariableEditorDialog(QDialog):
         if self._teardown_done:
             return
         self._teardown_done = True
+        _OPEN_EDITORS.discard(self)
         try:
             self.plot_widget.curves_changed.disconnect(
                 self._on_curves_changed_incremental
@@ -1988,13 +2105,27 @@ class PlotVariableEditorDialog(QDialog):
         与搜索栏移除的键盘行为不一致），
         应改调 _remove_selected_variable_impl + mark_removed（见 _on_variable_removed）。
         """
-        self._remove_selected_variable_impl()
+        from src.ui.undo_commands import (
+            CurveRemoveCommand,
+            push_asset_command,
+        )
+
+        pw = self.plot_widget
+        removed, before = self._remove_selected_variable_impl()
+        if removed and before is not None:
+            push_asset_command(
+                pw.window(),
+                pw,
+                before,
+                CurveRemoveCommand,
+                f"删除曲线 {removed[0]}" if len(removed) == 1 else f"删除 {len(removed)} 条曲线",
+            )
         self.update_button_states()
         # 删除变量 → 重置搜索会话（增量刷新已添加样式，不跳顶）
         if self.search_bar is not None:
             self.search_bar.reset_session()
 
-    def _remove_selected_variable_impl(self):
+    def _remove_selected_variable_impl(self, *, is_user: bool = True):
         """删除选中行的核心逻辑（不含会话重置）
 
         供 remove_selected_variable（表格删除按钮）和 _on_variable_removed
@@ -2004,10 +2135,15 @@ class PlotVariableEditorDialog(QDialog):
 
         plot 侧删除委托 remove_variables_from_plot（批量、单次刷新链、
         不 emit，防信号回环），编辑器仅保留表格行删除/选中迁移/删空 emit。
+
+        ``is_user=False`` 为程序化调用：不抓撤销前态（也就无从入栈）。
+        返回 (实际删除的变量名, 删除前的资产快照)；程序化路径快照为 None。
         """
+        from src.ui.undo_commands import snapshot_plot_assets
+
         selected_items = self.var_table.selectedItems()
         if not selected_items:
-            return
+            return [], None
 
         # 获取所有选中的行号
         selected_rows = set()
@@ -2027,8 +2163,10 @@ class PlotVariableEditorDialog(QDialog):
             if var_name:
                 selected_names.append(var_name)
 
+        before = snapshot_plot_assets(self.plot_widget) if is_user else None
+
         # plot 侧批量移除（轻量删除 + 末尾一次完整刷新链，不 emit）
-        self.plot_widget.remove_variables_from_plot(selected_names)
+        removed = self.plot_widget.remove_variables_from_plot(selected_names)
 
         # 从表格中移除（从后往前，避免行号变化）
         for row in sorted(selected_rows, reverse=True):
@@ -2051,6 +2189,7 @@ class PlotVariableEditorDialog(QDialog):
         # 部分删除不 emit，避免与编辑器自身行删除双刷新形成回环）
         if not self.plot_widget.curves:
             self.plot_widget.curves_changed.emit()
+        return removed, before
 
     def clear_all_variables(self):
         """清空所有变量（统一版）
@@ -2078,6 +2217,11 @@ class PlotVariableEditorDialog(QDialog):
             self.plot_widget.remove_variables_from_plot(
                 list(self.plot_widget.curves) + list(invalid)
             )
+            # 清空全部变量是破坏性批量动作（与「清空当前页」同族，需求 D3）：
+            # 不入撤销栈，但旧命令一律作废 → 清栈。
+            clear_undo = getattr(self.plot_widget.window(), "_clear_undo_stack", None)
+            if callable(clear_undo):
+                clear_undo("清空所有变量")
 
             # 清空表格
             self.var_table.setRowCount(0)
@@ -2100,6 +2244,12 @@ class PlotVariableEditorDialog(QDialog):
 
         pw = self.plot_widget
         changed = 0
+        from src.ui.undo_commands import (
+            CurveColorResetCommand,
+            push_undo_command,
+        )
+
+        before = {name: ci.color for name, ci in pw.curves.items()}
         # 批量窗口：逐条改色只刷自身，收尾 emit 一次（评审 P1-10）
         previous_batch = getattr(pw, "_batch_adding", False)
         pw._batch_adding = True
@@ -2113,6 +2263,14 @@ class PlotVariableEditorDialog(QDialog):
             pw._batch_adding = previous_batch
         if changed:
             pw.curves_changed.emit()
+            after = {name: ci.color for name, ci in pw.curves.items()}
+            if after != before:
+                push_undo_command(
+                    pw.window(),
+                    CurveColorResetCommand(
+                        f"重排 {changed} 条曲线颜色", pw, before, after
+                    ),
+                )
 
         # 重新加载表格以更新颜色显示
         selected_row = self._get_selected_row()
@@ -2168,13 +2326,32 @@ class PlotVariableEditorDialog(QDialog):
         )
 
         if color.isValid():
+            from src.ui.undo_commands import (
+                CurveStyleCommand,
+                push_undo_command,
+                style_state,
+            )
+
+            pw = self.plot_widget
+            ci = pw.curves.get(var_name)
+            before = {}
+            if ci is not None:
+                before = {var_name: style_state(ci)}
             updated = self._apply_color_to_curve(var_name, color.name())
             # 更新表格样式格色块（仅当颜色实际应用时；变量已删则不刷）
             if updated:
                 style_cell = self.var_table.cellWidget(row, 3)
-                ci = self.plot_widget.curves.get(var_name)
+                ci = pw.curves.get(var_name)
                 if style_cell is not None and ci is not None:
                     style_cell.set_state(color.name(), _style_summary(ci))
+                after = {var_name: style_state(ci)}
+                if after != before:
+                    push_undo_command(
+                        pw.window(),
+                        CurveStyleCommand(
+                            f"修改 {var_name} 颜色", pw, before, after
+                        ),
+                    )
 
     def dragEnterEvent(self, event):
         """拖拽进入事件"""
@@ -2212,6 +2389,15 @@ class PlotVariableEditorDialog(QDialog):
         """拖拽放下事件，支持单个或多个变量同时拖入"""
         if event.mimeData().hasText():
             var_names = parse_var_names_from_mimedata(event.mimeData())
+            from src.ui.undo_commands import (
+                CurveAddCommand,
+                push_asset_command,
+                snapshot_plot_assets,
+            )
+
+            pw = self.plot_widget
+            before = snapshot_plot_assets(pw)
+            added: list[str] = []
 
             if len(var_names) > 1:
                 # 多个变量：批量添加
@@ -2228,6 +2414,7 @@ class PlotVariableEditorDialog(QDialog):
                     success = self.plot_widget.add_variable_to_plot(var_name)
                     if success:
                         success_count += 1
+                        added.append(var_name)
                     else:
                         failed_vars.append(var_name)
 
@@ -2259,9 +2446,22 @@ class PlotVariableEditorDialog(QDialog):
 
                 # 添加变量到绘图
                 success = self.plot_widget.add_variable_to_plot(var_name)
+                if success:
+                    added.append(var_name)
                 # 表格刷新由 curves_changed 信号触发增量更新，无需显式调用
                 if not success:
                     QMessageBox.warning(self, "错误", f"无法添加变量 {var_name}")
+
+            if added:
+                push_asset_command(
+                    pw.window(),
+                    pw,
+                    before,
+                    CurveAddCommand,
+                    f"新增曲线 {added[0]}"
+                    if len(added) == 1
+                    else f"新增 {len(added)} 条曲线",
+                )
 
             event.acceptProposedAction()
         else:

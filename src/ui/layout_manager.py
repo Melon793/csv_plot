@@ -794,7 +794,7 @@ class LayoutManager(MainWindowBaseManager):
 
     def toggle_mark_region(self, checked):
         if checked:
-            self.mw.mark_region_btn.setText("关闭标记")
+            # 按钮文案恒为「标记」：勾选态由 accent 字色 + 浅底双通道表达。
             self.mw.mark_region_btn.setChecked(True)
             if len(self.mw.plot_widgets) == 0:
                 self.mw.mark_region_btn.setChecked(False)
@@ -849,7 +849,6 @@ class LayoutManager(MainWindowBaseManager):
             self.mw.mark_stats_window.showNormal()
             self.request_mark_stats_refresh(immediate=True)
         else:
-            self.mw.mark_region_btn.setText("标记区域")
             self.mw.mark_region_btn.setChecked(False)
             pages = list(getattr(self.mw, "pages", []) or [])
             current = getattr(self.mw, "current_page", None)
@@ -1088,7 +1087,33 @@ class LayoutManager(MainWindowBaseManager):
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             r, c = dlg.values()
-            self.set_plots_visible(r, c, page=target)
+            from src.ui.undo_commands import (
+                PageVisibilityCommand,
+                clear_undo_stack,
+                push_undo_command,
+                snapshot_page_layout,
+            )
+
+            # 行列变更入撤销栈（页级结构命令，需求 v0.7 §5.1 #7）
+            before = snapshot_page_layout(target)
+            try:
+                self.set_plots_visible(r, c, page=target)
+            except Exception:
+                logger.exception("[LAYOUT] 调整可见行列失败")
+                self.mw._broadcast("调整可见行列失败，详见日志", level="warn")
+                # 落地中途失败：页面的行列/容器已被改了一部分，栈里的旧快照
+                # 与现场已对不上 → 必须清栈（需求 FR8：禁止「既不入栈也不清
+                # 栈」），否则后续撤销会恢复到与现场不符的旧状态。
+                clear_undo_stack(self.mw, "调整可见行列失败")
+                return
+            after = snapshot_page_layout(target)
+            if before is not None and after is not None and after != before:
+                push_undo_command(
+                    self.mw,
+                    PageVisibilityCommand(
+                        f"调整可见行列 {r}×{c}", target, before, after
+                    ),
+                )
             if hasattr(self.mw, 'plot_config_manager'):
                 self.mw.plot_config_manager.save_auto_save(self.mw)
         dlg.deleteLater()
@@ -1138,6 +1163,10 @@ class LayoutManager(MainWindowBaseManager):
             unlock = getattr(self.mw, "set_x_axis_locked", None)
             if unlock is not None:
                 unlock(False, reason="时间基准已改变")
+            # 时间基准变了，曲线数据域全变：旧命令一律作废（需求 §2.2 / FR8）
+            from src.ui.undo_commands import clear_undo_stack
+
+            clear_undo_stack(self.mw, "时间修正")
         self.mw.factor = new_factor
         self.mw.offset = new_offset
         self.mw._is_time_correction_active = True
@@ -1369,6 +1398,10 @@ class LayoutManager(MainWindowBaseManager):
         if page is None or not hasattr(page, "build_matrix"):
             logger.warning("[LAYOUT] create_subplots_matrix: 当前没有可用页，忽略")
             return
+        from src.ui.undo_commands import clear_undo_stack
+
+        # 建矩阵改了页级结构：旧命令一律作废（需求 §2.2 / FR8）
+        clear_undo_stack(self.mw, "建立子图矩阵")
         page.build_matrix(m, n, deps=getattr(page, "services", None))
 
     def set_row_height(self, row: int, percentage: int) -> None:

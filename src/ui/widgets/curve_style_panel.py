@@ -616,6 +616,8 @@ def apply_curve_panel_picks(pw, var_name: str, picked: dict[str, str]) -> None:
     单选语义（任一选择即关菜单）：dict 最多一个键，用 if/elif 表达。
     复查归属（打开期间曲线可能被 reload/编辑器删除）+ 同值 no-op；
     应用走 MultiCurveManager 三个共享入口，成功后状态栏播报。
+
+    样式改动入统一撤销栈（需求 v0.7 §5.1 #5）。
     """
     if var_name not in pw.curves:
         return
@@ -623,6 +625,10 @@ def apply_curve_panel_picks(pw, var_name: str, picked: dict[str, str]) -> None:
     main_window = pw.window()
     show = getattr(main_window, "_show_status_message", None)
     mcm = pw._multi_curve_manager
+
+    from src.ui.undo_commands import CurveStyleCommand, push_undo_command, style_state
+
+    before = {var_name: style_state(ci)}
 
     if "color" in picked:
         value = picked["color"]
@@ -653,6 +659,17 @@ def apply_curve_panel_picks(pw, var_name: str, picked: dict[str, str]) -> None:
         ):
             if callable(show):
                 show(f"已切换 {var_name} 样式：{LINE_PRESET_LABELS[value]}")
+
+    after_ci = pw.curves.get(var_name)
+    if after_ci is not None:
+        after = {var_name: style_state(after_ci)}
+        if after != before:
+            push_undo_command(
+                main_window,
+                CurveStyleCommand(
+                    f"修改 {var_name} 样式", pw, before, after
+                ),
+            )
 
 
 def exec_curve_panel(pw, var_name: str, global_pos: QPoint) -> None:
@@ -706,10 +723,20 @@ def exec_curve_panel(pw, var_name: str, global_pos: QPoint) -> None:
     color_name = color.name()
 
     # 对话框关闭后二次复查 + 同色 no-op
-    if var_name not in pw.curves or pw.curves[var_name].color == color_name:
+    ci_now = pw.curves.get(var_name)
+    if ci_now is None or ci_now.color == color_name:
         return
+    from src.ui.undo_commands import CurveStyleCommand, push_undo_command, style_state
+
+    before = {var_name: style_state(ci_now)}
     if pw._multi_curve_manager.apply_curve_color(var_name, color_name):
         main_window = pw.window()
+        after = {var_name: style_state(pw.curves[var_name])}
+        if after != before:
+            push_undo_command(
+                main_window,
+                CurveStyleCommand(f"修改 {var_name} 颜色", pw, before, after),
+            )
         show = getattr(main_window, "_show_status_message", None)
         if callable(show):
             show(f"已修改 {var_name} 颜色")

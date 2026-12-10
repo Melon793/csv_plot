@@ -23,7 +23,9 @@ from src.ui.drag_drop import build_var_mimedata
 from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
 from src.ui.identity_labels import (
     bare_name,
+    copy_bare_names,
     identity_line,
+    load_original_name_index,
     source_short_label,
 )
 from src.ui.tooltip_text import identity_tooltip
@@ -36,7 +38,9 @@ from src.ui.variable_actions import (
 logger = get_logger(__name__)
 
 
-def selection_summary(loader, names, units, source_index=None) -> tuple[str, str]:
+def selection_summary(
+    loader, names, units, source_index=None, name_index=None
+) -> tuple[str, str]:
     """R5 信息条：返回 ``(单行摘要, 完整 tooltip)``。
 
     单选：只给列表里看不到的来源信息 ``ecu · device · group``（值，
@@ -52,7 +56,7 @@ def selection_summary(loader, names, units, source_index=None) -> tuple[str, str
 
     def _line(name: str) -> str:
         info = index.get(name) or {}
-        parts = [bare_name(name, loader)]
+        parts = [bare_name(name, loader, index=name_index)]
         for key in ("ecu", "device", "group"):
             value = str(info.get(key) or "").strip()
             if value:
@@ -180,6 +184,15 @@ class NoHoverDelegate(QStyledItemDelegate):
         if not original_name:
             return
 
+        # C3：同名兄弟追加来源短标签。只画在界面上 —— UserRole+3 仍是纯
+        # 裸名，搜索与排序都以裸名为准。
+        internal_name = index.data(Qt.ItemDataRole.UserRole + 1)
+        badge = ""
+        if internal_name:
+            getter = getattr(table_widget, "source_badge", None)
+            if callable(getter):
+                badge = getter(internal_name)
+
         # 如果有效性标识，绘制彩色方块
         text_rect = option.rect
         if color:
@@ -203,7 +216,7 @@ class NoHoverDelegate(QStyledItemDelegate):
             text_rect = option.rect.adjusted(6, 0, -6, 0)
 
         # 绘制文本
-        self._draw_text(painter, option, original_name, text_rect)
+        self._draw_text(painter, option, f"{original_name}{badge}", text_rect)
 
     def _draw_text_column(self, painter, option, index):
         """绘制普通文本列（单位、序号）"""
@@ -267,6 +280,11 @@ class MyTableWidget(QTableWidget):
         self._row_display_names = []  # 裸名（R5 搜索 / 展示用）
         self._loader = None
         self._source_index = {}
+        # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
+        self._name_index: dict = {}
+        # C3：裸名计数（>1 说明有同名兄弟，列表里要加来源徽标）
+        self._bare_counts: Counter = Counter()
         self._is_full_table = False  # 是否已填充全量表
         self._current_name_keywords = []
         self._current_unit_keywords = []
@@ -426,11 +444,15 @@ class MyTableWidget(QTableWidget):
             # R5：排序重建同样要写裸名显示角色，否则 delegate 回退内部名泄漏 _G
             name_item.setData(
                 Qt.ItemDataRole.UserRole + 3,
-                bare_name(original_name, self._loader),
+                bare_name(original_name, self._loader, index=self._name_index),
             )
             name_item.setToolTip(
                 identity_tooltip(
-                    self._loader, original_name, unit, self._source_index
+                    self._loader,
+                    original_name,
+                    unit,
+                    self._source_index,
+                    self._name_index,
                 )
             )
 
@@ -461,7 +483,7 @@ class MyTableWidget(QTableWidget):
         ]
         self._row_display_names = [
             self.item(row, 0).data(Qt.ItemDataRole.UserRole + 3)
-            or bare_name(name, self._loader)
+            or bare_name(name, self._loader, index=self._name_index)
             for row, name in enumerate(self._row_var_names)
         ]
 
@@ -477,6 +499,25 @@ class MyTableWidget(QTableWidget):
                 self._current_units,
                 source_filter=self._current_source_filter,
             )
+
+    def source_badge(self, name: str) -> str:
+        """同名兄弟的来源短标签徽标（" ·Dev1"）；非同名兄弟返回空串。
+
+        C3：组内重名修复后，同一通道组里多条通道裸名相同，光看名字分不
+        出是哪条总线。徽标只在「裸名重复」时出现，避免每行都挂一串噪声。
+        """
+        loader = self._loader
+        if loader is None:
+            return ""
+        if (
+            self._bare_counts.get(
+                bare_name(name, loader, index=self._name_index), 0
+            )
+            <= 1
+        ):
+            return ""
+        label = source_short_label(loader, name, self._source_index)
+        return f" ·{label}" if label else ""
 
     def _selected_var_names(self) -> list:
         """返回当前选中的变量名（按行去重，保持选择顺序）。"""
@@ -534,10 +575,14 @@ class MyTableWidget(QTableWidget):
         )
         menu.addAction(act_add_blank_plot)
 
-        # c. 复制变量名（复制所有选中变量名，用空格分隔）
+        # c. 复制变量名（复制所有选中变量的裸名，用空格分隔；R2）
         act_copy = QAction("复制变量名", menu)
         act_copy.triggered.connect(
-            lambda: QApplication.clipboard().setText(" ".join(selected_var_names))
+            lambda: QApplication.clipboard().setText(
+                copy_bare_names(
+                    self._loader, selected_var_names, index=self._name_index
+                )
+            )
         )
         menu.addAction(act_copy)
 
@@ -640,7 +685,7 @@ class MyTableWidget(QTableWidget):
         preview_pixmap = build_drag_pixmap(
             [
                 DragItem(
-                    bare_name(name, self._loader),
+                    bare_name(name, self._loader, index=self._name_index),
                     detail=source_short_label(
                         self._loader, name, self._source_index
                     )
@@ -719,6 +764,14 @@ class MyTableWidget(QTableWidget):
         self.setRowCount(len(var_names))
         self._loader = loader
         self._source_index = dict(source_index or {})
+        # 原始名索引快照：loader 关闭后 get_metadata 必然失败，此时靠查表
+        # 还原裸名（正则兜底会误剥合法通道名里的 _G 数字）
+        self._name_index = load_original_name_index(loader)
+        # C3：同名兄弟的裸名计数（决定是否追加来源徽标）
+        self._bare_counts = Counter(
+            bare_name(name, loader, index=self._name_index)
+            for name in var_names
+        )
 
         # 创建列表并排序: 先按validity降序, 然后按原顺序 (使用stable sort)
         items = list(
@@ -760,10 +813,13 @@ class MyTableWidget(QTableWidget):
             name_item.setData(Qt.ItemDataRole.UserRole + 1, name)
             # UserRole+3：界面显示文本 = 裸名（R5 纪律：永不显示 _G）
             name_item.setData(
-                Qt.ItemDataRole.UserRole + 3, bare_name(name, loader)
+                Qt.ItemDataRole.UserRole + 3,
+                bare_name(name, loader, index=self._name_index),
             )
             name_item.setToolTip(
-                identity_tooltip(loader, name, unit, self._source_index)
+                identity_tooltip(
+                    loader, name, unit, self._source_index, self._name_index
+                )
             )
 
             # 为所有item设置有效性数据（用于排序和delegate绘制彩色方块）
@@ -778,7 +834,8 @@ class MyTableWidget(QTableWidget):
 
         self._row_var_names = sorted_names
         self._row_display_names = [
-            bare_name(name, loader) for name in sorted_names
+            bare_name(name, loader, index=self._name_index)
+            for name in sorted_names
         ]
         self._is_full_table = True
 
@@ -814,7 +871,9 @@ class MyTableWidget(QTableWidget):
                     display = (
                         self._row_display_names[row]
                         if row < len(self._row_display_names)
-                        else bare_name(name, self._loader)
+                        else bare_name(
+                            name, self._loader, index=self._name_index
+                        )
                     )
                     name_lower = str(display).lower()
                     if not any(m.matches_lower(name_lower) for m in name_matchers):
@@ -853,6 +912,11 @@ class MyTableWidget(QTableWidget):
     def source_index(self) -> dict:
         """当前变量 → {device, ecu, group} 来源索引（只读副本）。"""
         return dict(self._source_index)
+
+    @property
+    def name_index(self) -> dict:
+        """当前「显示名 → 裸名」原始名索引（只读副本）。"""
+        return dict(self._name_index)
 
     def show_all_rows(self):
         """取消所有行隐藏，恢复全量表显示"""

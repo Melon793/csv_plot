@@ -23,6 +23,70 @@ def make_timeseries(
     return x, y
 
 
+def make_export_snapshot(
+    *,
+    revision: int = 1,
+    snapshot_id: str = "snapshot-demo",
+    source_width_px: float = 800.0,
+    source_height_px: float = 600.0,
+    x_range: tuple[float, float] = (0.0, 100.0),
+    y_range: tuple[float, float] = (40.0, 60.0),
+) -> object:
+    """构造单子图导出快照；所有身份和文字均为合成占位值。"""
+
+    from src.core.export_models import (
+        AxisSnapshot,
+        CaptureReason,
+        CurveSnapshot,
+        ExportScope,
+        ExportSnapshot,
+        LayoutSnapshot,
+        PlotSnapshot,
+        SourceSignature,
+    )
+
+    x, y = make_timeseries(n=60)
+    curve = CurveSnapshot(
+        curve_id="curve-demo",
+        var_name="speed",
+        x_data=x,
+        y_data=y,
+        display_name="Demo",
+        unit="m/s",
+    )
+    plot = PlotSnapshot(
+        plot_id="plot-demo",
+        curves=(curve,),
+        x_range=x_range,
+        y_range=y_range,
+        axis=AxisSnapshot(x_label="时间", y_label="数值", x_unit="s"),
+        title="Demo",
+    )
+    return ExportSnapshot(
+        snapshot_id=snapshot_id,
+        revision=revision,
+        data_version=0,
+        scope=ExportScope.CURRENT_PLOT,
+        plots=(plot,),
+        layout=LayoutSnapshot(
+            1,
+            1,
+            (1.0,),
+            ("plot-demo",),
+            source_width_px,
+            source_height_px,
+        ),
+        source_signature=SourceSignature(
+            0,
+            ("curve-demo",),
+            (("plot-demo", *x_range, *y_range),),
+            (1, 1, (1.0,)),
+            (int(source_width_px), int(source_height_px)),
+        ),
+        capture_reason=CaptureReason.OPENED,
+    )
+
+
 def write_csv(
     path: Path | str,
     *,
@@ -167,6 +231,7 @@ def write_mdf(
     with_enum: bool = True,
     with_string: bool = True,
     with_dup_group: bool = True,
+    with_within_group_dup: bool = False,
     with_single_shot_group: bool = False,
     with_empty_group: bool = False,
     with_attribution: bool = False,
@@ -194,6 +259,11 @@ def write_mdf(
             data_type=7），用于验证 is_numeric 的跨版本判定
         with_dup_group: 是否再写一个含同名通道 ``Press`` 的组，
             触发跨组重名的聚合改名（``Press_G1``）
+        with_within_group_dup: 是否再写一个**同一 channel group 内含两个
+            同名通道** ``Torque`` 的组，触发组内重名的聚合改名
+            （``Torque_G{gi}_{设备}``，无可用来源标识时退化为
+            ``Torque_G{gi}~{通道号}``）。通道名刻意用 ``Torque`` 而非
+            ``Press``，与跨组重名形态互不干扰
         with_single_shot_group: 是否写入 comment 含 ``SingleShotGroup`` 的组。
             MDFLazyLoader 会跳过这类组，用于验证过滤行为
         with_empty_group: 是否写入零长度组（cycles_nr=0 且无数据块），
@@ -294,6 +364,43 @@ def write_mdf(
 
     if with_dup_group and not dup_group_first:
         _append_dup_group()
+
+    if with_within_group_dup:
+        # 组内重名：两条同名通道放在**同一个** channel group 里。
+        # v4 可给每条通道挂不同的 SI 源块（设备可区分），v3 无 SI 块
+        # 概念，asammdf 只会注入伪影源 —— 此时设备标识不可用，改名会
+        # 退到通道号形态（Torque_G{gi}~{ci}），两种形态都要覆盖。
+        t_wd = np.arange(n, dtype=np.float64) * 0.05
+        wd_a: dict = {}
+        wd_b: dict = {}
+        if _si_ok:
+            wd_a["source"] = Source(
+                name="ECU_C", path="Dev3", comment="", source_type=1, bus_type=0
+            )
+            wd_b["source"] = Source(
+                name="ECU_D", path="Dev4", comment="", source_type=1, bus_type=0
+            )
+        mdf.append(
+            [
+                Signal(
+                    np.linspace(1.0, 5.0, n).astype(np.float32),
+                    t_wd,
+                    unit="Nm",
+                    name="Torque",
+                    **wd_a,
+                ),
+                Signal(
+                    np.linspace(10.0, 20.0, n).astype(np.float32),
+                    t_wd,
+                    unit="Nm",
+                    name="Torque",
+                    **wd_b,
+                ),
+            ],
+            acq_name="WithinDupGroup",
+            comment="within-group duplicate channel names",
+            units={"Torque": "Nm"},
+        )
 
     if with_single_shot_group:
         t3 = np.arange(2, dtype=np.float64)
@@ -410,6 +517,54 @@ def write_mdf(
             )
         mdf.header.comment = ATTRIBUTION_HEADER_COMMENT
 
+    out = mdf.save(str(path), overwrite=True)
+    mdf.close()
+    return Path(out)
+
+
+def write_mdf_channels(
+    path: Path | str,
+    groups: list[tuple[str, list[tuple[str, str, str, str]]]],
+    *,
+    version: str = "4.10",
+    n: int = 8,
+) -> Path:
+    """写入「结构完全自定义」的合成 MDF：逐组指定 ECU / 设备 / 单位。
+
+    与 :func:`write_mdf` 的分工：``write_mdf`` 用固定开关组合覆盖常规
+    形态；本工厂只固定「通道名 + 来源信息」，用来构造跨录制漂移场景 ——
+    「同名但单位变了」「只有 ECU 没有设备」这类形态没法用开关组合表达。
+
+    Args:
+        path: 目标路径（扩展名会被 asammdf 改写）
+        groups: ``[(组名, [(通道名, ECU, 设备, 单位), ...]), ...]``；
+            ECU / 设备传空串表示该来源信息缺失（v3 无 SI 块时也是空）。
+        version: MDF 版本（``'4.10'`` / ``'3.30'``）
+        n: 每个通道的采样点数
+
+    Returns:
+        asammdf 实际写出的 Path
+    """
+    from asammdf import MDF, Signal, Source
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mdf = MDF(version=version)
+    t = np.arange(n, dtype=np.float64) * 0.1
+    for acq_name, channels in groups:
+        signals = []
+        for ch_name, ecu, device, unit in channels:
+            signals.append(Signal(
+                np.linspace(1.0, 2.0, n).astype(np.float32),
+                t,
+                name=ch_name,
+                unit=unit,
+                source=Source(
+                    name=ecu, path=device, comment="",
+                    source_type=1, bus_type=0,
+                ),
+            ))
+        mdf.append(signals, acq_name=acq_name, comment=acq_name)
     out = mdf.save(str(path), overwrite=True)
     mdf.close()
     return Path(out)

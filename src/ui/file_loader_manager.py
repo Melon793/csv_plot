@@ -237,6 +237,15 @@ class FileLoaderManager(MainWindowBaseManager):
 
     _last_replot_result = "empty"
 
+    def _clear_undo_stack(self, reason: str) -> None:
+        """清空主窗口的撤销栈（导入 / 重载之后，幂等）。
+
+        组件测试用的宿主替身没有撤销栈，故按 hasattr 兜底。
+        """
+        clear = getattr(self.mw, "_clear_undo_stack", None)
+        if callable(clear):
+            clear(reason)
+
     @property
     def _has_valid_loader(self) -> bool:
         return hasattr(self.mw, "loader") and self.mw.loader is not None
@@ -1786,6 +1795,10 @@ class FileLoaderManager(MainWindowBaseManager):
             self.mw.cursor_btn.setEnabled(status)
             self.mw.mark_region_btn.setEnabled(status)
             self.mw.grid_layout_btn.setEnabled(status)
+            # 「重排」与「行列」同闸门（替身宿主可能没有这枚按钮）
+            arrange_btn = getattr(self.mw, "arrange_btn", None)
+            if arrange_btn is not None:
+                arrange_btn.setEnabled(status)
             # 暂存区浮窗按钮同走加载闸门（FakeMainWindow 等替身无此按钮）
             shelf_btn = getattr(self.mw, "curve_shelf_btn", None)
             if shelf_btn is not None:
@@ -1818,6 +1831,9 @@ class FileLoaderManager(MainWindowBaseManager):
         if not os.path.isfile(self.mw.loader.path):
             QMessageBox.critical(self.mw, "错误", "文件不存在，无法重新加载")
             return
+
+        # 注：撤销栈的清空不在这里做 —— 重载同样可能失败或在选库/选表
+        # 弹窗被取消，此时数据并未替换。统一放在 _swap_loader。
 
         self._reload_in_progress = True
         self.mw.reload_btn.setEnabled(False)
@@ -1877,6 +1893,9 @@ class FileLoaderManager(MainWindowBaseManager):
             )
             self.mw.load_btn.setEnabled(True)
             return
+        # 注：撤销栈的清空不在这里做 —— 本函数后续有 CAN 选库弹窗、Excel
+        # 选表弹窗等**可取消**交互，用户点取消时数据并未替换。
+        # 清栈统一放在 _swap_loader（数据真正被替换的唯一收敛点）。
         is_mdf_file = file_ext in (".mf4", ".mdf", ".dat")
         is_blf_file = file_ext == ".blf"
         is_excel_file = file_ext in (".xlsx", ".xlsm")
@@ -3312,6 +3331,11 @@ class FileLoaderManager(MainWindowBaseManager):
         if messages:
             level = "error" if recovery_failure and recovery_failure[1] == "error" else "warn"
             self.mw._broadcast("；".join(messages), level=level)
+        for page in getattr(self.mw, "pages", ()):
+            for container in getattr(page, "plot_widgets", ()):
+                pw = getattr(container, "plot_widget", None)
+                if _qt_alive(pw):
+                    safe_qt_op(pw.notify_source_candidate, "数据重载")
         # R8 换数据入口（§11.1）：加载收尾全部完成后才弹，且只在存在不一致
         # 时出现；无快照时不建定时器（首载 / 非 MDF 路径零开销）。
         if getattr(self, "_reload_identity_snapshot", None) is not None:
@@ -3562,8 +3586,20 @@ class FileLoaderManager(MainWindowBaseManager):
         self.mw.reload_btn.setEnabled(True)
 
     def _swap_loader(self, new_loader, is_reload: bool = False):
-        """释放旧数据并应用新 loader（同步/异步路径共用）"""
+        """释放旧数据并应用新 loader（同步/异步路径共用）
+
+        撤销栈在此清空（而非在 ``_load_file`` 开头）：
+        导入流程在真正替换数据前有多个**可取消**交互 —— CAN 选库弹窗、
+        Excel 选表弹窗。早前把清栈放在 ``_load_file`` 开头，会让用户在
+        弹窗点「取消」后，撤销历史已被清空而数据并未替换：既无法撤销回
+        导入前状态，也没有任何提示。
+
+        这里与 ``_release_old_data`` 同处 —— 后者的契约是「仅在新 loader
+        成功后调用」，此处正是「数据真正被替换」的唯一收敛点（同步与
+        异步加载路径都经由 ``_swap_loader``）。
+        """
         self._release_old_data()
+        self._clear_undo_stack("重新加载数据" if is_reload else "导入数据")
         self.mw.loader = new_loader
         self._apply_loader(is_reload=is_reload)
 

@@ -99,6 +99,12 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
     # 曲线集合变化信号（添加/删除/清空时 emit）
     curves_changed = Signal()
 
+    source_candidate_changed = Signal(str)
+
+    def notify_source_candidate(self, reason: str) -> None:
+        if not getattr(self, "_is_being_destroyed", False):
+            self.source_candidate_changed.emit(reason)
+
     def __init__(self, units_dict, dataframe, time_channels_info=None, synchronizer=None):
         if time_channels_info is None:
             time_channels_info = {}
@@ -393,6 +399,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             cursor.setPosition(0)
             label.setTextCursor(cursor)
         self._plot_ui_manager.update_legend_height()
+        self.notify_source_candidate("图例")
 
     def _refresh_selection_projections(self) -> None:
         """选择集两投影统一收口：legend tint（含 prune）+ 曲线加粗。
@@ -1349,9 +1356,42 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                     return
             # 普通拖入 = 添加（统一路径：plot_variable 内部自动判断首绘/追加）
             elif len(var_names) > 1:
+                from src.ui.undo_commands import (
+                    CurveAddCommand,
+                    push_asset_command,
+                    snapshot_plot_assets,
+                )
+
+                before = snapshot_plot_assets(self)
+                count_before = len(self.curves)
                 self.add_variables_to_plot(var_names)
+                added = len(self.curves) - count_before
+                if added:
+                    push_asset_command(
+                        self.window(),
+                        self,
+                        before,
+                        CurveAddCommand,
+                        f"新增 {added} 条曲线",
+                    )
             elif len(var_names) == 1:
+                from src.ui.undo_commands import (
+                    CurveAddCommand,
+                    push_asset_command,
+                    snapshot_plot_assets,
+                )
+
+                before = snapshot_plot_assets(self)
+                existed = var_names[0] in self.curves
                 self.plot_variable(var_names[0])
+                if not existed and var_names[0] in self.curves:
+                    push_asset_command(
+                        self.window(),
+                        self,
+                        before,
+                        CurveAddCommand,
+                        f"新增曲线 {var_names[0]}",
+                    )
             # var_names 为空时无操作
 
         event.acceptProposedAction()
@@ -1549,6 +1589,10 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         if not entries:
             event.ignore()
             return
+        # 暂存区出区改了本图曲线集：栈里的旧命令一律作废（需求 §2.2 / FR8）
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(self.window(), "暂存区曲线入图")
         copy_mode = is_copy_modifier(event.keyboardModifiers())
 
         def _remove_entries(added_names: list[str]) -> None:
@@ -1687,6 +1731,11 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                     result.added, batch=True
                 )
 
+        if result.added or result.merged:
+            # 搬运改了源图与目标图的曲线集，栈里的旧命令全部作废（需求 FR8）
+            from src.ui.undo_commands import clear_undo_stack
+
+            clear_undo_stack(self.window(), f"{action_label}曲线")
         if remove_source_cb is not None:
             victims = list(result.added) + list(result.merged)
             if victims:
@@ -1934,7 +1983,9 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                 if hidden:
                     target._is_updating_data = True
                 try:
-                    target._multi_curve_manager.toggle_curve_visibility_by_name(var)
+                    target._multi_curve_manager.toggle_curve_visibility_by_name(
+                        var, is_user=False
+                    )
                 finally:
                     if hidden:
                         target._is_updating_data = prev
@@ -2006,6 +2057,8 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             and not getattr(self, "_batch_adding", False)
         ):
             self.curves_changed.emit()
+        if success and not getattr(self, "_batch_adding", False):
+            self.notify_source_candidate("曲线")
         return success
 
     def _compute_valid_min_max(self, values) -> tuple[float | None, float | None]:
@@ -2026,6 +2079,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             clear_invalid=clear_invalid, strict=strict
         )
         self.curves_changed.emit()
+        self.notify_source_candidate("曲线")
 
     def clear_plot_item(self, clear_invalid: bool = False, *, strict: bool = False):
         """清除绘图项 → 委托到 PlotDataManager
@@ -2038,6 +2092,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             clear_invalid=clear_invalid, strict=strict
         )
         self.curves_changed.emit()
+        self.notify_source_candidate("曲线")
 
     def demote_to_invalid(
         self, var_name: str, color: str, visible_preference: bool = True,
@@ -2070,6 +2125,10 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             if unlock is not None:
                 unlock(False, reason="绘图已清除")
         self.clear_plot_item(clear_invalid=True)
+        # 清空子图是结构性动作（需求 FR8）：不入撤销栈，旧命令一律作废
+        from src.ui.undo_commands import clear_undo_stack
+
+        clear_undo_stack(self.window(), "清空当前子图")
         if self.plot_context:
             self.plot_context.announce_cleared("已清除当前子图", cleared)
 
@@ -2121,9 +2180,14 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         """更新图例显示 → 委托到 MultiCurveManager"""
         self._multi_curve_manager.update_legend()
     
-    def toggle_curve_visibility_by_name(self, var_name):
-        """通过变量名切换曲线可见性 → 委托到 MultiCurveManager"""
-        self._multi_curve_manager.toggle_curve_visibility_by_name(var_name)
+    def toggle_curve_visibility_by_name(self, var_name, *, is_user: bool = True):
+        """通过变量名切换曲线可见性 → 委托到 MultiCurveManager
+
+        ``is_user=False`` 为程序化调用：不入撤销栈（返回值 None）。
+        """
+        return self._multi_curve_manager.toggle_curve_visibility_by_name(
+            var_name, is_user=is_user
+        )
 
     def solo_curve_visibility(self, var_name: str) -> bool:
         """仅显示指定曲线 → 委托到 MultiCurveManager"""
