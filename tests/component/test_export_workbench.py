@@ -1731,3 +1731,56 @@ def test_layout_mode_radio_follows_the_manual_frame(qapp, qtbot, capture_spy):
     assert panel._mode == "stretch"
     assert panel.stretch_radio.isChecked(), "复位后单选钮必须显示「拉伸填满」"
     assert not panel.keep_radio.isChecked()
+
+
+def test_refresh_keeps_preview_zoom(qapp, qtbot, capture_spy) -> None:
+    """刷新快照后顶栏缩放读数不应跳回「适应」。
+
+    服务只持源的弱引用，源必须被 qtbot 强引用持有，否则刷新根本不会发生，
+    用例会空跑通过；capture_spy.calls 断言把「确实重新捕获了」钉死。
+    """
+    source = QWidget()
+    qtbot.addWidget(source)
+    wb = ExportWorkbenchService.get_instance().open(source)
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    wb._set_zoom_percent(24)
+    qapp.processEvents()
+    assert wb.ribbon.zoom_percent_button.text() == "24%"
+
+    wb.refresh_requested.emit()  # 与顶栏「刷新」按钮同一条信号
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert capture_spy.calls == 2, "刷新必须真的重新捕获，否则本例空跑"
+    assert wb.ribbon.zoom_percent_button.text() == "24%"
+    assert wb.canvas_view.current_percent() == pytest.approx(24.0, abs=0.01)
+
+
+def test_silent_auto_refresh_keeps_preview_zoom(qapp, qtbot, capture_spy) -> None:
+    """源视图仅几何变化（窗口尺寸/轴宽）时的静默自动刷新也不得重置缩放。"""
+    source = QWidget()
+    qtbot.addWidget(source)
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(source)
+    wb.resize(1200, 760)
+    wb.show()
+    for _ in range(4):
+        qapp.processEvents()
+
+    wb._set_zoom_percent(24)
+    qapp.processEvents()
+    assert wb.ribbon.zoom_percent_button.text() == "24%"
+
+    # 直调私有槽：change hub 的 notify 依赖源绑定状态，测试里不稳定；
+    # 这里用真实信号载荷（reasons, structure_matches）模拟「源仅几何变化」。
+    service._on_source_changed(("窗口尺寸",), True)
+    for _ in range(4):
+        qapp.processEvents()
+
+    assert capture_spy.calls == 2, "静默刷新也应重新捕获"
+    assert wb.ribbon.zoom_percent_button.text() == "24%"
+    assert wb.canvas_view.current_percent() == pytest.approx(24.0, abs=0.01)

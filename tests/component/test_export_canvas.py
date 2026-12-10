@@ -1417,3 +1417,178 @@ def test_refresh_replaces_preview_and_keeps_canvas_controls(
         assert wb.ribbon.export_button.isEnabled()
     finally:
         ExportWorkbenchService._reset_for_tests()
+
+
+def test_replace_snapshot_preserves_custom_zoom(snapshot, qtbot) -> None:
+    """刷新只换内容：用户设的缩放与视口位置必须原样保留。
+
+    旧实现无条件 fit_canvas()，把用户的 24% 推回「适应」。
+    """
+    canvas = _canvas(snapshot)
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.set_zoom_percent(24)
+    assert view.zoom_mode == "custom"
+
+    center_before = view.mapToScene(view.viewport().rect().center())
+    view.replace_snapshot(
+        make_export_snapshot(revision=2, snapshot_id="snapshot-2"), canvas
+    )
+    center_after = view.mapToScene(view.viewport().rect().center())
+
+    assert view.zoom_mode == "custom"
+    assert view.current_percent() == pytest.approx(24.0, abs=0.01)
+    assert view.zoom_label() == "24%"
+    # 中心漂移只可能来自 centerOn 的量化，容差沿用既有口径（见本文件 zoom 往返用例）。
+    assert center_after.x() == pytest.approx(center_before.x(), abs=1.0)
+    assert center_after.y() == pytest.approx(center_before.y(), abs=1.0)
+
+
+def test_replace_snapshot_keeps_fit_mode(snapshot, qtbot) -> None:
+    """守门用例：本来就是「适应」时，刷新后仍应是「适应」。"""
+    canvas = _canvas(snapshot)
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.fit_canvas()
+
+    view.replace_snapshot(
+        make_export_snapshot(revision=2, snapshot_id="snapshot-2"), canvas
+    )
+
+    assert view.zoom_label() == "适应"
+    assert view.zoom_mode == "fit"
+
+
+def test_replace_snapshot_fits_when_geometry_changed(snapshot, qtbot) -> None:
+    """守门用例：画布几何真变了就回到适应，避免旧比例套到新版式。"""
+    canvas = _canvas(snapshot)
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.set_zoom_percent(24)
+
+    bigger = replace(
+        canvas,
+        size=Size2D(canvas.size.width_mm * 1.5, canvas.size.height_mm * 1.5),
+    )
+    view.replace_snapshot(
+        make_export_snapshot(revision=2, snapshot_id="snapshot-2"), bigger
+    )
+
+    assert view.zoom_label() == "适应"
+    assert view.zoom_mode == "fit"
+
+
+def test_replace_snapshot_fits_when_plot_frame_changed(snapshot, qtbot) -> None:
+    """守门用例：版框变了也回到适应。
+
+    只测 size 变化是不够的：判据若被挪到赋值之后，plot_frame 变化会静默失效
+    而 size 用例仍然抓得住同一类错误，护栏会漏。
+    """
+    canvas = _canvas(snapshot)
+    view = CanvasView(snapshot, canvas)
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.set_zoom_percent(24)
+
+    moved = replace(
+        canvas,
+        plot_frame=PlotFrame(
+            canvas.plot_frame.x_mm + 5.0,
+            canvas.plot_frame.y_mm + 5.0,
+            canvas.plot_frame.width_mm,
+            canvas.plot_frame.height_mm,
+        ),
+    )
+    view.replace_snapshot(
+        make_export_snapshot(revision=2, snapshot_id="snapshot-2"), moved
+    )
+
+    assert view.zoom_label() == "适应"
+    assert view.zoom_mode == "fit"
+
+
+def test_set_element_visibility_rebuild_keeps_zoom(snapshot, qtbot) -> None:
+    """元素可见性切换会重建场景；重建后不得把用户的缩放推回「适应」。
+
+    set_element_visibility 在三参数与当前值相同时会提前 return，
+    必须先断言场景真的重建了，否则本例空跑。
+    """
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.set_zoom_percent(24)
+    old_model = view.scene_model
+
+    view.set_element_visibility(frozenset({"curves"}), frozenset(), frozenset())
+
+    assert view.scene_model is not old_model, "元素集合改变 → 必须真的重建场景"
+    assert view.zoom_mode == "custom"
+    assert view.current_percent() == pytest.approx(24.0, abs=0.01)
+    assert view.zoom_label() == "24%"
+
+
+def test_replace_snapshot_preserves_actual_size_zoom(snapshot, qtbot) -> None:
+    """100%「实际大小」在换快照后必须保持（actual_size 与 set_zoom_percent 是两条路径）。"""
+    view = CanvasView(snapshot, _canvas(snapshot))
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.actual_size()
+    assert view.zoom_label() == "100%"
+
+    view.replace_snapshot(
+        make_export_snapshot(revision=2, snapshot_id="snapshot-2"), view.canvas
+    )
+
+    assert view.zoom_label() == "100%"
+    assert view.current_percent() == pytest.approx(100.0, abs=0.01)
+    assert view.zoom_mode == "actual"
+
+
+def test_current_preset_refresh_fits_when_canvas_size_changes(qtbot) -> None:
+    """「当前图」预设下源像素尺寸变化 → 画布尺寸变化 → 回到「适应」。
+
+    该预设的画布尺寸由源像素推导，尺寸变了就属于新版式：旧缩放比例
+    对应的可视范围已不再对应同一块画布，强行保留会让用户看错内容。
+    """
+    panel = CanvasPanel()
+    qtbot.addWidget(panel)
+    snap1 = make_export_snapshot(
+        revision=1,
+        snapshot_id="snapshot-1",
+        source_width_px=800.0,
+        source_height_px=600.0,
+    )
+    panel.sync_snapshot(snap1)
+    panel.apply_export_preferences(
+        preset=CanvasPreset.CURRENT, background=BackgroundMode.WHITE
+    )
+    spec1 = panel.canvas_spec
+    assert spec1 is not None and spec1.preset == CanvasPreset.CURRENT
+
+    view = CanvasView(snap1, spec1)
+    qtbot.addWidget(view)
+    view.resize(900, 620)
+    view.show()
+    view.set_zoom_percent(24)
+
+    snap2 = make_export_snapshot(
+        revision=2,
+        snapshot_id="snapshot-2",
+        source_width_px=1200.0,
+        source_height_px=900.0,
+    )
+    spec2 = panel.sync_snapshot(snap2)
+    assert spec2.size != spec1.size, "「当前图」预设下源尺寸变化必须改变画布尺寸"
+
+    view.replace_snapshot(snap2, spec2)
+    assert view.zoom_label() == "适应"
+    assert view.zoom_mode == "fit"

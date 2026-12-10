@@ -179,10 +179,24 @@ class CanvasView(QGraphicsView):
         self.viewport().update()
 
     def replace_snapshot(self, snapshot: ExportSnapshot, canvas: CanvasSpec) -> None:
+        # 几何比较必须在 self.canvas = canvas 赋值之前：新旧 canvas 一旦被覆盖，
+        # geometry_changed 恒为 False，换预设/改尺寸后就不会回到「适应」。
+        geometry_changed = (
+            canvas.size != self.canvas.size
+            or canvas.plot_frame != self.canvas.plot_frame
+            or canvas.layout_mode != self.canvas.layout_mode
+        )
         self.snapshot = snapshot
         self.canvas = canvas
         self._rebuild_scene(preserve_ranges=False)
-        self.fit_canvas()
+        # 刷新只换内容，不该动用户的视线：几何没变就保住缩放与视口位置。
+        # setScene() 在 sceneRect 不变时保留 view transform 与滚动条值（sceneRect
+        # 就是画布尺寸，snapshot_scene.py:681-683），实测刷新前后缩放倍率与视口
+        # 中心漂移 0.0000mm；原实现无条件 fit_canvas() 才把用户的 24% 推回「适应」。
+        # 画布几何真变了（换预设/改尺寸/布局档位）才 fit，否则旧比例套到新版式上
+        # 会看错内容。判据沿用 set_canvas() 的同款三字段。
+        if geometry_changed:
+            self.fit_canvas()
 
     def set_element_visibility(
         self,
