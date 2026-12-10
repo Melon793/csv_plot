@@ -30,8 +30,25 @@ $PYTHON scripts/generate_build_info.py
 echo
 
 $PYTHON -m PyInstaller --noconfirm --clean "$SPEC"
+BUILD_STATUS=$?
 
-if [ $? -eq 0 ]; then
+# 构建后复核：warn 文件里若出现「被排除却仍被需要」的模块，说明产物有坑。
+# （asyncio / PySide6.QtSvg 这两次事故就是这一步能提前拦住的。）
+# 注意要显式保存构建状态：守卫插在中间，$? 已经不是 PyInstaller 的退出码了。
+if [ "$BUILD_STATUS" -eq 0 ]; then
+    WARN_FILE=$(ls -t build/*/warn-*.txt 2>/dev/null | head -1)
+    if [ -n "$WARN_FILE" ]; then
+        echo
+        echo "============================================="
+        echo " Verifying packaging config ($WARN_FILE)"
+        echo "============================================="
+        if ! $PYTHON scripts/packaging_guard.py --spec "$SPEC" --warn "$WARN_FILE"; then
+            BUILD_STATUS=1
+        fi
+    fi
+fi
+
+if [ "$BUILD_STATUS" -eq 0 ]; then
     echo
     echo "============================================="
     echo " Build succeeded!"

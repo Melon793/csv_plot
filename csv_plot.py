@@ -66,6 +66,22 @@ def main():
     # 打包版无控制台，未处理异常必须先落盘，否则闪退零线索。
     install_crash_logging()
 
+    # 日志自证身份：首行就写清版本与构建时间。打包版出问题时，第一眼就能判断
+    # 跑的是不是刚重新打的包 —— 构建时间对不上，说明还是旧产物（曾经就因为
+    # 没重新打包、拿旧 exe 复现同一个报错，白排查了一轮）。
+    try:
+        from src._version import get_build_time, get_version
+        from src.core.logger import get_logger
+
+        _build_time = get_build_time()
+        get_logger("app.boot").info(
+            "版本 %s%s",
+            get_version(),
+            f" · 构建于 {_build_time}" if _build_time else "（开发环境构建）",
+        )
+    except Exception:  # pragma: no cover - 诊断信息，不该影响启动
+        pass
+
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )

@@ -36,6 +36,25 @@ echo.
 rem 构建结束后清理自动生成的构建信息文件，避免陈旧数据污染开发环境
 if exist "src\_build_info.py" del /q "src\_build_info.py"
 
+rem 构建后复核：warn 文件里若出现「被排除却仍被需要」的模块，说明产物有坑。
+rem （asyncio / PySide6.QtSvg 这两次事故就是这一步能提前拦住的。）
+set "WARNFILE=build\csv_plot_pyinstaller\warn-csv_plot_pyinstaller.txt"
+if exist "%WARNFILE%" (
+  echo.
+  echo =============================================
+  echo  Verifying packaging config...
+  echo =============================================
+  !PYTHON! scripts\packaging_guard.py --spec "%SPEC%" --warn "%WARNFILE%"
+  if !ERRORLEVEL! NEQ 0 (
+    echo.
+    echo =============================================
+    echo  Packaging guard FAILED!
+    echo =============================================
+    pause
+    exit /b 1
+  )
+)
+
 if %ERRORLEVEL% EQU 0 (
   echo.
   echo =============================================

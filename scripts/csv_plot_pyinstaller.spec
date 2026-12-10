@@ -28,6 +28,24 @@ ICON_PNG = str(PROJECT_DIR / "assets" / "icon.png")
 
 is_win = sys.platform == "win32"
 
+# ── 构建前自检：excludes 不得切断应用代码 / python-can 的导入链 ────────────
+# 历史事故：asyncio（python-can 顶层依赖）与 PySide6.QtSvg（导出工作台的矢量
+# 渲染）都曾被 excludes 排掉，产出一个「能启动、点某功能才崩」的包，两次都是
+# 用户先发现、排查成本极高。这里让配置有问题时**构建直接失败**，而不是发出去。
+# 守卫逻辑在 scripts/packaging_guard.py，与单测共用同一份实现。
+sys.path.insert(0, str(PROJECT_DIR / "scripts"))
+from packaging_guard import collect_conflicts  # noqa: E402
+
+_guard_conflicts = collect_conflicts(SPEC, str(PROJECT_DIR / "src"))  # noqa: F821
+if _guard_conflicts:
+    raise SystemExit(
+        "[打包守卫] excludes 与运行时导入链冲突，构建中止：\n"
+        + "\n".join(
+            f"  - excludes 里的 {k} 冲突于 import {sorted(v)[:3]}"
+            for k, v in sorted(_guard_conflicts.items())
+        )
+    )
+
 
 def _dist_license(dist_name, target_name):
     """取第三方包自带的许可证文件，产 ``(源, 包内目标)``；找不到则 None。
