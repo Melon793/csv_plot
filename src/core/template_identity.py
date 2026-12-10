@@ -665,6 +665,43 @@ class _Resolver:
             name, identity, group_fp=group_fp, siblings=siblings, alias=alias
         )[0]
 
+    def _l0_group_fp_consistent(
+        self,
+        name: str,
+        group_fp: dict | None,
+    ) -> bool:
+        """L0 恒等命中时，用组指纹区分「同裸名同单位」的兄弟通道。
+
+        D9 只比对 ``original_name`` / 单位 / 设备 / ECU。两条通道来自同一台
+        设备（同一 ECU+设备；同一台设备被采两次是真实工程常态）或**来源
+        信息缺失**时，D9 无法区分它们 —— 兄弟全部通过校验。
+
+        此时若只看显示名恒等就认下（L0 短路），模板键会在换录制后指向
+        **另一条物理通道**，且不降占位、不弹 R8 —— 用户看到的是错数据。
+        根因在 ``mdf_lazy_loader`` 的 ``_C{n}`` 分配：排序键末位是组号，
+        名字跟**组序**绑定而非跟物理内容绑定，组序一变即张冠李戴。
+
+        组指纹（组内通道裸名集合的哈希 + 采集名/注释）能区分这类兄弟组：
+        模板侧指纹与候选通道所属组的指纹不一致时，不能认下这个 L0 命中，
+        让它继续走 L1/L2（R2 同样用组指纹打分）。
+
+        拿不到指纹（无 group_fp / loader 不提供组指纹 / 组不存在）时返回
+        True —— 保持既有行为，不因证据缺失而拒绝一个本来正确的命中。
+        """
+        if not group_fp or self._ggfp is None or self._gvgi is None:
+            return True
+        try:
+            cand_group = self._gvgi(name)
+            cand_fp = self._ggfp(cand_group)
+        except (KeyError, AttributeError, TypeError, IndexError):
+            return True
+        if not cand_fp:
+            return True
+        detail = score_candidate(group_fp, cand_fp)
+        # 阈值复用 R2 的 GROUP_FP_MIN_SCORE，两处口径一致：
+        # 只在「明显不是同一组」时否决，避免误伤正常的轻微变化。
+        return detail.get("score", 0.0) >= GROUP_FP_MIN_SCORE
+
     def _resolve_uncached(
         self,
         name: str,
@@ -685,7 +722,11 @@ class _Resolver:
                     self._claim(name, name)
                     return name, False
                 info = self._info(name)
-                if info is not None and _d9_consistent(identity, info):
+                if (
+                    info is not None
+                    and _d9_consistent(identity, info)
+                    and self._l0_group_fp_consistent(name, group_fp)
+                ):
                     self._claim(name, name)
                     return name, False
                 if info is not None:

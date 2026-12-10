@@ -267,6 +267,37 @@ def test_no_device_info_sibling_swap_degrades_instead_of_wrong_binding(tmp_path)
     assert all(v["fixable"] for v in lost), lost
 
 
+def test_same_name_siblings_in_swapped_groups_never_cross_bind(tmp_path):
+    """同名兄弟所在的两组内容不同且组序对调 -> 绝不能交叉绑定（评审 P1-1）。
+
+    根因：``mdf_lazy_loader`` 的 ``_C{n}`` 分配排序键末位是**组号**，名字
+    跟组序绑定而非跟物理内容绑定。两个内容不同��组交换位置后，
+    ``Press_~1`` 在两次录制里指向**不同的物理通道**。
+
+    D9 只比对裸名 / 单位 / 设备 / ECU：无来源信息时兄弟全部通过校验，
+    L0 恒等命中直接短路 -> 不降占位、不弹 R8 -> 静默画错数据。
+
+    修复：L0 命中时也用组指纹交叉校验（组指纹 = 组内裸名集合，与组序
+    无关），指纹对不上就不认下这个 L0 命中，让它走 L1/L2。
+    """
+    verdicts = _custom_case(
+        tmp_path, "sibling_swap",
+        [
+            ("G0", [("Press", "", "", "bar"), ("AuxA", "", "", "")]),
+            ("G1", [("Press", "", "", "bar"), ("AuxB", "", "", "")]),
+        ],
+        [
+            ("G0", [("Press", "", "", "bar"), ("AuxB", "", "", "")]),
+            ("G1", [("Press", "", "", "bar"), ("AuxA", "", "", "")]),
+        ],
+    )
+    wrong = [v for v in verdicts if v["verdict"] == "wrong"]
+    assert not wrong, f"曲线绑到了另一个变量：{wrong}"
+    lost = [v for v in verdicts if v["verdict"] == "lost"]
+    assert lost, "同名兄弟换位置且组内容不同时必须降占位（fail-closed）"
+    assert all(v["fixable"] for v in lost), lost
+
+
 def test_same_name_unit_drift_is_bound_but_visible(tmp_path):
     """同名同 ECU 但单位变了：按「唯一即信」照画，但属性漂移必须可查。
 
