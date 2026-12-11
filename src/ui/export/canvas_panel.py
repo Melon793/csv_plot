@@ -52,7 +52,7 @@ from src.core.export_models import (
     quantize_line_width_scale,
 )
 from src.ui.export.text_scale_card import TextScaleCard
-from src.ui.theme import ACCENT, TEXT_MUTED, TEXT_PRIMARY, TINT_SOFT
+from src.ui.theme import ACCENT, TEXT_SECONDARY, TEXT_PRIMARY, TINT_SOFT
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,6 @@ _CARD_BORDER = "#EAECEF"
 _SUMMARY_BG = "#F7F8FA"
 _SUMMARY_BORDER = "#EDEFF2"
 _TEXT_BODY = "#3C4043"
-_TEXT_SECONDARY = "#6B7280"
 _TEXT_DISABLED = "#B0B5BD"
 _MODE_BORDER = "#DFE3E8"
 _MODE_HOVER_BG = "#FAFBFD"
@@ -229,7 +228,7 @@ class _LayoutModeCard(QRadioButton):
             font.setPixelSize(10)
             font.setWeight(QFont.Weight.Normal)
             painter.setFont(font)
-            painter.setPen(QColor(TEXT_MUTED))
+            painter.setPen(QColor(TEXT_SECONDARY))
             desc_rect = QRectF(
                 text_rect.left(), text_rect.bottom() + 1.0, text_rect.width(), 14.0
             )
@@ -277,7 +276,7 @@ class CanvasPanel(QWidget):
         # 面板本体不再为它占一行表单位置。未挂进标题行前保持隐藏，避免以
         # 未布局子控件身份浮在 (0,0) 盖住「尺寸」卡。
         self.scope_label = QLabel("尚未捕获", self)
-        _set_text_color(self.scope_label, TEXT_MUTED)
+        _set_text_color(self.scope_label, TEXT_SECONDARY)
         font = self.scope_label.font()
         font.setPixelSize(11)
         self.scope_label.setFont(font)
@@ -342,7 +341,7 @@ class CanvasPanel(QWidget):
         font.setPixelSize(11)
         font.setWeight(QFont.Weight.DemiBold)
         title_label.setFont(font)
-        _set_text_color(title_label, _TEXT_SECONDARY)
+        _set_text_color(title_label, TEXT_SECONDARY)
         box.addWidget(title_label)
         return card, box
 
@@ -357,7 +356,7 @@ class CanvasPanel(QWidget):
         font = label.font()
         font.setPixelSize(11 if above else 12)
         label.setFont(font)
-        _set_text_color(label, _TEXT_SECONDARY if above else _TEXT_BODY)
+        _set_text_color(label, TEXT_SECONDARY if above else _TEXT_BODY)
         if buddy is not None:
             label.setBuddy(buddy)
         return label
@@ -427,7 +426,7 @@ class CanvasPanel(QWidget):
         size_grid.addWidget(self.width_spin, 1, 0)
         size_grid.addWidget(self.height_spin, 1, 2)
         x_label = QLabel("×", card)
-        _set_text_color(x_label, TEXT_MUTED)
+        _set_text_color(x_label, TEXT_SECONDARY)
         font = x_label.font()
         font.setPixelSize(11)
         x_label.setFont(font)
@@ -494,7 +493,7 @@ class CanvasPanel(QWidget):
         box.addLayout(modes)
 
         self.mode_value = QLabel("拉伸填满", card)
-        _set_text_color(self.mode_value, TEXT_MUTED)
+        _set_text_color(self.mode_value, TEXT_SECONDARY)
         font = self.mode_value.font()
         font.setPixelSize(11)
         self.mode_value.setFont(font)
@@ -539,7 +538,7 @@ class CanvasPanel(QWidget):
         value_font = self.output_value.font()
         value_font.setPixelSize(11)
         self.output_value.setFont(value_font)
-        _set_text_color(self.output_value, TEXT_MUTED)
+        _set_text_color(self.output_value, TEXT_SECONDARY)
         self.output_value.setWordWrap(True)
         self.output_value.setAccessibleName("输出像素尺寸")
         summary_box.addWidget(self.output_value)

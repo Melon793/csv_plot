@@ -1945,7 +1945,7 @@ class MainWindow(QMainWindow):
         # R5 信息条：单选显示来源，多选显示条数与单位一致性
         self.var_info_label = _ElidedLabel(left_widget)
         self.var_info_label.setStyleSheet(
-            f"color: {theme.TEXT_MUTED}; font-size: 11px; padding: 0 2px;"
+            f"color: {theme.TEXT_SECONDARY}; font-size: 11px; padding: 0 2px;"
         )
         self.var_info_label.setMinimumHeight(15)
         left_layout.addWidget(self.var_info_label)
@@ -2309,7 +2309,9 @@ class MainWindow(QMainWindow):
 
         self.placeholder_label = QLabel("请导入 CSV 文件以查看数据", self._current_page.widget)
         self.placeholder_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.placeholder_label.setStyleSheet("font-size: 24px; color: gray;")
+        self.placeholder_label.setStyleSheet(
+            f"font-size: 24px; color: {theme.TEXT_SECONDARY};"
+        )
         self._current_page.plot_layout.addWidget(self.placeholder_label, 0, 0)
 
         self.drop_overlay = DropOverlay(self.centralWidget())

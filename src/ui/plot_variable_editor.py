@@ -643,7 +643,7 @@ class PlotVariableEditorDialog(QDialog):
         # 横向 Ignored：来源文本可能很长，不能反过来顶大对话框最小宽。
         self._info_hint = "提示：拖拽变量到此窗口，或用上方搜索框添加"
         self.info_label = _InfoLabel(self._info_hint)
-        self.info_label.setStyleSheet("color: gray; font-size: 12px;")
+        self.info_label.setStyleSheet(theme.muted_text())
         bottom_layout.addWidget(self.info_label)
         bottom_layout.addStretch()
 

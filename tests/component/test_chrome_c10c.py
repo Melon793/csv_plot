@@ -250,7 +250,7 @@ def test_manual_check_palette_and_font(qapp):
     mc = drawer.manual_check
     assert not mc.styleSheet(), "chrome/文字层级归平台，不再带 QSS"
     assert mc.palette().color(QPalette.ColorRole.WindowText) == QColor(
-        theme.TEXT_MUTED
+        theme.TEXT_SECONDARY
     )
     assert mc.font().pixelSize() == theme.F_MUTED_PX == 12
     drawer.deleteLater()

@@ -48,7 +48,7 @@ from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
 from src.ui.export.ribbon import COPY_TOOLTIP, ExportRibbon
-from src.ui.theme import TEXT_MUTED
+from src.ui.theme import TEXT_SECONDARY
 
 
 def _value(text: str) -> QLabel:
@@ -109,7 +109,7 @@ class ExportWorkbench(QWidget):
         root.addWidget(self.ribbon.top_bar)
 
         self.snapshot_value = QLabel("尚未捕获快照", self)
-        self.snapshot_value.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.snapshot_value.setStyleSheet(f"color: {TEXT_SECONDARY};")
         self.snapshot_value.setAccessibleName("快照状态")
         self.ribbon.top_bar.left_layout.addWidget(self.snapshot_value)
 
@@ -232,7 +232,7 @@ class ExportWorkbench(QWidget):
         # 画布物理尺寸读数常驻状态栏右下：顶栏「画布」按钮只留比例名。
         # 用 permanent widget——showMessage 的临时消息不会盖掉它。
         self.size_readout = QLabel("", self)
-        self.size_readout.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.size_readout.setStyleSheet(f"color: {TEXT_SECONDARY};")
         self.size_readout.setAccessibleName("画布尺寸")
         self.status_bar.addPermanentWidget(self.size_readout)
         root.addWidget(self.status_bar)
@@ -639,7 +639,7 @@ class ExportWorkbench(QWidget):
 
     def _set_badge(self, text: str, *, stale: bool = False) -> None:
         self.snapshot_value.setText(text)
-        color = "#B7791F" if stale else TEXT_MUTED
+        color = "#B7791F" if stale else TEXT_SECONDARY
         self.snapshot_value.setStyleSheet(f"color: {color};")
 
     def annotate_badge(self, note: str, *, stale: bool = False) -> None:

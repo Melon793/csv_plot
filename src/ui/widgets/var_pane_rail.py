@@ -105,7 +105,7 @@ class VarPaneRail(QWidget):
         self._title_label.setAlignment(
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
         )
-        self._title_label.setStyleSheet(f"color: {theme.TEXT_MUTED};")
+        self._title_label.setStyleSheet(f"color: {theme.TEXT_SECONDARY};")
         layout.addWidget(self._title_label, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
 

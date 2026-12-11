@@ -217,7 +217,7 @@ def test_paused_dimension_dims_body_and_keeps_selection(popup):
     assert isinstance(effect, QGraphicsOpacityEffect)
     assert abs(effect.opacity() - _PAUSED_OPACITY) < 1e-6
     assert section.summary.text() == "未启用 · 保留 2 / 2"
-    assert theme.TEXT_MUTED in section.title_label.styleSheet()
+    assert theme.TEXT_SECONDARY in section.title_label.styleSheet()
     assert section.enable_switch.isChecked() is False
 
     state.set_enabled("device", True)
@@ -313,7 +313,7 @@ def test_excluded_value_uses_strikethrough_and_muted_color(popup):
 
     assert dropped.font().strikeOut() is True
     assert "text-decoration: line-through" in dropped.styleSheet()
-    assert theme.TEXT_MUTED in dropped.styleSheet()
+    assert theme.TEXT_SECONDARY in dropped.styleSheet()
     assert kept.font().strikeOut() is False
     assert "text-decoration" not in kept.styleSheet()
     assert theme.TEXT_PRIMARY in kept.styleSheet()

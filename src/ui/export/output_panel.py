@@ -25,7 +25,7 @@ from src.core.export_models import (
     OutputFormat,
     RasterBudget,
 )
-from src.ui.theme import TEXT_MUTED
+from src.ui.theme import TEXT_SECONDARY
 
 
 DPI_PRESETS = (150.0, 220.0, 300.0, 600.0)
@@ -141,7 +141,7 @@ class OutputPanel(QWidget):
 
         self.estimate_value = QLabel("捕获快照后估算输出资源", self)
         self.estimate_value.setWordWrap(True)
-        self.estimate_value.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.estimate_value.setStyleSheet(f"color: {TEXT_SECONDARY};")
         root.addWidget(self.estimate_value)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)

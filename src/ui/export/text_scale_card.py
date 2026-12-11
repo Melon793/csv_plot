@@ -35,7 +35,7 @@ from src.core.export_models import (
     quantize_line_width_scale,
 )
 from src.ui.export.ribbon import ExportRibbon
-from src.ui.theme import ACCENT, TINT_SOFT, TEXT_MUTED
+from src.ui.theme import ACCENT, TINT_SOFT, TEXT_SECONDARY
 
 #: 卡片高度（pt）：复选框行 + 字号步进器行 + 线宽三档行 + 说明行。
 CARD_HEIGHT = 132
@@ -153,7 +153,7 @@ class TextScaleCard(QWidget):
         stepper.setSpacing(10)
 
         self.title_label = QLabel("字号", self)
-        self.title_label.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.title_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
         self.title_label.setFixedWidth(30)
         stepper.addWidget(self.title_label)
 
@@ -196,7 +196,7 @@ class TextScaleCard(QWidget):
         width_row.setSpacing(10)
 
         self.width_title_label = QLabel("线宽", self)
-        self.width_title_label.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.width_title_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
         self.width_title_label.setFixedWidth(30)
         width_row.addWidget(self.width_title_label)
 
@@ -206,7 +206,7 @@ class TextScaleCard(QWidget):
         root.addLayout(width_row)
 
         self.hint_label = QLabel(HINT_SCALING, self)
-        self.hint_label.setStyleSheet(f"color: {TEXT_MUTED};")
+        self.hint_label.setStyleSheet(f"color: {TEXT_SECONDARY};")
         self.hint_label.setAccessibleName("字号/线宽说明")
         root.addWidget(self.hint_label)
 

@@ -103,7 +103,7 @@ _PANEL_QSS = (
     "QCheckBox { font-size: 12px; padding: 2px 0; }"
     "#sourceRow { background: transparent; border-radius: 4px; }"
     f"#sourceRow:hover {{ background: {_ROW_HOVER}; }}"
-    f"#sourceCount {{ color: {theme.TEXT_MUTED}; font-size: 11px; }}"
+    f"#sourceCount {{ color: {theme.TEXT_SECONDARY}; font-size: 11px; }}"
     "QPushButton#ghostSmall { border: 1px solid transparent;"
     " background: transparent; border-radius: 4px; padding: 3px 8px;"
     f" color: {theme.TEXT_PRIMARY}; font-size: 12px; }}"
@@ -550,7 +550,7 @@ class _Section(QWidget):
         self.title_label.setToolTip("启用 / 暂停该维度的来源筛选")
         header.addWidget(self.title_label)
         self.summary = _ElidedLabel("未启用", self)
-        self.summary.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: 11px;")
+        self.summary.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 11px;")
         self.summary.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
@@ -621,10 +621,10 @@ class _Section(QWidget):
                 style = f"QCheckBox {{ color: {theme.TEXT_PRIMARY}; }}"
             elif paused:
                 # 待排除：只降次要色，不画删除线
-                style = f"QCheckBox {{ color: {theme.TEXT_MUTED}; }}"
+                style = f"QCheckBox {{ color: {theme.TEXT_SECONDARY}; }}"
             else:
                 style = (
-                    f"QCheckBox {{ color: {theme.TEXT_MUTED};"
+                    f"QCheckBox {{ color: {theme.TEXT_SECONDARY};"
                     " text-decoration: line-through; }"
                 )
             if check.styleSheet() != style:
@@ -645,7 +645,7 @@ class _Section(QWidget):
         elif self.body.graphicsEffect() is not None:
             self.body.setGraphicsEffect(None)
         self.title_label.setStyleSheet(
-            f"color: {theme.TEXT_MUTED if paused else theme.TEXT_PRIMARY};"
+            f"color: {theme.TEXT_SECONDARY if paused else theme.TEXT_PRIMARY};"
             " font-size: 12px;"
         )
         self._sync_action_tooltips()
@@ -789,7 +789,7 @@ class _Section(QWidget):
                 "没有匹配的来源" if self._search else "无可用值", self.body
             )
             hint.setStyleSheet(
-                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+                f"color: {theme.TEXT_SECONDARY}; font-size: 11px;"
             )
             self._add_body_widget(hint)
             return
@@ -843,7 +843,7 @@ class _Section(QWidget):
                 self.body,
             )
             hint.setStyleSheet(
-                f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+                f"color: {theme.TEXT_SECONDARY}; font-size: 11px;"
             )
             self._add_body_widget(hint)
         if not self._search and len(filtered) > limit:
@@ -906,7 +906,7 @@ class SourceFilterPopup(QFrame):
 
         self.search_hint = QLabel("", self)
         self.search_hint.setStyleSheet(
-            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            f"color: {theme.TEXT_SECONDARY}; font-size: 11px;"
         )
         self.search_hint.setVisible(False)
         layout.addWidget(self.search_hint)
@@ -916,7 +916,7 @@ class SourceFilterPopup(QFrame):
         )
         self._empty_hint.setWordWrap(True)
         self._empty_hint.setStyleSheet(
-            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            f"color: {theme.TEXT_SECONDARY}; font-size: 11px;"
         )
         self._empty_hint.setVisible(False)
         layout.addWidget(self._empty_hint)
@@ -961,7 +961,7 @@ class SourceFilterPopup(QFrame):
         # 底部实时结果计数：任何勾选/开关变化立即反映筛选后果
         self._result_label = QLabel("", self)
         self._result_label.setStyleSheet(
-            f"color: {theme.TEXT_MUTED}; font-size: 11px;"
+            f"color: {theme.TEXT_SECONDARY}; font-size: 11px;"
         )
         self._result_label.setVisible(False)
         layout.addWidget(self._result_label)

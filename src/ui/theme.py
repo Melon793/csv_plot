@@ -152,6 +152,12 @@ def tint_qcolor(alpha: int = TINT_ALPHA) -> QColor:
 # === 色板 ===
 BG = "#FFFFFF"
 TEXT_PRIMARY = "#1F2329"
+# 信息性次级文字（单位、来源、标签、页脚提示）：小字号必须满足 WCAG AA
+# 4.5:1。取值比原 TEXT_MUTED 深一档，白底 5.37:1；实际会承载文字的浅色底
+# （CHIP_OFF_BG 4.87、TINT_SOFT 4.71、页签 #F3F3F3 4.84、状态栏 #EFEFEF
+# 4.67、SEP 4.54）也全部过线。
+TEXT_SECONDARY = "#646B77"
+# 仅禁用态/装饰：不再承载需要阅读的信息（原全应用次级色，白底仅 3.25:1）。
 TEXT_MUTED = "#8A8F98"
 SEP = "#EAECEF"
 
@@ -204,15 +210,15 @@ TOOLTIP_QSS = f"""QToolTip {{
 
 # === 度量 ===
 R_FIELD = 4  # 值列字段框的圆角：框比按钮大一号，用更小一档才不显肿
-F_MUTED_PX = 12  # 次级文字（标签、页脚提示、副文案）
+F_MUTED_PX = 12  # 次级文字（标签、页脚提示、副文案）；禁用态不在此列
 F_RESULT_PX = 18  # 大号结果行：网格选择器用 22px，抽屉要矮一档
 
 # === 文字层级 ===
 
 
 def muted_text(px: int = F_MUTED_PX) -> str:
-    """次级文字：标签、页脚提示、副文案。"""
-    return f"color: {TEXT_MUTED}; font-size: {px}px;"
+    """次级文字：标签、页脚提示、副文案（承载信息，不是禁用态）。"""
+    return f"color: {TEXT_SECONDARY}; font-size: {px}px;"
 
 
 def value_text() -> str:

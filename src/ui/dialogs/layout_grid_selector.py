@@ -33,7 +33,7 @@ from src.ui.theme import (
     CHIP_SEL_BG_BOT as _CELL_SEL_BG_BOT,
     CHIP_SEL_BG_TOP as _CELL_SEL_BG_TOP,
     SEP as _SEP,
-    TEXT_MUTED as _TEXT_MUTED,
+    TEXT_SECONDARY as _TEXT_SECONDARY,
     TEXT_PRIMARY as _TEXT_PRIMARY,
 )
 
@@ -57,8 +57,8 @@ _STATE_PALETTE: dict[str, tuple[str, str, str]] = {
 }
 
 # === 文本与控件样式 ===
-_STYLE_MUTED = f"color: {_TEXT_MUTED}; font-size: 12px;"
-_STYLE_RULER = f"color: {_TEXT_MUTED}; font-size: 11px;"
+_STYLE_MUTED = f"color: {_TEXT_SECONDARY}; font-size: 12px;"
+_STYLE_RULER = f"color: {_TEXT_SECONDARY}; font-size: 11px;"
 _STYLE_HINT_MAIN = (
     f"color: {_TEXT_PRIMARY}; font-size: {_F_HINT_MAIN_PX}px; font-weight: 600;"
 )

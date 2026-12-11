@@ -30,7 +30,7 @@ def test_tooltip_with_unit():
     assert text.startswith("<qt>")
     assert "<b>AI05_2</b>" in text  # 名称是主体
     assert "单位: deg" in text
-    assert theme.TEXT_MUTED in text  # 单位退为次级灰
+    assert theme.TEXT_SECONDARY in text  # 单位退为次级灰（AA 可读）
     assert "font-size: 11px" in text
 
 

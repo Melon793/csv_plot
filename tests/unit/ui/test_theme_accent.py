@@ -117,3 +117,32 @@ def test_on_accent_text_picks_better_contrast():
     # Windows 默认蓝：白字略优于深字，取白字（不是简单阈值翻转）
     assert theme.on_accent_for("#0078D7") == "#FFFFFF"
     assert theme.on_accent_for("#0078D4") == "#FFFFFF"
+
+
+@pytest.mark.parametrize(
+    ("background", "surface"),
+    [
+        (theme.BG, "白底"),
+        (theme.CHIP_OFF_BG, "chip 底"),
+        (theme.TINT_SOFT, "tint 底"),
+        ("#F3F3F3", "页签底"),
+        ("#EFEFEF", "状态栏底"),
+        (theme.SEP, "分隔线底"),
+    ],
+)
+def test_secondary_text_meets_aa_on_light_surfaces(background, surface):
+    """次级文字承载单位/来源/标签，11–12px 必须满足 4.5:1。"""
+    ratio = _contrast(theme.TEXT_SECONDARY, background)
+    assert ratio >= 4.5, f"{surface} 对比度仅 {ratio:.2f}"
+
+
+def test_muted_text_points_at_secondary_token():
+    """muted_text 是信息性次级文字，不得再用禁用态灰。"""
+    assert theme.TEXT_SECONDARY in theme.muted_text()
+    assert theme.TEXT_MUTED not in theme.muted_text()
+    # 层级仍然清晰：primary 最深，secondary 次之，muted 仅作禁用/装饰
+    assert (
+        theme.relative_luminance(theme.TEXT_PRIMARY)
+        < theme.relative_luminance(theme.TEXT_SECONDARY)
+        < theme.relative_luminance(theme.TEXT_MUTED)
+    )

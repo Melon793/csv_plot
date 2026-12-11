@@ -650,7 +650,9 @@ class XAxisDrawer(StatusDrawer):
         # WindowText（Fusion 探针钉死的角色）＋ QFont pixelSize 12
         # （去 QSS 不补字号会视觉/几何漂移，R8）。
         manual_pal = self.manual_check.palette()
-        manual_pal.setColor(QPalette.ColorRole.WindowText, QColor(theme.TEXT_MUTED))
+        manual_pal.setColor(
+            QPalette.ColorRole.WindowText, QColor(theme.TEXT_SECONDARY)
+        )
         self.manual_check.setPalette(manual_pal)
         manual_font = self.manual_check.font()
         manual_font.setPixelSize(theme.F_MUTED_PX)
