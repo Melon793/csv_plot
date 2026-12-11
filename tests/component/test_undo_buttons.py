@@ -168,14 +168,14 @@ def test_buttons_keep_the_narrow_window_fold_threshold(main_window, qtbot):
 
 
 def test_buttons_match_neighbour_geometry(main_window):
-    """宽 30（无文字 bar 按钮的固定宽）、高 28（与邻座顶栏按钮同高，不顶高顶栏行）。"""
+    """宽 30（无文字 bar 按钮的固定宽）、高 28（与顶栏其余按钮同高，不顶高顶栏行）。"""
 
     assert main_window._undo_btn.width() == COMPACT_WIDTH
     assert main_window._redo_btn.width() == COMPACT_WIDTH
     assert main_window._undo_btn.height() == BAR_BUTTON_HEIGHT
     assert main_window._redo_btn.height() == BAR_BUTTON_HEIGHT
     assert main_window._undo_btn.height() == main_window.export_btn.height(), (
-        "与邻座「导出」按钮同高"
+        "与顶栏其余按钮同高"
     )
 
 
@@ -247,7 +247,7 @@ def _ink_bbox(button):
 
 
 def test_enabled_buttons_share_the_neighbour_shell(main_window):
-    """可用态：两枚与右邻「导出」同款壳（白底 + 1px 灰边圆角）。
+    """可用态：两枚与顶栏其余按钮同款壳（白底 + 1px 灰边圆角）。
 
     断言的是「壳语言一致」这个意图，故比描边像素色是否接近
     （1px 描边经抗锯齿后不是精确色值），不钉死坐标与色值。

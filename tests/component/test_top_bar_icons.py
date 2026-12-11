@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from src.ui.widgets.ribbon_button import COMPACT_WIDTH, RibbonButton
 
@@ -21,17 +22,203 @@ def main_window(qapp, app_settings, monkeypatch, qtbot):
     _teardown_main_window(mw, qapp, qtbot, monkeypatch)
 
 
+@pytest.fixture()
+def shelf_false_window(qapp, app_settings, monkeypatch, qtbot):
+    """关闭页签栏胶囊入口，验证旧「暂存区」按钮进入视图组末尾。"""
+
+    import src.ui.main_window as main_window_module
+    import src.ui.widgets.plot_tabs as plot_tabs_module
+
+    from tests.e2e.conftest import _build_main_window, _teardown_main_window
+
+    monkeypatch.setattr(main_window_module, "_SHELF_CAPSULE_ENTRY", False)
+    monkeypatch.setattr(plot_tabs_module, "_SHELF_CAPSULE_ENTRY", False)
+    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component_shelf_false"])
+    mw.resize(1440, 900)
+    qapp.processEvents()
+    yield mw
+    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
+
+
 def _buttons(main_window) -> list:
     return list(main_window._top_bar_buttons)
 
 
-def test_icon_buttons_exist_with_labels(main_window):
-    """8 枚图标按钮，标签依次 行列 / 重排 / 模板 / 游标 / 标记 / 调Y / 全览 / 导出。"""
+def _layout_items(layout) -> list:
+    return [layout.itemAt(i) for i in range(layout.count())]
 
-    labels = [b.text() for b in _buttons(main_window)]
-    assert labels == ["行列", "重排", "模板", "游标", "标记", "调Y", "全览", "导出"]
+
+def _layout_widgets(layout) -> list:
+    return [item.widget() for item in _layout_items(layout) if item.widget() is not None]
+
+
+def _layout_index(layout, widget) -> int:
+    index = layout.indexOf(widget)
+    assert index >= 0, f"{widget} 不在顶栏布局中"
+    return index
+
+
+def _separators(main_window) -> list:
+    return [
+        widget
+        for widget in _layout_widgets(main_window._top_bar_layout)
+        if not isinstance(widget, (RibbonButton, QPushButton))
+        and widget.width() == 1
+        and widget.height() == 18
+    ]
+
+
+def _top_bar_focus_sequence(main_window) -> list:
+    """从「模板」沿焦点链走，只保留顶栏可见按钮。"""
+
+    allowed = set(_buttons(main_window)) | {
+        main_window._undo_btn,
+        main_window._redo_btn,
+    }
+    if not main_window.curve_shelf_btn.isHidden():
+        allowed.add(main_window.curve_shelf_btn)
+
+    sequence: list = []
+    seen: set = set()
+    widget = main_window._template_menu_btn
+    for _ in range(128):
+        widget = widget.nextInFocusChain()
+        if widget is main_window._template_menu_btn:
+            break
+        if widget in allowed and widget.isVisible() and widget not in seen:
+            sequence.append(widget)
+            seen.add(widget)
+        if len(seen) == len(allowed):
+            break
+    return sequence
+
+
+def test_icon_buttons_exist_with_labels(main_window):
+    """8 枚文字按钮按视觉顺序：行列 / 重排 / 模板 / 导出 / 游标 / 标记 / 调Y / 全览。"""
+
+    layout = main_window._top_bar_layout
+    labels = [
+        widget.text()
+        for widget in _layout_widgets(layout)
+        if isinstance(widget, RibbonButton) and widget.text()
+    ]
+    assert labels == ["行列", "重排", "模板", "导出", "游标", "标记", "调Y", "全览"]
     for button in _buttons(main_window):
         assert isinstance(button, RibbonButton)
+
+
+def test_top_bar_document_zone_precedes_view_zone(main_window):
+    """文档区在左、视图区右对齐；分组与 stretching spacer 结构固定。"""
+
+    mw = main_window
+    layout = mw._top_bar_layout
+
+    assert layout.itemAt(0).widget() is mw.grid_layout_btn
+    assert layout.itemAt(layout.count() - 1).widget() is mw.auto_range_btn
+
+    order = [
+        mw.grid_layout_btn,
+        mw.arrange_btn,
+        mw._template_menu_btn,
+        mw._undo_btn,
+        mw._redo_btn,
+        mw.export_btn,
+        mw.cursor_btn,
+        mw.mark_region_btn,
+        mw.auto_y_btn,
+        mw.auto_range_btn,
+    ]
+    indices = [_layout_index(layout, widget) for widget in order]
+    assert indices == sorted(indices)
+
+    template_index = _layout_index(layout, mw._template_menu_btn)
+    assert layout.itemAt(template_index + 1).widget() is not None
+    assert layout.itemAt(template_index + 1).widget().width() == 1
+
+    redo_index = _layout_index(layout, mw._redo_btn)
+    assert layout.itemAt(redo_index + 1).widget() is not None
+    assert layout.itemAt(redo_index + 1).widget().width() == 1
+
+    export_index = _layout_index(layout, mw.export_btn)
+    cursor_index = _layout_index(layout, mw.cursor_btn)
+    between = [layout.itemAt(i) for i in range(export_index + 1, cursor_index)]
+    spacers = [item.spacerItem() for item in between if item.spacerItem() is not None]
+    assert len(spacers) == 1, "导出与视图组之间应恰好一个弹性 spacer"
+    assert spacers[0].expandingDirections() & Qt.Orientation.Horizontal
+    assert all(item.widget() is None for item in between)
+
+    assert len(_separators(mw)) == 2
+
+
+def test_compact_mode_keeps_document_and_view_group_order(main_window):
+    """真实窄窗下仍保持文档区 → stretch → 视图区，且无几何重叠。"""
+
+    mw = main_window
+    mw.resize(900, 800)
+    QApplication.processEvents()
+    mw._sync_top_bar_compact()
+    QApplication.processEvents()
+
+    assert mw.plot_widget.width() < mw._top_bar_expanded_width()
+    assert all(button.is_compact() for button in _buttons(mw))
+
+    layout = mw._top_bar_layout
+    assert _layout_index(layout, mw.export_btn) < _layout_index(layout, mw.cursor_btn)
+    separators = _separators(mw)
+    assert len(separators) == 2
+    assert all(separator.isVisible() and separator.width() == 1 for separator in separators)
+
+    assert mw.export_btn.geometry().right() < mw.cursor_btn.geometry().left()
+    assert abs(
+        mw.auto_range_btn.geometry().right() - (mw.plot_widget.width() - 5)
+    ) <= 2
+    visual_buttons = [
+        widget for widget in _layout_widgets(layout) if isinstance(widget, RibbonButton)
+    ]
+    for left, right in zip(visual_buttons, visual_buttons[1:]):
+        assert left.geometry().right() < right.geometry().left()
+
+
+def test_top_bar_tab_order_follows_visual_order(main_window):
+    """Tab 从模板依次到撤销/重做/导出，再到视图组。"""
+
+    mw = main_window
+    expected = [
+        mw._undo_btn,
+        mw._redo_btn,
+        mw.export_btn,
+        mw.cursor_btn,
+        mw.mark_region_btn,
+        mw.auto_y_btn,
+        mw.auto_range_btn,
+    ]
+    assert _top_bar_focus_sequence(mw)[: len(expected)] == expected
+
+
+def test_shelf_button_moves_to_view_zone_tail_when_capsule_disabled(shelf_false_window):
+    """关闭胶囊入口时，旧「暂存区」按钮在视图组末尾且计入阈值。"""
+
+    mw = shelf_false_window
+    layout = mw._top_bar_layout
+
+    assert mw.curve_shelf_btn.isHidden() is False
+    assert _layout_index(layout, mw.curve_shelf_btn) > _layout_index(
+        layout, mw.auto_range_btn
+    )
+    assert layout.itemAt(layout.count() - 1).widget() is mw.curve_shelf_btn
+    assert mw._top_bar_expanded_width() >= mw.curve_shelf_btn.sizeHint().width()
+
+    expected = [
+        mw._undo_btn,
+        mw._redo_btn,
+        mw.export_btn,
+        mw.cursor_btn,
+        mw.mark_region_btn,
+        mw.auto_y_btn,
+        mw.auto_range_btn,
+        mw.curve_shelf_btn,
+    ]
+    assert _top_bar_focus_sequence(mw)[: len(expected)] == expected
 
 
 def test_arrange_button_follows_data_availability(main_window):

@@ -1986,7 +1986,7 @@ class MainWindow(QMainWindow):
         self._was_fullscreen = False
 
     def _make_top_bar_separator(self) -> QWidget:
-        """顶部条里的 1px 竖向发丝线（页面组与视图组的分界）。"""
+        """顶部条文档区内部的 1px 竖线（页面 / 历史 / 输出分组）。"""
 
         line = QWidget(self.plot_widget)
         line.setFixedSize(1, 18)
@@ -2098,7 +2098,7 @@ class MainWindow(QMainWindow):
         )
         self.clear_all_plots_btn.hide()
 
-        # 页面组（行列 / 重排 / 模板）：都在左侧，模板带下拉菜单。
+        # ---- 文档区：页面组（行列 / 重排 / 模板），模板带下拉菜单。 ----
         self.grid_layout_btn = RibbonButton(
             "行列",
             "grid",
@@ -2133,10 +2133,64 @@ class MainWindow(QMainWindow):
         self._template_menu_btn.setMenu(self._template_menu)
         top_bar.addWidget(self._template_menu_btn)
 
-        # 页面组与视图组之间的 1px 发丝线。
+        # 页面组与历史组之间的 1px 发丝线。
         top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 视图组（游标 / 标记 / 调Y / 全览）：与页面组用发丝线隔开。
+        # ---- 文档区：历史组（撤销 / 重做）：bar 变体 + 无文字。 ----
+        #
+        # 变体口径 2026-12-08 由作者拍板（对比图 tmp/2026-12-08/demo_shell_variants.png）：
+        # 原先用 status 变体（裸图标、无壳），与顶栏其余按钮不是一族；改 bar 变体
+        # 后两枚带上与顶栏其余按钮同款的「白底 + 1px 灰边圆角壳」。
+        #
+        # with_text=False：bar 变体走 _apply_bar_width 的固定宽分支 → 宽仍是
+        # COMPACT_WIDTH(30)，顶栏不因标签多占位置，窄窗折叠阈值不受影响。
+        # 变体本身已带 icon_size = BAR_ICON_SIZE(20) 与
+        # setFixedHeight(BAR_BUTTON_HEIGHT(28))，无需手写覆盖。
+        #
+        # 禁用态仍是裸灰字形、无壳：bar 变体的 disabled 分支不画壳（顶栏既有
+        # 规则：未加载数据时不摆一排空框）。
+        self._undo_btn = RibbonButton(
+            "",
+            "undo",
+            "没有可撤销的操作",
+            variant="bar",
+            with_text=False,
+            parent=self.plot_widget,
+        )
+        self._undo_btn.clicked.connect(self.undo_last_action)
+        top_bar.addWidget(self._undo_btn)
+        self._redo_btn = RibbonButton(
+            "",
+            "redo",
+            "没有可重做的操作",
+            variant="bar",
+            with_text=False,
+            parent=self.plot_widget,
+        )
+        self._redo_btn.clicked.connect(self.redo_last_action)
+        top_bar.addWidget(self._redo_btn)
+
+        # 历史组与输出组之间的 1px 发丝线。
+        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # ---- 文档区：输出组（低频）：导出独立成簇。 ----
+        self._export_btn_tooltip = (
+            "打开导出工作台：设定画布尺寸、版式与文字大小，导出 PNG / SVG"
+            f"（{self._shortcut_text('Ctrl+Shift+E')}）"
+        )
+        self.export_btn = RibbonButton(
+            "导出",
+            "export",
+            self._export_btn_tooltip,
+            parent=self.plot_widget,
+        )
+        self.export_btn.clicked.connect(lambda: self.open_export_workbench())
+        top_bar.addWidget(self.export_btn)
+
+        # 文档区与视图区之间的弹性留白：视图组整体右对齐。
+        top_bar.addStretch(1)
+
+        # ---- 视图区（高频，右对齐）：游标 / 标记 / 调Y / 全览。 ----
         self.cursor_btn = RibbonButton(
             "游标",
             "cursor",
@@ -2190,58 +2244,8 @@ class MainWindow(QMainWindow):
         else:
             top_bar.addWidget(self.curve_shelf_btn)
 
-        top_bar.addStretch(1)
-
-        # 右端两枚撤销 / 重做按钮（需求 v0.7 §5.5）：**bar 变体 + 无文字**。
-        #
-        # 变体口径 2026-12-08 由作者拍板（对比图 tmp/2026-12-08/demo_shell_variants.png）：
-        # 原先用 status 变体（裸图标、无壳），与右邻「导出」不是一族；改 bar 变体
-        # 后两枚带上与顶栏其余按钮同款的「白底 + 1px 灰边圆角壳」。
-        #
-        # with_text=False：bar 变体走 _apply_bar_width 的固定宽分支 → 宽仍是
-        # COMPACT_WIDTH(30)，顶栏不因标签多占位置，窄窗折叠阈值不受影响。
-        # 变体本身已带 icon_size = BAR_ICON_SIZE(20) 与
-        # setFixedHeight(BAR_BUTTON_HEIGHT(28))，无需手写覆盖。
-        #
-        # 禁用态仍是裸灰字形、无壳：bar 变体的 disabled 分支不画壳（顶栏既有
-        # 规则：未加载数据时不摆一排空框）。
-        self._undo_btn = RibbonButton(
-            "",
-            "undo",
-            "没有可撤销的操作",
-            variant="bar",
-            with_text=False,
-            parent=self.plot_widget,
-        )
-        self._undo_btn.clicked.connect(self.undo_last_action)
-        top_bar.addWidget(self._undo_btn)
-        self._redo_btn = RibbonButton(
-            "",
-            "redo",
-            "没有可重做的操作",
-            variant="bar",
-            with_text=False,
-            parent=self.plot_widget,
-        )
-        self._redo_btn.clicked.connect(self.redo_last_action)
-        top_bar.addWidget(self._redo_btn)
-
-        # 输出组：导出独立成簇，与撤销 / 重做两枚用 1px 发丝线隔开。
-        top_bar.addWidget(self._make_top_bar_separator(), 0, Qt.AlignmentFlag.AlignVCenter)
-        self._export_btn_tooltip = (
-            "打开导出工作台：设定画布尺寸、版式与文字大小，导出 PNG / SVG"
-            f"（{self._shortcut_text('Ctrl+Shift+E')}）"
-        )
-        self.export_btn = RibbonButton(
-            "导出",
-            "export",
-            self._export_btn_tooltip,
-            parent=self.plot_widget,
-        )
-        self.export_btn.clicked.connect(lambda: self.open_export_workbench())
-        top_bar.addWidget(self.export_btn)
-
-        # 窄窗折叠用：只收这 8 枚的标签，占位槽不参与折叠。
+        # 窄窗折叠用：只收这 8 枚文字按钮的标签；顺序不代表视觉顺序，
+        # 元组只服务折叠/遍历，顶栏真实顺序看 layout。
         self._top_bar_buttons = (
             self.grid_layout_btn,
             self.arrange_btn,

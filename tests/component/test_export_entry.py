@@ -39,14 +39,24 @@ def test_export_button_is_ribbon_button_with_label(entry_window):
     assert mw.export_btn.text() == "导出"
 
 
-def test_export_button_is_rightmost_after_separator(entry_window):
-    """导出独立成第三簇：顶栏最右端，与预留槽之间用 1px 发丝线隔开。"""
+def test_export_button_ends_document_zone_before_stretch(entry_window):
+    """导出是文档区最后一项：前有发丝线，后有 stretch，视图组在其右侧。"""
 
     mw = entry_window
     layout = mw._top_bar_layout
-    assert layout.itemAt(layout.count() - 1).widget() is mw.export_btn
-    separator = layout.itemAt(layout.count() - 2).widget()
+    export_index = layout.indexOf(mw.export_btn)
+    assert export_index >= 0
+
+    separator = layout.itemAt(export_index - 1).widget()
     assert separator is not None and separator.width() == 1, "导出前应是 1px 发丝线"
+
+    spacer = layout.itemAt(export_index + 1).spacerItem()
+    assert spacer is not None, "导出后应是弹性 spacer"
+    assert spacer.expandingDirections() & Qt.Orientation.Horizontal
+
+    assert export_index < layout.indexOf(mw.cursor_btn)
+    assert isinstance(mw.export_btn, RibbonButton)
+    assert mw.export_btn.text() == "导出"
 
 
 def test_export_button_disabled_without_data(entry_window):
@@ -174,6 +184,8 @@ def test_export_button_participates_in_compact_fold(entry_window):
 
 
 def test_export_button_matches_neighbor_height(entry_window):
+    """导出与顶栏按钮同高；直接邻居是发丝线与 stretch，不是按钮。"""
+
     mw = entry_window
     QApplication.processEvents()
     assert mw.export_btn.height() == mw.auto_range_btn.height() == 28
@@ -192,3 +204,27 @@ def test_export_fold_threshold_includes_export_width(entry_window):
     assert (
         threshold >= others + mw.export_btn.expanded_width() + 32
     ), "导出按钮未计入折叠阈值"
+
+
+def test_top_bar_fold_threshold_matches_current_layout(entry_window):
+    """阈值按当前 layout 实际控件动态求和，防止隐藏/重复控件漂移。"""
+
+    mw = entry_window
+    layout = mw._top_bar_layout
+    total = 0
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        widget = item.widget()
+        if widget is None:
+            continue
+        if isinstance(widget, RibbonButton):
+            total += widget.expanded_width()
+        else:
+            total += widget.sizeHint().width()
+    total += layout.spacing() * max(0, layout.count() - 1)
+    margins = layout.contentsMargins()
+    total += margins.left() + margins.right()
+
+    assert mw._top_bar_expanded_width() == total + 32
+    assert mw.curve_shelf_btn.isHidden() is True
+    assert layout.indexOf(mw.curve_shelf_btn) == -1
