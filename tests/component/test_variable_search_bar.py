@@ -230,6 +230,28 @@ def test_update_data_source_takes_new_loader(qapp):
     bar.deleteLater()
 
 
+def test_tabular_loader_search_keeps_legal_group_suffix(qapp):
+    """CSV/Excel 的 `_G数字` 是合法列名，搜索不得把它剥掉。"""
+
+    class _CsvLoader:
+        LOADER_TYPE = "csv"
+        var_names = ["Torque_G1", "Torque_G2", "Speed"]
+
+    pw = FakePlotWidget()
+    loader = _CsvLoader()
+    bar = VariableSearchBar(
+        loader.var_names,
+        {},
+        {name: 1 for name in loader.var_names},
+        pw,
+        loader=loader,
+    )
+    bar.search_edit.setText("_G1")
+    bar._refresh_list()
+    assert _item_names(bar) == ["Torque_G1"]
+    bar.deleteLater()
+
+
 def test_no_match_and_empty_query(bar):
     """无匹配/空查询 → curves_changed 回退全量刷新无副作用"""
     search_bar, pw = bar

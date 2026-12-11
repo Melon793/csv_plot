@@ -76,6 +76,14 @@ def bare_name(name: str, loader=None, identity=None, index=None) -> str:
         hit = index.get(str(name))
         if isinstance(hit, str) and hit:
             return hit
+    # 表格类 loader（CSV / Excel）没有通道元数据 / 原始名索引：列名是用户
+    # 自己写的字面名，不得按 MDF/BLF 的内部名形状猜剥 —— ``Torque_G1``
+    # 可能就是一个合法列名。旧实现把这类名字一并剥成 ``Torque``，本轮把
+    # 搜索 / 剪贴板 / 候选展示接到裸名后，会变成可见回归。
+    if loader is not None and not callable(
+        getattr(loader, "get_metadata", None)
+    ) and not callable(getattr(loader, "get_original_name_index", None)):
+        return str(name or "")
     # 最后兜底：按名称形状剥末尾段（旧形态 _G{gi} / 通道号段 _~{ci} 及其
     # 后的兜底序号）。来源段（_ECU_Dev）段数不定，正则剥不干净 —— 剥不
     # 出来时宁可原样返回，也不臆造一个错的裸名。

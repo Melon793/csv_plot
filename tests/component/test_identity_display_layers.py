@@ -127,6 +127,24 @@ class TestBareNameFallback:
             "Torque"
         )
 
+    def test_tabular_loader_keeps_legal_group_suffix(self):
+        """CSV/Excel 没有元数据/原始名索引：列名必须原样保留。
+
+        ``Torque_G1`` 是合法列名，不是 MDF/BLF 的内部组号后缀。旧实现
+        走正则兜底会剥成 ``Torque``；本轮搜索/复制/候选展示接上裸名后，
+        会变成“搜不到、复制错”的可见回归。
+        """
+
+        class _CsvLoader:
+            LOADER_TYPE = "csv"
+            var_names = ["Torque_G1", "Torque_G2", "Speed"]
+
+        loader = _CsvLoader()
+        assert bare_name("Torque_G1", loader) == "Torque_G1"
+        assert copy_bare_names(loader, ["Torque_G1"]) == "Torque_G1"
+        # loader 不可用时仍保持既有“按形状剥内部名”的兜底
+        assert copy_bare_names(None, ["Press_G5"]) == "Press"
+
 
 class TestOriginalNameIndex:
     """原始名索引兜底：meta 取不到时查表，而不是按名称形状猜。"""
