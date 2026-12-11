@@ -568,7 +568,13 @@ def _apply_visibility_state(pw, states: dict) -> bool:
 
     与 ``_apply_visibility`` 的差别有两点：回放**不得扩张 Y 视野**
     （``allow_y_expand=False``），且一次 emit 收口。
+
+    空字典是合法 no-op（没有目标要改）：返回 True 让栈正常弹出。若返回
+    False，``can_replay`` 对空 ``before`` 又是 True，会形成一条永远失败、
+    永远留在栈顶的命令。
     """
+    if not states:
+        return True
     from src.core.data_types import resolve_symbol_show
 
     changed: dict[str, bool] = {}
@@ -899,7 +905,12 @@ def _apply_color_state(pw, states: dict) -> bool:
 
     一条都没生效（曲线全被删）时返回 False：那不是「成功」，而是命令已失效，
     否则栈会播报「已撤销」而画面一行没变（静默空操作）。
+
+    空字典是合法 no-op（没有目标要改）：返回 True，避免空批量命令因
+    ``can_replay`` 为 True + ``undo`` 恒 False 而永久堵在栈顶。
     """
+    if not states:
+        return True
     mcm = pw._multi_curve_manager
     previous_batch = getattr(pw, "_batch_adding", False)
     pw._batch_adding = True

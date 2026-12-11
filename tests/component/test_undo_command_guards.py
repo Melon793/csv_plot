@@ -231,6 +231,42 @@ def test_visibility_batch_command_in_stack_is_discarded_when_targets_gone(curve_
     assert host.undo_stack.redo_depth() == 0, "空操作不得进 redo 链"
 
 
+def test_empty_visibility_batch_is_noop_success(curve_env):
+    """空批量显隐是合法 no-op：不得恒失败并把栈顶堵死。"""
+    pw = curve_env
+    from src.ui.undo_commands import CurveVisibleBatchCommand
+
+    command = CurveVisibleBatchCommand("空批量", pw, {}, {})
+    assert command.can_replay() is True
+    assert command.undo() is True
+    assert command.redo() is True
+
+
+def test_empty_visibility_batch_pops_from_stack(curve_env):
+    """空批量命令撤销后必须弹出，下面的正常命令仍够得着。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import CurveVisibleBatchCommand, push_undo_command
+
+    command = CurveVisibleBatchCommand("空批量", pw, {}, {})
+    push_undo_command(host, command)
+
+    assert host.undo_stack.undo() is command
+    assert host.undo_stack.undo_depth() == 0
+    assert host.undo_stack.redo_depth() == 1
+
+
+def test_empty_color_reset_is_noop_success(curve_env):
+    """空批量颜色命令同样按 no-op 成功处理。"""
+    pw = curve_env
+    from src.ui.undo_commands import CurveColorResetCommand
+
+    command = CurveColorResetCommand("空颜色", pw, {}, {})
+    assert command.can_replay() is True
+    assert command.undo() is True
+    assert command.redo() is True
+
+
 def test_style_command_redo_restores_the_after_state(curve_env):
     """redo 必须回到 after 态（只断言 undo 抓不住 redo 写反）。"""
     pw = curve_env
