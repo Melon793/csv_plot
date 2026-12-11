@@ -558,19 +558,28 @@ def _apply_visibility_state(pw, states: dict) -> bool:
 
     changed: dict[str, bool] = {}
     invalid_changed = False
+    alive = 0
     for name, want in states.items():
         ci = pw.curves.get(name)
         if ci is not None:
+            alive += 1
             if ci.visible != want:
                 changed[name] = want
             continue
         invalid = getattr(pw, "invalid_curves", None) or {}
         ref = invalid.get(name)
         if ref is not None:
+            alive += 1
             if ref.visible_preference != want:
                 ref.visible_preference = bool(want)
                 invalid_changed = True
+    if alive == 0:
+        # 一条都没生效（目标全被删）：那不是「成功」，而是命令已失效，
+        # 否则栈会播报「已撤销」而画面一行没变（静默空操作）——
+        # 与 _apply_color_state 同口径。
+        return False
     if not changed and not invalid_changed:
+        # 目标还在、状态已吻合：无需重写，也不必刷 UI（保持原语义）。
         return True
 
     for name, visible in changed.items():
@@ -611,6 +620,20 @@ class CurveVisibleCommand(CommandBase):
     def pw(self):
         return self._pw_ref()
 
+    def can_replay(self) -> bool:
+        """变量（真曲线或失效占位）是否仍在：不在则整条命令失效。
+
+        与 CurveDisplayCommand 同口径：显隐命令的目标是变量本身 ——
+        曲线被删后若还在占位集合里，占位的显隐仍可还原。
+        """
+        pw = self.pw
+        if pw is None:
+            return False
+        if self._var_name in pw.curves:
+            return True
+        invalid = getattr(pw, "invalid_curves", None) or {}
+        return self._var_name in invalid
+
     def undo(self) -> bool:
         pw = self.pw
         if pw is None:
@@ -636,6 +659,20 @@ class CurveVisibleBatchCommand(CommandBase):
     @property
     def pw(self):
         return self._pw_ref()
+
+    def can_replay(self) -> bool:
+        """目标变量是否都还在：任一条被删则整条命令失效。
+
+        与 CurveColorResetCommand 同口径（批量命令：一条目标失效即整条
+        失效），避免半条命令重放、另一半静默空转。
+        """
+        pw = self.pw
+        if pw is None:
+            return False
+        invalid = getattr(pw, "invalid_curves", None) or {}
+        return all(
+            name in pw.curves or name in invalid for name in self._before
+        )
 
     def undo(self) -> bool:
         pw = self.pw

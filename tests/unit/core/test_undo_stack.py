@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from src.core.undo_stack import DEFAULT_UNDO_LIMIT, UndoStack
 
 
@@ -44,6 +46,57 @@ def test_push_then_undo_then_redo_walks_the_stack():
 
     assert first.calls == []
     assert second.calls == ["undo", "redo"]
+
+
+class _BoomCommand(FakeCommand):
+    """回放时抛异常的坏命令。"""
+
+    def undo(self) -> bool:
+        raise RuntimeError("boom")
+
+    def redo(self) -> bool:
+        raise RuntimeError("boom")
+
+
+class _BoomRedoCommand(FakeCommand):
+    """redo 时抛异常的坏命令。"""
+
+    def redo(self) -> bool:
+        raise RuntimeError("boom")
+
+
+def test_broken_command_is_discarded_instead_of_wedging_the_stack():
+    """回放抛异常的坏命令整条丢弃：不得永久堵死撤销栈。
+
+    旧口径下命令既不弹出也不丢弃 —— 每次撤销都撞同一条坏命令，该会话的
+    撤销功能彻底失效，下面的正常命令永远够不着。
+    """
+    stack = UndoStack()
+    good = FakeCommand("正常命令")
+    stack.push(good)
+    stack.push(_BoomCommand("坏命令"))
+
+    with pytest.raises(RuntimeError):
+        stack.undo()
+    assert stack.undo_depth() == 1, "坏命令必须被丢弃，不能留在栈顶"
+    assert stack.peek_undo_label() == "正常命令"
+    assert stack.can_redo is False, "坏命令不得进 redo 栈"
+
+    # 下面的正常命令仍可撤销（不再被堵死）
+    assert stack.undo() is good
+    assert stack.undo_depth() == 0
+
+
+def test_broken_redo_command_is_discarded():
+    """redo 侧的坏命令同样整条丢弃，不得留在 redo 栈顶反复撞。"""
+    stack = UndoStack()
+    stack.push(_BoomRedoCommand("坏命令"))
+    assert stack.undo() is not None
+
+    with pytest.raises(RuntimeError):
+        stack.redo()
+    assert stack.redo_depth() == 0, "坏命令必须被丢弃"
+    assert stack.undo_depth() == 0, "坏命令不得回到 undo 栈"
 
 
 def test_push_clears_the_redo_chain():

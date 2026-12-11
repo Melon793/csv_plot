@@ -147,6 +147,90 @@ def test_color_reset_command_fails_when_all_curves_are_gone(curve_env):
     assert command.undo() is False
 
 
+def test_visibility_command_fails_when_target_is_gone(curve_env):
+    """显隐命令的目标消失后不得「假装成功」（与颜色命令同口径）。
+
+    否则栈会播报「已撤销：批量显隐」，画面却一行没变。
+    """
+    pw = curve_env
+    from src.ui.undo_commands import CurveVisibleCommand
+
+    name = NAMES[0]
+    command = CurveVisibleCommand("隐藏 " + name, pw, name, True, False)
+    del pw.curves[name]
+
+    assert command.undo() is False
+
+
+def test_visibility_batch_command_fails_when_all_targets_are_gone(curve_env):
+    """批量显隐：目标全消失后 undo 不得假装成功。"""
+    pw = curve_env
+    from src.ui.undo_commands import CurveVisibleBatchCommand
+
+    before = {n: ci.visible for n, ci in pw.curves.items()}
+    after = {n: False for n in before}
+    command = CurveVisibleBatchCommand("隐藏全部", pw, before, after)
+    for name in list(pw.curves):
+        del pw.curves[name]
+
+    assert command.undo() is False
+
+
+def test_visibility_commands_declare_can_replay(curve_env):
+    """显隐命令必须自检目标是否还在：目标消失后整条命令失效。
+
+    缺这个钩子时栈找不到自检就一律视为可回放，命令被回放成
+    「什么都没发生」，栈却播报「已撤销」。
+    """
+    pw = curve_env
+    from src.ui.undo_commands import CurveVisibleBatchCommand, CurveVisibleCommand
+
+    name = NAMES[0]
+    single = CurveVisibleCommand("隐藏 " + name, pw, name, True, False)
+    assert single.can_replay() is True
+    del pw.curves[name]
+    assert single.can_replay() is False
+
+    batch = CurveVisibleBatchCommand("隐藏全部", pw, {name: True}, {name: False})
+    assert batch.can_replay() is False
+
+
+def test_visibility_undo_with_matching_state_does_not_refresh_ui(curve_env):
+    """状态已吻合时撤销：不得多余地刷 UI（不重复 emit、不重算视野）。
+
+    目标还在、显隐已经等于目标态时，回放无需重写也不必发信号。
+    """
+    pw = curve_env
+    from src.ui.undo_commands import CurveVisibleCommand
+
+    name = NAMES[0]
+    same = pw.curves[name].visible
+    command = CurveVisibleCommand("隐藏 " + name, pw, name, same, False)
+    emitted: list[int] = []
+    pw.curves_changed.connect(lambda: emitted.append(1))
+
+    assert command.undo() is True
+    assert emitted == [], "状态已一致时不得重复发 curves_changed"
+
+
+def test_visibility_batch_command_in_stack_is_discarded_when_targets_gone(curve_env):
+    """栈上的批量显隐命令：目标消失后撤销不得当成成功。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import CurveVisibleBatchCommand, push_undo_command
+
+    before = {n: ci.visible for n, ci in pw.curves.items()}
+    after = {n: False for n in before}
+    push_undo_command(
+        host, CurveVisibleBatchCommand("隐藏全部", pw, before, after)
+    )
+    for name in list(pw.curves):
+        del pw.curves[name]
+
+    assert host.undo_stack.undo() is None, "空操作不得当成撤销成功"
+    assert host.undo_stack.redo_depth() == 0, "空操作不得进 redo 链"
+
+
 def test_style_command_redo_restores_the_after_state(curve_env):
     """redo 必须回到 after 态（只断言 undo 抓不住 redo 写反）。"""
     pw = curve_env

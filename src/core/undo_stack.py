@@ -9,6 +9,9 @@ redo 链清理与变更通知，不碰任何绘图状态。
 - ``push`` 一律清空 redo 链：撤销之后若又做了新操作，重做链即作废。
 - ``undo()`` / ``redo()`` 失败（命令返回 False）时命令留在原位，
   栈深度与顺序都不动。
+- 回放**抛异常**的坏命令整条丢弃（不留原位）：一条必然失败的命令留在
+  栈顶，会让此后每次撤销都撞上它 —— 该会话的撤销功能彻底失效，下面的
+  正常命令也永远够不着。丢弃后异常继续上抛，由调用方播报失败。
 - 命令可实现可选钩子 ``can_replay()``：回放**之前**自检目标是否还有效。
   返回 False 时命令按「目标失效」整条丢弃（不进 redo 栈），栈深变小——
   否则一条已经失效的命令会永久堵在栈顶，撤销对该会话彻底失效。
@@ -148,6 +151,9 @@ class UndoStack:
         目标已失效（页被关、子图被销毁）时整条命令丢弃：回放会摸到死控件。
         命令自检 ``can_replay()`` 为假（变量已被删、曲线已被换）时同样整条
         丢弃：否则它会永久堵在栈顶，撤销对该会话彻底失效。
+
+        回放抛异常的坏命令也整条丢弃（异常继续上抛给调用方播报）：留在
+        栈顶同样会让此后每次撤销都撞上它。
         """
         if not self._undo:
             return None
@@ -160,9 +166,18 @@ class UndoStack:
             self._undo.pop()
             self._notify()
             return None
-        with undo_replay_guard():
-            if not command.undo():
-                return None
+        try:
+            with undo_replay_guard():
+                if not command.undo():
+                    return None
+        except Exception:
+            # 抛异常的坏命令整条丢弃：留在栈顶会让此后每次撤销都撞上它
+            # （一条必然失败的命令 → 该会话撤销彻底失效，下面的正常命令
+            # 也永远够不着）。先弹出再上抛：调用方播报失败，栈已可继续
+            # 撤销下一条命令。
+            self._undo.pop()
+            self._notify()
+            raise
         self._undo.pop()
         self._redo.append(command)
         self._notify()
@@ -184,9 +199,15 @@ class UndoStack:
             self._redo.pop()
             self._notify()
             return None
-        with undo_replay_guard():
-            if not command.redo():
-                return None
+        try:
+            with undo_replay_guard():
+                if not command.redo():
+                    return None
+        except Exception:
+            # 同 undo：坏命令整条丢弃，不得留在 redo 栈顶反复撞。
+            self._redo.pop()
+            self._notify()
+            raise
         self._redo.pop()
         self._undo.append(command)
         self._notify()
