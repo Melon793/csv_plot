@@ -94,7 +94,7 @@ def _top_bar_focus_sequence(main_window) -> list:
 
 
 def test_icon_buttons_exist_with_labels(main_window):
-    """8 枚文字按钮按视觉顺序：行列 / 重排 / 模板 / 导出 / 游标 / 标记 / 调Y / 全览。"""
+    """8 枚文字按钮按视觉顺序：行列 / 重排 / 模板 / 导出 / 游标 / 统计 / 调Y / 全览。"""
 
     layout = main_window._top_bar_layout
     labels = [
@@ -102,7 +102,7 @@ def test_icon_buttons_exist_with_labels(main_window):
         for widget in _layout_widgets(layout)
         if isinstance(widget, RibbonButton) and widget.text()
     ]
-    assert labels == ["行列", "重排", "模板", "导出", "游标", "标记", "调Y", "全览"]
+    assert labels == ["行列", "重排", "模板", "导出", "游标", "统计", "调Y", "全览"]
     for button in _buttons(main_window):
         assert isinstance(button, RibbonButton)
 
@@ -257,7 +257,7 @@ def test_each_button_tooltip_mentions_shortcut(main_window):
     expected = {
         "行列": "Ctrl+L",
         "游标": "Ctrl+R",
-        "标记": "Ctrl+T",
+        "统计": "Ctrl+T",
         "调Y": "Ctrl+Y",
         "全览": "Ctrl+Shift+Y",
     }

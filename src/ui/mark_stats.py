@@ -508,7 +508,7 @@ class MarkStatsWindow(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.window_geometry = None  # 存储几何信息
-        self.setWindowTitle("标记区域统计")
+        self.setWindowTitle("区间统计")
 
         # 窗口标志：Tool窗口 + 仅标题栏和关闭按钮
         self.setWindowFlags(
@@ -593,7 +593,7 @@ class MarkStatsWindow(QDialog):
         header.resizeSection(3, 70)
         layout.addWidget(self.table, 1)
 
-        # 状态栏：汇总计数 + 标记区间 + 导出（单行紧凑条）
+        # 状态栏：汇总计数 + 统计区间 + 导出（单行紧凑条）
         status = QHBoxLayout()
         status.setSpacing(4)
         self.status_label = QLabel("", self)  # 字号与上方控件一致，不缩放
@@ -978,7 +978,7 @@ class MarkStatsWindow(QDialog):
             # 小数位与表格 x 列同口径（取各行中最细的精度）
             decimals = self._max_x_decimals()
             parts.append(
-                f"标记区间 [{_format_stat_value(rng[0], decimals)}, "
+                f"统计区间 [{_format_stat_value(rng[0], decimals)}, "
                 f"{_format_stat_value(rng[1], decimals)}]"
             )
         if self._empty_plots:

@@ -111,7 +111,7 @@ class OutputPanel(QWidget):
             ("axes", "坐标轴"),
             ("grid", "网格"),
             ("cursors", "游标"),
-            ("regions", "标记区域"),
+            ("regions", "区间"),
         )
         for index, (element, label) in enumerate(element_labels):
             check = QCheckBox(label, self.elements_group)

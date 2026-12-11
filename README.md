@@ -61,10 +61,10 @@
 - **同步游标**: 多个图表之间的游标位置自动同步
 - **交互优化**: 缩放/拖动期间自动禁用游标更新
 
-### 标记与统计分析
-- **区间标记**: 在图表上标记感兴趣的数据区间
-- **自动统计**: 实时计算标记区域的统计值（最小/最大/平均值/斜率等）
-- **标记统计窗口**: 汇总显示所有图表的标记统计信息
+### 区间统计
+- **区间选择**: 在图表上拖动纵向区间，选择感兴趣的数据范围
+- **自动统计**: 实时计算区间内的统计值（最小/最大/平均值/斜率等）
+- **统计窗口**: 汇总显示所有图表的区间统计信息
 
 ### 变量数值表
 - **快速访问**: 双击变量名或点击绘图区右键菜单的「跳转至变量数值表」打开
@@ -122,7 +122,7 @@ csv_plot/
     │   ├── scheduler.py         # UnifiedUpdateScheduler 防抖调度器
     │   ├── font_cache.py        # 字体缓存（基于 AppSettings）
     │   ├── keyword_match.py     # 变量过滤关键词匹配（子串 + * ? 通配符）
-    │   ├── value_format.py      # 数值显示精度（游标标签 / 标记统计共用）
+    │   ├── value_format.py      # 数值显示精度（游标标签 / 区间统计共用）
     │   ├── logger.py            # Logger 日志管理器
     │   ├── crash_handler.py     # 未处理异常写崩溃日志（打包版无控制台时的兜底）
     │   ├── gc_guard.py          # worker 线程屏蔽自动 GC（跨线程析构死锁防护）
@@ -178,7 +178,7 @@ csv_plot/
         ├── undo_commands.py     # 撤销 / 重做命令与回放器
         ├── variable_list.py     # MyTableWidget 变量列表面板
         ├── variable_actions.py  # 变量操作共享实现（右键菜单 / 变量信息联动按钮）
-        ├── mark_stats.py        # MarkStatsWindow 标记统计窗口（扁平表格 + 筛选/排序/导出）
+        ├── mark_stats.py        # MarkStatsWindow 区间统计窗口（扁平表格 + 筛选/排序/导出）
         ├── plot_config_manager.py  # PlotConfigManager 配置协调
         ├── plot_variable_editor.py  # PlotVariableEditorDialog 变量编辑器
         ├── file_loader_manager.py  # 文件加载管理器
@@ -218,7 +218,7 @@ csv_plot/
         │   ├── axis_width_solver.py # Y 轴左边缘宽度求解（纯计算，便于单测）
         │   ├── cursor_manager.py # CursorManager 游标管理器
         │   ├── multi_curve_manager.py # MultiCurveManager 多曲线管理器
-        │   ├── mark_region_manager.py # MarkRegionManager 标记区域管理器
+        │   ├── mark_region_manager.py # MarkRegionManager 区间管理器
         │   ├── event_handler.py # EventHandler 事件处理器
         │   ├── scroll_gesture.py # 滚轮 / 触摸板手势归一化
         │   ├── status_drawer.py # StatusDrawer 状态栏上翻抽屉（文件信息 / x 轴 / CAN）

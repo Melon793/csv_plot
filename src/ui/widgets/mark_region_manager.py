@@ -79,7 +79,7 @@ class MarkRegionManager:
         # 承担（首个事件立即刷，其后 150ms 节流）——否则纯 trailing 防抖
         # 在 60Hz 事件下（间隔 < 50ms 防抖窗）拖动全程冻结统计表。
         self.pw.mark_region.sigRegionChangeFinished.connect(self._on_region_change_finished)
-        safe_qt_op(self.pw.notify_source_candidate, "标记区域")
+        safe_qt_op(self.pw.notify_source_candidate, "区间")
 
     def _on_region_changed(self, region):
         """任一页的区间被拖动：交给 LayoutManager 广播到全部页。"""
@@ -123,7 +123,7 @@ class MarkRegionManager:
     def remove_mark_region(self):
         """移除标记区域"""
         self._teardown_mark_region()
-        safe_qt_op(self.pw.notify_source_candidate, "标记区域")
+        safe_qt_op(self.pw.notify_source_candidate, "区间")
 
     def get_mark_stats(self, region: tuple[float, float] | None = None) -> list | None:
         """获取标记区域的统计信息（统一版：始终走 curves 字典路径）

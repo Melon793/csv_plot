@@ -867,7 +867,7 @@ class TestExport:
             text = stats_window.status_label.text()
             assert "1 页" in text and "2 子图" in text
             assert "1 条曲线" in text
-            assert "标记区间 [1.5, 9.5]" in text
+            assert "统计区间 [1.5, 9.5]" in text
             assert "1 个空子图未统计" in text
         finally:
             stats_window.setParent(None)

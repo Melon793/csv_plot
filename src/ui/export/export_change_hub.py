@@ -87,7 +87,7 @@ class ExportChangeHub(QObject):
         region = getattr(pw, "mark_region", None)
         if region is not None and widget_alive(region):
             self._connect(
-                region, "sigRegionChanged", lambda *_: self._candidate("标记区域")
+                region, "sigRegionChanged", lambda *_: self._candidate("区间")
             )
         label = getattr(pw, "legend_label", None)
         if label is not None and widget_alive(label):

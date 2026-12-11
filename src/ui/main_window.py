@@ -2190,7 +2190,7 @@ class MainWindow(QMainWindow):
         # 文档区与视图区之间的弹性留白：视图组整体右对齐。
         top_bar.addStretch(1)
 
-        # ---- 视图区（高频，右对齐）：游标 / 标记 / 调Y / 全览。 ----
+        # ---- 视图区（高频，右对齐）：游标 / 统计 / 调Y / 全览。 ----
         self.cursor_btn = RibbonButton(
             "游标",
             "cursor",
@@ -2205,9 +2205,9 @@ class MainWindow(QMainWindow):
         self.pinned_x_values = []
 
         self.mark_region_btn = RibbonButton(
-            "标记",
+            "统计",
             "mark",
-            "切换标记区域 (Ctrl+T)",
+            "切换区间统计：拖动区间查看均值、斜率等指标 (Ctrl+T)",
             parent=self.plot_widget,
         )
         self.mark_region_btn.setCheckable(True)
@@ -4063,7 +4063,7 @@ class MainWindow(QMainWindow):
         self.set_x_axis_locked(not self._x_axis_locked)
 
     def _on_mark_region_shortcut(self):
-        """Ctrl+T 快捷键：切换标记区域"""
+        """Ctrl+T 快捷键：切换区间统计"""
         if not self.can_execute("mark_region"):
             return
         new_state = not self.mark_region_btn.isChecked()
