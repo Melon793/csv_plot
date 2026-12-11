@@ -19,6 +19,11 @@ dat/mdf/blf 同名通道加载时自动加 ``_G{gi}`` 后缀，后缀被原样�
   （限定基名，loader 构造，不做点号拆分）。任一键在索引中恰好 1 个候选
   即命中；多候选一律 L3。
 - **L3** 保持原名（套用时因变量缺失降级为占位）。
+- **组级闸门（纯组级口径）**：模板组与候选组是不是同一个采集组，只看整组
+  通道裸名集合（互有超出 / 子集丢失过半 → 不是同一组），不掺通道级加分
+  —— 兄弟组必然共享 ECU / 设备 / 单位，加分对它们没有区分度。任何自动
+  绑定候选（L0 / L1 / L2 / R2）若不属于模板所属采集组，一律不得自动绑定；
+  闸门在占用（claim）之前生效，被拒候选从不被占用。
 - **D9 矛盾 fail-closed（M-1 方案乙，用户拍板）**：有身份条目、L0 名字命中
   但一致性校验检出矛盾，且 L1/L2 无法唯一重映射时，该曲线在 resolved
   config 中从 curves 移入 invalid_curves（灰色占位，不绘制），名字进
@@ -43,7 +48,9 @@ dat/mdf/blf 同名通道加载时自动加 ``_G{gi}`` 后缀，后缀被原样�
 残余风险（披露）：
 旧档无身份条目时 L0 同名换内容不可检测（D9 无法校验，维持现状）；
 D9 矛盾后 L2 唯一候选（含兄弟候选被 claim 过滤后）回选自身仍照画——
-拍板排除项（解释 #1，唯一候选不猜的反面：唯一即信）；
+拍板排除项（解释 #1，唯一候选不猜的反面：唯一即信）；**组级矛盾例外**：
+L1/L2 的「唯一命中」若落在组级不一致的候选上，不绑定、不占用，继续
+回退 —— 组级矛盾只能被组级正向证据（组闸门内的 R2 候选）推翻；
 L3 保持原名不 claim；单格重复 resolved name 直接拒绝，避免同名资产两侧
 共存或元数据互相覆盖；同名异身份分歧
 remap 按不同模板名计数（终审 m-3，符合 D5 规格，已有 warning）。
@@ -62,7 +69,13 @@ from src.core.config import (
     IDENTITY_R3_ENABLED,
     IDENTITY_R3_MIN_CONTAINMENT,
 )
-from src.core.group_fingerprint import hash_name, score_candidate
+from src.core.group_fingerprint import (
+    GROUP_RELATION_DIFFERENT,
+    GROUP_RELATION_UNKNOWN,
+    group_relation,
+    hash_name,
+    score_candidate,
+)
 from src.core.logger import get_logger
 from src.core.plot_config import PlotSessionConfig
 
@@ -242,6 +255,12 @@ class _Resolver:
         self._by_qualified: dict[str, list[str]] = {}
         self._claimed: dict[str, str] = {}  # 当前名 → 模板名
         self._memo: dict = {}
+        # 组级关系记忆：(模板组指纹 id, 候选组序号) → 组级关系。
+        # 组判据是**组级**的：同一模板组对同一候选组的结论与曲线无关，
+        # 不记忆就会把「每条曲线一次」变成 O(曲线数 x 候选数) 次集合运算
+        # （实测 1120 曲线 +174 ms）。缓存值里带上模板组指纹引用，
+        # id() 在对象存活期间不会被复用。
+        self._group_rel_cache: dict[tuple[int, int], tuple[dict, str]] = {}
 
     def _info(self, name: str):
         if name not in self._info_cache:
@@ -518,6 +537,10 @@ class _Resolver:
             detail["name"] = cand
             detail["identity"] = cand_identity
             detail["group_index"] = gi
+            # 组级关系（纯组级判据）：供自动命中路径的组级闸门使用。
+            # 不用于过滤 R8 候选列表 —— 那里要把被自动路径剔除的候选
+            # 展示给用户人工选择。
+            detail["group_relation"] = group_relation(group_fp, cand_fp)
             out.append(detail)
         out.sort(key=lambda item: item["raw"], reverse=True)
         return out
@@ -533,6 +556,10 @@ class _Resolver:
         free = [
             cand for cand in candidates
             if self._claimed.get(cand["name"]) in (None, name)
+            # 组级闸门：候选通道不在模板所属组内时不得自动绑定。R2 的
+            # 打分含通道级加分，兄弟组之间是常量偏移 —— 靠加分就能越过
+            # 阈值，必须先用纯组级判据把「不是同一组」的候选剔掉。
+            and cand.get("group_relation") != GROUP_RELATION_DIFFERENT
         ]
         if not free:
             return None
@@ -665,10 +692,56 @@ class _Resolver:
             name, identity, group_fp=group_fp, siblings=siblings, alias=alias
         )[0]
 
+    def _group_relation(self, name: str, group_fp: dict | None) -> str:
+        """候选通道所属组 与 模板侧组 的组级关系。
+
+        返回 GROUP_RELATION_SAME / GROUP_RELATION_DIFFERENT /
+        GROUP_RELATION_UNKNOWN。无组证据（模板侧无组指纹 / loader 不提供
+        组指纹 / 通道不属于任何组）一律返回 UNKNOWN —— 证据缺失不等于
+        矛盾，不得据此否决一个本来正确的命中。
+        """
+        if not IDENTITY_GROUP_FP_ENABLED:
+            # 回滚开关关闭 = 整条组指纹链（含组级闸门）不参与，等价旧行为
+            return GROUP_RELATION_UNKNOWN
+        if not group_fp or self._ggfp is None or self._gvgi is None:
+            return GROUP_RELATION_UNKNOWN
+        try:
+            cand_group = self._gvgi(name)
+        except (KeyError, AttributeError, TypeError, IndexError):
+            return GROUP_RELATION_UNKNOWN
+        key = (id(group_fp), cand_group)
+        try:
+            cached = self._group_rel_cache.get(key)
+        except TypeError:
+            # 组序号不可哈希（loader 契约外）：跳过记忆化，直接算。
+            key = None
+            cached = None
+        if cached is not None:
+            return cached[1]
+        try:
+            cand_fp = self._ggfp(cand_group)
+        except (KeyError, AttributeError, TypeError, IndexError):
+            return GROUP_RELATION_UNKNOWN
+        if not cand_fp:
+            return GROUP_RELATION_UNKNOWN
+        relation = group_relation(group_fp, cand_fp)
+        if key is not None:
+            self._group_rel_cache[key] = (group_fp, relation)
+        return relation
+
+    def _group_ok(self, name: str, group_fp: dict | None) -> bool:
+        """候选通道可否自动绑定：组级关系不得为 DIFFERENT。
+
+        组级闸门（统一口径）：L0 / L1 / L2 / R2 任何自动绑定候选，若它
+        所属的采集组与模板侧不是同一组，一律不得自动绑定。闸门在占用
+        （claim）之前生效 —— 被拒候选从不被占用，不存在「占了又拒」的
+        泄漏，后一条曲线仍能绑定该候选。
+        """
+        return self._group_relation(name, group_fp) != GROUP_RELATION_DIFFERENT
+
     def _l0_group_fp_consistent(
         self,
         name: str,
-        identity: dict | None,
         group_fp: dict | None,
     ) -> bool:
         """L0 恒等命中时，用组指纹区分「同裸名同单位」的兄弟通道。
@@ -688,24 +761,14 @@ class _Resolver:
 
         拿不到指纹（无 group_fp / loader 不提供组指纹 / 组不存在）时返回
         True —— 保持既有行为，不因证据缺失而拒绝一个本来正确的命中。
+
+        判据是**纯组级**的（group_relation）：只看整组通道裸名集合的互有
+        超出 / 子集丢失比例，不掺通道级加分 —— 兄弟组必然共享 ECU /
+        设备 / 单位，用加分撑起来的分数对兄弟组没有区分度。旧实现拿
+        score_candidate 的分数当否决线，等于「组级相似度 >= 0.30 就必然
+        放行」，否决机制在最需要它的场景下必然失效。
         """
-        if not group_fp or self._ggfp is None or self._gvgi is None:
-            return True
-        try:
-            cand_group = self._gvgi(name)
-            cand_fp = self._ggfp(cand_group)
-        except (KeyError, AttributeError, TypeError, IndexError):
-            return True
-        if not cand_fp:
-            return True
-        cand_identity = identity_from_channel_info(self._info(name))
-        detail = score_candidate(
-            group_fp, cand_fp, template_identity=identity,
-            candidate_identity=cand_identity,
-        )
-        # 阈值复用 R2 的 GROUP_FP_MIN_SCORE，两处口径一致：
-        # 只在「明显不是同一组」时否决，避免误伤正常的轻微变化。
-        return detail.get("score", 0.0) >= GROUP_FP_MIN_SCORE
+        return self._group_ok(name, group_fp)
 
     def _resolve_uncached(
         self,
@@ -720,6 +783,11 @@ class _Resolver:
         # 指纹，resolver 不做全局查找（不同 plot 的同名 g0 会串味）。
         conflict = False
         d9_failed = False
+        # 组级否决：L0 命中的通道不在模板所属采集组内。该信号一路带到
+        # 最终 return —— 组级矛盾不能被 L1/L2 的「唯一命中」吞掉：那两层
+        # 只到通道级，救回来的可能就是同一条错通道（旧实现因此出现
+        # 「要降级」的日志与实际 demoted=[] / status=exact 并存）。
+        group_vetoed = False
         # L0：显示名恒等（+D9 校验）。同名被别的模板名占用时也走回退。
         if name in self._current_set:
             if name not in blocked and self._claimed.get(name) in (None, name):
@@ -730,12 +798,22 @@ class _Resolver:
                 if (
                     info is not None
                     and _d9_consistent(identity, info)
-                    and self._l0_group_fp_consistent(name, identity, group_fp)
+                    and self._l0_group_fp_consistent(name, group_fp)
                 ):
                     self._claim(name, name)
                     return name, False
                 if info is not None:
                     d9_failed = True
+                if not self._group_ok(name, group_fp):
+                    # 组级矛盾：命中通道属于另一个采集组。它不能被 L1/L2
+                    # 的「唯一命中」救回来（那两层只到通道级），只有组级
+                    # 正向证据（组闸门内的 R2 候选）才能重映射。
+                    # 组证据与 channel info 无关：info 缺失（loader 异常
+                    # 态）只免 D9 判定，不免组级判定。
+                    group_vetoed = True
+                    logger.warning(
+                        "组级指纹否决：命中通道不在模板所属组内: %s", name
+                    )
                 # info 缺失（loader 异常态）无法校验 ≠ 检出矛盾，不降占位
                 logger.info("L0 一致性校验未通过，降级重解析: %s", name)
             else:
@@ -765,8 +843,18 @@ class _Resolver:
                 if cand not in blocked
             ]
             if len(cands) == 1:
-                self._claim(cands[0], name)
-                return cands[0], False
+                # 组级闸门：唯一候选不在模板所属组内 → 不绑定。组级矛盾
+                # 不能被通道级的「唯一命中」吞掉（旧实现正是如此：日志说
+                # 要降级，实际 demoted=[]、status=exact）。否决发生在占用
+                # 之前，被拒候选从不被 claim，后一条曲线仍能绑定它。
+                if not self._group_ok(cands[0], group_fp):
+                    logger.info(
+                        "L1 唯一候选组级不一致，不自动绑定: %s -> %s",
+                        name, cands[0],
+                    )
+                else:
+                    self._claim(cands[0], name)
+                    return cands[0], False
             if not cands and any(
                 cand not in blocked
                 for cand in self._l1_candidates(name, identity, respect_claim=False)
@@ -792,8 +880,16 @@ class _Resolver:
                 if cand not in blocked
             ]
             if len(cands) == 1:
-                self._claim(cands[0], name)
-                return cands[0], False
+                # 组级闸门（同 L1）：唯一候选不在模板所属组内 → 不绑定，
+                # 继续回退；否决先于占用，被拒候选不会被占住。
+                if not self._group_ok(cands[0], group_fp):
+                    logger.info(
+                        "L2 唯一候选组级不一致，不自动绑定: %s -> %s",
+                        name, cands[0],
+                    )
+                else:
+                    self._claim(cands[0], name)
+                    return cands[0], False
             if not cands and any(
                 cand not in blocked
                 for cand in self._l2_candidates(key, name, respect_claim=False)
@@ -815,7 +911,8 @@ class _Resolver:
             # M-1 方案乙：D9 矛盾且无法唯一重映射 → 降占位不绘制。
             # 冲突路径（d9_failed=False）与纯缺失路径不在此列。
             logger.warning("身份矛盾且无法唯一重映射，降占位（fail-closed）: %s", name)
-        return name, d9_failed
+        # 组级否决同样落到降占位：没有组级一致的唯一重映射 → fail-closed
+        return name, d9_failed or group_vetoed
 
 
 def _iter_unique_plots(config: PlotSessionConfig):

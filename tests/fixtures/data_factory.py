@@ -528,6 +528,7 @@ def write_mdf_channels(
     *,
     version: str = "4.10",
     n: int = 8,
+    group_values: dict[str, float] | None = None,
 ) -> Path:
     """写入「结构完全自定义」的合成 MDF：逐组指定 ECU / 设备 / 单位。
 
@@ -541,6 +542,9 @@ def write_mdf_channels(
             ECU / 设备传空串表示该来源信息缺失（v3 无 SI 块时也是空）。
         version: MDF 版本（``'4.10'`` / ``'3.30'``）
         n: 每个通道的采样点数
+        group_values: ``{组名: 常量值}``；命中的组里所有通道写同一个
+            常量值（默认是 1.0->2.0 的斜坡）。用于「错绑 = 画的是另一条
+            物理通道的数值」这类值域断言：不同组给不同值即可。
 
     Returns:
         asammdf 实际写出的 Path
@@ -553,9 +557,14 @@ def write_mdf_channels(
     t = np.arange(n, dtype=np.float64) * 0.1
     for acq_name, channels in groups:
         signals = []
+        constant = (group_values or {}).get(acq_name)
         for ch_name, ecu, device, unit in channels:
+            if constant is None:
+                samples = np.linspace(1.0, 2.0, n).astype(np.float32)
+            else:
+                samples = np.full(n, constant, dtype=np.float32)
             signals.append(Signal(
-                np.linspace(1.0, 2.0, n).astype(np.float32),
+                samples,
                 t,
                 name=ch_name,
                 unit=unit,

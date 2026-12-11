@@ -25,6 +25,8 @@ from src.core.config import (
     GROUP_FP_MAX_NAMES,
     GROUP_FP_MIN_SCORE,
     GROUP_FP_PENALTY_UNIT_MISMATCH,
+    GROUP_FP_VETO_MAX_LOSS,
+    GROUP_FP_VETO_MIN_SCORE,
 )
 
 # 变化类型标签（需求 §5.3；界面与测试共用，禁止各处拼字符串）
@@ -77,6 +79,79 @@ def jaccard(a, b) -> float:
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / len(sa | sb)
+
+
+#: 组级一致性判定的三种结论（纯组级口径，不掺通道级加分）。
+#:
+#: - :data:`same`：模板组与候选组是同一个采集组；
+#: - :data:`different`：不是同一个采集组；
+#: - :data:`unknown`：没有足够的组级证据 —— **证据缺失 != 矛盾**，不得据此否决。
+GROUP_RELATION_SAME = "same"
+GROUP_RELATION_DIFFERENT = "different"
+GROUP_RELATION_UNKNOWN = "unknown"
+
+
+def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
+    """模板组与候选组是不是同一个采集组（纯组级判定，零通道级加分）。
+
+    为什么不能用 :func:`score_candidate` 的分数做这件事：那个分数在组级
+    Jaccard 之上**无条件叠加**通道级加分（ECU / 设备 / 采集名 / 单位），
+    而兄弟组（同设备采两遍）必然共享这些属性 —— 加分在兄弟组之间是常量
+    偏移、没有区分度。于是组级相似度只要 >= 0.30，加分后必然越过 0.60
+    的否决线：否决机制在最需要它的场景下必然失效（第 7 轮审查报告 P0-1）。
+
+    本函数只看**整组通道裸名集合**：
+
+    - 任一侧没有通道名 -> :data:`unknown`（证据缺失不等于矛盾）；
+    - 任一侧被截断（组内通道数超过 :data:`GROUP_FP_MAX_NAMES`）-> 差集是
+      截断噪声不是矛盾，退回纯 Jaccard 与 :data:`GROUP_FP_VETO_MIN_SCORE` 比；
+    - 互有超出（各有对方没有的通道）-> :data:`different`；
+    - 候选组是模板组的真子集 -> 丢失超过 :data:`GROUP_FP_VETO_MAX_LOSS`
+      判 :data:`different`（同组减通道的合法情形不误否）；
+    - 其余（候选组含模板组 / 完全相同 / 子集但丢失未过半）-> :data:`same`。
+
+    Args:
+        template_fp: 模板侧组指纹（:func:`build_group_fingerprint` 产物）。
+        candidate_fp: 当前文件候选组的指纹。
+
+    Returns:
+        :data:`GROUP_RELATION_SAME` / :data:`GROUP_RELATION_DIFFERENT` /
+        :data:`GROUP_RELATION_UNKNOWN`。
+    """
+    template_fp = template_fp or {}
+    candidate_fp = candidate_fp or {}
+    t_names = set(template_fp.get("names_hash") or ())
+    c_names = set(candidate_fp.get("names_hash") or ())
+    if not t_names or not c_names:
+        return GROUP_RELATION_UNKNOWN
+    truncated = bool(template_fp.get("truncated")) or bool(
+        candidate_fp.get("truncated")
+    )
+    if truncated:
+        # 组内通道数超上限时哈希集合只覆盖排序后的前 N 个名字，差集是
+        # 截断噪声而非矛盾，只能退回纯 Jaccard。
+        if jaccard(t_names, c_names) < GROUP_FP_VETO_MIN_SCORE:
+            return GROUP_RELATION_DIFFERENT
+        # 名字证据被削弱后，组名（采集任务名）是唯一的组级辅助证据：
+        # 双方组名都非空且不同 -> 不是同一个采集任务 -> 不是同一组。
+        # 只作否决、不作佐证：组名相同不能证明同组（同名采集任务极常见）。
+        # 这条与 score_candidate 的截断降级同源（旧口径「采集名/单位各占
+        # 0.5」），但方向相反：组名**不同**是否决，同名不加分。
+        t_acq = _norm_text(template_fp.get("acq_name") or template_fp.get("comment"))
+        c_acq = _norm_text(candidate_fp.get("acq_name") or candidate_fp.get("comment"))
+        if t_acq and c_acq and t_acq != c_acq:
+            return GROUP_RELATION_DIFFERENT
+        return GROUP_RELATION_SAME
+    t_only = t_names - c_names
+    c_only = c_names - t_names
+    if t_only and c_only:
+        # 互有超出：两个组各有对方没有的通道 —— 不是同一组。
+        return GROUP_RELATION_DIFFERENT
+    if t_only and len(t_only) / len(t_names) > GROUP_FP_VETO_MAX_LOSS:
+        # 候选组是模板组的真子集且丢失过半：认定是另一个组（子集形态的
+        # 兄弟组）。丢失未过半时视为同组减通道，合法情形不误否。
+        return GROUP_RELATION_DIFFERENT
+    return GROUP_RELATION_SAME
 
 
 def _norm_text(value) -> str:
