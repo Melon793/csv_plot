@@ -270,7 +270,7 @@ def test_bind_plot_tolerates_destroyed_child():
         (lambda page, pw: pw.remove_variable_from_plot("torque"), "曲线"),
         (lambda page, pw: pw.view_box.setXRange(2.0, 30.0, padding=0.0), "视图范围"),
         (lambda page, pw: pw.apply_cursor_mode("1 anchored cursor", [10.0]), "游标"),
-        (lambda page, pw: pw.add_mark_region(5.0, 15.0), "标记区域"),
+        (lambda page, pw: pw.add_mark_region(5.0, 15.0), "区间"),
         (lambda page, pw: pw.update_legend_label("Demo legend"), "图例"),
         (
             lambda page, pw: (
