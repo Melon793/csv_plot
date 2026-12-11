@@ -84,6 +84,39 @@ def test_undo_restores_the_explicit_y_follow(empty_plot):
 
     assert _follow_on(pw) is True, "撤销后 Y 跟随必须恢复"
 
+def test_undo_does_not_reopen_y_follow_closed_before_command(empty_plot):
+    """命令之前就已关掉的跟随，撤销不得重新打开。
+
+    ``y_follow`` 是“曾经按过 Ctrl+Y”的意图标记，只置 True 从不清 False；
+    ``y_follow_active`` 才是快照时刻跟随是否真的开着。旧实现只看前者，
+    于是“Ctrl+Y → 手动缩放关掉 → 新增曲线 → 撤销”会把跟随重新打开。
+    """
+    pw, host = empty_plot
+    from src.ui.undo_commands import (
+        CurveAddCommand,
+        push_asset_command,
+        snapshot_plot_assets,
+    )
+
+    set_y_autorange(pw.view_box)
+    pw.view_box.setYRange(0.0, 1.0)
+    settle()
+    assert _follow_on(pw) is False, "前置条件：用户在命令前已关掉跟随"
+
+    before = snapshot_plot_assets(pw)
+    assert before.y_follow is True, "意图标记仍在"
+    assert before.y_follow_active is False, "快照实际状态必须是关"
+
+    assert pw.add_variable_to_plot("speed")
+    push_asset_command(host, pw, before, CurveAddCommand, "新增曲线 speed")
+    settle()
+
+    assert host.undo_stack.undo() is not None
+    settle()
+
+    assert _follow_on(pw) is False, "撤销不得重开命令前已关掉的 Y 跟随"
+
+
 def test_undo_does_not_reopen_the_y_follow_the_user_closed(empty_plot):
     """用户在命令之后自己关掉 Y 跟随：撤销不得把跟随重开。
 

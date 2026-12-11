@@ -364,7 +364,12 @@ def restore_plot_assets(
     _restore_x_axis_lock(
         pw, assets.x_axis_locked, expected_current=x_lock_expect
     )
-    _restore_y_follow(pw, assets.y_follow, expected_current=y_follow_expect)
+    _restore_y_follow(
+        pw,
+        assets.y_follow,
+        active=assets.y_follow_active,
+        expected_current=y_follow_expect,
+    )
     _refit_y_if_view_blind(pw)
     return True
 
@@ -403,7 +408,11 @@ def _restore_x_axis_lock(
 
 
 def _restore_y_follow(
-    pw, enabled: bool, *, expected_current: bool | None = None
+    pw,
+    enabled: bool,
+    *,
+    active: bool | None = None,
+    expected_current: bool | None = None,
 ) -> None:
     """恢复用户显式开启的「Y 跟随可见段」（Ctrl+Y）。
 
@@ -411,11 +420,17 @@ def _restore_y_follow(
     仍会关掉标记；快照带上显式意图，回放时按 Ctrl+Y 的同一入口整体恢复
     （setAutoVisible 配对 + enableAutoRange + queueUpdateAutoRange）。
 
+    ``active`` 是快照时刻跟随**实际是否开着**。``y_follow`` 只表示“用户曾
+    按过 Ctrl+Y”，永不复位；若快照实际已关闭（active=False），说明用户在
+    命令之前就手动缩放过 Y，撤销不得把它重新打开。``None`` 表示不比较。
+
     ``expected_current`` 是「本命令执行后留下的跟随状态」：只有当前状态仍等于
     它才恢复——用户自己在命令与撤销之间手动缩放 Y（关掉跟随）后，撤销不得
     把用户的 Y 视野改回去（同 A-1 的 X 轴锁态守卫）。``None`` 表示不比较。
     """
     if not enabled:
+        return
+    if active is False:
         return
     if expected_current is not None and _y_follow_active(pw) != bool(expected_current):
         return
