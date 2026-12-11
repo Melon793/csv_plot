@@ -22,8 +22,8 @@ def _fp(names, acq="100ms", comment=""):
     return build_group_fingerprint(names, acq, comment)
 
 
-def _fp_trunc(names, acq="100ms"):
-    fp = build_group_fingerprint(names, acq, "")
+def _fp_trunc(names, acq="100ms", comment=""):
+    fp = build_group_fingerprint(names, acq, comment)
     fp["truncated"] = True
     return fp
 
@@ -148,6 +148,22 @@ class TestGroupRelation:
             _fp_trunc(["S%03d" % i for i in range(140)], acq="BusA"),
             _fp_trunc(["S%03d" % i for i in range(140)], acq="BusB"),
         ) == GROUP_RELATION_DIFFERENT
+
+    def test_truncated_whitespace_acq_falls_back_to_comment(self):
+        """截断组：纯空白 acq_name 不算有效组名，仍要回退 comment。
+
+        旧实现用 ``acq_name or comment``：空白串是 truthy，归一后变空，
+        于是不同 comment 也被当成「组名缺失」放行（same），组级闸门失效。
+        """
+        names = ["S%03d" % i for i in range(140)]
+        assert group_relation(
+            _fp_trunc(names, acq="   ", comment="BusA"),
+            _fp_trunc(names, acq=" \t ", comment="BusB"),
+        ) == GROUP_RELATION_DIFFERENT
+        assert group_relation(
+            _fp_trunc(names, acq="   ", comment="BusA"),
+            _fp_trunc(names, acq=" \t ", comment="BusA"),
+        ) == GROUP_RELATION_SAME
 
     def test_truncated_same_acq_subset_stays_different(self):
         """截断组不适用同 acq 子集放宽：Jaccard 过低仍判不同组。"""

@@ -144,8 +144,8 @@ def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
         # 只作否决、不作佐证：组名相同不能证明同组（同名采集任务极常见）。
         # 这条与 score_candidate 的截断降级同源（旧口径「采集名/单位各占
         # 0.5」），但方向相反：组名**不同**是否决，同名不加分。
-        t_acq = _norm_text(template_fp.get("acq_name") or template_fp.get("comment"))
-        c_acq = _norm_text(candidate_fp.get("acq_name") or candidate_fp.get("comment"))
+        t_acq = _group_name(template_fp)
+        c_acq = _group_name(candidate_fp)
         if t_acq and c_acq and t_acq != c_acq:
             return GROUP_RELATION_DIFFERENT
         return GROUP_RELATION_SAME
