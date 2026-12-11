@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from src.core.group_fingerprint import build_group_fingerprint
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
 from src.core.template_identity import _Resolver, resolve_identities
 
-from tests.unit.core.test_template_identity import mdf_info
+from tests.unit.core.test_template_identity import (
+    FakeLoader,
+    mdf_identity,
+    mdf_info,
+    session,
+)
 
 
 class GroupLoader:
@@ -307,3 +316,121 @@ class TestR2FullMargin:
         picked = resolver._pick_r2("Old", [_cand("A", 0.40)])
         assert picked is None
         assert resolver._claimed == {}
+
+
+# ---------------------------------------------------------------------------
+# A2-4a：d9_conflict / group_vetoed 内部语义与日志拆分
+# ---------------------------------------------------------------------------
+
+_TRUTH_TEMPLATE_FP = build_group_fingerprint(
+    ["Press", "State", "Label"], "100ms", ""
+)
+_TRUTH_IDENTITY = {
+    "original_name": "Press",
+    "kind": "mdf",
+    "unit": "bar",
+    "device": "Dev1",
+    "ecu": "ECU_A",
+    "group_ref": "g0",
+}
+
+
+class _TruthLoader:
+    """info 可缺失、组关系可选的 loader 替身（A2-4a 真值表专用）。"""
+
+    def __init__(self, infos, group_fp=None, *, groups_available=True):
+        self._infos = infos
+        self.var_names = list(infos)
+        self._group_fp = group_fp
+        self._groups_available = groups_available
+
+    def get_channel_info(self, name):
+        return self._infos[name]
+
+    def get_var_group_index(self, name):
+        if not self._groups_available:
+            raise AttributeError("组接口不可用")
+        return 0
+
+    def get_group_fingerprint(self, gi):
+        if not self._groups_available:
+            raise AttributeError("组接口不可用")
+        return dict(self._group_fp)
+
+
+def _truth_loader(info_kind, relation):
+    if info_kind == "none":
+        old_info = None
+    elif info_kind == "conflict":
+        old_info = mdf_info("Press", "degC", "Dev9", "ECU_B")
+    else:
+        old_info = mdf_info("Press", "bar", "Dev1", "ECU_A")
+    other = mdf_info("Press", "degC", "Dev3", "ECU_C")
+    if relation == "different":
+        fp = build_group_fingerprint(["Press", "Decoy"], "100ms", "")
+    else:
+        fp = build_group_fingerprint(["Press", "State", "Label"], "100ms", "")
+    return _TruthLoader(
+        {"Old": old_info, "Other": other},
+        fp,
+        groups_available=(relation != "unknown"),
+    )
+
+
+@pytest.mark.parametrize(
+    "info_kind,relation,expect_demoted,expect_d9_log,expect_group_log",
+    [
+        ("consistent", "same", False, False, False),
+        ("consistent", "different", True, False, True),
+        ("conflict", "same", True, True, False),
+        ("conflict", "different", True, True, True),
+        ("none", "same", False, False, False),
+        ("none", "different", True, False, True),
+        ("consistent", "unknown", False, False, False),
+        ("conflict", "unknown", True, True, False),
+    ],
+)
+def test_d9_group_truth_table(
+    info_kind,
+    relation,
+    expect_demoted,
+    expect_d9_log,
+    expect_group_log,
+    caplog,
+):
+    """info 有/无 × D9 一致/矛盾 × group 一致/不一致：终态与日志各归各位。"""
+    cfg = _config(["Old"], _TRUTH_IDENTITY, _TRUTH_TEMPLATE_FP)
+    loader = _truth_loader(info_kind, relation)
+    with caplog.at_level(
+        logging.WARNING, logger="src.core.template_identity"
+    ):
+        _resolved, _remap, demoted = resolve_identities(cfg, loader)
+
+    assert demoted == (["Old"] if expect_demoted else [])
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("身份矛盾" in message for message in messages) is expect_d9_log
+    assert (
+        any("组级不一致" in message for message in messages)
+        is expect_group_log
+    )
+
+
+def test_d9_conflict_unique_same_name_still_not_demoted(caplog):
+    """D9 矛盾但 L2 唯一同名候选回选自身：唯一即信例外仍在，且不记降占位。"""
+    cfg = session(
+        PlotConfig(
+            curves=["Press"],
+            curve_identities={"Press": mdf_identity("Press", "bar")},
+        )
+    )
+    loader = FakeLoader({"Press": mdf_info("Press", "degC")})
+    with caplog.at_level(
+        logging.WARNING, logger="src.core.template_identity"
+    ):
+        resolved, _remap, demoted = resolve_identities(cfg, loader)
+
+    assert demoted == []
+    assert resolved.pages[0].plots[0].curves == ["Press"]
+    assert not any(
+        "降占位" in record.getMessage() for record in caplog.records
+    )

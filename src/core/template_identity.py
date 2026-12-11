@@ -25,11 +25,13 @@ dat/mdf/blf 同名通道加载时自动加 ``_G{gi}`` 后缀，后缀被原样�
   通道级加分 —— 兄弟组必然共享 ECU / 设备 / 单位，加分对它们没有区分度。
   任何自动绑定候选（L0 / L1 / L2 / R2）若不属于模板所属采集组，一律不得
   自动绑定；闸门在占用（claim）之前生效，被拒候选从不被占用。
-- **D9 矛盾 fail-closed（M-1 方案乙，用户拍板）**：有身份条目、L0 名字命中
-  但一致性校验检出矛盾，且 L1/L2 无法唯一重映射时，该曲线在 resolved
-  config 中从 curves 移入 invalid_curves（灰色占位，不绘制），名字进
-  demoted 名单。**仅**此路径降占位：旧档无身份 L0、纯缺失 L3、冲突被
-  占用 L3 一律不改。demoted 由调用方并入失配口径（merge_demoted），
+- **身份矛盾 / 组级不一致 fail-closed（M-1 方案乙，用户拍板）**：有身份
+  条目、L0 名字命中但一致性校验检出 D9 矛盾，或候选组与模板组组级不一致，
+  且 L1/L2/R2 无法唯一重映射时，该曲线在 resolved config 中从 curves 移入
+  invalid_curves（灰色占位，不绘制），名字进 demoted 名单。内部把两种
+  原因拆成 ``d9_conflict`` / ``group_vetoed`` 并分别记日志；info 缺失
+  （loader 异常态）只免 D9 判定，不免组级判定。旧档无身份 L0、纯缺失 L3、
+  冲突被占用 L3 一律不改。demoted 由调用方并入失配口径（merge_demoted），
   ratio 不得虚高，三播报路径同规格披露。
 
 契约：
@@ -662,10 +664,11 @@ class _Resolver:
         siblings: list[str] | None = None,
         alias: dict | None = None,
     ) -> tuple[str, bool]:
-        """curves 侧解析：返回 (当前显示名, 是否 D9 矛盾降占位)。
+        """curves 侧解析：返回 (当前显示名, 是否降占位)。
 
-        降占位仅限「有身份条目 + L0 命中但 D9 矛盾 + L1/L2 无法唯一
-        重映射」路径（M-1 方案乙）；L2 唯一候选回选自身不算降占位。
+        降占位仅限「有身份条目 + L0 命中但 D9 矛盾 / 组级不一致 +
+        L1/L2/R2 无法唯一重映射」路径（M-1 方案乙 + A2-4a）；L2 唯一候选
+        回选自身不算降占位。
 
         ``group_fp`` 是**本 plot** 的模板侧组指纹（由调用方按
         ``plot.group_fingerprints[group_ref]`` 显式传入），禁止 resolver
@@ -815,7 +818,7 @@ class _Resolver:
         # 注意：group_fp 必须是调用方按本 plot 的 group_ref 显式传入的
         # 指纹，resolver 不做全局查找（不同 plot 的同名 g0 会串味）。
         conflict = False
-        d9_failed = False
+        d9_conflict = False
         # 组级否决：L0 命中的通道不在模板所属采集组内。该信号一路带到
         # 最终 return —— 组级矛盾不能被 L1/L2 的「唯一命中」吞掉：那两层
         # 只到通道级，救回来的可能就是同一条错通道（旧实现因此出现
@@ -828,15 +831,15 @@ class _Resolver:
                     self._claim(name, name)
                     return name, False
                 info = self._info(name)
-                if (
-                    info is not None
-                    and _d9_consistent(identity, info)
-                    and self._l0_group_fp_consistent(name, group_fp)
-                ):
+                d9_ok = info is not None and _d9_consistent(identity, info)
+                if d9_ok and self._l0_group_fp_consistent(name, group_fp):
                     self._claim(name, name)
                     return name, False
-                if info is not None:
-                    d9_failed = True
+                if info is not None and not d9_ok:
+                    # A2-4a：只在 D9 真矛盾时置位；组级不一致单独走
+                    # group_vetoed，避免日志与内部语义互相冒充。
+                    d9_conflict = True
+                    logger.info("D9 身份矛盾，降级重解析: %s", name)
                 # 组证据与 channel info 无关：info 缺失（loader 异常态）
                 # 只免 D9 判定，不免组级判定。
                 relation = self._group_relation(name, group_fp)
@@ -857,7 +860,6 @@ class _Resolver:
                     logger.warning(
                         "组级指纹否决：命中通道不在模板所属组内: %s", name
                     )
-                # info 缺失（loader 异常态）无法校验 ≠ 检出矛盾，不降占位
                 logger.info("L0 一致性校验未通过，降级重解析: %s", name)
             else:
                 conflict = True
@@ -950,12 +952,18 @@ class _Resolver:
             logger.warning(
                 "身份重映射冲突，退 L3（目标已被其他模板名占用）: %s", name
             )
-        if d9_failed:
+        if d9_conflict:
             # M-1 方案乙：D9 矛盾且无法唯一重映射 → 降占位不绘制。
-            # 冲突路径（d9_failed=False）与纯缺失路径不在此列。
-            logger.warning("身份矛盾且无法唯一重映射，降占位（fail-closed）: %s", name)
-        # 组级否决同样落到降占位：没有组级一致的唯一重映射 → fail-closed
-        return name, d9_failed or group_vetoed
+            # 冲突路径与纯缺失路径不在此列。
+            logger.warning(
+                "身份矛盾且无法唯一重映射，降占位（fail-closed）: %s", name
+            )
+        if group_vetoed:
+            # 组级否决同样落到降占位：没有组级一致的唯一重映射 → fail-closed
+            logger.warning(
+                "组级不一致且无法唯一重映射，降占位（fail-closed）: %s", name
+            )
+        return name, d9_conflict or group_vetoed
 
 
 def _iter_unique_plots(config: PlotSessionConfig):
