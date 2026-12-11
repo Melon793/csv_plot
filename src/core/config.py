@@ -307,7 +307,7 @@ GROUP_FP_COMMENT_MAX_LEN = 200  # acq_name / comment 比较前的截断长度
 # （第 7 轮审查报告 P0-1，实测 0/1/3/18 条共有信号全部放行、错绑恒为 2）。
 # 故否决线独立于 GROUP_FP_MIN_SCORE（那是含加分的 R2 打分阈值）。
 GROUP_FP_VETO_MIN_SCORE = 0.60   # 截断场景下的纯 Jaccard 下限（组指纹被截断时差集是噪声）
-GROUP_FP_VETO_MAX_LOSS = 0.50    # 候选组是模板组真子集时，允许丢失的最大比例（超过即判不同组）
+GROUP_FP_VETO_MAX_LOSS = 0.50    # 候选组是模板组真子集时允许丢失的最大比例；超过且同 acq 名 → same_acq_subset（只在 L0 放行）
 # 三个独立回滚开关：只有同时关闭才等价改动前行为
 # （IDENTITY_GROUP_FP_ENABLED 关 = 跳过 R2 与组指纹采集；
 #   IDENTITY_R3_ENABLED 关 = R3 不参与；

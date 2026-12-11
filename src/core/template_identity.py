@@ -20,10 +20,11 @@ dat/mdf/blf 同名通道加载时自动加 ``_G{gi}`` 后缀，后缀被原样�
   即命中；多候选一律 L3。
 - **L3** 保持原名（套用时因变量缺失降级为占位）。
 - **组级闸门（纯组级口径）**：模板组与候选组是不是同一个采集组，只看整组
-  通道裸名集合（互有超出 / 子集丢失过半 → 不是同一组），不掺通道级加分
-  —— 兄弟组必然共享 ECU / 设备 / 单位，加分对它们没有区分度。任何自动
-  绑定候选（L0 / L1 / L2 / R2）若不属于模板所属采集组，一律不得自动绑定；
-  闸门在占用（claim）之前生效，被拒候选从不被占用。
+  通道裸名集合（互有超出 → 不是同一组；同 acq 名严格子集丢失过半 → 单独
+  标记 ``SAME_ACQ_SUBSET``，只在 L0（显示名恒等 + D9 一致）放行），不掺
+  通道级加分 —— 兄弟组必然共享 ECU / 设备 / 单位，加分对它们没有区分度。
+  任何自动绑定候选（L0 / L1 / L2 / R2）若不属于模板所属采集组，一律不得
+  自动绑定；闸门在占用（claim）之前生效，被拒候选从不被占用。
 - **D9 矛盾 fail-closed（M-1 方案乙，用户拍板）**：有身份条目、L0 名字命中
   但一致性校验检出矛盾，且 L1/L2 无法唯一重映射时，该曲线在 resolved
   config 中从 curves 移入 invalid_curves（灰色占位，不绘制），名字进
@@ -71,6 +72,7 @@ from src.core.config import (
 )
 from src.core.group_fingerprint import (
     GROUP_RELATION_DIFFERENT,
+    GROUP_RELATION_SAME_ACQ_SUBSET,
     GROUP_RELATION_UNKNOWN,
     group_relation,
     hash_name,
@@ -552,6 +554,10 @@ class _Resolver:
 
         被其他模板名占用的候选先剔除再评；单位冲突 / 未达阈值 / margin
         不足 / 无唯一最高一律不自动命中，交回 L2 / R3 / L3。
+
+        A2-1：``SAME_ACQ_SUBSET`` 本 commit 一并过滤 —— 子集放宽只给 L0，
+        R2 是组内打分路径，不得用它把同 acq 子集兄弟组绑进来（A2-3 会
+        改为全量 top/second + 对 top 组级否决）。
         """
         free = [
             cand for cand in candidates
@@ -559,7 +565,10 @@ class _Resolver:
             # 组级闸门：候选通道不在模板所属组内时不得自动绑定。R2 的
             # 打分含通道级加分，兄弟组之间是常量偏移 —— 靠加分就能越过
             # 阈值，必须先用纯组级判据把「不是同一组」的候选剔掉。
-            and cand.get("group_relation") != GROUP_RELATION_DIFFERENT
+            and cand.get("group_relation") not in (
+                GROUP_RELATION_DIFFERENT,
+                GROUP_RELATION_SAME_ACQ_SUBSET,
+            )
         ]
         if not free:
             return None
@@ -729,15 +738,31 @@ class _Resolver:
             self._group_rel_cache[key] = (group_fp, relation)
         return relation
 
-    def _group_ok(self, name: str, group_fp: dict | None) -> bool:
+    def _group_ok(
+        self,
+        name: str,
+        group_fp: dict | None,
+        *,
+        allow_same_acq_subset: bool = False,
+    ) -> bool:
         """候选通道可否自动绑定：组级关系不得为 DIFFERENT。
 
         组级闸门（统一口径）：L0 / L1 / L2 / R2 任何自动绑定候选，若它
         所属的采集组与模板侧不是同一组，一律不得自动绑定。闸门在占用
         （claim）之前生效 —— 被拒候选从不被占用，不存在「占了又拒」的
         泄漏，后一条曲线仍能绑定该候选。
+
+        ``SAME_ACQ_SUBSET``（同 acq 名严格子集）默认按「不够同组」拒绝，
+        只有 L0 显式传 ``allow_same_acq_subset=True`` 放行 —— 子集放宽只
+        服务于「同组少采通道」的 L0 恒等命中；L1/L2/R2 是通道级「唯一
+        命中」，若也放行会覆盖 D9 的 device 矛盾（F5→F1/F2）。
         """
-        return self._group_relation(name, group_fp) != GROUP_RELATION_DIFFERENT
+        relation = self._group_relation(name, group_fp)
+        if relation == GROUP_RELATION_DIFFERENT:
+            return False
+        if relation == GROUP_RELATION_SAME_ACQ_SUBSET:
+            return allow_same_acq_subset
+        return True
 
     def _l0_group_fp_consistent(
         self,
@@ -762,13 +787,19 @@ class _Resolver:
         拿不到指纹（无 group_fp / loader 不提供组指纹 / 组不存在）时返回
         True —— 保持既有行为，不因证据缺失而拒绝一个本来正确的命中。
 
+        同 acq 严格子集（``SAME_ACQ_SUBSET``）在 L0 放行：显示名恒等 +
+        D9 字段一致时，更像「同组少采了通道」而非兄弟组。这是 L0-only
+        的放宽 —— L1/L2/R2 仍拒绝该关系（见 ``_group_ok``）。
+
         判据是**纯组级**的（group_relation）：只看整组通道裸名集合的互有
         超出 / 子集丢失比例，不掺通道级加分 —— 兄弟组必然共享 ECU /
         设备 / 单位，用加分撑起来的分数对兄弟组没有区分度。旧实现拿
         score_candidate 的分数当否决线，等于「组级相似度 >= 0.30 就必然
         放行」，否决机制在最需要它的场景下必然失效。
         """
-        return self._group_ok(name, group_fp)
+        return self._group_ok(
+            name, group_fp, allow_same_acq_subset=True
+        )
 
     def _resolve_uncached(
         self,
@@ -804,12 +835,22 @@ class _Resolver:
                     return name, False
                 if info is not None:
                     d9_failed = True
-                if not self._group_ok(name, group_fp):
+                # 组证据与 channel info 无关：info 缺失（loader 异常态）
+                # 只免 D9 判定，不免组级判定。
+                relation = self._group_relation(name, group_fp)
+                if relation == GROUP_RELATION_SAME_ACQ_SUBSET:
+                    # A2-1：同 acq 子集只在 D9 一致时放行（L0-only）。
+                    # D9 矛盾 / info 缺失仍否决，且必须显式标记
+                    # group_vetoed —— 否则会被 L1/L2 的「唯一同名」救回
+                    # 到子集兄弟组（F5→F1/F2 的 device 矛盾）。
+                    group_vetoed = True
+                    logger.warning(
+                        "同 acq 子集但 D9 不一致，不自动绑定: %s", name
+                    )
+                elif relation == GROUP_RELATION_DIFFERENT:
                     # 组级矛盾：命中通道属于另一个采集组。它不能被 L1/L2
                     # 的「唯一命中」救回来（那两层只到通道级），只有组级
                     # 正向证据（组闸门内的 R2 候选）才能重映射。
-                    # 组证据与 channel info 无关：info 缺失（loader 异常
-                    # 态）只免 D9 判定，不免组级判定。
                     group_vetoed = True
                     logger.warning(
                         "组级指纹否决：命中通道不在模板所属组内: %s", name

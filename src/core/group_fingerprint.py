@@ -81,14 +81,19 @@ def jaccard(a, b) -> float:
     return len(sa & sb) / len(sa | sb)
 
 
-#: 组级一致性判定的三种结论（纯组级口径，不掺通道级加分）。
+#: 组级一致性判定的四种结论（纯组级口径，不掺通道级加分）。
 #:
 #: - :data:`same`：模板组与候选组是同一个采集组；
 #: - :data:`different`：不是同一个采集组；
-#: - :data:`unknown`：没有足够的组级证据 —— **证据缺失 != 矛盾**，不得据此否决。
+#: - :data:`unknown`：没有足够的组级证据 —— **证据缺失 != 矛盾**，不得据此否决；
+#: - :data:`same_acq_subset`：同采集名 + 严格子集（候选组丢失模板组超过
+#:   :data:`GROUP_FP_VETO_MAX_LOSS` 的通道）。只在 L0（显示名恒等 + D9
+#:   一致）放行；L1/L2/R2 仍按「不够同组」处理 —— 同 acq 子集兄弟组的
+#:   device 矛盾必须继续被 D9 拦住。
 GROUP_RELATION_SAME = "same"
 GROUP_RELATION_DIFFERENT = "different"
 GROUP_RELATION_UNKNOWN = "unknown"
+GROUP_RELATION_SAME_ACQ_SUBSET = "same_acq_subset"
 
 
 def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
@@ -107,7 +112,9 @@ def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
       截断噪声不是矛盾，退回纯 Jaccard 与 :data:`GROUP_FP_VETO_MIN_SCORE` 比；
     - 互有超出（各有对方没有的通道）-> :data:`different`；
     - 候选组是模板组的真子集 -> 丢失超过 :data:`GROUP_FP_VETO_MAX_LOSS`
-      判 :data:`different`（同组减通道的合法情形不误否）；
+      时：双方组名（采集名，空则回退注释）都非空且相同 ->
+      :data:`same_acq_subset`（同组少采通道，仅 L0 放行）；组名不同或
+      任一侧缺失 -> :data:`different`（fail-closed）；
     - 其余（候选组含模板组 / 完全相同 / 子集但丢失未过半）-> :data:`same`。
 
     Args:
@@ -116,7 +123,7 @@ def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
 
     Returns:
         :data:`GROUP_RELATION_SAME` / :data:`GROUP_RELATION_DIFFERENT` /
-        :data:`GROUP_RELATION_UNKNOWN`。
+        :data:`GROUP_RELATION_UNKNOWN` / :data:`GROUP_RELATION_SAME_ACQ_SUBSET`。
     """
     template_fp = template_fp or {}
     candidate_fp = candidate_fp or {}
@@ -148,10 +155,26 @@ def group_relation(template_fp: dict | None, candidate_fp: dict | None) -> str:
         # 互有超出：两个组各有对方没有的通道 —— 不是同一组。
         return GROUP_RELATION_DIFFERENT
     if t_only and len(t_only) / len(t_names) > GROUP_FP_VETO_MAX_LOSS:
-        # 候选组是模板组的真子集且丢失过半：认定是另一个组（子集形态的
-        # 兄弟组）。丢失未过半时视为同组减通道，合法情形不误否。
+        # 候选组是模板组的真子集且丢失过半。同采集名 + 严格子集更像「同组
+        # 少采了通道」，不再一律判 different，而是单独标记：消费方只在 L0
+        # （显示名恒等 + D9 一致）放行，L1/L2/R2 仍拒绝 —— 否则同 acq 子集
+        # 兄弟组的 device 矛盾会被「唯一同名」覆盖（F5→F1/F2 的 14 条）。
+        t_name = _group_name(template_fp)
+        c_name = _group_name(candidate_fp)
+        if t_name and c_name and t_name == c_name:
+            return GROUP_RELATION_SAME_ACQ_SUBSET
+        # 组名不同，或任一侧缺失（证据不足）：保持旧口径 fail-closed。
         return GROUP_RELATION_DIFFERENT
     return GROUP_RELATION_SAME
+
+
+def _group_name(fp: dict) -> str:
+    """组名：先归一 ``acq_name``，为空再回退 ``comment``。
+
+    必须先归一再看空：纯空白 ``acq_name`` 不是有效组名，否则
+    ``"  " != "BusA"`` 会被误判成「组名不同」而错杀同 acq 子集。
+    """
+    return _norm_text(fp.get("acq_name")) or _norm_text(fp.get("comment"))
 
 
 def _norm_text(value) -> str:

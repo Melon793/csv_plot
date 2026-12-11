@@ -16,6 +16,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from src.core.curve_proposal import build_resolved_snapshot, propose_identities
 from src.core.group_fingerprint import (
@@ -98,6 +99,70 @@ def _sibling_pair(tmp_path, shared=0):
         group_values={"BusA": 100.0, "BusB": 200.0},
     )
     return MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+
+
+def _subset_pair(tmp_path, *, candidate_device="Dev1", template_size=24,
+                 candidate_size=5):
+    """同 acq 严格子集：模板组大、候选组小（F1→F4 / F5→F1 形态）。
+
+    ``candidate_device`` 与模板不同时构造 D9 device 矛盾（F5→F1/F2 形态）。
+    """
+    template = [("Press", "ECU_A", "Dev1", "bar")] + [
+        ("S%02d" % i, "", "", "") for i in range(template_size - 1)
+    ]
+    candidate = [("Press", "ECU_A", candidate_device, "bar")] + [
+        ("S%02d" % i, "", "", "") for i in range(candidate_size - 1)
+    ]
+    a = write_mdf_channels(
+        tmp_path / "a.dat", [("BusA", template)],
+        group_values={"BusA": 100.0},
+    )
+    b = write_mdf_channels(
+        tmp_path / "b.dat", [("BusA", candidate)],
+        group_values={"BusA": 200.0},
+    )
+    return MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+
+
+def _write_nested_groups(path, *, small_first):
+    """写两个同 acq 名的嵌套组（小组合集于大组），组序可对调。
+
+    每组写不同常量，用于「错绑 = 画的是另一组的值」断言。直接构造
+    asammdf：``write_mdf_channels`` 的 ``group_values`` 按 acq 名索引，
+    同 acq 的两个组无法给不同常量。全部为合成占位值。
+    """
+    from asammdf import MDF, Signal, Source
+
+    large = [("Press", "ECU_A", "Dev1", "bar")] + [
+        ("S%02d" % i, "", "", "") for i in range(19)
+    ]
+    small = [("Press", "ECU_A", "Dev1", "bar")] + [
+        ("S%02d" % i, "", "", "") for i in range(4)
+    ]
+    groups = (
+        [(small, 200.0), (large, 100.0)] if small_first
+        else [(large, 100.0), (small, 200.0)]
+    )
+    mdf = MDF(version="4.10")
+    t = np.arange(8, dtype=np.float64) * 0.1
+    for channels, constant in groups:
+        signals = [
+            Signal(
+                np.full(8, constant, dtype=np.float32),
+                t,
+                name=name,
+                unit=unit,
+                source=Source(
+                    name=ecu, path=device, comment="",
+                    source_type=1, bus_type=0,
+                ),
+            )
+            for name, ecu, device, unit in channels
+        ]
+        mdf.append(signals, acq_name="BusA", comment="BusA")
+    out = mdf.save(str(path), overwrite=True)
+    mdf.close()
+    return out
 
 
 def test_sibling_groups_never_wrong_bind(tmp_path):
@@ -212,6 +277,62 @@ def test_group_veto_not_swallowed_by_l2(tmp_path):
         press = [p for p in props if p.template_name == "Press"][0]
         assert press.status == "demoted"
         assert press.target == ""
+    finally:
+        la.close()
+        lb.close()
+
+
+def test_same_acq_subset_d9_consistent_is_exact(tmp_path):
+    """同 acq 严格子集 + identity 字段一致 -> exact（不再误杀同组少采通道）。"""
+    la, lb = _subset_pair(tmp_path)
+    try:
+        cfg = _template_from(la)
+        props = propose_identities(cfg, lb)
+        press = [p for p in props if p.template_name == "Press"][0]
+        assert press.status == "exact"
+        assert press.target == "Press"
+        snap = resolve_identity_snapshot(cfg, lb)
+        assert "Press" in snap.config.pages[0].plots[0].curves
+        assert "Press" not in snap.demoted
+    finally:
+        la.close()
+        lb.close()
+
+
+def test_same_acq_subset_device_conflict_is_demoted(tmp_path):
+    """同 acq 严格子集 + device 矛盾 -> 必须 demoted（L0-only 不放宽 D9）。"""
+    la, lb = _subset_pair(tmp_path, candidate_device="Dev2")
+    try:
+        cfg = _template_from(la)
+        props = propose_identities(cfg, lb)
+        press = [p for p in props if p.template_name == "Press"][0]
+        assert press.status == "demoted"
+        assert press.target == ""
+        snap = resolve_identity_snapshot(cfg, lb)
+        assert "Press" in snap.demoted
+        assert "Press" not in snap.config.pages[0].plots[0].curves
+    finally:
+        la.close()
+        lb.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A2-5 文件级最佳组守卫前，L0 subset-collision 已知残余",
+)
+def test_same_acq_subset_display_collision_group_swap(tmp_path):
+    """同 acq 子集 + 显示名碰撞 + 组序对调：L0 可能错绑子集组（已知残余）。
+
+    断言「期望行为」= 0 错绑；当前实现会按显示名 L0 恒等命中到组序对调后
+    的另一个物理组，故 xfail 锁定。A2-5 用 source_key / 文件级最佳组守卫
+    关闭后本用例会 XPASS（strict 失败），提示移除 xfail。
+    """
+    a = _write_nested_groups(tmp_path / "a.dat", small_first=False)
+    b = _write_nested_groups(tmp_path / "b.dat", small_first=True)
+    la, lb = MDFLazyLoader(str(a)), MDFLazyLoader(str(b))
+    try:
+        _cfg, _props, _snap, wrong = _wrong_bindings(la, lb)
+        assert wrong == [], wrong
     finally:
         la.close()
         lb.close()
