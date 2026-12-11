@@ -552,28 +552,30 @@ class _Resolver:
     ) -> tuple[str, bool] | None:
         """按 fail-closed 规则从打分明细中选唯一自动命中目标。
 
-        被其他模板名占用的候选先剔除再评；单位冲突 / 未达阈值 / margin
-        不足 / 无唯一最高一律不自动命中，交回 L2 / R3 / L3。
+        被其他模板名占用的候选先剔除；随后在**全量 free 候选**上取
+        top/second 与 margin —— 不再先按组级关系筛减候选集。组级闸门改为
+        对 **top** 否决：top 为 ``DIFFERENT`` / ``SAME_ACQ_SUBSET`` 时一律
+        不自动命中（交回 L2 / R3 / L3），且否决发生在 claim 之前，被拒
+        候选不会被占用。
 
-        A2-1：``SAME_ACQ_SUBSET`` 本 commit 一并过滤 —— 子集放宽只给 L0，
-        R2 是组内打分路径，不得用它把同 acq 子集兄弟组绑进来（A2-3 会
-        改为全量 top/second + 对 top 组级否决）。
+        单位冲突 / 未达阈值 / margin 不足 / 无唯一最高同样不自动命中。
         """
         free = [
             cand for cand in candidates
             if self._claimed.get(cand["name"]) in (None, name)
-            # 组级闸门：候选通道不在模板所属组内时不得自动绑定。R2 的
-            # 打分含通道级加分，兄弟组之间是常量偏移 —— 靠加分就能越过
-            # 阈值，必须先用纯组级判据把「不是同一组」的候选剔掉。
-            and cand.get("group_relation") not in (
-                GROUP_RELATION_DIFFERENT,
-                GROUP_RELATION_SAME_ACQ_SUBSET,
-            )
         ]
         if not free:
             return None
         top = free[0]
         second = free[1] if len(free) > 1 else None
+        if top.get("group_relation") in (
+            GROUP_RELATION_DIFFERENT,
+            GROUP_RELATION_SAME_ACQ_SUBSET,
+        ):
+            # 组级闸门（top 否决）：不是同一组的候选不得自动绑定。R2 的
+            # 打分含通道级加分，兄弟组之间是常量偏移 —— 靠加分就能越过
+            # 阈值。子集放宽只给 L0，R2 不放行 SAME_ACQ_SUBSET。
+            return None
         if top["unit_conflict"]:
             return None
         if top["score"] < GROUP_FP_MIN_SCORE:

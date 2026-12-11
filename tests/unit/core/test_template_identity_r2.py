@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from src.core.group_fingerprint import build_group_fingerprint
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
-from src.core.template_identity import resolve_identities
+from src.core.template_identity import _Resolver, resolve_identities
 
 from tests.unit.core.test_template_identity import mdf_info
 
@@ -183,3 +183,127 @@ class TestR2Switch:
         _resolved, remap, _ = resolve_identities(cfg, loader)
         # R2 关闭后两条候选 → L2 不唯一 → 保持原名
         assert remap == {}
+
+
+# ---------------------------------------------------------------------------
+# A2-3：全量 top/second/margin + 对 top 组级否决
+# ---------------------------------------------------------------------------
+
+_SAME = "same"
+_DIFFERENT = "different"
+_SUBSET = "same_acq_subset"
+
+
+def _resolver():
+    """只测 _pick_r2：不需要真实 loader，只需要占用表。"""
+    return _Resolver(lambda name: None, [])
+
+
+def _cand(name, raw, relation=_SAME, *, unit_conflict=False):
+    return {
+        "name": name,
+        "raw": raw,
+        "score": min(1.0, raw),
+        "unit_conflict": unit_conflict,
+        "group_relation": relation,
+    }
+
+
+class TestR2FullMargin:
+    def test_top_different_never_hits_even_with_large_margin(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.95, _DIFFERENT), _cand("B", 0.10)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_different_with_small_margin_never_hits(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.70, _DIFFERENT), _cand("B", 0.68)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_subset_never_hits(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.99, _SUBSET), _cand("B", 0.10)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_same_second_different_small_margin_no_hit(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.70), _cand("B", 0.65, _DIFFERENT)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_same_second_different_large_margin_hits(self):
+        """second 是 DIFFERENT 不阻塞 top：只对 top 做组级否决。"""
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.90), _cand("B", 0.30, _DIFFERENT)]
+        )
+        assert picked == ("A", False)
+        assert resolver._claimed == {"A": "Old"}
+
+    def test_top_same_second_subset_small_margin_no_hit(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.70), _cand("B", 0.65, _SUBSET)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_same_second_subset_large_margin_hits(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.90), _cand("B", 0.30, _SUBSET)]
+        )
+        assert picked == ("A", False)
+        assert resolver._claimed == {"A": "Old"}
+
+    def test_only_free_candidate_same_hits(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2("Old", [_cand("A", 0.80)])
+        assert picked == ("A", False)
+        assert resolver._claimed == {"A": "Old"}
+
+    def test_only_free_candidate_different_does_not_hit(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2("Old", [_cand("A", 0.80, _DIFFERENT)])
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_only_free_candidate_subset_does_not_hit(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2("Old", [_cand("A", 0.80, _SUBSET)])
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_claimed_top_is_excluded_before_margin(self):
+        resolver = _resolver()
+        resolver._claimed["A"] = "Other"
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.99), _cand("B", 0.80)]
+        )
+        assert picked == ("B", False)
+        assert resolver._claimed == {"A": "Other", "B": "Old"}
+
+    def test_unit_conflict_does_not_claim(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2(
+            "Old", [_cand("A", 0.95, unit_conflict=True), _cand("B", 0.10)]
+        )
+        assert picked is None
+        assert resolver._claimed == {}
+
+    def test_top_below_threshold_does_not_claim(self):
+        resolver = _resolver()
+        picked = resolver._pick_r2("Old", [_cand("A", 0.40)])
+        assert picked is None
+        assert resolver._claimed == {}
