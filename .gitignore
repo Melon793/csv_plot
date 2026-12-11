@@ -22,5 +22,4 @@ htmlcov/
 .ruff_cache/
 src/_build_info.py
 AGENTS.md
-/.opencode/privacy/
-/.opencode/backups/
+/.opencode/
