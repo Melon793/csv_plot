@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from src.core.config import (
     BLF_MAX_MESSAGES,
+    IDENTITY_GROUP_FP_ENABLED,
     IDENTITY_RELOAD_REMAP_ENABLED,
     BLF_MAX_PAYLOAD_BYTES,
     BLF_TEXT_CANCELLED,
@@ -209,6 +210,10 @@ class _ReloadPlotAsset:
     names: list[str] = field(default_factory=list)
     invalid_names: list[str] = field(default_factory=list)
     identities: dict[str, dict | None] = field(default_factory=dict)
+    #: R4 组指纹：旧名 → 稳定组引用（g0、g1…，模板内键，不与文件组序号对位）。
+    group_refs: dict[str, str] = field(default_factory=dict)
+    #: R4 组指纹：组引用 → 旧 loader 的组指纹；同一组只存一份。
+    group_fingerprints: dict[str, dict] = field(default_factory=dict)
     curve_state: dict[str, dict] = field(default_factory=dict)
     invalid_refs: dict[str, object] = field(default_factory=dict)
     #: 第一次重建实际落下的旧名 → 显示名；R8 二次重建据此计算旁路 delta
@@ -698,6 +703,26 @@ class FileLoaderManager(MainWindowBaseManager):
         get_info = getattr(old_loader, "get_channel_info", None)
         if not callable(get_info):
             return
+        # R2 采集能力：与模板侧（PlotConfigManager._collect_curve_identities）
+        # 同口径。loader 不提供组接口（CSV / Excel / BLF / 旧替身）时只采集
+        # 曲线级身份；开关关闭时整条组指纹链不参与，等价旧行为。
+        gvgi = getattr(old_loader, "get_var_group_index", None)
+        ggfp = getattr(old_loader, "get_group_fingerprint", None)
+        collect_groups = (
+            IDENTITY_GROUP_FP_ENABLED and callable(gvgi) and callable(ggfp)
+        )
+
+        def _capture_group(asset: _ReloadPlotAsset, name: str) -> None:
+            if not collect_groups:
+                return
+            try:
+                gi = gvgi(name)
+                ref = f"g{gi}"
+                if ref not in asset.group_fingerprints:
+                    asset.group_fingerprints[ref] = ggfp(gi)
+                asset.group_refs[name] = ref
+            except (KeyError, AttributeError, TypeError, IndexError):
+                logger.debug("reload 组指纹采集失败: %s", name, exc_info=True)
 
         plots: list[_ReloadPlotAsset] = []
         for container in self._iter_all_containers():
@@ -717,6 +742,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 ci = curves[name]
                 asset.names.append(name)
                 asset.identities[name] = self._safe_identity(get_info, name)
+                _capture_group(asset, name)
                 asset.curve_state[name] = {
                     "color": getattr(ci, "color", ""),
                     "visible": bool(getattr(ci, "visible", True)),
@@ -743,6 +769,7 @@ class FileLoaderManager(MainWindowBaseManager):
             for name in list(invalid):
                 asset.invalid_names.append(name)
                 asset.identities[name] = self._safe_identity(get_info, name)
+                _capture_group(asset, name)
                 # 必须拷贝一份：首次重建会改写 ref.var_name，快照要保留原名
                 asset.invalid_refs[name] = copy.copy(invalid[name])
             plots.append(asset)
@@ -754,10 +781,13 @@ class FileLoaderManager(MainWindowBaseManager):
             plots=plots,
         )
         logger.info(
-            "[R4] 身份快照已采集: version=%d, plot=%d, 曲线=%d",
+            "[R4] 身份快照已采集: version=%d, plot=%d, 曲线=%d, "
+            "group_ref=%d, group_fp=%d",
             self._reload_identity_snapshot.version,
             len(plots),
             sum(len(asset.names) for asset in plots),
+            sum(len(asset.group_refs) for asset in plots),
+            sum(len(asset.group_fingerprints) for asset in plots),
         )
 
     def _invalid_ref_from_state(self, name: str, state: dict):
@@ -815,12 +845,27 @@ class FileLoaderManager(MainWindowBaseManager):
 
         entries = []
         rows: list[tuple[int, str, bool]] = []
+
+        def _group_context(asset: _ReloadPlotAsset, name: str):
+            """旧名 → (group_ref, group_fp)。
+
+            ``group_fp`` 统一 ``or None``：空 dict 会绕过 memo 并禁用 R3。
+            identity 为 None 时 L0 直接 return，group_fp 无消费者且会禁用
+            R3，因此不传。
+            """
+            ref = asset.group_refs.get(name, "")
+            group_fp = asset.group_fingerprints.get(ref) or None
+            if asset.identities.get(name) is None:
+                ref, group_fp = "", None
+            return ref, group_fp
+
         for index, asset in enumerate(snapshot.plots):
             if not _qt_alive(asset.widget):
                 continue
             siblings = list(asset.names) + list(asset.invalid_names)
             blocked = frozenset(asset.invalid_names)
             for name in asset.names:
+                group_ref, group_fp = _group_context(asset, name)
                 entries.append(
                     (
                         name,
@@ -830,12 +875,15 @@ class FileLoaderManager(MainWindowBaseManager):
                             page_index=asset.page_index,
                             cell_index=asset.cell_index,
                             plot_ref=asset.widget,
+                            group_ref=group_ref,
+                            group_fp=group_fp,
                             siblings=siblings,
                         ),
                     )
                 )
                 rows.append((index, name, False))
             for name in asset.invalid_names:
+                group_ref, group_fp = _group_context(asset, name)
                 # 占位自身不能作为 blocked，否则 exact 会被误判为冲突；
                 # 名字占用由 resolver.reserve 统一处理。
                 entries.append(
@@ -847,6 +895,8 @@ class FileLoaderManager(MainWindowBaseManager):
                             page_index=asset.page_index,
                             cell_index=asset.cell_index,
                             plot_ref=asset.widget,
+                            group_ref=group_ref,
+                            group_fp=group_fp,
                             siblings=siblings,
                         ),
                     )
