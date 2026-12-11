@@ -80,10 +80,18 @@ def bare_name(name: str, loader=None, identity=None, index=None) -> str:
     # 自己写的字面名，不得按 MDF/BLF 的内部名形状猜剥 —— ``Torque_G1``
     # 可能就是一个合法列名。旧实现把这类名字一并剥成 ``Torque``，本轮把
     # 搜索 / 剪贴板 / 候选展示接到裸名后，会变成可见回归。
-    if loader is not None and not callable(
-        getattr(loader, "get_metadata", None)
-    ) and not callable(getattr(loader, "get_original_name_index", None)):
-        return str(name or "")
+    if loader is not None:
+        try:
+            has_meta = callable(getattr(loader, "get_metadata", None))
+            has_index = callable(
+                getattr(loader, "get_original_name_index", None)
+            )
+        except (AttributeError, RuntimeError):
+            # 已析构 loader：连属性访问都会炸。保留旧正则兜底，不改变
+            # “内部名不原样漏出”的既有降级语义。
+            has_meta = has_index = True
+        if not has_meta and not has_index:
+            return str(name or "")
     # 最后兜底：按名称形状剥末尾段（旧形态 _G{gi} / 通道号段 _~{ci} 及其
     # 后的兜底序号）。来源段（_ECU_Dev）段数不定，正则剥不干净 —— 剥不
     # 出来时宁可原样返回，也不臆造一个错的裸名。
