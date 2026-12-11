@@ -124,7 +124,13 @@ def _blf_rows(loader) -> list:
     """
     file_info = _file_facts(loader)
     return [
-        ("数据格式", _fmt(getattr(loader, "version", ""))),
+        (
+            "数据格式",
+            _fmt(
+                getattr(loader, "version", "")
+                or str(getattr(loader, "LOADER_TYPE", "") or "").upper()
+            ),
+        ),
         (ROW_KEY_FILE_PATH, _fmt(display_path(file_info.get("path")))),
         ("文件大小", format_size(file_info.get("size"))),
         ("报文桶数", _fmt(file_info.get("group_count"))),

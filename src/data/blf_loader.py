@@ -1468,6 +1468,15 @@ class BLFLazyLoader:
         return self._file_size
 
     @property
+    def start_time_string(self) -> str:
+        """文件绝对起始时间（文件详情等文件级 UI 的公开出口）。
+
+        与 ``get_channel_info()["header"]["start_time_string"]`` 同源；
+        无时间戳（``_t0`` 为 0）时返回空串。
+        """
+        return self._start_time_string()
+
+    @property
     def file_mtime(self) -> float:
         """扫描时刻的文件修改时间（unix 秒）。"""
         return self._file_mtime

@@ -7,9 +7,10 @@ var_info 的用例拆成两个文件（mdf 侧 / 统计侧）后，两侧都要�
 
 import pytest
 
+from src.data.blf_loader import BLFLazyLoader
 from src.data.loader import FastDataLoader
 from src.data.mdf_lazy_loader import MDFLazyLoader
-from tests.fixtures.data_factory import write_csv, write_mdf
+from tests.fixtures.data_factory import write_blf, write_csv, write_mdf
 
 
 # --------------------------------------------------------------------------
@@ -79,3 +80,28 @@ def csv_loader(tmp_path):
         ],
     )
     return FastDataLoader(str(path), has_unit=True, sep=",")
+
+
+@pytest.fixture(scope="module")
+def blf_loader(tmp_path_factory):
+    """无 DBC 的合成 BLF：文件级详情只依赖文件属性，不依赖变量解码。"""
+    path = write_blf(
+        tmp_path_factory.mktemp("blf") / "syn.blf",
+        [
+            {
+                "timestamp": 1700000000.0,
+                "channel": 0,
+                "can_id": 0x100,
+                "data": b"\x01\x02",
+            },
+            {
+                "timestamp": 1700000000.1,
+                "channel": 0,
+                "can_id": 0x100,
+                "data": b"\x03\x04",
+            },
+        ],
+    )
+    loader = BLFLazyLoader(str(path))
+    yield loader
+    loader.close()

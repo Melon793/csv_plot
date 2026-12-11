@@ -71,6 +71,19 @@ class TestMdfRows:
         assert os.path.isabs(rows["文件路径"])
 
 
+class TestBlfRows:
+    def test_blf_format_and_start_time_are_present(self, blf_loader):
+        """BLF 文件详情必须给出数据格式与起始时间，而不是恒为 "-"。
+
+        ``BLFLazyLoader`` 的格式只在 ``get_channel_info()["version"]`` 里，
+        起始时间只在私有 ``_start_time_string()`` 里；文件详情若按普通属性
+        取，两行都会缺失。
+        """
+        rows = dict(build_file_detail_rows(blf_loader))
+        assert rows["数据格式"] == "BLF"
+        assert rows["起始时间"] != "-"
+
+
 class TestGroupCountVocabulary:
     def test_mdf_uses_channel_group_not_message_bucket(self, attr4_loader):
         """MDF 叫「通道组数」，BLF 叫「报文桶数」 —— 两者口径不同，不得混用。
