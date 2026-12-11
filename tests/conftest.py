@@ -148,7 +148,29 @@ def _isolate_v0_migration_source():
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     """全量运行抢全机锁；抢不到快速失败（退出码 75），并打印持有者信息。"""
+    # xdist 崩溃恢复补丁 + 会话看门狗（见 tests/_xdist_crash_fix.py）。
+    # 只有 xdist 插件在场才注册：本模块含 xdist-only hook，未安装/禁用
+    # xdist 时无条件注册会让 pytest 以 unknown hook 直接 INTERNALERROR。
+    crash_fix = None
+    if config.pluginmanager.getplugin("xdist") is not None:
+        from tests import _xdist_crash_fix
+
+        crash_fix = _xdist_crash_fix
+        plugin_name = "csv_plot_xdist_crash_fix"
+        pluginmanager = config.pluginmanager
+        if (
+            pluginmanager.getplugin(plugin_name) is None
+            and pluginmanager.getplugin("tests._xdist_crash_fix") is None
+        ):
+            # pluggy 在 register() 时立即回放 pytest_configure；推迟看门狗，
+            # 等抢完全量锁后再 install()，避免 LOCK_WAIT 被误判成挂起。
+            config._csv_plot_watchdog_defer = True
+            pluginmanager.register(_xdist_crash_fix, plugin_name)
+
     if classify_run(config) != "full":
+        if crash_fix is not None:
+            config._csv_plot_watchdog_defer = False
+            crash_fix.install(config)
         return
     try:
         config._csv_plot_test_lock = acquire()
@@ -161,6 +183,10 @@ def pytest_configure(config):
             "本次运行未受互斥保护",
             file=sys.stderr,
         )
+    # 看门狗在抢锁之后安装：LOCK_WAIT 很长时不会被误判成会话挂起。
+    if crash_fix is not None:
+        config._csv_plot_watchdog_defer = False
+        crash_fix.install(config)
 
 
 def pytest_unconfigure(config):

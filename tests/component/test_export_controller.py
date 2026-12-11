@@ -1452,7 +1452,7 @@ def test_task_started_reentry_cancel_finishes_once(
 
 
 def test_shutdown_returns_within_a_bounded_time(
-    tmp_path, monkeypatch, make_controller
+    qapp, tmp_path, monkeypatch, make_controller
 ) -> None:
     """退出时不得无界等待卡住的 worker。
 
