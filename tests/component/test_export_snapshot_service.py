@@ -34,6 +34,7 @@ from src.ui.export.renderer import CanvasPainter
 from src.ui.export.snapshot_scene import SnapshotScene, _physical_html
 from src.ui.export.snapshot_service import SnapshotCaptureError, SnapshotService
 from src.ui.widgets.plot_container import PlotContainerWidget
+from src.ui.widgets.plot_ui_manager import CURSOR_LINE_COLOR
 from tests.fixtures.data_factory import make_timeseries
 from tests.fixtures.waits import settle
 
@@ -159,6 +160,11 @@ def test_capture_reads_visible_cursors_and_mark_region_without_mutation(
 
     assert [cursor.x_value for cursor in plot.cursors] == [25.0, 60.0]
     assert all(cursor.visible for cursor in plot.cursors)
+    assert all(cursor.line_style == "dash" for cursor in plot.cursors)
+    assert all(
+        QColor(cursor.color).name().upper() == CURSOR_LINE_COLOR
+        for cursor in plot.cursors
+    )
     assert plot.regions[0].x_min == 20.0
     assert plot.regions[0].x_max == 35.0
     assert plot.regions[0].alpha > 0.0

@@ -1,6 +1,6 @@
 """自由游标打开落点护栏（方案 B + 鼠标快照）。
 
-背景：vline 出生值 x=0 被 setBounds 钳到数据域左端，红线与 Y 轴/曲线
+背景：vline 出生值 x=0 被 setBounds 钳到数据域左端，游标线与 Y 轴/曲线
 起点重叠，用户以为游标没打开。修复后 toggle_cursor_all(True) 在
 setChecked 之后调 _place_free_cursor_on_open：
 1. 鼠标在可见子图绘图区内 → 落鼠标 X（打开瞬间一次性快照）；

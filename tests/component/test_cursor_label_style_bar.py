@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtCore import QPointF, Qt
 
 from src.ui.widgets.cursor_manager import LabelLayout
+from src.ui.widgets.plot_ui_manager import CURSOR_LINE_COLOR, CURSOR_LINE_WIDTH
 from tests.component.test_cursor_label_edge import (
     _make_peak_df,
     _refresh,
@@ -20,6 +21,21 @@ from tests.component.test_cursor_label_edge import (
 
 # 采样容差：渐变边缘 + 抗锯齿的舍入误差
 _TOL = 6
+
+
+def test_cursor_lines_are_neutral_dashed(plot_factory):
+    """游标线用中性深灰虚线：不与红色曲线同色，白底非文本对比度 ≥3:1。"""
+    from src.ui import theme
+
+    pw = plot_factory()
+    for line in (pw.vline, pw.vline2):
+        pen = line.pen
+        assert pen.color().name().upper() == CURSOR_LINE_COLOR.upper()
+        assert pen.widthF() == CURSOR_LINE_WIDTH == 3
+        assert pen.style() == Qt.PenStyle.DashLine
+
+    lum = theme.relative_luminance(CURSOR_LINE_COLOR)
+    assert 1.05 / (lum + 0.05) >= 3.0
 
 
 def test_pinned_style_switches_with_same_color(plot_factory, qapp):

@@ -2,12 +2,12 @@
 
 背景：现场反馈固定光标「不好选中/拖动」。pyqtgraph 的命中矩形只由笔宽
 推导（InfiniteLine._computeBoundingRect：半宽 = max(pen宽, hoverPen宽)/2 + 1），
-4px 笔宽只有 ±3px，点空即被 ViewBox 当平移。GrabPaddedInfiniteLine 只在
+细线命中带太窄，点空即被 ViewBox 当平移。GrabPaddedInfiniteLine 只在
 boundingRect 上外扩 CURSOR_HIT_PAD_PX（shape 跟随），绘制笔宽不变。
 
 本文件锁住两件事：
 1. 命中带宽度 ≥ 目标值（防升级 pyqtgraph 后被悄悄收回）；
-2. 绘制笔宽不变粗（用户明确要求：只放宽识别区，红线外观不动）。
+2. 绘制笔保持中性深灰虚线（外观语义，不靠红色区分游标）。
 """
 
 from __future__ import annotations
@@ -17,11 +17,14 @@ import pytest
 
 from src.ui.widgets.plot_ui_manager import (
     CURSOR_HIT_PAD_PX,
+    CURSOR_LINE_COLOR,
+    CURSOR_LINE_HOVER_COLOR,
+    CURSOR_LINE_WIDTH,
     GrabPaddedInfiniteLine,
 )
 
-PEN_WIDTH = 4
-# 视觉半宽（pen 4 → 2） + pyqtgraph 固定 +1 → 视觉侧 3px，再加外扩
+PEN_WIDTH = CURSOR_LINE_WIDTH
+# 视觉半宽（pen 3 → 1.5） + pyqtgraph 固定 +1 → 视觉侧 2.5px，再加外扩
 BASE_HALF_PX = PEN_WIDTH / 2 + 1
 
 
@@ -77,7 +80,7 @@ def test_hit_band_is_wider_than_plain_infinite_line(plot_factory, qapp):
     plain = pg.InfiniteLine(
         angle=90,
         movable=True,
-        pen=pg.mkPen((255, 0, 0, 100), width=PEN_WIDTH),
+        pen=pg.mkPen(CURSOR_LINE_COLOR, width=PEN_WIDTH),
     )
     pw.plot_item.addItem(plain, ignoreBounds=True)
     try:
@@ -88,18 +91,28 @@ def test_hit_band_is_wider_than_plain_infinite_line(plot_factory, qapp):
         pw.plot_item.removeItem(plain)
 
 
-def test_drawn_pen_width_unchanged(plot_factory, qapp):
-    """红线外观不变：常态与悬停态的绘制笔宽都保持 4px"""
+def test_drawn_pen_is_neutral_dashed(plot_factory, qapp):
+    """游标线保持 3px 中性深灰虚线，悬停只加深、不变红"""
     pw = _setup(plot_factory)
     line = pw.vline
 
-    assert line.pen.width() == PEN_WIDTH
+    from PySide6.QtCore import Qt
+
+    for pen in (line.pen, line.currentPen):
+        assert pen.color().name().upper() == CURSOR_LINE_COLOR.upper()
+        assert pen.width() == PEN_WIDTH
+        assert pen.style() == Qt.PenStyle.DashLine
+    assert line.hoverPen.color().name().upper() == CURSOR_LINE_HOVER_COLOR
     assert line.hoverPen.width() == PEN_WIDTH
-    assert line.currentPen.width() == PEN_WIDTH
+    assert line.hoverPen.style() == Qt.PenStyle.DashLine
 
     line.setMouseHover(True)
     try:
+        assert line.currentPen.color().name().upper() == CURSOR_LINE_HOVER_COLOR
         assert line.currentPen.width() == PEN_WIDTH
+        assert line.currentPen.style() == Qt.PenStyle.DashLine
     finally:
         line.setMouseHover(False)
+    assert line.currentPen.color().name().upper() == CURSOR_LINE_COLOR.upper()
     assert line.currentPen.width() == PEN_WIDTH
+    assert line.currentPen.style() == Qt.PenStyle.DashLine

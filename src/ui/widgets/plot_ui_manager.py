@@ -1233,9 +1233,25 @@ class LegendTextBrowser(QTextBrowser):
 
 # 光标线抓取带在视觉笔宽之外的两侧外扩量（逻辑像素）。
 # pyqtgraph 的命中矩形只由笔宽推导（InfiniteLine._computeBoundingRect：
-# 半宽 = max(pen宽, hoverPen宽)/2 + 1），4px 笔宽只有 ±3px，拖动光标极易
-# 点空变成平移视图。外扩 2px 后命中带 ±5px（共 10px），绘制线宽仍是 4px。
-CURSOR_HIT_PAD_PX = 2
+# 半宽 = max(pen宽, hoverPen宽)/2 + 1），细线命中带太窄，拖动光标极易
+# 点空变成平移视图。外扩 3px 后命中半宽保持在与旧 4px 游标相同的 5.5px
+# 左右，绘制线宽不受影响。
+CURSOR_HIT_PAD_PX = 3
+
+# 游标线：中性深灰虚线。红色只留给数据曲线；3px 虚线在白底/网格上
+# 达到非文本 3:1，同时不会与红色曲线混成同一语义。悬停只加深一档，
+# 保留可拖动提示，但不再变红。
+CURSOR_LINE_COLOR = "#4A5058"
+CURSOR_LINE_HOVER_COLOR = "#2F343C"
+CURSOR_LINE_WIDTH = 3
+
+
+def _cursor_line_pen(color: str = CURSOR_LINE_COLOR):
+    return pg.mkPen(
+        color,
+        width=CURSOR_LINE_WIDTH,
+        style=Qt.PenStyle.DashLine,
+    )
 
 
 class GrabPaddedInfiniteLine(pg.InfiniteLine):
@@ -1244,7 +1260,7 @@ class GrabPaddedInfiniteLine(pg.InfiniteLine):
     pyqtgraph 没有开放命中宽度参数，其 boundingRect 的垂直方向外扩量固定为
     max(pen宽, hoverPen宽)/2 + 1。这里在 boundingRect 上额外外扩
     ``hit_pad_px``，shape() 默认跟随 boundingRect（QGraphicsItem 默认实现），
-    而 paint() 仍用 currentPen 绘制，红线粗细与悬停变红的手感都不变。
+    而 paint() 仍用 currentPen 绘制，线宽与悬停态都不变。
 
     局部坐标下 InfiniteLine 恒沿 x 轴绘制（painter 里做旋转），垂直方向为
     局部 y，故只需在 y 方向外扩；_computeBoundingRect 的 px 换算口径与这里保持
@@ -1623,21 +1639,25 @@ class PlotUIManager(BasePlotManager):
         from PySide6.QtCore import QTimer
         import pyqtgraph as _pg
 
+        cursor_pen = _cursor_line_pen()
+        cursor_hover_pen = _cursor_line_pen(CURSOR_LINE_HOVER_COLOR)
         pw.vline = GrabPaddedInfiniteLine(
             angle=90,
             movable=False,
-            pen=_pg.mkPen((255, 0, 0, 100), width=4),
+            pen=cursor_pen,
+            hoverPen=cursor_hover_pen,
         )
         pw.vline2 = GrabPaddedInfiniteLine(
             angle=90,
             movable=False,
-            pen=_pg.mkPen((255, 0, 0, 100), width=4),
+            pen=cursor_pen,
+            hoverPen=cursor_hover_pen,
         )
         pw.vline.cursor_index = 0
         pw.vline2.cursor_index = 1
         pw.vline2.setZValue(100)
         pw.vline.setZValue(100)
-        pw.cursor_label = _pg.TextItem("", anchor=(1, 1), color="red")
+        pw.cursor_label = _pg.TextItem("", anchor=(1, 1), color=CURSOR_LINE_COLOR)
         pw.plot_item.addItem(pw.vline, ignoreBounds=True)
         pw.plot_item.addItem(pw.vline2, ignoreBounds=True)
         pw.plot_item.addItem(pw.cursor_label, ignoreBounds=True)
