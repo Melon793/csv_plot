@@ -44,6 +44,22 @@ logger = get_logger("widget.plot_data")
 _VALUE_CACHE_MAX = 128
 
 
+def _first_palette_color(pw) -> str:
+    """当前 plot 色板的首色（首绘曲线用）。
+
+    **不能用 config.DEFAULT_CURVE_COLOR**：那个常量恒等于**出厂**色板的
+    首色（#1658DB 钴蓝）。main 上色板还不可配置，两者恰好相同；一旦色板
+    可配（设置窗口），它就会与用户设置脱节 —— 首绘曲线忽略用户设置。
+
+    pw.curve_colors 才是当前 plot 的色板（建图期取自色板来源），与
+    multi_curve_manager._assign_curve_color 同一口径。
+    """
+    palette = getattr(pw, "curve_colors", None) or ()
+    if palette:
+        return str(palette[0])
+    return DEFAULT_CURVE_COLOR
+
+
 def _lru_cache_put(cache: OrderedDict, key: str, value: tuple) -> None:
     """OrderedDict LRU 写入：已存在则移到末尾，超限则淘汰最旧条目。"""
     if key in cache:
@@ -201,7 +217,7 @@ class PlotDataManager:
             elif preferred_color:
                 color = preferred_color
             else:
-                color = DEFAULT_CURVE_COLOR
+                color = _first_palette_color(pw)
             initial_visible = True if revive_ref is None else revive_ref.visible_preference
             # 编辑器强化轮 D3/D6：复活带回显示名/换算；投影收口在构造点
             # （y_raw 持原始值，重投影只从 y_raw 出发防叠乘）

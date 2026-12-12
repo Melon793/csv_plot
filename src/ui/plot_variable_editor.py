@@ -2325,7 +2325,12 @@ class PlotVariableEditorDialog(QDialog):
         elif var_name in invalid:
             current_color = invalid[var_name].color
         else:
-            current_color = DEFAULT_CURVE_COLOR
+            # 兜底色板首色 —— 与首绘曲线同一口径（pw.curve_colors）。
+            # 不能用 DEFAULT_CURVE_COLOR：那是**出厂**色板的硬编码首色，
+            # 一旦色板可配，它就会与用户设置脱节，正好违反上面写的
+            # 「不引入色板外纯蓝」。
+            palette = getattr(self.plot_widget, "curve_colors", None) or DEFAULT_CURVE_COLORS
+            current_color = palette[0] if palette else DEFAULT_CURVE_COLOR
 
         # macOS 原生面板不支持 Qt 自定义色，统一用 Qt 自绘对话框，
         # 并把默认色板预填到“自定义颜色”，方便直接点选。
