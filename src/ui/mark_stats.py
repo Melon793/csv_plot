@@ -49,6 +49,7 @@ from shiboken6 import isValid
 
 from src.core.settings import AppSettings
 from src.core.value_format import format_fixed_trim
+from src.ui import window_placement
 
 if TYPE_CHECKING:
     from src.core.data_types import MarkStatEntry
@@ -507,7 +508,6 @@ class MarkStatsWindow(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.window_geometry = None  # 存储几何信息
         self.setWindowTitle("区间统计")
 
         # 窗口标志：Tool窗口 + 仅标题栏和关闭按钮
@@ -533,11 +533,10 @@ class MarkStatsWindow(QDialog):
         self._build_ui()
         self._load_header_state()
 
-        parent = self.parent()
-        if parent is not None and getattr(parent, "mark_stats_geometry", None):
-            self.restoreGeometry(parent.mark_stats_geometry)
-        else:
-            self.resize(1200, 300)
+        # 几何恢复/默认定位统一由 load_geom() 负责（避免构造与入口双次
+        # restoreGeometry 造成 frame 偏移漂移）；直接构造未调用 load_geom
+        # 时保持既有默认尺寸。
+        self.resize(1200, 300)
 
     # ------------------------------------------------------------------
     # UI 构建
@@ -1083,19 +1082,23 @@ class MarkStatsWindow(QDialog):
 
     def load_geom(self):
         parent = self.parent()
-        if parent is not None and parent.mark_stats_geometry is not None:
-            geom = parent.mark_stats_geometry
-            self.restoreGeometry(geom)
-        else:
-            # 默认大小和位置：resize并居中
-            self.resize(1200, 300)
-            screen = QApplication.primaryScreen()
-            if screen is not None:
-                avail = screen.availableGeometry()
-                x = (avail.width() - self.width()) // 2
-                y = (avail.height() - self.height()) // 2
-                self.move(x, y)
+        geom = (
+            getattr(parent, "mark_stats_geometry", None)
+            if parent is not None
+            else None
+        )
+        if geom is not None and window_placement.restore_geometry_on_screen(
+            self, geom, allow_maximized=False
+        ):
+            # 既有语义：区间统计不保留 max/min，恢复后确保普通态
+            if self.isMinimized() or self.isMaximized():
+                self.setWindowState(Qt.WindowState.WindowNoState)
+            return
 
+        # 默认大小和位置：失效屏幕/无记忆时居中主窗口所在屏幕（无
+        # 主窗口则由统一工具回退主屏兜底），不再固定 primaryScreen。
+        self.resize(1200, 300)
+        window_placement.center_window_on_parent(self, parent)
         # 既有逻辑保留：防御性重置状态，确保不是 min/max
         if self.isMinimized() or self.isMaximized():
             self.setWindowState(Qt.WindowState.WindowNoState)  # 强制正常状态

@@ -558,10 +558,16 @@ def test_new_tab_aligns_anchor_on_creation(shown_tab_dialog):
     settle()
 
     assert dlg._tab_widget.currentIndex() == state1.widget_index
-    first = state1.view.indexAt(QPoint(0, 0))
-    assert first.isValid()
-    assert float(state1.df["time"].iloc[first.row()]) == pytest.approx(0.4), (
-        "新 tab 首可见行时刻应等于当前锚点"
+    # 行高/视口高度随平台字体变化，锚点行靠近表尾时 PositionAtTop 会被
+    # 滚动范围钳制，首可见行可能是锚点行的上一行；应断言锚点行可见且
+    # 列表确实滚动过（旧版 state 注册晚于切页时会停在表头）。
+    target_row = _nearest_time_row(_state_time_array(state1), 0.4)
+    target_rect = state1.view.visualRect(state1.model.index(target_row, 0))
+    assert state1.view.viewport().rect().intersects(target_rect), (
+        f"新 tab 应滚到当前锚点行 {target_row} 可见"
+    )
+    assert state1.view.verticalScrollBar().value() > 0, (
+        "新 tab 不得停在表头（旧版注册晚于切页的回归）"
     )
 
 

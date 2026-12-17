@@ -47,6 +47,7 @@ from src.core.config import (
 from src.data.file_detail import build_file_detail_rows
 from src.data.var_info import ROW_KEY_FILE_PATH
 from src.utils.paths import format_for_copy
+from src.ui import window_placement
 from src.ui.dialogs.variable_info_dialog import VarInfoTree
 
 
@@ -61,6 +62,7 @@ class FileDetailDialog(QDialog):
         # 580。给 600 是为了让 18 行**不出现垂直滚动条** —— 滚动条会从
         # 「值」列吃掉 18 px（实测），而这一列要塞的是完整文件路径。
         self.resize(760, 600)
+        self._positioned = False
 
         self._rows: list[tuple[str, str]] = []
         # 「属性」列按内容定过宽的**内容签名**（行数 + 键名集合）。
@@ -115,6 +117,13 @@ class FileDetailDialog(QDialog):
 
         self._apply_col0_width()
         self.setWindowTitle(f"文件详情 — {self._title_suffix(loader)}")
+        parent = self.parentWidget()
+        if not self._positioned:
+            window_placement.center_window_on_parent(self, parent)
+            self._positioned = True
+        else:
+            # 保留用户当前摆放；仅处理隐藏期间拔屏导致完全离屏的情况
+            window_placement.ensure_window_on_screen(self, parent)
         self.show()
         self.raise_()
         self.activateWindow()

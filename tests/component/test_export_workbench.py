@@ -426,7 +426,13 @@ def test_export_button_label_follows_format_and_dpi(qapp, capture_spy):
     assert "PNG" in wb.ribbon.export_button.text()
 
 
-def test_top_bar_height_and_compact_fold(qapp):
+def test_top_bar_height_and_compact_fold(qapp, monkeypatch):
+    # 该用例直接对 workbench 先 resize 再 show；固定足够大的屏幕，避免
+    # showEvent 的无宿主首次定位在 offscreen 800px 屏上按默认尺寸重算。
+    monkeypatch.setattr(
+        "src.ui.window_placement.current_available_rects",
+        lambda: [QRect(0, 0, 1920, 1080)],
+    )
     wb = ExportWorkbenchService.get_instance().workbench
     wb.resize(1200, 760)
     wb.show()

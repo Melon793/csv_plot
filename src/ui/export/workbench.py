@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QDateTime, QRectF, Qt, Signal
+from PySide6.QtCore import QDateTime, QRect, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QGuiApplication,
     QKeySequence,
     QShortcut,
 )
@@ -47,6 +46,7 @@ from src.ui.export.text_scale_card import line_width_tier_label
 from src.ui.export.canvas_view import CanvasView
 from src.ui.export.output_panel import OutputPanel
 from src.ui.export.popover import Popover, PopoverGroup
+from src.ui import window_placement
 from src.ui.export.ribbon import COPY_TOOLTIP, ExportRibbon
 from src.ui.theme import TEXT_SECONDARY
 
@@ -81,12 +81,15 @@ class ExportWorkbench(QWidget):
             | Qt.WindowType.WindowCloseButtonHint
         )
         self.setWindowModality(Qt.WindowModality.NonModal)
+        # 首次定位状态：service 在 show 前用真实主窗口宿主调用
+        # ensure_initial_placement；直接构造 show() 时由 showEvent 主屏兜底。
+        self._initial_placement_done = False
         available = self._available_geometry()
         self.setMinimumSize(
             min(640, max(1, int(available.width()))),
             min(480, max(1, int(available.height()))),
         )
-        self.resize(*self._default_size())
+        self.resize(*self._default_size(available))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -252,15 +255,13 @@ class ExportWorkbench(QWidget):
         # 字号/线宽的说明在固定宽度的浮层里，窄窗不再需要收起。
 
     @staticmethod
-    def _available_geometry() -> QRectF:
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            return screen.availableGeometry()
-        return QRectF(0, 0, 1200, 800)
+    def _available_geometry() -> QRect:
+        return window_placement.available_rect_for_widget(None)
 
     @staticmethod
-    def _default_size() -> tuple[int, int]:
-        available = ExportWorkbench._available_geometry()
+    def _default_size(available: QRect | None = None) -> tuple[int, int]:
+        if available is None:
+            available = ExportWorkbench._available_geometry()
         width = min(
             int(available.width()),
             max(min(640, int(available.width())), int(available.width() * 0.85)),
@@ -270,6 +271,30 @@ class ExportWorkbench(QWidget):
             max(min(480, int(available.height())), int(available.height() * 0.85)),
         )
         return max(1, width), max(1, height)
+
+    def ensure_initial_placement(self, host: QWidget | None = None) -> None:
+        """首次打开时按宿主（主窗口）所在屏幕定位并计算默认尺寸。
+
+        只在首次调用生效：后续同一工作台对象隐藏/重开保留用户移动后的
+        位置；重置通过重建对象（_reset_for_tests）完成。
+        """
+        if self._initial_placement_done:
+            return
+        available = window_placement.available_rect_for_widget(host)
+        # 有宿主按宿主屏幕、无宿主按主屏兜底，统一重算最小/默认尺寸并居中
+        self.setMinimumSize(
+            min(640, max(1, int(available.width()))),
+            min(480, max(1, int(available.height()))),
+        )
+        self.resize(*self._default_size(available))
+        window_placement.center_window_on_parent(self, host)
+        self._initial_placement_done = True
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if not self._initial_placement_done:
+            # 直接构造并 show() 的兜底（无宿主按主屏居中）
+            self.ensure_initial_placement(None)
+        super().showEvent(event)
 
     def _setup_shortcuts(self) -> None:
         self._shortcuts: list[QShortcut] = []

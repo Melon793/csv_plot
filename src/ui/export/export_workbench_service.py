@@ -163,6 +163,9 @@ class ExportWorkbenchService(QObject):
             and current_source is source
             and widget_alive(source)
         ):
+            # 同源早返回路径也要更新宿主绑定（宿主可能变化）
+            if main_window is not None:
+                self._bind_source_window(main_window)
             return self._focus()
 
         self._end_session()
@@ -223,9 +226,12 @@ class ExportWorkbenchService(QObject):
 
     def _focus(self) -> ExportWorkbench:
         host = self._host_ref() if self._host_ref is not None else None
-        if host is not None and widget_alive(host):
-            host.raise_()
-            host.activateWindow()
+        live_host = host if host is not None and widget_alive(host) else None
+        if live_host is not None:
+            live_host.raise_()
+            live_host.activateWindow()
+        # 首次显示前按宿主所在屏幕定位（无宿主主屏兜底）；后续保留用户位置
+        self._workbench.ensure_initial_placement(live_host)
         self._workbench.show()
         self._workbench.raise_()
         self._workbench.activateWindow()

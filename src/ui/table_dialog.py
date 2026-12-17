@@ -46,7 +46,7 @@ from src.core.config import (
     widget_alive,
     is_grouped_loader,
 )
-from src.ui import theme
+from src.ui import theme, window_placement
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
     bare_name,
@@ -539,11 +539,11 @@ class DataTableDialog(QMainWindow):
         # 1px 强调色竖条（压在文字上）。设在对话框上，frozen_view /
         # main_view / tab 模式后续新建的 view 都继承同一条规则
         self.setStyleSheet(theme.table_selection_qss())
-        self.window_geometry = None
         self.scatter_plot_windows = []
         self._skip_close_confirmation = False
         self.frozen_columns = []
         self._owner_window_ref = None
+        self._geometry_initialized = False
         self._update_owner_from_widget(parent)
 
         # 创建中央部件
@@ -703,19 +703,7 @@ class DataTableDialog(QMainWindow):
         self._tab_vars_snapshot: dict[int, list[str]] = {}  # 重载前的 tab 变量清单
         self._setup_tab_mode_ui()
 
-        if (
-            self.parent()
-            and hasattr(self.parent(), "data_table_geometry")
-            and self.parent().data_table_geometry
-        ):
-            self.restoreGeometry(self.parent().data_table_geometry)
-        else:
-            self.resize(600, 400)
-            screen = QApplication.primaryScreen().availableGeometry()
-            size = self.geometry()
-            x = (screen.width() - size.width()) // 2
-            y = (screen.height() - size.height()) // 2
-            self.move(x, y)
+        self._init_initial_geometry()
 
     # 事件过滤器类处理拖放事件
     class DropFilter(QObject):
@@ -2285,6 +2273,25 @@ class DataTableDialog(QMainWindow):
                 self._update_highlights_frozen
             )
 
+    def _init_initial_geometry(self) -> None:
+        """首次定位唯一入口：恢复有效快照，否则居中父窗口所在屏幕。"""
+        if self._geometry_initialized:
+            return
+        parent = self.parent()
+        geom = (
+            getattr(parent, "data_table_geometry", None)
+            if parent is not None
+            else None
+        )
+        if geom is not None and window_placement.restore_geometry_on_screen(
+            self, geom, allow_maximized=True
+        ):
+            self._geometry_initialized = True
+            return
+        self.resize(600, 400)
+        window_placement.center_window_on_parent(self, parent)
+        self._geometry_initialized = True
+
     def save_geom(self):
         """
         保存窗口几何信息
@@ -2313,16 +2320,15 @@ class DataTableDialog(QMainWindow):
         的 load_geom 会把手动调好的位置大小重置回旧快照，用户视角是"跳回默认"。
         另：closeEvent 先 save 后 hide，存的是关闭前正确值，hide 之后不在
         此路径，不受本守卫影响。
+
+        __init__ 已完成首次定位（_init_initial_geometry）时不再恢复，
+        避免构造 + popup 双重 restoreGeometry 造成 frame 偏移漂移。
         """
         if self.isVisible():
             return
-        if (
-            self.parent()
-            and hasattr(self.parent(), "data_table_geometry")
-            and self.parent().data_table_geometry is not None
-        ):
-            geom = self.parent().data_table_geometry
-            self.restoreGeometry(geom)
+        if self._geometry_initialized:
+            return
+        self._init_initial_geometry()
 
     def clear_all_columns(self):
         """重载数据时：先快照当前变量清单，再清空表格数据与 tab 状态。

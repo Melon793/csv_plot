@@ -1,9 +1,10 @@
 """帮助对话框"""
 
 from __future__ import annotations
-from PySide6.QtWidgets import QApplication, QVBoxLayout, QPushButton, QTextEdit, QDialog
+from PySide6.QtWidgets import QVBoxLayout, QPushButton, QTextEdit, QDialog
 from src.utils.paths import resource_path
 from src._version import get_version, get_build_time
+from src.ui import window_placement
 
 
 class HelpDialog(QDialog):
@@ -17,13 +18,6 @@ class HelpDialog(QDialog):
         self.setWindowTitle("帮助文档")
         self.resize(800, 600)
         layout = QVBoxLayout(self)
-
-        # 把窗口移动到屏幕中心
-        screen = QApplication.primaryScreen().availableGeometry()
-        size = self.geometry()
-        x = (screen.width() - size.width()) // 2
-        y = (screen.height() - size.height()) // 4
-        self.move(x, y)
 
         # 文本区域
         text_edit = QTextEdit(self)
@@ -58,3 +52,7 @@ class HelpDialog(QDialog):
         close_btn = QPushButton("关闭", self)
         close_btn.clicked.connect(self.close)
         layout.addWidget(close_btn)
+
+        # 居中于父窗口（主窗口）所在屏幕并 clamp，不再固定主屏
+        layout.activate()
+        window_placement.center_window_on_parent(self, self.parentWidget())

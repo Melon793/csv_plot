@@ -58,7 +58,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_ON,
 )
 from src.core.logger import get_logger
-from src.ui import theme
+from src.ui import theme, window_placement
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
     bare_name,
@@ -1261,47 +1261,22 @@ class PlotVariableEditorDialog(QDialog):
         self._distribute_column_widths()
         self._width_save_timer.start()
 
-    def _geometry_on_screen(self) -> bool:
-        """当前窗口几何是否与任一现存屏幕的可用区域相交。
-
-        多显示器拔插守卫：restoreGeometry 可能把窗口放到已拔掉的屏幕
-        上（窗口"消失"），此校验失败则丢弃记忆、回退初始几何。
-        用 normalGeometry（restoreGeometry 同步写入，对未显示窗口也
-        有效）；frameGeometry 对未显示窗口是空矩形，会误判放行。
-        """
-        from PySide6.QtGui import QGuiApplication
-
-        geo = self.normalGeometry()
-        if geo.isNull():
-            return True  # 无可判定几何（未布局完成），放行交给用户
-        return any(
-            geo.intersects(screen.availableGeometry())
-            for screen in QGuiApplication.screens()
-        )
-
     def _restore_geometry(self):
         """恢复上次窗口几何；无记忆/记忆损坏/记忆落失效屏幕时回退初始值。
 
         初始宽按实际固定列宽和 + 变量名列最小宽 + 滚动条/边距余量计算，
         并 clamp 到主窗口宽 × 0.9（Tool 窗宽于主窗观感差）；高度静态 600
         （macOS Tool 窗标题栏高度不同，只自适应宽度更稳）。首次打开
-        居中于主窗口。
+        居中于主窗口所在屏幕（统一工具负责外框 clamp 与失效屏回退）。
         """
         from src.core.settings import AppSettings
 
         self.setMinimumSize(560, 400)
         settings = AppSettings()
         geometry = settings.get_plot_variable_editor_geometry()
-        if (
-            geometry is not None
-            and self.restoreGeometry(geometry)
-            and self._geometry_on_screen()
+        if window_placement.restore_geometry_on_screen(
+            self, geometry, allow_maximized=False
         ):
-            # P1-9（第 5 轮）：旧脏存档自救——存档含最小化态时 restore 成功
-            # 且 normalGeometry 在屏内会提前 return，窗口保持最小化（丢窗）；
-            # 与 mark_stats.load_geom 末尾强制 WindowNoState 同款。
-            if self.isMinimized():
-                self.setWindowState(Qt.WindowState.WindowNoState)
             return
 
         # 自适应初始宽：定宽列实际宽 + 双弹性列默认宽 + 表格边框与
@@ -1312,12 +1287,7 @@ class PlotVariableEditorDialog(QDialog):
         if main_window is not None:
             width = min(width, int(main_window.width() * 0.9))
         self.resize(width, 600)
-        if main_window is not None:
-            geo = self.geometry()
-            self.move(
-                main_window.x() + (main_window.width() - geo.width()) // 2,
-                main_window.y() + (main_window.height() - geo.height()) // 2,
-            )
+        window_placement.center_window_on_parent(self, main_window)
         # 第 6 轮 NB1：回退分支同样自救——脏存档含最小化态且 normalGeometry
         # 落已拔屏幕时走这里，windowState 仍可能为最小化（与屏内分支同款）
         if self.isMinimized():

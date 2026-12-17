@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.config import X_AXIS_FACTOR_MAX, X_AXIS_FACTOR_MIN
+from src.ui import window_placement
 
 
 class TimeCorrectionDialog(QDialog):
@@ -22,7 +23,6 @@ class TimeCorrectionDialog(QDialog):
 
     def __init__(self, cur_factor=1.0, cur_offset=0.0, parent=None):
         super().__init__(parent)
-        self.window_geometry = None  # 存储几何信息
         self.setWindowTitle("时间修正")
 
         form = QFormLayout(self)
@@ -52,9 +52,22 @@ class TimeCorrectionDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         QTimer.singleShot(0, lambda: self.factor_spin.selectAll())
 
+        # 布局尺寸落定后一次性恢复/居中，构造即定位（模态 exec 前完成）
+        layout = self.layout()
+        if layout is not None:
+            layout.activate()
+        self.adjustSize()
         parent = self.parent()
-        if parent is not None and getattr(parent, "time_correction_geometry", None):
-            self.restoreGeometry(parent.time_correction_geometry)
+        geom = (
+            getattr(parent, "time_correction_geometry", None)
+            if parent is not None
+            else None
+        )
+        if geom is not None and window_placement.restore_geometry_on_screen(
+            self, geom, allow_maximized=False
+        ):
+            return
+        window_placement.center_window_on_parent(self, parent)
 
     def values(self):
         return self.factor_spin.value(), self.offset_spin.value()

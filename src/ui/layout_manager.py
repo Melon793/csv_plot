@@ -1122,8 +1122,6 @@ class LayoutManager(MainWindowBaseManager):
         self.mw._is_time_correction_active = False
         self.mw._time_correction_pinned_index_values = []
         dialog = TimeCorrectionDialog(self.mw.factor, self.mw.offset, self.mw)
-        if dialog.window_geometry:
-            dialog.restoreGeometry(dialog.window_geometry)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         # values() 读的是弹窗里的控件，必须在 deleteLater 之前取完
         new_factor, new_offset = dialog.values() if accepted else (None, None)
