@@ -75,7 +75,7 @@ from src.core.config import (
 )
 from src.core.logger import get_logger
 from src.core.gc_guard import no_autogc
-from src.ui import theme
+from src.ui import theme, window_placement
 from src.ui.identity_labels import (
     bare_name,
     is_renamed,
@@ -1265,11 +1265,14 @@ class VariableInfoDialog(QDialog):
         if self.isVisible():
             return
         mw = self._get_main_window()
-        if mw is None or not hasattr(mw, "var_info_geometry"):
+        if mw is None:
             return
-        geom = mw.var_info_geometry
-        if geom is not None:
-            self.restoreGeometry(geom)
+        geom = getattr(mw, "var_info_geometry", None)
+        if geom is not None and window_placement.restore_geometry_on_screen(
+            self, geom, allow_maximized=True
+        ):
+            return
+        window_placement.center_window_on_parent(self, mw)
 
     # -- 标签页管理 ---------------------------------------------------------
 

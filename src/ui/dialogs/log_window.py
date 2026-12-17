@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QVBoxLayout
 
 from src.core.logger import LogManager
+from src.ui import window_placement
 from src.ui.widgets.log_viewer import LogViewer
 
 
@@ -59,16 +60,19 @@ class LogWindow(QDialog):
         log_manager = LogManager.get_instance()
         log_manager.ui_handler.new_log.connect(self._log_viewer.add_log_entry)
 
+        self.resize(800, 300)
         self._restore_geometry()
 
     def _restore_geometry(self):
         from src.core.settings import AppSettings
         settings = AppSettings()
         geometry = settings.get_log_window_geometry()
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-        else:
-            self.resize(800, 300)
+        if window_placement.restore_geometry_on_screen(
+            self, geometry, allow_maximized=True
+        ):
+            return
+        self.resize(800, 300)
+        window_placement.center_window_on_parent(self, self.parentWidget())
 
     def _save_geometry(self):
         from src.core.settings import AppSettings
@@ -77,7 +81,9 @@ class LogWindow(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._restore_geometry()
+        # 隐藏期间可能拔掉原屏幕：只校验当前几何是否仍可见，不再从
+        # QSettings 重复 restoreGeometry（非幂等），也不在显示流程保存。
+        window_placement.ensure_window_on_screen(self, self.parentWidget())
 
     def closeEvent(self, event):
         self._save_geometry()

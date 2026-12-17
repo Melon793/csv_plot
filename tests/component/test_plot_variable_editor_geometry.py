@@ -48,13 +48,25 @@ def _expected_initial_width(dlg, host):
 
 
 def test_first_open_adaptive_geometry(editor_host):
-    """无记忆首开：初始宽按列宽计算 + clamp 主窗宽×0.9，高度 600，居中主窗口。"""
+    """无记忆首开：初始宽按列宽计算 + clamp 主窗宽×0.9，高度 600，
+    外框居中主窗口并完整落在主窗口所在屏幕可用区内。"""
+    from PySide6.QtGui import QGuiApplication
+
     dlg, _pw, host = editor_host
     assert dlg.height() == 600
     assert dlg.width() == _expected_initial_width(dlg, host)
-    # 居中主窗口（整除取整允许 ±1）
-    assert abs(dlg.x() - (host.x() + (host.width() - dlg.width()) // 2)) <= 1
-    assert abs(dlg.y() - (host.y() + (host.height() - dlg.height()) // 2)) <= 1
+    frame = dlg.frameGeometry()
+    host_frame = host.frameGeometry()
+    screen = QGuiApplication.screenAt(host_frame.center()) or QGuiApplication.primaryScreen()
+    assert screen is not None
+    avail = screen.availableGeometry()
+    # 外框口径居中（窗口有边框，客户区原点与旧实现可相差边框余量）；
+    # 居中结果超出可用区时按统一规则 clamp 到屏幕内。
+    assert abs(frame.center().x() - host_frame.center().x()) <= 2
+    expected_y = host_frame.y() + (host_frame.height() - frame.height()) // 2
+    expected_y = max(avail.top(), min(expected_y, avail.bottom() - frame.height() + 1))
+    assert abs(frame.y() - expected_y) <= 2
+    assert avail.contains(frame)
 
 
 def test_geometry_saved_on_close_and_restored(editor_host, qapp):
@@ -185,7 +197,10 @@ def test_fallback_branch_also_rescues_minimized_state(
     dlg._save_geometry()
     calls = []
     monkeypatch.setattr(dlg, "isMinimized", lambda: True)
-    monkeypatch.setattr(dlg, "_geometry_on_screen", lambda: False)
+    monkeypatch.setattr(
+        "src.ui.window_placement.restore_geometry_on_screen",
+        lambda *a, **k: False,
+    )
     monkeypatch.setattr(dlg, "setWindowState", lambda s: calls.append(s))
     dlg._restore_geometry()
     assert calls and calls[-1] == Qt.WindowState.WindowNoState, (

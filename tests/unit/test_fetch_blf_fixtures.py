@@ -295,6 +295,8 @@ def test_explicit_lock_can_refresh_manifest(tmp_path, monkeypatch):
     )
 
     assert fixtures.main(["--lock", "--skip-licenses"]) == 0
-    entry = json.loads(fixtures.MANIFEST_PATH.read_text())["files"]["a.blf"]
+    entry = json.loads(
+        fixtures.MANIFEST_PATH.read_text(encoding="utf-8")
+    )["files"]["a.blf"]
     assert entry["url"] == "https://example.invalid/new/a.blf"
     assert entry["sha256"] == fixtures._sha256(b"new-content")

@@ -334,7 +334,9 @@ class TestFieldCopyButton:
         """
         dlg, pg = page
         tree = pg.tree
-        long_value = "/Volumes/data/" + "measurement_" * 30 + ".mf4"
+        long_value = os.path.join(
+            os.path.abspath(os.sep), "Volumes", "data", "measurement_" * 30 + ".mf4"
+        )
         item = QTreeWidgetItem(tree, ["文件路径", long_value])
         # 必须先滚入视口：行高变大后可视行数变少，追加到树末尾的行很
         # 可能已经在视口外，而 visualItemRect 仍会给出一套落在其它行上的

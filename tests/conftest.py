@@ -60,6 +60,28 @@ def qapp():
     app = QApplication.instance()
     if app is None:
         app = QApplication([])
+    # Windows 的 offscreen 平台插件不带系统字体库（families() 为空），
+    # 文字会退回极小/度量失真的内置字体，导致涉及文本布局的断言全平台漂移。
+    # 注册系统字体并把应用字体对齐真实 windows 平台默认值。
+    if sys.platform == "win32" and app.platformName() == "offscreen":
+        from PySide6.QtGui import QFont, QFontDatabase
+
+        if not QFontDatabase.families():
+            font_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+            for name in (
+                "msyh.ttc",
+                "msyhbd.ttc",
+                "simsun.ttc",
+                "simhei.ttf",
+                "arial.ttf",
+                "arialbd.ttf",
+                "segoeui.ttf",
+                "consola.ttf",
+            ):
+                path = os.path.join(font_dir, name)
+                if os.path.isfile(path):
+                    QFontDatabase.addApplicationFont(path)
+            app.setFont(QFont("Microsoft YaHei UI", 9))
     app.setApplicationName("csv-plot-test")
     app.setOrganizationName("CSVPlotTest")
     yield app

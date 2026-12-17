@@ -43,7 +43,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_AUTO,
 )
 from src.core.logger import get_logger
-from src.ui import action_receipts
+from src.ui import action_receipts, window_placement
 from src.ui.drag_drop import (
     LEGEND_MIME_FORMAT,
     SHELF_MIME_FORMAT,
@@ -1082,30 +1082,15 @@ class CurveShelfDialog(QDialog):
         self.shelf.remap_variables(mapping)
 
     # ------------------------------------------------------------------
-    # 几何记忆（抄 plot_variable_editor 的多显示器拔插守卫）
+    # 几何记忆（统一走 window_placement 多屏守卫）
     # ------------------------------------------------------------------
-    def _geometry_on_screen(self) -> bool:
-        from PySide6.QtGui import QGuiApplication
-
-        geometry = self.normalGeometry()
-        if geometry.isNull():
-            return True
-        return any(
-            geometry.intersects(screen.availableGeometry())
-            for screen in QGuiApplication.screens()
-        )
-
     def _restore_geometry(self) -> None:
-        from PySide6.QtGui import QGuiApplication
-
         from src.core.settings import AppSettings
 
         settings = AppSettings()
         geometry = settings.get_curve_shelf_geometry()
-        if (
-            geometry is not None
-            and self.restoreGeometry(geometry)
-            and self._geometry_on_screen()
+        if window_placement.restore_geometry_on_screen(
+            self, geometry, allow_maximized=False
         ):
             return
         self.resize(300, 260)
@@ -1115,15 +1100,16 @@ class CurveShelfDialog(QDialog):
         anchor = anchor_getter() if callable(anchor_getter) else None
         if anchor is not None:
             size = self.size()
-            x = anchor.x() - size.width() + 1
-            y = anchor.y() + 6
-            # G7：screenAt 会返回 None（虚拟屏 / 跨屏边缘），必须退回主屏
-            screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
-            if screen is not None:
-                available = screen.availableGeometry()
-                x = min(max(x, available.left()), available.right() - size.width() + 1)
-                y = min(max(y, available.top()), available.bottom() - size.height() + 1)
-            self.move(x, y)
+            # 以窗口外框右缘对齐锚点、标题栏下方 6px 落点（与旧 move 语义
+            # 一致），再按外框 clamp 到锚点所在屏幕；allow_resize=False 保持
+            # 右对齐尺寸不被收缩。
+            left, _top, right, _bottom = window_placement.frame_margins(self)
+            outer_w = size.width() + left + right
+            self.move(anchor.x() - outer_w + 1, anchor.y() + 6)
+            available = window_placement.available_rect_at_point(anchor)
+            window_placement.clamp_window_to_available(
+                self, available, allow_resize=False
+            )
             return
         parent = self.parentWidget()
         if parent is not None:
@@ -1131,6 +1117,10 @@ class CurveShelfDialog(QDialog):
             self.move(
                 parent.x() + parent.width() - geo.width() - 40,
                 parent.y() + 80,
+            )
+            available = window_placement.available_rect_for_widget(parent)
+            window_placement.clamp_window_to_available(
+                self, available, allow_resize=False
             )
 
     def _save_geometry(self) -> None:

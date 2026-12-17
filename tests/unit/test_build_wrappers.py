@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[2]
         ("build_exe_pyinstaller", "PyInstaller"),
     ],
 )
+@pytest.mark.skipif(
+    shutil.which("bash") is None,
+    reason="POSIX wrapper 需要 bash；Windows 无 bash 时跳过",
+)
 def test_posix_wrapper_uses_selected_python_module(tmp_path, script_name, module):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
@@ -41,6 +45,8 @@ def test_posix_wrapper_uses_selected_python_module(tmp_path, script_name, module
 
 
 def test_windows_wrapper_uses_selected_python_module():
-    script = (ROOT / "scripts" / "build_exe_pyinstaller.bat").read_text()
+    script = (ROOT / "scripts" / "build_exe_pyinstaller.bat").read_text(
+        encoding="utf-8"
+    )
     assert "!PYTHON! -m PyInstaller --noconfirm --clean" in script
     assert "\npyinstaller --noconfirm" not in script
