@@ -38,7 +38,7 @@ class ChannelHint:
     """
 
     channel: int
-    #: 建议绑定到哪个库
+    #: 建议绑定到哪个库（主推荐库，保留向后兼容）
     library: str
     #: 该通道的总帧数
     total_frames: int
@@ -46,8 +46,14 @@ class ChannelHint:
     gap_frames: int
     #: 绑定该库后可多解的帧数
     gain_frames: int
-    #: 当前绑定不覆盖该通道的报文（未绑定 → 按池顺序可能解错）
+    #: 当前绑定不覆盖该通道的报文（未绑定且存在同 ID 多库冲突 → 按池顺序可能解错）
     risky: bool
+    #: 建议绑定/补充的完整库组合（按贪心优先级）
+    libraries: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.libraries and self.library:
+            object.__setattr__(self, "libraries", (self.library,))
 
 
 @dataclass(frozen=True)
@@ -134,40 +140,66 @@ def _channel_hint(channel: int,
                   weights: dict[FrameKey, int],
                   libs: dict[str, set[FrameKey]],
                   bindings: Optional[Mapping[int, Iterable[str]]],
+                  *,
+                  top_k: int = 4,
                   ) -> Optional[ChannelHint]:
-    """贪心给不出推荐时的补充建议：指出这个通道该绑哪个库。
+    """贪心给不出推荐时的补充建议：指出这个通道该绑哪个库（或互补库组合）。
 
-    只在**有可执行动作**时给出：绑定的库解不全（加一个库能多解几帧），
-    或压根没绑定而多个库都定义了该通道的报文（按池顺序可能解错）。
+    只在**有可执行动作**时给出：绑定的库解不全（补库能多解几帧），
+    或压根没绑定而多个库定义了该通道的**同一**报文 ID（按池顺序可能解错）。
     """
     keys = set(weights)
-    defining = [p for p, ids in libs.items() if ids & keys]
-    if not defining:
+    if not any(ids & keys for ids in libs.values()):
         return None
 
-    def cover(path: str) -> int:
-        return sum(weights[k] for k in libs[path] & keys)
-
-    # 同分时取池顺序靠前的（libs 的字典序即池优先级）
-    best = max(defining, key=cover)
     total = sum(weights.values())
-    bound = set(bindings.get(channel) or ()) if bindings else set()
+    bound = (
+        {p for p in (bindings.get(channel) or ()) if p in libs}
+        if bindings else set()
+    )
 
     if bound:
         cur: set[FrameKey] = set()
         for path in bound:
-            cur |= libs.get(path, set())
-        gap = total - sum(weights[k] for k in cur & keys)
-        gain = sum(weights[k] for k in (libs[best] & keys) - cur)
-        if gap <= 0 or gain <= 0:
-            return None  # 当前绑定已解全，或建议库也补不上缺口
-        return ChannelHint(channel, best, total, gap, gain, False)
+            cur |= libs[path]
+        uncovered = {k: n for k, n in weights.items() if k not in cur}
+        gap = sum(uncovered.values())
+        if gap <= 0:
+            return None  # 当前绑定已解全
+        extra_libs = {p: ids for p, ids in libs.items() if p not in bound}
+        chosen, gain = _greedy(uncovered, extra_libs, threshold=1, top_k=top_k)
+        if not chosen or gain <= 0:
+            return None  # 没有其余库能补上缺口
+        return ChannelHint(
+            channel=channel,
+            library=chosen[0],
+            total_frames=total,
+            gap_frames=gap,
+            gain_frames=gain,
+            risky=False,
+            libraries=chosen,
+        )
 
-    # 未绑定：池顺序决定用哪个库。只有一个库定义该通道的报文时没有歧义，
-    # 不必提示。
-    if len(defining) < 2:
+    # 未绑定：只有至少一个报文 ID 被多个库同时定义时，池顺序才会影响解码。
+    # 两个库定义互不相交的 ID 集合时不会串库，不误报 risky。
+    ambiguous_keys = {
+        k for k in keys
+        if sum(1 for ids in libs.values() if k in ids) >= 2
+    }
+    if not ambiguous_keys:
         return None
-    return ChannelHint(channel, best, total, 0, cover(best), True)
+    chosen, covered = _greedy(weights, libs, threshold=1, top_k=top_k)
+    if not chosen:
+        return None
+    return ChannelHint(
+        channel=channel,
+        library=chosen[0],
+        total_frames=total,
+        gap_frames=0,
+        gain_frames=covered,
+        risky=True,
+        libraries=chosen,
+    )
 
 
 def recommend_pool(counts: dict[tuple[int, int, bool], int],
@@ -228,10 +260,41 @@ def recommend_pool(counts: dict[tuple[int, int, bool], int],
             # 通道拿不到按通道推荐（哪怕只有它需要某个库）。统一分母是为了让
             # 全局与按通道两套结果可比（计划 §4.2 已拍板，评审 N-3）。
             # 占比低的通道仍可能有串库风险，故补一句可执行的提示。
-            hint = _channel_hint(channel, weights, libs, bindings)
+            hint = _channel_hint(channel, weights, libs, bindings, top_k=top_k)
             if hint is not None:
                 hints[channel] = hint
             continue
+        # P1-7：已有绑定若在当前推荐下被收窄、导致覆盖帧数低于现状，
+        # 按未解缺口把既有绑定里真正有增益的库补回，避免推荐本身降低覆盖率。
+        if bindings and channel in bindings:
+            bound_set = set(bindings.get(channel) or ())
+            bound = [p for p in libs if p in bound_set]
+            if bound:
+                bound_keys: set[FrameKey] = set()
+                for path in bound:
+                    bound_keys |= libs[path]
+                cur_covered = sum(weights[k] for k in bound_keys if k in weights)
+                if ch_covered < cur_covered:
+                    covered_keys: set[FrameKey] = set()
+                    for path in chosen:
+                        covered_keys |= libs[path]
+                    missing_weights = {
+                        k: n for k, n in weights.items()
+                        if k in bound_keys and k not in covered_keys
+                    }
+                    chosen_set = set(chosen)
+                    extra_pool = {
+                        p: libs[p] for p in bound if p not in chosen_set
+                    }
+                    extra_chosen, extra_gain = _greedy(
+                        missing_weights,
+                        extra_pool,
+                        threshold=1,
+                        top_k=len(extra_pool),
+                    )
+                    if extra_chosen:
+                        chosen = chosen + extra_chosen
+                        ch_covered += extra_gain
         per_channel[channel] = ChannelRecommendation(
             channel=channel,
             libraries=chosen,

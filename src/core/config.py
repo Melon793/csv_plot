@@ -442,15 +442,18 @@ BLF_TEXT_RECOMMEND_POOL = "预扫推荐：{libs}（可解 {pct}）"
 # 拿不到按通道推荐。但占比小不等于不重要 —— 这类通道同样可能是跨通道串库
 # 的高风险通道，故单独补一句「该绑哪个库」。
 BLF_TEXT_RECOMMEND_HINT = "小通道提示（帧数占比低，未纳入按通道推荐）：{items}"
-BLF_TEXT_HINT_RISKY = "多个库都定义了该通道的报文，按全局池顺序可能解错"
+BLF_TEXT_HINT_RISKY = "多个库定义了该通道的同一报文，按全局池顺序可能解错"
 BLF_TEXT_HINT_GAP = (
-    "当前绑定解不出 {frames:,} 帧，加入该库可多解 {gain:,} 帧"
+    "当前绑定解不出 {frames:,} 帧，加入推荐库可多解 {gain:,} 帧"
 )
 BLF_TEXT_APPLY_RECOMMEND = (
     "已把推荐库置顶 —— 池顺序即同 ID 多库时的优先级，解码结果可能随之改变"
 )
 BLF_TEXT_APPLY_RECOMMEND_ORDER = "你手动调整过的顺序会被这次置顶改写"
 BLF_TEXT_BIND_RECOMMEND = "已按推荐更新 {channels} 的通道绑定"
+BLF_TEXT_BIND_RECOMMEND_WINNER = (
+    "同 ID 多库下 {channels} 的生效定义已变更，解码结果可能随之改变"
+)
 # 两个按钮作用对象不同，名字必须把差别说出来：「置顶」只改库池顺序、
 # 不写绑定；「按推荐绑定」才写通道绑定。
 BLF_TEXT_BTN_PIN_RECOMMEND = "推荐库置顶"
@@ -462,7 +465,13 @@ BLF_TEXT_BTN_BIND_RECOMMEND = "按推荐绑定"
 BLF_TEXT_BTN_BIND_RECOMMEND_PENDING = "按推荐绑定（{channels}）"
 BLF_TEXT_TIP_BIND_RECOMMEND = (
     "给每条通道写入推荐库，之后该通道只从绑定的库里找定义；"
+    "同 ID 多库时可能改变生效定义（解码结果可能随之改变）；"
     "本次会话手动改过绑定的通道不动"
+)
+BLF_TEXT_TIP_BIND_RECOMMEND_SAMPLED = (
+    "当前仅为采样估计，日志后段的稀疏报文可能未被采到；"
+    "为避免硬绑定漏解，采样模式下不提供一键绑定"
+    "（可在导入扫描全文后从「重选数据库」使用，或手动绑定）"
 )
 BLF_TEXT_HELP = (
     "BLF 为 Vector 总线日志格式，只存原始报文，必须搭配 DBC 或 ARXML "

@@ -2172,3 +2172,217 @@ def test_the_small_channel_hint_disappears_once_the_binding_covers_it(
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# 批 4 回归：P1-7 覆盖率守门、P1-8 采样闸门、P1-9 胜者提示、
+# P1-10 多库提示、P1-11 失效绑定口径一致、P2-21 空推荐块收起
+# ---------------------------------------------------------------------------
+
+
+def test_bind_recommendation_never_narrows_coverage_for_bound_or_unbound(
+        can_dialog_factory, qapp, tmp_path):
+    """P1-7：推荐集合若覆盖帧数低于当前可解帧数，不得列入待改列表。"""
+    from src.data.can_db_recommend import ChannelRecommendation, PoolRecommendation
+
+    t0 = 1_700_000_000.0
+    rows = make_blf_messages(t0, n=100, buses=(0,), with_unmatched=False)
+    rows += [{"timestamp": t0, "channel": 1, "can_id": 0x1A0, "data": b"\x00" * 8}] * 20
+    rows += [{"timestamp": t0 + 0.01, "channel": 1, "can_id": 0x201, "data": b"\x00" * 8}] * 2
+    blf = write_blf(tmp_path / "narrow.blf", rows)
+    dbc_a = write_dbc(tmp_path / "a.dbc", [_frame(can_id=0x1A0, name="A1A0")])
+    dbc_b = write_dbc(tmp_path / "b.dbc", [_frame(can_id=0x201, name="B201")])
+
+    # 1) 已有绑定 {a, b}
+    cfg = CanBindings.from_paths(
+        [str(dbc_a), str(dbc_b)], by_channel={1: (str(dbc_a), str(dbc_b))},
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_a), str(dbc_b)],
+        initial_cfg=cfg,
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_is_exact()
+        assert 1 not in dlg._pending_bind_channels()
+        # 即使推荐对象被注入更窄子集，覆盖率守门仍须拦截
+        dlg._recommendation = PoolRecommendation(
+            libraries=(str(dbc_a),),
+            covered_frames=120,
+            total_frames=122,
+            per_library={},
+            per_channel={
+                1: ChannelRecommendation(1, (str(dbc_a),), 20, 22),
+            },
+        )
+        assert dlg._pending_bind_channels() == []
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+    # 2) 未绑定（使用全局池 {a, b}，覆盖 22 帧）同样不得被收窄到仅 a（20 帧）
+    dlg_unbound = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_a), str(dbc_b)],
+    )
+    try:
+        _pump_until(dlg_unbound, lambda: dlg_unbound._prescan_state in ("done", "failed"))
+        dlg_unbound._recommendation = PoolRecommendation(
+            libraries=(str(dbc_a),),
+            covered_frames=120,
+            total_frames=122,
+            per_library={},
+            per_channel={
+                1: ChannelRecommendation(1, (str(dbc_a),), 20, 22),
+            },
+        )
+        assert dlg_unbound._pending_bind_channels() == []
+    finally:
+        dlg_unbound._shutdown_prescan()
+        dlg_unbound.deleteLater()
+
+
+def test_sampled_mode_disables_bind_recommendation(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """P1-8：采样模式下「按推荐绑定」禁用且直调不写硬绑定，置顶仍可用。"""
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    monkeypatch.setattr("src.data.blf_loader.BLF_SCAN_CHUNK_MESSAGES", 4)
+    monkeypatch.setattr(
+        "src.ui.dialogs.can_db_selector.BLF_PRESCAN_SAMPLE_FRAMES", 4
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_unused), str(dbc_extra), str(dbc_full)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert not dlg._prescan_is_exact()
+        assert dlg.bind_recommend_btn.isEnabled() is False
+        assert "采样" in dlg.bind_recommend_btn.toolTip()
+        assert dlg.apply_recommend_btn.isEnabled() is True
+
+        dlg._on_bind_recommendation()
+        assert dlg._bindings == {}, "采样态不得写入硬绑定"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_bind_recommendation_warns_when_winner_changes(
+        can_dialog_factory, qapp, tmp_path):
+    """P1-9：绑定翻转同 ID 多库胜者时，notice 与 tooltip 必须对等提示风险。"""
+    t0 = 1_700_000_000.0
+    rows = [
+        {"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x100, "data": b"\x00" * 8}
+        for i in range(10)
+    ] + [
+        {"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x200, "data": b"\x00" * 8}
+        for i in range(6)
+    ]
+    blf = write_blf(tmp_path / "winner.blf", rows)
+    frame_a = {
+        **_frame(can_id=0x100, name="A100"),
+        "signals": ({**_frame(can_id=0x100)["signals"][0], "factor": 1.0},),
+    }
+    frame_b = {
+        **_frame(can_id=0x100, name="B100"),
+        "signals": ({**_frame(can_id=0x100)["signals"][0], "factor": 10.0},),
+    }
+    dbc_a = write_dbc(tmp_path / "a.dbc", [frame_a])
+    dbc_b = write_dbc(tmp_path / "b.dbc", [frame_b, _frame(can_id=0x200, name="B200")])
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_a), str(dbc_b)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_is_exact()
+        assert "解码结果可能随之改变" in dlg.bind_recommend_btn.toolTip()
+        assert dlg.bind_recommend_btn.isEnabled()
+
+        dlg.bind_recommend_btn.click()
+        assert dlg._bindings[0] == (str(dbc_b),)
+        assert "CAN1" in dlg.notice.text()
+        assert "解码结果可能随之改变" in dlg.notice.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_small_channel_hint_renders_multiple_libraries(
+        can_dialog_factory, qapp, tmp_path):
+    """P1-10：小通道提示含多个互补库时，UI 须全部列出。"""
+    t0 = 1_700_000_000.0
+    rows = [
+        {"timestamp": t0 + i * 0.001, "channel": 0, "can_id": 0x100, "data": b"\x00" * 8}
+        for i in range(1000)
+    ] + [
+        {"timestamp": t0, "channel": 1, "can_id": 0x200, "data": b"\x00" * 8},
+        {"timestamp": t0 + 0.01, "channel": 1, "can_id": 0x300, "data": b"\x00" * 8},
+    ]
+    blf = write_blf(tmp_path / "multi_hint.blf", rows)
+    dbc_a = write_dbc(
+        tmp_path / "a.dbc",
+        [_frame(can_id=0x100, name="A100"), _frame(can_id=0x200, name="A200")],
+    )
+    dbc_b = write_dbc(tmp_path / "b.dbc", [_frame(can_id=0x200, name="B200")])
+    dbc_c = write_dbc(tmp_path / "c.dbc", [_frame(can_id=0x300, name="C300")])
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_a), str(dbc_b), str(dbc_c)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert "a.dbc + c.dbc" in dlg.recommend_hint.text()
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_stale_binding_matches_global_pool_fallback_everywhere(
+        can_dialog_factory, qapp, tmp_path):
+    """P1-11：绑定指向已不在可用池的库时，命中/摘要/按钮与 get_result_config 一致。"""
+    t0 = 1_700_000_000.0
+    rows = make_blf_messages(t0, n=20, buses=(0,), with_unmatched=False)
+    blf = write_blf(tmp_path / "stale.blf", rows)
+    dbc_good = write_dbc(tmp_path / "good.dbc", CAN_FRAMES)
+    gone_path = str(tmp_path / "gone.dbc")
+    cfg = CanBindings.from_paths([gone_path], by_channel={0: (gone_path,)})
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_good)], initial_cfg=cfg,
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done"
+        hit_text, _tip = dlg._channel_hit(0)
+        assert "100%" in hit_text
+        assert "100%" in dlg.bind_summary.text()
+        btn = dlg.bind_table.cellWidget(0, 2)
+        assert btn.text() == "good.dbc"
+        action = next(a for a in btn.menu().actions() if a.text() == "good.dbc")
+        assert action.isChecked() is True
+        assert dlg.get_result_config().by_channel == {}
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_recommend_box_stays_hidden_when_no_text_to_show(
+        can_dialog_factory, qapp, tmp_path):
+    """P2-21：库池与日志 0 交集（无任何推荐或提示文案）时整块收起。"""
+    t0 = 1_700_000_000.0
+    rows = [
+        {"timestamp": t0, "channel": 0, "can_id": 0x100, "data": b"\x00" * 8}
+    ]
+    blf = write_blf(tmp_path / "no_overlap.blf", rows)
+    dbc_unused = write_dbc(tmp_path / "unused.dbc", [_frame(can_id=0x777, name="U")])
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=[str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_state == "done"
+        assert dlg._recommendation is not None
+        assert dlg.recommend_box.isHidden() is True
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()

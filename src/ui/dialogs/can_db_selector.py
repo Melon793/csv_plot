@@ -56,6 +56,7 @@ from src.core.config import (
     BLF_TEXT_APPLY_RECOMMEND,
     BLF_TEXT_APPLY_RECOMMEND_ORDER,
     BLF_TEXT_BIND_RECOMMEND,
+    BLF_TEXT_BIND_RECOMMEND_WINNER,
     BLF_TEXT_BTN_BIND_RECOMMEND,
     BLF_TEXT_BTN_BIND_RECOMMEND_PENDING,
     BLF_TEXT_BTN_PIN_RECOMMEND,
@@ -69,6 +70,7 @@ from src.core.config import (
     BLF_TEXT_RECOMMEND_HINT,
     BLF_TEXT_RECOMMEND_POOL,
     BLF_TEXT_TIP_BIND_RECOMMEND,
+    BLF_TEXT_TIP_BIND_RECOMMEND_SAMPLED,
     BLF_TEXT_TIP_PIN_RECOMMEND,
 )
 from src.core.settings import AppSettings
@@ -519,9 +521,9 @@ class CanDatabaseSelectorDialog(QDialog):
         self._binding_rollup: tuple | None = None
         #: 库组合推荐（贪心集合覆盖），随库池与预扫结果变化
         self._recommendation: PoolRecommendation | None = None
-        #: 本次会话内用户**手动**改过通道绑定的通道。配置带进来的绑定
-        #: （initial_cfg / 载入配置）不算 —— 它们是配置来源，F 路径正是靠
-        #: 换配置来修正；「按推荐绑定」不得覆盖这些通道。
+        #: 本次会话内用户**手动**改过通道绑定的通道。「按推荐绑定」会跳过
+        #: 这些通道以尊重手动选择；配置带进来的绑定（initial_cfg / 载入配置）
+        #: 不入此集合，允许在精确模式下、不降覆盖率的前提下被推荐修正。
         self._bindings_touched: set[int] = set()
         #: ``(CAN ID, 扩展位) → 定义它的库`` 索引，随库池变化重建
         self._id_index_cache: dict[tuple[int, bool], tuple[str, ...]] | None = None
@@ -1334,9 +1336,24 @@ class CanDatabaseSelectorDialog(QDialog):
             c for c in self._manual_channels if c not in log_channels
         ]
 
-    def _binding_allowed(self, channel: int, pool: dict[str, frozenset]) -> set[str]:
+    def _effective_binding(
+        self, channel: int, pool=None,
+    ) -> tuple[str, ...] | None:
+        """通道当前真正生效的绑定子集（与 get_result_config 同口径）。
+
+        仅保留仍在可用池中的库；交集为空（所绑库全部缺失/解析失败）时
+        返回 None，表示按 get_result_config 语义回退到全局池。
+        """
         bound = self._bindings.get(channel)
-        return set(bound) if bound is not None else set(pool)
+        if bound is None:
+            return None
+        allowed = set(self._pool_paths() if pool is None else pool)
+        subset = tuple(p for p in bound if p in allowed)
+        return subset or None
+
+    def _binding_allowed(self, channel: int, pool: dict[str, frozenset]) -> set[str]:
+        effective = self._effective_binding(channel, pool)
+        return set(effective) if effective is not None else set(pool)
 
     def _pool_ids(self) -> dict[str, frozenset]:
         """可用于绑定的库 → 它定义的 ``(CAN ID, 扩展位)`` 集合。"""
@@ -1460,8 +1477,13 @@ class CanDatabaseSelectorDialog(QDialog):
         pool = self._pool_ids()
         if not pool:
             return None
+        effective_bindings = {
+            ch: eff
+            for ch in self._bindings
+            if (eff := self._effective_binding(ch, pool)) is not None
+        }
         return recommend_pool(
-            self._prescan_counts, pool, bindings=self._bindings,
+            self._prescan_counts, pool, bindings=effective_bindings,
         )
 
     def _refresh_recommendation(self) -> None:
@@ -1481,19 +1503,56 @@ class CanDatabaseSelectorDialog(QDialog):
         hint_text = self._recommend_hint_text(rec) if rec else ""
         self.recommend_hint.setText(hint_text)
         self.recommend_hint.setVisible(bool(hint_text))
-        # 预扫还没结果、或池里没有任何库可推荐时整块收起：没有数据可推荐
-        # 就别占版面
+        # 预扫还没结果、或池里没有任何可展示的推荐/提示内容时整块收起，
+        # 不占版面（P2-21：避免 0 推荐且无提示时露出空推荐框）。
+        has_content = bool(channel_text or pool_text or hint_text)
         self.recommend_box.setVisible(
-            self._prescan_state == "done" and self._recommendation is not None
+            self._prescan_state == "done" and has_content
         )
         self._refresh_recommend_buttons()
 
+    def _channel_covered_frames(self, channel: int, allowed: set[str]) -> int:
+        """按指定库集合计算单通道可解帧数（不回落全局池）。"""
+        index = self._id_index()
+        covered = 0
+        for (ch, aid, ext), n in (self._prescan_counts or {}).items():
+            if ch != channel:
+                continue
+            defined = index.get((aid, bool(ext)), ())
+            if any(p in allowed for p in defined):
+                covered += n
+        return covered
+
+    def _binding_changes_winner(
+        self,
+        channel: int,
+        before_allowed: set[str],
+        after_allowed: set[str],
+    ) -> bool:
+        """绑定变更前后，该通道是否存在任一报文 ID 的解码胜者发生翻转。"""
+        index = self._id_index()
+        for (ch, aid, ext), _n in (self._prescan_counts or {}).items():
+            if ch != channel:
+                continue
+            defined = index.get((aid, bool(ext)), ())
+            before_winner = next((p for p in defined if p in before_allowed), None)
+            after_winner = next((p for p in defined if p in after_allowed), None)
+            if (
+                before_winner is not None
+                and after_winner is not None
+                and before_winner != after_winner
+            ):
+                return True
+        return False
+
     def _pending_bind_channels(self) -> list[int]:
-        """「按推荐绑定」会改动的通道（排除本次会话手动改过的）。"""
+        """「按推荐绑定」会改动的通道（采样态禁用；排除手动改过或会降覆盖率的）。"""
         rec = self._recommendation
-        if rec is None:
+        if rec is None or not self._prescan_is_exact():
             return []
-        pool = set(self._pool_paths())
+        pool_ids = self._pool_ids()
+        pool = set(pool_ids)
+        rollups = self._channel_rollups()
         pending: list[int] = []
         for channel, chan_rec in sorted(rec.per_channel.items()):
             if channel in self._bindings_touched:
@@ -1501,9 +1560,18 @@ class CanDatabaseSelectorDialog(QDialog):
             wanted = set(chan_rec.libraries) & pool
             if not wanted:
                 continue
-            current = set(self._bindings.get(channel) or pool)
-            if wanted != current:
-                pending.append(channel)
+            current = self._binding_allowed(channel, pool_ids)
+            if wanted == current:
+                continue
+            cur_cov = rollups.get(channel, (0, 0, set(), set()))[0]
+            wanted_cov = (
+                chan_rec.covered_frames
+                if wanted == set(chan_rec.libraries)
+                else self._channel_covered_frames(channel, wanted)
+            )
+            if wanted_cov < cur_cov:
+                continue
+            pending.append(channel)
         return pending
 
     def _refresh_recommend_buttons(self) -> None:
@@ -1528,6 +1596,10 @@ class CanDatabaseSelectorDialog(QDialog):
                 channels="、".join(format_bus_channel(c) for c in pending)
             ) if pending else BLF_TEXT_BTN_BIND_RECOMMEND
         )
+        if rec is not None and not self._prescan_is_exact():
+            self.bind_recommend_btn.setToolTip(BLF_TEXT_TIP_BIND_RECOMMEND_SAMPLED)
+        else:
+            self.bind_recommend_btn.setToolTip(BLF_TEXT_TIP_BIND_RECOMMEND)
 
     def _on_apply_recommendation(self) -> None:
         """把推荐涉及的库置顶。**只增不减**：不删库、不新增用户没加过的库、
@@ -1562,8 +1634,10 @@ class CanDatabaseSelectorDialog(QDialog):
         rec = self._recommendation
         if rec is None:
             return
+        pool_ids = self._pool_ids()
         pool = self._pool_paths()
         changed: list[int] = []
+        winner_changed: list[int] = []
         for channel in self._pending_bind_channels():
             chan_rec = rec.per_channel.get(channel)
             if chan_rec is None:
@@ -1571,6 +1645,7 @@ class CanDatabaseSelectorDialog(QDialog):
             wanted = [p for p in pool if p in set(chan_rec.libraries)]
             if not wanted:
                 continue
+            before_allowed = self._binding_allowed(channel, pool_ids)
             before = self._bindings.get(channel)
             # touched=False：这条绑定是推荐写的，不算「用户手动改过」，
             # 否则下一次「按推荐绑定」会把自己写的绑定当成用户的意图而跳过。
@@ -1578,10 +1653,20 @@ class CanDatabaseSelectorDialog(QDialog):
                                       touched=False)
             if self._bindings.get(channel) != before:
                 changed.append(channel)
+                after_allowed = self._binding_allowed(channel, pool_ids)
+                if self._binding_changes_winner(
+                    channel, before_allowed, after_allowed
+                ):
+                    winner_changed.append(channel)
         if changed:
-            self._append_notice(BLF_TEXT_BIND_RECOMMEND.format(
+            notice = BLF_TEXT_BIND_RECOMMEND.format(
                 channels="、".join(format_bus_channel(c) for c in changed)
-            ))
+            )
+            if winner_changed:
+                notice += "；" + BLF_TEXT_BIND_RECOMMEND_WINNER.format(
+                    channels="、".join(format_bus_channel(c) for c in winner_changed)
+                )
+            self._append_notice(notice)
         self._rebuild_channel_table()
         # 绑定变了：小通道提示的 gap/risky 要按新绑定重算
         self._refresh_recommendation()
@@ -1626,14 +1711,17 @@ class CanDatabaseSelectorDialog(QDialog):
         items: list[str] = []
         for channel, hint in sorted(rec.hints.items()):
             name = format_bus_channel(channel, self._aliases.get(channel))
-            lib = escape(os.path.basename(hint.library))
+            libs = " + ".join(
+                escape(os.path.basename(p))
+                for p in (hint.libraries or (hint.library,))
+            )
             if hint.risky:
                 reason = BLF_TEXT_HINT_RISKY
             else:
                 reason = BLF_TEXT_HINT_GAP.format(
                     frames=hint.gap_frames, gain=hint.gain_frames,
                 )
-            items.append(f"{name} → {lib}（{reason}）")
+            items.append(f"{name} → {libs}（{reason}）")
         return BLF_TEXT_RECOMMEND_HINT.format(items=" · ".join(items))
 
     def _summary_text(self, rollup=None) -> str:
@@ -1668,7 +1756,10 @@ class CanDatabaseSelectorDialog(QDialog):
                 + "、".join(sorted(pool_only)[:8])
                 + " 仅全局池其他库有定义，按「不回落」不会自动使用。</span>"
             )
-        if not self._bindings:
+        if not any(
+            self._effective_binding(ch) is not None
+            for ch in self._channel_numbers()
+        ):
             dup = self._duplicate_cross_channel_ids()
             if dup:
                 text += (
@@ -1680,7 +1771,8 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _summary_plain(self, rollup=None) -> str:
         channels = self._channel_numbers()
-        bound = sum(ch in self._bindings for ch in channels)
+        pool = self._pool_paths()
+        bound = sum(self._effective_binding(ch, pool) is not None for ch in channels)
         parts = [f"{len(channels)} 个通道"]
         if bound:
             parts.append(f"{bound} 个已单独绑定")
@@ -1694,7 +1786,7 @@ class CanDatabaseSelectorDialog(QDialog):
 
     def _binding_button(self, channel: int) -> QPushButton:
         pool = self._pool_paths()
-        current = self._bindings.get(channel)
+        current = self._effective_binding(channel, pool)
         names = [os.path.basename(path) for path in pool]
         if current is None:
             tip = "\n".join(names)
@@ -1751,7 +1843,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _toggle_binding(self, channel: int, path: str, checked: bool,
                         action=None, menu=None) -> None:
         QToolTip.hideText()
-        current = self._bindings.get(channel)
+        current = self._effective_binding(channel)
         paths = list(current) if current is not None else list(self._pool_paths())
         if checked and path not in paths:
             paths.append(path)
@@ -1813,7 +1905,7 @@ class CanDatabaseSelectorDialog(QDialog):
     def _on_drag_bind(self, channel: int, path: str) -> None:
         if path not in self._pool_paths():
             return
-        current = self._bindings.get(channel)
+        current = self._effective_binding(channel)
         if current is None:
             paths = [path]
         elif path in current:

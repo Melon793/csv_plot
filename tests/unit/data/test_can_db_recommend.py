@@ -301,3 +301,99 @@ def test_a_channel_with_a_normal_recommendation_never_gets_a_hint():
     rec = recommend_pool(counts, db_ids)
     assert 0 in rec.per_channel
     assert not rec.hints
+
+
+# ---------------------------------------------------------------------------
+# 批 4 回归：既有绑定不收窄（P1-7）、risky 仅判同 ID 冲突（P1-10）、缺口补库（N-P2-09）
+# ---------------------------------------------------------------------------
+
+
+def test_existing_binding_is_never_narrowed_below_current_coverage(tmp_path):
+    """P1-7：已有绑定里的低占比库不得被全球阈值裁掉，零增益废库也不补回。"""
+    dbc_a = write_dbc(tmp_path / "a.dbc", [_frame(0x100, "A100"), _frame(0x200, "A200")])
+    dbc_b = write_dbc(tmp_path / "b.dbc", [_frame(0x201, "B201")])
+    dbc_idle = write_dbc(tmp_path / "idle.dbc", [_frame(0x300, "Idle")])
+    counts = {
+        (0, 0x100, False): 2_000_000,
+        (1, 0x200, False): 20_000,
+        (1, 0x201, False): 100,
+    }
+    db_ids = {
+        str(dbc_a): {(0x100, False), (0x200, False)},
+        str(dbc_b): {(0x201, False)},
+        str(dbc_idle): {(0x300, False)},
+    }
+    rec = recommend_pool(
+        counts, db_ids, bindings={1: [str(dbc_a), str(dbc_b), str(dbc_idle)]},
+    )
+    ch1 = rec.per_channel[1]
+    assert set(ch1.libraries) == {str(dbc_a), str(dbc_b)}
+    assert str(dbc_idle) not in ch1.libraries, "零增益库不应被补回"
+    assert ch1.covered_frames == 20_100
+    db_set = CanDatabaseSet(
+        [str(dbc_a), str(dbc_b), str(dbc_idle)],
+        bindings={1: list(ch1.libraries)},
+    )
+    covered = sum(
+        n for (ch, aid, ext), n in counts.items()
+        if ch == 1 and db_set.find_frame(1, aid, ext) is not None
+    )
+    assert ch1.covered_frames == covered
+
+
+def test_disjoint_libraries_on_small_unbound_channel_are_not_risky():
+    """P1-10a：两个库定义互不相交的 ID 时不存在串库冲突，不误报 risky。"""
+    counts = {
+        (0, 0x100, False): 100_000,
+        (1, 0x200, False): 10,
+        (1, 0x300, False): 10,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False), (0x200, False)},
+        "b.dbc": {(0x300, False)},
+    }
+    rec = recommend_pool(counts, db_ids)
+    assert 1 not in rec.per_channel
+    assert 1 not in rec.hints
+
+
+def test_ambiguous_small_channel_hint_lists_complementary_libraries():
+    """P1-10b：同 ID 冲突且另有互补库时，hint.libraries 给出完整覆盖组合。"""
+    counts = {
+        (0, 0x100, False): 100_000,
+        (1, 0x200, False): 10,
+        (1, 0x300, False): 5,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False), (0x200, False)},
+        "b.dbc": {(0x200, False)},
+        "c.dbc": {(0x300, False)},
+    }
+    rec = recommend_pool(counts, db_ids)
+    hint = rec.hints[1]
+    assert hint.risky is True
+    assert hint.library == "a.dbc"
+    assert hint.libraries == ("a.dbc", "c.dbc")
+    assert hint.gain_frames == 15
+
+
+def test_small_channel_gap_hint_picks_libraries_covering_the_gap():
+    """N-P2-09：已绑定有缺口时按未解帧选互补库，不被已覆盖总帧数遮蔽。"""
+    counts = {
+        (0, 0x100, False): 100_000,
+        (1, 0x200, False): 90,
+        (1, 0x201, False): 5,
+        (1, 0x202, False): 5,
+    }
+    db_ids = {
+        "a.dbc": {(0x100, False), (0x200, False)},
+        "b.dbc": {(0x201, False)},
+        "c.dbc": {(0x202, False)},
+    }
+    rec = recommend_pool(counts, db_ids, bindings={1: ("a.dbc",)})
+    hint = rec.hints[1]
+    assert hint.risky is False
+    assert hint.gap_frames == 10
+    assert hint.gain_frames == 10
+    assert set(hint.libraries) == {"b.dbc", "c.dbc"}
+    assert hint.library in {"b.dbc", "c.dbc"}
