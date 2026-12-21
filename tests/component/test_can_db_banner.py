@@ -410,6 +410,9 @@ def unmatched_dialogs(monkeypatch):
         def exec(self):
             return QDialog.DialogCode.Accepted
 
+        def deleteLater(self):
+            self.deleted = True
+
     monkeypatch.setattr(mod, "CanUnmatchedDialog", _Stub)
     built.answers = answers
     return built

@@ -1936,9 +1936,12 @@ class CanDatabaseSelectorDialog(QDialog):
         会一直阻塞，测试不能真弹窗。
         """
         dialog = _AddChannelDialog(self, existing=self._existing_channels())
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return dialog.intValue() - 1
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return None
+            return dialog.intValue() - 1
+        finally:
+            dialog.deleteLater()
 
     def _on_add_channel(self) -> None:
         """手动补一行通道。

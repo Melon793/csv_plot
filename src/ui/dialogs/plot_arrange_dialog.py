@@ -1058,7 +1058,13 @@ class PlotArrangeDialog(QDialog):
         """当前展示区行列：显示隐藏区开=整网格，关=可见矩形。"""
         return self._board._display_bounds()
 
-    def _refresh(self, animate: bool = True, spawn_snap: bool = False) -> None:
+    def _refresh(
+        self,
+        animate: bool = True,
+        spawn_snap: bool = False,
+        *,
+        status_text: str | None = None,
+    ) -> None:
         self._last_preview_sig = None
         page = self.current_page_state()
         self._board.sync(
@@ -1067,7 +1073,7 @@ class PlotArrangeDialog(QDialog):
         self._tray_panel.sync(
             self._state, animate=animate, spawn_snap=spawn_snap
         )
-        self._refresh_buttons()
+        self._refresh_buttons(status_text=status_text)
         self._refresh_tab_texts()
         self._refresh_caption()
 
@@ -1105,7 +1111,7 @@ class PlotArrangeDialog(QDialog):
         tokens.extend(self._state.tray)
         return sorted(tokens) == sorted(self._snapshot.tokens.keys())
 
-    def _refresh_buttons(self) -> None:
+    def _refresh_buttons(self, *, status_text: str | None = None) -> None:
         self._btn_kick.setEnabled(bool(self._selection))
         structure_ok = self._structure_ok()
         ok = can_commit(self._state) and structure_ok
@@ -1113,6 +1119,9 @@ class PlotArrangeDialog(QDialog):
         if not structure_ok:
             self._btn_ok.setToolTip("内部状态异常")
             self._status.setText("内部状态异常（图数不一致），请先「重置」")
+        elif status_text:
+            self._btn_ok.setToolTip("" if ok else "等候区还有图未安置")
+            self._status.setText(status_text)
         elif ok:
             self._btn_ok.setToolTip("")
             hidden_hint = (
@@ -1129,9 +1138,26 @@ class PlotArrangeDialog(QDialog):
                 f"等候区还有 {len(self._state.tray)} 个图未安置 —— 全部拖回格子后才能确定"
             )
         page = self.current_page_state()
-        self._btn_backfill.setEnabled(
-            bool(self._state.tray) and len(ordered_ids(page)) < page.rows * page.cols
+        total_slots = page.rows * page.cols
+        backfill_limit = (
+            total_slots
+            if self.show_hidden()
+            else min(max(0, page.vis_rows * page.vis_cols), total_slots)
         )
+        used = len(ordered_ids(page))
+        can_backfill = bool(self._state.tray) and used < backfill_limit
+        self._btn_backfill.setEnabled(can_backfill)
+        if (
+            bool(self._state.tray)
+            and not can_backfill
+            and used < total_slots
+            and not self.show_hidden()
+        ):
+            self._btn_backfill.setToolTip(
+                "本页可见区已满；切换页面或勾选「显示隐藏区」后可回填到隐藏格"
+            )
+        else:
+            self._btn_backfill.setToolTip("")
 
     def _on_tab_changed(self, index: int) -> None:
         if not (0 <= index < len(self._state.pages)):
@@ -1570,18 +1596,28 @@ class PlotArrangeDialog(QDialog):
         moved = kick_to_tray(self._state, self._page_index, list(self._selection))
         self._selection.clear()
         self._anchor = None
-        self._status.setText(f"已踢出 {moved} 个到等候区，后续图前向补洞")
-        self._refresh(animate=True)
+        self._refresh(
+            animate=True,
+            status_text=f"已踢出 {moved} 个到等候区，后续图前向补洞",
+        )
 
     def _on_backfill(self) -> None:
         if self._drag is not None:
             return
-        placed = backfill(self._state, self._page_index)
-        self._status.setText(
-            f"已回填 {placed} 个到「{self.current_page_state().title}」末尾空位"
-            if placed else "本页没有空位或等候区为空"
-        )
-        self._refresh(animate=True)
+        allow_hidden = self.show_hidden()
+        placed = backfill(self._state, self._page_index, allow_hidden=allow_hidden)
+        page = self.current_page_state()
+        if placed:
+            msg = f"已回填 {placed} 个到「{page.title}」末尾空位"
+        elif (
+            self._state.tray
+            and not allow_hidden
+            and len(ordered_ids(page)) < page.rows * page.cols
+        ):
+            msg = "本页可见区已满；可切换页面或勾选「显示隐藏区」后回填"
+        else:
+            msg = "本页没有空位或等候区为空"
+        self._refresh(animate=True, status_text=msg)
 
     def _on_reset(self) -> None:
         if self._drag is not None:
@@ -1589,8 +1625,10 @@ class PlotArrangeDialog(QDialog):
         self._state = clone_state(self._initial)
         self._selection.clear()
         self._anchor = None
-        self._status.setText("已重置为打开对话框时的快照")
-        self._refresh(animate=True)
+        self._refresh(
+            animate=True,
+            status_text="已重置为打开对话框时的快照",
+        )
 
     def _on_accept(self) -> None:
         if self._drag is not None:

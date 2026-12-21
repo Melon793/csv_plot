@@ -515,6 +515,7 @@ def test_main_window_entry_guards_and_apply(qapp, monkeypatch):
 
     class FakeDialog:
         constructed = []
+        deleted = []
 
         def __init__(self, pages, *, current_page=None, parent=None):
             FakeDialog.constructed.append((pages, current_page))
@@ -525,6 +526,9 @@ def test_main_window_entry_guards_and_apply(qapp, monkeypatch):
 
         def result_state(self):
             return object()
+
+        def deleteLater(self):
+            FakeDialog.deleted.append(self)
 
     monkeypatch.setattr(dlg_mod, "PlotArrangeDialog", FakeDialog)
     monkeypatch.setattr(
@@ -539,6 +543,7 @@ def test_main_window_entry_guards_and_apply(qapp, monkeypatch):
     plot_widget = type("PW", (), {"page": mw.page})()
     MainWindow.open_plot_arrange_dialog(mw, plot_widget)
     assert len(FakeDialog.constructed) == 1
+    assert len(FakeDialog.deleted) == 1
     assert any("已重排子图" in m and "跨页 1 个" in m for m, _ in mw.messages)
 
     FakeDialog.constructed.clear()
@@ -1560,3 +1565,46 @@ def test_set_highlight_reject_forces_single_and_clears(pages):
     assert board._highlight is None
     assert board._highlight_seats == frozenset()
     dlg.deleteLater()
+
+
+def test_backfill_respects_show_hidden_and_keeps_receipt_text(qapp, app_settings):
+    """P1-14 & N-P2-06：隐藏区收起时可见区满禁回填；操作回执不被 _refresh 覆盖。"""
+    app_settings.set_arrange_show_hidden(False)
+    page = PlotPage(
+        parent=None, title="页1", rows_max=2, cols_max=3,
+        rows_current=1, cols_current=2,
+    )
+    page.services = _FakeServices()
+    page.build_matrix(2, 3)
+    _set_curves(page.plot_widgets[0], ["a"])
+    _set_curves(page.plot_widgets[1], ["b"])
+    _set_curves(page.plot_widgets[2], ["c"])
+    dlg = PlotArrangeDialog([page], current_page=page)
+    try:
+        # 踢出 1 个可见图后，可见区剩 1 格 → 踢出回执保留
+        token_a = ordered_ids(dlg.result_state().pages[0])[0]
+        dlg.click_token(token_a, Qt.KeyboardModifier.NoModifier)
+        dlg._on_kick()
+        assert "已踢出 1 个" in dlg._status.text()
+
+        # 当前可见区已满（2/2），隐藏区未展开 → 禁回填且不塞入隐藏格
+        assert dlg._btn_backfill.isEnabled() is False
+        assert "可见区已满" in dlg._btn_backfill.toolTip()
+        dlg._on_backfill()
+        assert dlg.result_state().tray == [token_a]
+        assert "可见区已满" in dlg._status.text()
+
+        # 展开隐藏区 → 允许回填且回执不被覆盖
+        dlg._show_hidden_box.setChecked(True)
+        assert dlg._btn_backfill.isEnabled() is True
+        dlg._on_backfill()
+        assert dlg.result_state().tray == []
+        assert "已回填 1 个" in dlg._status.text()
+
+        # 重置回执不被覆盖
+        dlg._on_reset()
+        assert "已重置" in dlg._status.text()
+    finally:
+        dlg.deleteLater()
+        page.dispose()
+        flush_deferred_deletes()

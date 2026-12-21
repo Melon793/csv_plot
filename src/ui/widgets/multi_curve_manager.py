@@ -27,6 +27,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QMessageBox
 from src.core.config import (
     CURVE_HIT_TOLERANCE_PX,
+    DEFAULT_CURVE_COLORS,
     DEFAULT_LINE_WIDTH,
     HIGHLIGHT_CURVE_Z,
     PRESET_CURVE_Z,
@@ -313,12 +314,13 @@ class MultiCurveManager:
         pw = self.pw
         is_first_curve = len(pw.curves) == 0
 
+        palette = getattr(pw, "curve_colors", None) or DEFAULT_CURVE_COLORS
         if preferred_color:
             color = preferred_color
         elif is_first_curve:
-            color = pw.curve_colors[0]
+            color = palette[0]
         else:
-            color = pw.curve_colors[pw.current_color_index % len(pw.curve_colors)]
+            color = palette[pw.current_color_index % len(palette)]
 
         pw.current_color_index = max(pw.current_color_index + 1, 1)
         return color

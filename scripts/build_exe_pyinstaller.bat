@@ -32,14 +32,16 @@ if %ERRORLEVEL% NEQ 0 (
 echo.
 
 !PYTHON! -m PyInstaller --noconfirm --clean "%SPEC%"
+set "BUILD_STATUS=!ERRORLEVEL!"
 
 rem 构建结束后清理自动生成的构建信息文件，避免陈旧数据污染开发环境
 if exist "src\_build_info.py" del /q "src\_build_info.py"
 
 rem 构建后复核：warn 文件里若出现「被排除却仍被需要」的模块，说明产物有坑。
 rem （asyncio / PySide6.QtSvg 这两次事故就是这一步能提前拦住的。）
+rem 注意：必须先保存 PyInstaller 的 BUILD_STATUS，否则守卫会覆盖 ERRORLEVEL。
 set "WARNFILE=build\csv_plot_pyinstaller\warn-csv_plot_pyinstaller.txt"
-if exist "%WARNFILE%" (
+if !BUILD_STATUS! EQU 0 if exist "%WARNFILE%" (
   echo.
   echo =============================================
   echo  Verifying packaging config...
@@ -50,12 +52,11 @@ if exist "%WARNFILE%" (
     echo =============================================
     echo  Packaging guard FAILED!
     echo =============================================
-    pause
-    exit /b 1
+    set "BUILD_STATUS=1"
   )
 )
 
-if %ERRORLEVEL% EQU 0 (
+if !BUILD_STATUS! EQU 0 (
   echo.
   echo =============================================
   echo  Build succeeded!
@@ -67,5 +68,5 @@ if %ERRORLEVEL% EQU 0 (
   echo  Build failed!
   echo =============================================
   pause
-  exit /b 1
+  exit /b !BUILD_STATUS!
 )

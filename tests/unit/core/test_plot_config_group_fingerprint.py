@@ -123,3 +123,15 @@ class TestParseGroupFingerprints:
     def test_roundtrip_stable(self):
         raw = {"g0": dict(FP)}
         assert parse_group_fingerprints(raw) == raw
+
+    def test_truncated_only_shell_is_dropped(self):
+        """P2-7：仅含 truncated 布尔值的空壳条目不得保留。"""
+        assert parse_group_fingerprints({"g0": {"truncated": False}}) == {}
+        assert parse_group_fingerprints({"g0": {"truncated": True}}) == {}
+
+    def test_to_dict_deep_copies_group_fingerprints(self):
+        """P2-7：修改序列化结果的 names_hash 列表不得污染原 PlotConfig。"""
+        cfg = PlotConfig(curves=["Press"], group_fingerprints={"g0": dict(FP)})
+        dumped = cfg.to_dict()
+        dumped["group_fingerprints"]["g0"]["names_hash"].append("ffffffffffffffff")
+        assert len(cfg.group_fingerprints["g0"]["names_hash"]) == len(FP["names_hash"])

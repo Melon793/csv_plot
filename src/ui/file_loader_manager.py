@@ -3128,10 +3128,14 @@ class FileLoaderManager(MainWindowBaseManager):
         dialog = CanUnmatchedDialog(
             unmatched, total_messages=loader.total_messages, parent=self.mw
         )
-        dialog.exec()
+        try:
+            dialog.exec()
+            reselect = bool(dialog.reselect_requested)
+        finally:
+            dialog.deleteLater()
         if self._window_going_away():
             return
-        if dialog.reselect_requested:
+        if reselect:
             self.reselect_can_database()
 
     def _release_old_data(self):

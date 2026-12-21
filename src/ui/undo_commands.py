@@ -546,9 +546,20 @@ class InvalidRemoveCommand(CommandBase):
         invalid.clear()
         invalid.update(items)
 
+    def can_replay(self) -> bool:
+        """占位容器仍在且未出现同名真曲线（维护 curves ∩ invalid_curves = ∅）。"""
+        pw = self.pw
+        if pw is None:
+            return False
+        if getattr(pw, "invalid_curves", None) is None:
+            return False
+        return self._var_name not in getattr(pw, "curves", ())
+
     def undo(self) -> bool:
         pw = self.pw
         if pw is None:
+            return False
+        if self._var_name in getattr(pw, "curves", ()):
             return False
         self._place()
         pw._update_header_for_curves()
@@ -699,7 +710,8 @@ class CurveVisibleBatchCommand(CommandBase):
             return False
         invalid = getattr(pw, "invalid_curves", None) or {}
         return all(
-            name in pw.curves or name in invalid for name in self._before
+            name in pw.curves or name in invalid
+            for name in set(self._before) | set(self._after)
         )
 
     def undo(self) -> bool:
@@ -817,7 +829,9 @@ class CurveStyleCommand(CommandBase):
         pw = self.pw
         if pw is None:
             return False
-        return all(name in pw.curves for name in self._before)
+        return all(
+            name in pw.curves for name in set(self._before) | set(self._after)
+        )
 
     def undo(self) -> bool:
         return self._apply(self._before)
@@ -954,7 +968,9 @@ class CurveColorResetCommand(CommandBase):
         pw = self.pw
         if pw is None:
             return False
-        return all(name in pw.curves for name in self._before)
+        return all(
+            name in pw.curves for name in set(self._before) | set(self._after)
+        )
 
     def undo(self) -> bool:
         pw = self.pw
@@ -999,7 +1015,9 @@ def push_asset_command(main_window, pw, before: PlotAssets, command_cls, label: 
 
 
 def push_visibility_command(main_window, pw, label: str, before: dict, after: dict) -> bool:
-    """批量显隐命令入栈。"""
+    """批量显隐命令入栈（无目标或无实际变更时不入栈）。"""
+    if (not before and not after) or before == after:
+        return False
     return push_undo_command(
         main_window, CurveVisibleBatchCommand(label, pw, before, after)
     )

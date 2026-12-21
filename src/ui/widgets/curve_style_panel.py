@@ -709,8 +709,9 @@ def exec_curve_panel(pw, var_name: str, global_pos: QPoint) -> None:
         return
     current = pw.curves[var_name].color
     # macOS 原生面板不支持 Qt 自定义色，统一用 Qt 自绘对话框，
-    # 并把默认色板预填到“自定义颜色”，方便直接点选。
-    for index, hex_color in enumerate(DEFAULT_CURVE_COLORS):
+    # 并把当前色板预填到“自定义颜色”，方便直接点选。
+    palette = getattr(pw, "curve_colors", None) or DEFAULT_CURVE_COLORS
+    for index, hex_color in enumerate(palette):
         QColorDialog.setCustomColor(index, QColor(hex_color))
     color = QColorDialog.getColor(
         QColor(current),

@@ -1,6 +1,7 @@
 """Plot 会话配置数据结构"""
 
 from __future__ import annotations
+import copy
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -76,7 +77,8 @@ class PlotConfig:
             }
         if self.group_fingerprints:
             data["group_fingerprints"] = {
-                str(k): dict(v) for k, v in self.group_fingerprints.items()
+                str(k): copy.deepcopy(v)
+                for k, v in self.group_fingerprints.items()
             }
         if self.device_aliases:
             data["device_aliases"] = {
@@ -274,10 +276,10 @@ def parse_group_fingerprints(raw) -> dict:
             ][:GROUP_FP_MAX_NAMES]
             if hashes:
                 entry["names_hash"] = hashes
-        trunc = val.get("truncated")
-        if isinstance(trunc, bool):
-            entry["truncated"] = trunc
         if entry:
+            trunc = val.get("truncated")
+            if isinstance(trunc, bool):
+                entry["truncated"] = trunc
             out[str(key)] = entry
     return out
 

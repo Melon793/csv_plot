@@ -174,3 +174,42 @@ class TestTemplateStorage:
         bad = tmp_path / "templates" / "bad.yaml"
         bad.write_text("not: [valid template", encoding="utf-8")
         assert storage.read_template_from_file(bad) is None
+
+    def test_write_and_export_clean_tmp_file_on_replace_failure(
+        self, storage, tmp_path, monkeypatch
+    ):
+        """P2-12：write_template / export_to_external 在 replace 失败时清理 .tmp。"""
+        import os
+
+        tpl = _make_template(template_id="id_tmp", name="TmpCase")
+        storage.write_template(tpl)
+
+        def _fail_replace(_src, _dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr(os, "replace", _fail_replace)
+        with pytest.raises(TemplateStorageError):
+            storage.write_template(tpl)
+        assert list((tmp_path / "templates").glob("*.tmp")) == []
+
+        target = tmp_path / "exported.yaml"
+        assert storage.export_to_external("id_tmp", target) is False
+        assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_startup_metrics_save_cleans_tmp_on_replace_failure(tmp_path, monkeypatch):
+    """P2-12：StartupMetrics.save 在 replace 失败时清理 .tmp 残留。"""
+    from pathlib import Path
+    from src.core.startup_metrics import StartupMetrics
+
+    monkeypatch.delenv("CSV_PLOT_STARTUP_METRICS", raising=False)
+    out = tmp_path / "startup.json"
+    metrics = StartupMetrics()
+    metrics._path = out
+
+    def _fail_replace(self, _target):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(Path, "replace", _fail_replace)
+    metrics.save()
+    assert list(tmp_path.glob("*.tmp")) == []

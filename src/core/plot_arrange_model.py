@@ -332,13 +332,23 @@ def move_within(
     return _move_packed(page, src_seats, ids, seat, a_seat)
 
 
-def backfill(state: ArrangeState, page_index: int) -> int:
-    """等候区头部图依次填入当前页序末尾空位。"""
+def backfill(
+    state: ArrangeState,
+    page_index: int,
+    *,
+    allow_hidden: bool = False,
+) -> int:
+    """等候区头部图依次填入当前页序末尾空位。
+
+    默认仅填入可见区空位（``allow_hidden=False``），避免隐藏区收起时
+    将图静默塞入不可见格；调用方在隐藏区已展开时传 ``allow_hidden=True``。
+    """
     page = state.pages[page_index]
     ids = ordered_ids(page)
     placed = 0
     total = page.rows * page.cols
-    while state.tray and len(ids) < total:
+    limit = total if allow_hidden else min(max(0, page.vis_rows * page.vis_cols), total)
+    while state.tray and len(ids) < limit:
         ids.append(state.tray.pop(0))
         placed += 1
     _rewrite(page, ids)

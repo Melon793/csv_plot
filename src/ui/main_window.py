@@ -2771,12 +2771,17 @@ class MainWindow(QMainWindow):
         )
 
         dialog = PlotArrangeDialog(pages, current_page=page, parent=self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            snapshot = dialog.snapshot
+            result_state = dialog.result_state()
+        finally:
+            dialog.deleteLater()
         # 重排前的排列先落成置换表：撤销按表复位（需求 D13）
         before_permutation = capture_arrangement_permutation(pages)
         try:
-            summary = apply_arrangement(dialog.snapshot, dialog.result_state())
+            summary = apply_arrangement(snapshot, result_state)
         except ValueError:
             _widget_logger.warning("[ARRANGE] 状态无效，放弃应用", exc_info=True)
             self._broadcast("重排子图状态无效，请重新打开", level="warn")

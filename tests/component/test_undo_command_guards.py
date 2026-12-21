@@ -310,3 +310,61 @@ def test_redo_advances_the_color_index_again(curve_env):
 
     assert host.undo_stack.redo() is not None
     assert pw.current_color_index != color_before, "重做后取色游标必须继续前进"
+
+
+def test_push_visibility_command_rejects_empty_and_noop(curve_env):
+    """N-P2-03：无目标或 before == after 不压栈，避免谎报已撤销。"""
+    pw = curve_env
+    host = pw.window()
+    from src.ui.undo_commands import push_visibility_command
+
+    assert push_visibility_command(host, pw, "空批量", {}, {}) is False
+    same = {n: ci.visible for n, ci in pw.curves.items()}
+    assert push_visibility_command(host, pw, "无变化", same, dict(same)) is False
+    assert host.undo_stack.undo_depth() == 0
+
+
+def test_batch_commands_can_replay_checks_after_keys(curve_env):
+    """N-P2-03：仅 _after 含已删除变量时，批量命令 can_replay() 必须返回 False。"""
+    pw = curve_env
+    from src.ui.undo_commands import (
+        CurveColorResetCommand,
+        CurveStyleCommand,
+        CurveVisibleBatchCommand,
+    )
+
+    alive = NAMES[0]
+    gone = "__deleted_curve__"
+    assert (
+        CurveVisibleBatchCommand(
+            "显隐", pw, {alive: True}, {alive: False, gone: True}
+        ).can_replay()
+        is False
+    )
+    assert (
+        CurveStyleCommand(
+            "样式", pw, {alive: {"color": "#1658DB"}}, {gone: {"color": "#C62828"}}
+        ).can_replay()
+        is False
+    )
+    assert (
+        CurveColorResetCommand(
+            "颜色", pw, {alive: "#1658DB"}, {alive: "#1658DB", gone: "#C62828"}
+        ).can_replay()
+        is False
+    )
+
+
+def test_invalid_remove_command_guards_against_live_curve_collision(curve_env):
+    """N-P2-04：同名真曲线存在时 InvalidRemoveCommand 不得回放或破坏互斥不变量。"""
+    from src.core.data_types import InvalidCurveRef
+    from src.ui.undo_commands import InvalidRemoveCommand
+
+    pw = curve_env
+    live = NAMES[0]
+    ref = InvalidCurveRef(var_name=live, color="#888888", visible_preference=True)
+    cmd = InvalidRemoveCommand("删占位", pw, live, ref, 0)
+    assert cmd.can_replay() is False
+    assert cmd.undo() is False
+    assert live in pw.curves
+    assert live not in pw.invalid_curves

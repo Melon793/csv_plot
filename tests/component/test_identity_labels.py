@@ -263,3 +263,19 @@ class TestDestroyedLoaderAttrAccess:
 
     def test_load_source_index_degrades(self):
         assert load_source_index(_BrokenAttrLoader()) == {}
+
+
+def test_source_info_and_attribution_tooltip_degrade_on_oserror():
+    """P2-9：loader 读盘抛 OSError 时不得冒泡到绘制/提示回调。"""
+    from src.ui.identity_labels import attribution_tooltip
+
+    class _OSErrorLoader:
+        def get_source_index(self):
+            raise OSError("disk unavailable")
+
+        def get_channel_info(self, _name):
+            raise OSError("disk unavailable")
+
+    loader = _OSErrorLoader()
+    assert source_info(loader, "Press") == {}
+    assert attribution_tooltip(loader, "Press") == ""

@@ -175,8 +175,8 @@ def source_info(loader, name: str, index: dict | None = None) -> dict:
             if not callable(get_index):
                 return {}
             index = get_index()
-        except (KeyError, AttributeError, RuntimeError):
-            # 同 _meta：loader 的 C++ 对象已析构时不能冒泡到绘制回调。
+        except (KeyError, AttributeError, RuntimeError, OSError):
+            # 同 _meta：loader 的 C++ 对象已析构或读取失败时不能冒泡到绘制回调。
             return {}
     return dict(index.get(name) or {})
 
@@ -312,7 +312,7 @@ def attribution_tooltip(loader, name: str) -> str:
         return ""
     try:
         rows = build_attribution_rows(gci(name))
-    except (KeyError, AttributeError):
+    except (KeyError, AttributeError, RuntimeError, OSError):
         return ""
     allowed = (LABEL_DEVICE, LABEL_ECU, LABEL_GROUP)
     return "\n".join(

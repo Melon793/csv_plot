@@ -2221,7 +2221,7 @@ class PlotVariableEditorDialog(QDialog):
         row_count = self.var_table.rowCount()
         if row_count == 0:
             return
-        color_cycle = getattr(self.plot_widget, "curve_colors", ["blue"])
+        color_cycle = getattr(self.plot_widget, "curve_colors", None) or DEFAULT_CURVE_COLORS
         if not color_cycle:
             return
 
@@ -2289,6 +2289,7 @@ class PlotVariableEditorDialog(QDialog):
 
         # 打开颜色选择对话框：初值跟随该行现状色（真实曲线取曲线色、占位行
         # 取保留原色），兜底色板首色——不引入色板外纯蓝
+        palette = getattr(self.plot_widget, "curve_colors", None) or DEFAULT_CURVE_COLORS
         invalid = getattr(self.plot_widget, "invalid_curves", {}) or {}
         if var_name in self.plot_widget.curves:
             current_color = self.plot_widget.curves[var_name].color
@@ -2299,12 +2300,11 @@ class PlotVariableEditorDialog(QDialog):
             # 不能用 DEFAULT_CURVE_COLOR：那是**出厂**色板的硬编码首色，
             # 一旦色板可配，它就会与用户设置脱节，正好违反上面写的
             # 「不引入色板外纯蓝」。
-            palette = getattr(self.plot_widget, "curve_colors", None) or DEFAULT_CURVE_COLORS
             current_color = palette[0] if palette else DEFAULT_CURVE_COLOR
 
         # macOS 原生面板不支持 Qt 自定义色，统一用 Qt 自绘对话框，
-        # 并把默认色板预填到“自定义颜色”，方便直接点选。
-        for index, hex_color in enumerate(DEFAULT_CURVE_COLORS):
+        # 并把当前色板预填到“自定义颜色”，方便直接点选。
+        for index, hex_color in enumerate(palette):
             QColorDialog.setCustomColor(index, QColor(hex_color))
         color = QColorDialog.getColor(
             QColor(current_color),

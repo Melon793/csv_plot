@@ -171,9 +171,16 @@ class TemplateStorage(QObject):
                     old_file = candidate
 
             tmp_file = file.with_suffix(".yaml.tmp")
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                yaml.dump(template.to_dict(), f, default_flow_style=False, allow_unicode=True, indent=2)
-            os.replace(tmp_file, file)
+            try:
+                with open(tmp_file, "w", encoding="utf-8") as f:
+                    yaml.dump(template.to_dict(), f, default_flow_style=False, allow_unicode=True, indent=2)
+                os.replace(tmp_file, file)
+            except Exception:
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             if old_file is not None:
                 try:
                     old_file.unlink()
@@ -230,9 +237,16 @@ class TemplateStorage(QObject):
             template = self.read_template(template_id)
             if template:
                 tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    yaml.dump(template.to_dict(), f, default_flow_style=False, allow_unicode=True, indent=2)
-                os.replace(tmp_path, target_path)
+                try:
+                    with open(tmp_path, "w", encoding="utf-8") as f:
+                        yaml.dump(template.to_dict(), f, default_flow_style=False, allow_unicode=True, indent=2)
+                    os.replace(tmp_path, target_path)
+                except Exception:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
                 return True
         except Exception as e:
             logger.error(f"Error exporting template {template_id} to {target_path}: {e}")

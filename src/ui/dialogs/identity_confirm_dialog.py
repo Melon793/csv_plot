@@ -703,18 +703,21 @@ class IdentityConfirmDialog(QDialog):
             combo.reset_display()
             return
         menu = QMenu(self)
-        for name in matches:
-            label = display_label(
-                self._loader, name, with_badge=True,
-                index=self._source_index_cache,
-            )
-            action = menu.addAction(label)
-            action.setData(name)
-        chosen = self._exec_menu(menu, combo)
-        if chosen is None:
-            combo.reset_display()
-            return
-        name = chosen.data()
+        try:
+            for name in matches:
+                label = display_label(
+                    self._loader, name, with_badge=True,
+                    index=self._source_index_cache,
+                )
+                action = menu.addAction(label)
+                action.setData(name)
+            chosen = self._exec_menu(menu, combo)
+            if chosen is None:
+                combo.reset_display()
+                return
+            name = chosen.data()
+        finally:
+            menu.deleteLater()
         label = display_label(
             self._loader, name, with_badge=True, index=self._source_index_cache
         )

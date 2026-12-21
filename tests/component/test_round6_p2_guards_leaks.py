@@ -118,6 +118,69 @@ def test_count_template_variables_normal_unchanged():
     assert count_template_variables(config) == 3
 
 
+def test_windows_bat_preserves_pyinstaller_exit_code():
+    """P1-4：Windows 构建脚本必须在守卫前保存并按 BUILD_STATUS 判定成败。"""
+    bat_path = (
+        Path(__file__).resolve().parents[2]
+        / "scripts"
+        / "build_exe_pyinstaller.bat"
+    )
+    text = bat_path.read_text(encoding="utf-8")
+    assert 'set "BUILD_STATUS=!ERRORLEVEL!"' in text
+    assert "if !BUILD_STATUS! EQU 0 if exist" in text
+    assert 'set "BUILD_STATUS=1"' in text
+    assert "if !BUILD_STATUS! EQU 0 (" in text
+    assert "exit /b !BUILD_STATUS!" in text
+    assert text.index("PyInstaller") < text.index('set "BUILD_STATUS=!ERRORLEVEL!"')
+    assert text.index('set "BUILD_STATUS=!ERRORLEVEL!"') < text.index("packaging_guard.py")
+
+
+def test_identity_confirm_full_search_menu_is_released(qapp, monkeypatch):
+    """P2-5：IdentityConfirmDialog._offer_full_search 每次弹出后须释放 QMenu。"""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QMenu
+
+    from src.core.curve_proposal import CurveProposal, STATUS_UNMATCHED
+    from src.ui.dialogs.identity_confirm_dialog import IdentityConfirmDialog
+    from tests.fixtures.waits import flush_deferred_deletes
+
+    loader = SimpleNamespace(
+        var_names=["Press"],
+        get_metadata=lambda n: SimpleNamespace(original_name=n),
+        get_source_index=lambda: {"Press": {"device": "Dev1", "ecu": "ECU_A", "group": "10ms"}},
+    )
+    proposal = CurveProposal(
+        template_name="Ghost",
+        status=STATUS_UNMATCHED,
+        target="",
+        confidence=0.0,
+        candidates=(),
+    )
+    dlg = IdentityConfirmDialog([proposal], loader=loader)
+    try:
+        monkeypatch.setattr(dlg, "_exec_menu", lambda _menu, _combo: None)
+        dlg._offer_full_search(0, "Press")
+        dlg._offer_full_search(0, "Press")
+        flush_deferred_deletes()
+        menus = [c for c in dlg.children() if isinstance(c, QMenu)]
+        assert menus == []
+    finally:
+        dlg.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_assign_curve_color_tolerates_empty_palette():
+    """N-P2-05：pw.curve_colors 为空时 _assign_curve_color 回退默认色板不崩溃。"""
+    from types import SimpleNamespace
+    from src.ui.widgets.multi_curve_manager import MultiCurveManager
+
+    pw = SimpleNamespace(curves={}, curve_colors=[], current_color_index=0)
+    mgr = MultiCurveManager(SimpleNamespace(pw=pw))
+    assert mgr._assign_curve_color() == DEFAULT_CURVE_COLORS[0]
+    pw.curves["a"] = object()
+    assert mgr._assign_curve_color() == DEFAULT_CURVE_COLORS[1 % len(DEFAULT_CURVE_COLORS)]
+
+
 def test_count_template_variables_plots_scalar_tolerated():
     """第 6 轮 NB4：plots 标量（手写畸形档）不得抛 TypeError。"""
     assert count_template_variables({"pages": [{"plots": 5}]}) == 0

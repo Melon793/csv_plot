@@ -124,10 +124,49 @@ def test_non_full_page_replace_also_displaces():
 def test_backfill_fills_tail_holes():
     state = make_state()
     kick_to_tray(state, 0, ["a", "b"])
-    placed = backfill(state, 0)
+    placed = backfill(state, 0, allow_hidden=True)
     assert placed == 2
     assert len(ordered_ids(state.pages[0])) == 7
     assert state.tray == []
+
+
+def test_backfill_default_does_not_spill_into_hidden_zone():
+    """P1-14：默认 allow_hidden=False 时不把等候区图塞入隐藏格。"""
+    page = PageState(
+        "页",
+        rows=2,
+        cols=3,
+        vis_rows=1,
+        vis_cols=2,
+        cells=["a", "b", None, None, None, None],
+    )
+    state = ArrangeState([page], ["x", "y"])
+    assert backfill(state, 0) == 0
+    assert state.tray == ["x", "y"]
+    assert can_commit(state) is False
+    assert all(
+        page.cells[i] is None
+        for i in range(len(page.cells))
+        if not seat_visible(page, i)
+    )
+
+    page2 = PageState(
+        "页",
+        rows=2,
+        cols=3,
+        vis_rows=1,
+        vis_cols=2,
+        cells=["a", None, None, None, None, None],
+    )
+    state2 = ArrangeState([page2], ["x", "y"])
+    assert backfill(state2, 0) == 1
+    assert state2.tray == ["y"]
+    assert page2.cells[1] == "x"
+    assert all(
+        page2.cells[i] is None
+        for i in range(len(page2.cells))
+        if not seat_visible(page2, i)
+    )
 
 
 def test_gate_requires_empty_tray():

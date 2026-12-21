@@ -77,6 +77,7 @@ class StartupMetrics:
     def save(self) -> None:
         if self._path is None:
             return
+        temporary = None
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._path.with_suffix(self._path.suffix + ".tmp")
@@ -86,6 +87,11 @@ class StartupMetrics:
             )
             temporary.replace(self._path)
         except OSError:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
             # Diagnostics must never change application behaviour.
             pass
 
