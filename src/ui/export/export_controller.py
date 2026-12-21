@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from PySide6.QtCore import (
     Slot,
 )
 from PySide6.QtWidgets import QApplication
+from shiboken6 import isValid
 
 from src.core.config import widget_alive
 from src.core.export_math import plot_frames_for_layout
@@ -43,6 +45,7 @@ from src.ui.export.export_worker import (
     ExportWorker,
     PngExportRequest,
     SvgExportRequest,
+    set_worker_cancel_event,
 )
 from src.ui.export.file_commit import cleanup_temp_best_effort, commit_prepared_many
 from src.ui.export.renderer import CanvasPainter
@@ -89,15 +92,89 @@ def flush_axis_width_for_capture(page) -> bool:
         return False
 
 
+class _ExportThread(QObject):
+    """封装 Python 守护线程以替代 QThread，避免退出超时触发 SIGABRT。
+
+    PySide6 在进程收尾（Py_FinalizeEx）时仍会析构运行中的 QThread（即便
+    setParent(None) 或保活引用也无法避免 ``QThread: Destroyed while thread
+    is still running`` + SIGABRT）。守护线程在超时放弃等待后随进程自然退出。
+    """
+
+    finished = Signal()
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._interrupted = threading.Event()
+        self._py_thread: threading.Thread | None = None
+        self._running = False
+
+    def requestInterruption(self) -> None:  # noqa: N802 - 兼容旧 QThread 接口
+        self._interrupted.set()
+
+    def isInterruptionRequested(self) -> bool:  # noqa: N802 - 兼容旧 QThread 接口
+        return self._interrupted.is_set()
+
+    def isRunning(self) -> bool:  # noqa: N802 - 兼容旧 QThread 接口
+        return bool(
+            self._running
+            or (self._py_thread is not None and self._py_thread.is_alive())
+        )
+
+    def quit(self) -> None:
+        # 守护线程执行完单次 run() 即自然退出，无事件循环需停止。
+        return
+
+    def wait(self, msecs: int = -1) -> bool:
+        py_thread = self._py_thread
+        if py_thread is None:
+            return True
+        timeout = None if msecs < 0 else msecs / 1000.0
+        py_thread.join(timeout=timeout)
+        return not py_thread.is_alive()
+
+    def mark_finished(self) -> None:
+        self._running = False
+
+    def start_worker(
+        self,
+        worker: ExportWorker,
+        request: PngExportRequest | SvgExportRequest | ClipboardExportRequest,
+    ) -> None:
+        self._running = True
+        self._py_thread = threading.Thread(
+            target=self._run_worker,
+            args=(worker, request),
+            name="export-worker",
+            daemon=True,
+        )
+        self._py_thread.start()
+
+    def _run_worker(
+        self,
+        worker: ExportWorker,
+        request: PngExportRequest | SvgExportRequest | ClipboardExportRequest,
+    ) -> None:
+        set_worker_cancel_event(self._interrupted)
+        try:
+            worker.run(request)
+        finally:
+            set_worker_cancel_event(None)
+            if isValid(self):
+                try:
+                    self.finished.emit()
+                except RuntimeError:
+                    # 应用退出期间对象已析构：安静结束守护线程。
+                    pass
+
+
 class _TaskLifetime(QObject):
     """应用级线程所有者，控制器提前销毁时仍能取消并清理迟到结果。"""
 
     def __init__(self, controller: ExportController) -> None:
         super().__init__(QApplication.instance())
         self.controller_ref = weakref.ref(controller)
-        self.thread = QThread(self)
-        self.worker = ExportWorker()
-        self.worker.moveToThread(self.thread)
+        self.thread = _ExportThread(self)
+        self.worker = ExportWorker(self)
         controller.destroyed.connect(self.abandon)
         self.worker.prepared.connect(
             self._forward_prepared,
@@ -107,17 +184,23 @@ class _TaskLifetime(QObject):
             self._forward_clipboard_prepared,
             Qt.ConnectionType.QueuedConnection,
         )
-        self.worker.started.connect(self.worker.run, Qt.ConnectionType.QueuedConnection)
-        self.thread.finished.connect(self.worker.deleteLater)
-        self.thread.finished.connect(self.thread.deleteLater)
-        self.thread.finished.connect(self.deleteLater)
+        self.thread.finished.connect(
+            self._on_thread_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
         QApplication.instance().aboutToQuit.connect(self.stop)
+
+    @Slot()
+    def _on_thread_finished(self) -> None:
+        self.thread.mark_finished()
+        self.worker.deleteLater()
+        self.thread.deleteLater()
+        self.deleteLater()
 
     def start(
         self, request: PngExportRequest | SvgExportRequest | ClipboardExportRequest
     ) -> None:
-        self.thread.start()
-        self.worker.started.emit(request)
+        self.thread.start_worker(self.worker, request)
 
     @Slot()
     def abandon(self) -> None:

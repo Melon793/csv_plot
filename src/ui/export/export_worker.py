@@ -6,9 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+import threading
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QThread, Signal, Slot
 from PySide6.QtGui import QImage
+from shiboken6 import isValid
 
 from src.core.export_models import (
     CanvasSpec,
@@ -29,6 +31,14 @@ from src.ui.export.file_commit import (
 
 class ExportCancelled(RuntimeError):
     """worker 在编码、写盘或校验前观察到取消。"""
+
+
+_CANCEL_CONTEXT = threading.local()
+
+
+def set_worker_cancel_event(event: threading.Event | None) -> None:
+    """为当前执行线程绑定/解绑协作取消事件（守护线程模式用）。"""
+    _CANCEL_CONTEXT.event = event
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +100,7 @@ class ExportWorker(QObject):
                 data, _validator = self._encode_png(request)
                 parse_png(data)
                 self._raise_if_cancelled()
-                self.clipboard_prepared.emit(
+                self._emit_clipboard(
                     task, ClipboardOutput(request.image, data), "", False
                 )
                 emitted = True
@@ -120,7 +130,7 @@ class ExportWorker(QObject):
             validator(temp_path)
             pending[-1] = replace(pending[-1], validated=True)
             self._raise_if_cancelled()
-            self.prepared.emit(task, tuple(pending), "", False)
+            self._emit_prepared(task, tuple(pending), "", False)
             emitted = True
         except ExportCancelled:
             self._emit_failure(task, pending, "任务已取消", cancelled=True)
@@ -175,9 +185,34 @@ class ExportWorker(QObject):
         if cleanup_errors:
             error = f"{error}；临时文件清理失败：{'；'.join(cleanup_errors)}"
         if task.output.action == ExportAction.CLIPBOARD:
-            self.clipboard_prepared.emit(task, None, error, cancelled)
+            self._emit_clipboard(task, None, error, cancelled)
         else:
-            self.prepared.emit(task, (), error, cancelled)
+            self._emit_prepared(task, (), error, cancelled)
+
+    def _emit_prepared(
+        self, task: ExportTask, files: tuple, error: str, cancelled: bool
+    ) -> None:
+        if not isValid(self):
+            return
+        try:
+            self.prepared.emit(task, files, error, cancelled)
+        except RuntimeError:
+            # 应用退出析构后守护线程才唤醒：跳过发信号，避免未捕获异常。
+            return
+
+    def _emit_clipboard(
+        self,
+        task: ExportTask,
+        output: ClipboardOutput | None,
+        error: str,
+        cancelled: bool,
+    ) -> None:
+        if not isValid(self):
+            return
+        try:
+            self.clipboard_prepared.emit(task, output, error, cancelled)
+        except RuntimeError:
+            return
 
     @staticmethod
     def _cleanup_pending(pending: list[PreparedFile]) -> tuple[str, ...]:
@@ -185,6 +220,9 @@ class ExportWorker(QObject):
 
     @staticmethod
     def _raise_if_cancelled() -> None:
+        event = getattr(_CANCEL_CONTEXT, "event", None)
+        if event is not None and event.is_set():
+            raise ExportCancelled("任务已取消")
         thread = QThread.currentThread()
         if thread is not None and thread.isInterruptionRequested():
             raise ExportCancelled("任务已取消")

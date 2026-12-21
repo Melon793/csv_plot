@@ -1483,3 +1483,71 @@ def test_shutdown_returns_within_a_bounded_time(
     elapsed = time.monotonic() - started
 
     assert elapsed < 6.0, f"退出等待不应无界（实际 {elapsed:.1f}s）"
+
+
+def test_timeout_abandon_exits_cleanly_without_sigabrt(tmp_path) -> None:
+    """导出 worker 超时放弃等待后退出进程：不得触发 QThread 析构 SIGABRT（P0-A）。"""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    target = tmp_path / "Demo_timeout.png"
+    repo_root = str(Path(__file__).resolve().parents[2])
+    script = """
+import os, sys, threading, time
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, sys.argv[1])
+
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+from src.core.export_models import (
+    CanvasPreset, CanvasSpec, ExportAction, ExportTask,
+    LengthUnit, OutputFormat, OutputSpec, PlotFrame, Size2D,
+)
+from src.ui.export import export_controller as ec
+from src.ui.export import export_worker as ew
+
+app = QApplication(sys.argv[:1])
+entered = threading.Event()
+
+def blocked_write(_path, _data):
+    entered.set()
+    time.sleep(10.0)
+
+ew.write_temp_bytes = blocked_write
+
+canvas = CanvasSpec(
+    Size2D(20.0, 10.0), CanvasPreset.CUSTOM, LengthUnit.MM, True,
+    PlotFrame(0.0, 0.0, 20.0, 10.0),
+)
+target = Path(sys.argv[2])
+output = OutputSpec(OutputFormat.PNG, ExportAction.FILE, dpi=96.0, target_path=target)
+task = ExportTask(task_id="t1", generation=0, snapshot_id="s1", canvas=canvas, output=output)
+
+ctrl = ec.ExportController()
+img = QImage(40, 20, QImage.Format.Format_ARGB32)
+img.fill(0xFFFFFFFF)
+req = ew.PngExportRequest(task=task, image=img, output=output, target_path=target)
+
+lt = ec._TaskLifetime(ctrl)
+lt.start(req)
+assert entered.wait(5.0), "worker did not reach blocked write"
+QTimer.singleShot(0, app.quit)
+rc = app.exec()
+sys.exit(rc)
+"""
+    env = os.environ.copy()
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    proc = subprocess.run(
+        [sys.executable, "-c", script, repo_root, str(target)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "QThread: Destroyed while thread" not in proc.stderr
