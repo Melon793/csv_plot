@@ -124,6 +124,26 @@ class TestBonuses:
         result = score_candidate(template, candidate)
         assert result["raw"] == 1.0 + GROUP_FP_BONUS_ACQ
 
+    def test_whitespace_acq_name_falls_back_to_comment(self):
+        same = score_candidate(
+            fp(acq="   ", comment="BusA"),
+            fp(acq="   ", comment="BusA"),
+        )
+        assert same["raw"] == 1.0 + GROUP_FP_BONUS_ACQ
+        diff = score_candidate(
+            fp(acq="   ", comment="BusA"),
+            fp(acq="   ", comment="BusB"),
+        )
+        assert CHANGE_GROUP in diff["changes"]
+
+    def test_truncated_whitespace_acq_name_falls_back_to_comment(self):
+        result = score_candidate(
+            fp(names=["h1"], acq="   ", comment="BusA", truncated=True),
+            fp(names=["h1"], acq="   ", comment="BusA", truncated=True),
+        )
+        assert abs(result["raw"] - (0.5 + GROUP_FP_BONUS_ACQ)) < 1e-9
+        assert result["score"] == 0.5 + GROUP_FP_BONUS_ACQ
+
     def test_long_comment_truncated_before_compare(self):
         long_text = "x" * (GROUP_FP_COMMENT_MAX_LEN + 50)
         result = score_candidate(

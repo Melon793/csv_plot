@@ -119,6 +119,30 @@ class ResolvedIdentity:
     )
 
 
+def _l2_lookup_keys(name: str, identity: dict | None) -> tuple[str, ...]:
+    """L2 / L0.5 查找键：只有确认剥掉的是派生 ``_G{gi}`` 后缀时才生成剥壳键。
+
+    无身份条目（旧模板）维持 ``(name, stripped)`` 兼容；有 ``original_name``
+    时仅当剥壳结果等于 ``original_name`` 或 ``frame.original_name`` 才放行，
+    防止合法以 ``_G数字`` 结尾的信号名被误剥后错绑到另一条物理通道（P1-6）。
+    """
+    stripped = _SUFFIX_RE.sub("", name)
+    if stripped == name:
+        return (name,)
+    if not isinstance(identity, dict):
+        return (name, stripped)
+    original = identity.get("original_name")
+    if not isinstance(original, str) or not original.strip():
+        return (name, stripped)
+    allowed = {original}
+    frame = identity.get("frame")
+    if isinstance(frame, str) and frame.strip():
+        allowed.add(f"{frame}.{original}")
+    if stripped in allowed:
+        return (name, stripped)
+    return (name,)
+
+
 def _norm_unit(unit) -> str:
     """单位归一：非 str / 空白 / '-' 一律视为空。"""
     if not isinstance(unit, str):
@@ -316,11 +340,17 @@ class _Resolver:
     def _l1_candidates(self, name: str, identity: dict, *, respect_claim: bool = True) -> list[str]:
         self._build_index()
         kind = identity["kind"]
+        t_unit = _norm_unit(identity.get("unit"))
         out = []
         for cand in self._by_original.get(identity["original_name"], []):
             info = self._info(cand)
             current = identity_from_channel_info(info) if info else None
             if current is None or current.get("kind") != kind:
+                continue
+            c_unit = _norm_unit(current.get("unit"))
+            if t_unit and c_unit and t_unit != c_unit:
+                # 与 L0 (_d9_consistent) 及 R2 (unit_conflict) 同口径：
+                # 双方单位均非空且不同 → 禁止 L1 跨单位自动命中。
                 continue
             if kind == "mdf":
                 ok = _mdf_fingerprint_match(identity, current)
@@ -355,8 +385,9 @@ class _Resolver:
             original = identity.get("original_name")
             if isinstance(original, str) and original:
                 keys.append(original)
-        keys.append(name)
-        keys.append(_SUFFIX_RE.sub("", name))
+        for key in _l2_lookup_keys(name, identity):
+            if key not in keys:
+                keys.append(key)
         seen: dict[str, None] = {}
         for key in keys:
             for cand in self._by_original.get(key, []):
@@ -873,11 +904,19 @@ class _Resolver:
                 if cand not in blocked
             ]
             if len(cands) == 1:
-                # 用户显式映射是「唯一命中证据」，优先于 D9 fail-closed：
-                # 用户既然点名了设备，就以他的判断为准（记日志便于回溯）。
-                self._claim(cands[0], name)
-                logger.info("L0.5 设备别名命中: %s → %s", name, cands[0])
-                return cands[0], False
+                # 组级闸门：别名命中也必须服从组级一致性，避免兄弟组同设备
+                # 通道绕过 L0 置位的 group_vetoed。
+                if not self._group_ok(cands[0], group_fp):
+                    logger.info(
+                        "L0.5 设备别名唯一候选组级不一致，不自动绑定: %s -> %s",
+                        name, cands[0],
+                    )
+                else:
+                    # 用户显式映射是「唯一命中证据」，优先于 D9 fail-closed：
+                    # 用户既然点名了设备，就以他的判断为准（记日志便于回溯）。
+                    self._claim(cands[0], name)
+                    logger.info("L0.5 设备别名命中: %s → %s", name, cands[0])
+                    return cands[0], False
             logger.info(
                 "L0.5 设备别名未唯一命中（候选 %d 个）: %s", len(cands), name
             )
@@ -907,6 +946,7 @@ class _Resolver:
                 conflict = True
         # R2：组指纹评分（L1 与 L2 之间）。前置：模板侧有组指纹且同裸名
         # 候选 ≥ 2；否则跳过（唯一候选交给 L2，保持现有行为）。
+        r2_rejected: set[str] = set()
         if (
             IDENTITY_GROUP_FP_ENABLED
             and group_fp is not None
@@ -918,11 +958,18 @@ class _Resolver:
                 picked = self._pick_r2(name, r2_candidates)
                 if picked is not None:
                     return picked
+                # R2 已评审过但拒收的未占用候选（组否决 / 单位冲突 / 低分 /
+                # margin 不足），不得被后续 L2「唯一未占用候选」救回绑定。
+                r2_rejected = {
+                    cand["name"]
+                    for cand in r2_candidates
+                    if self._claimed.get(cand["name"]) in (None, name)
+                }
         # L2：查找键唯一候选（D10）
-        for key in (name, _SUFFIX_RE.sub("", name)):
+        for key in _l2_lookup_keys(name, identity):
             cands = [
                 cand for cand in self._l2_candidates(key, name)
-                if cand not in blocked
+                if cand not in blocked and cand not in r2_rejected
             ]
             if len(cands) == 1:
                 # 组级闸门（同 L1）：唯一候选不在模板所属组内 → 不绑定，
@@ -935,7 +982,7 @@ class _Resolver:
                 else:
                     self._claim(cands[0], name)
                     return cands[0], False
-            if not cands and any(
+            if not cands and not r2_rejected and any(
                 cand not in blocked
                 for cand in self._l2_candidates(key, name, respect_claim=False)
             ):

@@ -228,12 +228,8 @@ def score_candidate(
     truncated = bool(template_fp.get("truncated")) or bool(
         candidate_fp.get("truncated")
     )
-    t_acq = _norm_text(
-        template_fp.get("acq_name") or template_fp.get("comment")
-    )
-    c_acq = _norm_text(
-        candidate_fp.get("acq_name") or candidate_fp.get("comment")
-    )
+    t_acq = _group_name(template_fp)
+    c_acq = _group_name(candidate_fp)
     t_dev = _norm_text(template_identity.get("device"))
     c_dev = _norm_text(candidate_identity.get("device"))
     t_ecu = _norm_text(template_identity.get("ecu"))

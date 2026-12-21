@@ -155,8 +155,10 @@ class TestR2FailClosed:
 
     def test_occupied_top_candidate_falls_to_next(self):
         # 两条模板曲线争用同一目标：第一条占 Press_G0，第二条只剩 Press_G1
-        # （g1 与模板共享 3/4 个名字，单独评分仍 ≥0.60）
-        loader = _loader(TEMPLATE_NAMES, ["Press", "State", "Label", "Other"])
+        # （g1 与模板共享 3/4 个名字且同单位 bar，单独评分仍 ≥0.60）
+        loader = _loader(
+            TEMPLATE_NAMES, ["Press", "State", "Label", "Other"], unit1="bar"
+        )
         cfg = PlotSessionConfig(
             pages=[PlotPageConfig(plots=[PlotConfig(
                 curves=["Press_G9", "Press_G8"],
@@ -434,3 +436,208 @@ def test_d9_conflict_unique_same_name_still_not_demoted(caplog):
     assert not any(
         "降占位" in record.getMessage() for record in caplog.records
     )
+
+
+class TestR2AndL05GateClosure:
+    """第 8 轮 N-P1-01 / N-P1-02：R2 拒收不被 L2 救回，L0.5 服从组级闸门。"""
+
+    def test_r2_rejected_unit_conflict_not_rescued_by_l2(self):
+        # Press_G0 被前曲线占用后，只剩唯一 SAME 组候选 Press_G1，但单位冲突
+        # （模板 bar vs 候选 degC）→ R2 拒收后不得被 L2 唯一未占用候选救回。
+        loader = GroupLoader(
+            infos={
+                "Press_G0": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+                "Press_G1": mdf_info("Press", "degC", "Dev1", "ECU_A"),
+                "AuxA": mdf_info("AuxA", "s"),
+                "AuxB": mdf_info("AuxB", "s"),
+            },
+            groups={"Press_G0": 0, "AuxA": 0, "Press_G1": 1, "AuxB": 1},
+            fingerprints={
+                0: build_group_fingerprint(["Press", "AuxA"], "BusA", ""),
+                1: build_group_fingerprint(["Press", "AuxB"], "BusB", ""),
+            },
+        )
+        fp_b = build_group_fingerprint(["Press", "AuxB"], "BusB", "")
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(
+                    plots=[
+                        PlotConfig(
+                            curves=["Press_G0", "TplPress"],
+                            curve_identities={
+                                "Press_G0": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "device": "Dev1", "ecu": "ECU_A", "unit": "bar",
+                                },
+                                "TplPress": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "device": "Dev1", "ecu": "ECU_A", "unit": "bar",
+                                    "group_ref": "gB",
+                                },
+                            },
+                            group_fingerprints={"gB": fp_b},
+                        )
+                    ]
+                )
+            ]
+        )
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert "TplPress" not in remap
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Press_G0", "TplPress"]
+
+    def test_r2_rejected_unit_conflict_no_si_not_rescued_by_l2(self):
+        # 无 device/ecu（跳过 L1）：纯 R2→L2 路径下唯一未占用 SAME 组候选
+        # 因单位冲突被 R2 拒收，不得被 L2 救回绑定。
+        loader = GroupLoader(
+            infos={
+                "Press_G0": mdf_info("Press", "bar"),
+                "Press_G1": mdf_info("Press", "degC"),
+                "AuxA": mdf_info("AuxA", "s"),
+                "AuxB": mdf_info("AuxB", "s"),
+            },
+            groups={"Press_G0": 0, "AuxA": 0, "Press_G1": 1, "AuxB": 1},
+            fingerprints={
+                0: build_group_fingerprint(["Press", "AuxA"], "BusA", ""),
+                1: build_group_fingerprint(["Press", "AuxB"], "BusB", ""),
+            },
+        )
+        fp_b = build_group_fingerprint(["Press", "AuxB"], "BusB", "")
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(
+                    plots=[
+                        PlotConfig(
+                            curves=["Press_G0", "TplPress"],
+                            curve_identities={
+                                "Press_G0": {"original_name": "Press", "kind": "mdf", "unit": "bar"},
+                                "TplPress": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "unit": "bar", "group_ref": "gB",
+                                },
+                            },
+                            group_fingerprints={"gB": fp_b},
+                        )
+                    ]
+                )
+            ]
+        )
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert "TplPress" not in remap
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Press_G0", "TplPress"]
+
+    def test_r2_rejected_low_score_not_rescued_by_l2(self):
+        # 候选 0 被前曲线占用；剩余候选 1 为 UNKNOWN 组关系（模拟无组指纹）
+        # 且 R2 评分低于阈值 → 不得被 L2 唯一未占用候选救回。
+        loader = GroupLoader(
+            infos={
+                "Press_G0": mdf_info("Press", "bar"),
+                "Press_G1": mdf_info("Press", "bar"),
+                "AuxA": mdf_info("AuxA", "s"),
+            },
+            groups={"Press_G0": 0, "AuxA": 0, "Press_G1": 1},
+            fingerprints={
+                0: build_group_fingerprint(["Press", "AuxA"], "BusA", ""),
+                1: {"acq_name": "", "comment": "", "names_hash": [], "truncated": False},
+            },
+        )
+        tpl_fp = build_group_fingerprint(["Press", "S1", "S2", "S3"], "BusZ", "")
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(
+                    plots=[
+                        PlotConfig(
+                            curves=["Press_G0", "TplPress"],
+                            curve_identities={
+                                "Press_G0": {"original_name": "Press", "kind": "mdf", "unit": "bar"},
+                                "TplPress": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "unit": "bar", "group_ref": "gT",
+                                },
+                            },
+                            group_fingerprints={"gT": tpl_fp},
+                        )
+                    ]
+                )
+            ]
+        )
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert "TplPress" not in remap
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Press_G0", "TplPress"]
+
+    def test_l05_alias_blocked_by_different_group_gate(self):
+        # 兄弟组同设备 (ECU_A, Dev1)：L0 组级否决后 L0.5 不得绕过闸门吞掉 group_vetoed。
+        loader = GroupLoader(
+            infos={
+                "Press": mdf_info("Press", "bar", "Dev1", "ECU_A"),
+                "AuxB": mdf_info("AuxB", ""),
+            },
+            groups={"Press": 0, "AuxB": 0},
+            fingerprints={
+                0: build_group_fingerprint(["Press", "AuxB"], "BusB", ""),
+            },
+        )
+        tpl_fp = build_group_fingerprint(["Press", "AuxA"], "BusA", "")
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(
+                    plots=[
+                        PlotConfig(
+                            curves=["Press"],
+                            curve_identities={
+                                "Press": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "device": "Dev1", "ecu": "ECU_A", "unit": "bar",
+                                    "group_ref": "gA",
+                                }
+                            },
+                            group_fingerprints={"gA": tpl_fp},
+                            device_aliases={"Press": {"ecu": "ECU_A", "device": "Dev1"}},
+                        )
+                    ]
+                )
+            ]
+        )
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+        assert demoted == ["Press"]
+        assert resolved.pages[0].plots[0].curves == []
+        assert resolved.pages[0].plots[0].invalid_curves == ["Press"]
+
+    def test_l05_alias_allowed_in_same_group(self):
+        # 同一组内仅换了设备标识：组级闸门放行，L0.5 别名照常命中。
+        fp_same = build_group_fingerprint(["Press", "AuxA"], "BusA", "")
+        loader = GroupLoader(
+            infos={
+                "Press": mdf_info("Press", "bar", "Dev2", "ECU_B"),
+                "AuxA": mdf_info("AuxA", ""),
+            },
+            groups={"Press": 0, "AuxA": 0},
+            fingerprints={0: fp_same},
+        )
+        cfg = PlotSessionConfig(
+            pages=[
+                PlotPageConfig(
+                    plots=[
+                        PlotConfig(
+                            curves=["Press"],
+                            curve_identities={
+                                "Press": {
+                                    "original_name": "Press", "kind": "mdf",
+                                    "device": "Dev1", "ecu": "ECU_A", "unit": "bar",
+                                    "group_ref": "gA",
+                                }
+                            },
+                            group_fingerprints={"gA": fp_same},
+                            device_aliases={"Press": {"ecu": "ECU_B", "device": "Dev2"}},
+                        )
+                    ]
+                )
+            ]
+        )
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Press"]

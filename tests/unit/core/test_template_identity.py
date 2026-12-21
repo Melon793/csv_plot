@@ -1283,3 +1283,51 @@ class TestCandidateEnumeration:
         assert resolver.name_candidates("EngineData.EngineSpeed_C1") == [
             "EngineData.EngineSpeed",
         ]
+
+
+class TestLiteralGroupSuffixProtection:
+    """第 8 轮 P1-6：合法以 ``_G数字`` 结尾的信号名不得被 L2 / L0.5 误剥错绑。"""
+
+    def test_mdf_literal_g_suffix_not_stripped_by_l2_or_l05(self):
+        cfg = session(
+            PlotConfig(
+                curves=["Torque_G1"],
+                curve_identities={
+                    "Torque_G1": mdf_identity("Torque_G1", "Nm", "Dev1", "ECU_A")
+                },
+                device_aliases={"Torque_G1": {"ecu": "ECU_B", "device": "Dev2"}},
+            )
+        )
+        loader = FakeLoader({"Torque": mdf_info("Torque", "Nm", "Dev2", "ECU_B")})
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Torque_G1"]
+
+    def test_blf_literal_g_suffix_not_stripped_by_l2(self):
+        cfg = session(
+            PlotConfig(
+                curves=["Torque_G1"],
+                curve_identities={
+                    "Torque_G1": blf_identity("Torque_G1", "Msg", 0x100, unit="Nm")
+                },
+            )
+        )
+        loader = FakeLoader({"Msg.Torque": blf_info("Torque", "Msg", 0x100, unit="Nm")})
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Torque_G1"]
+
+    def test_literal_g_suffix_with_derived_group_suffix_still_remaps(self):
+        cfg = session(
+            PlotConfig(
+                curves=["Torque_G1_G0"],
+                curve_identities={"Torque_G1_G0": mdf_identity("Torque_G1", "Nm")},
+            )
+        )
+        loader = FakeLoader({"Torque_G1": mdf_info("Torque_G1", "Nm")})
+        resolved, remap, demoted = resolve_identities(cfg, loader)
+        assert remap == {"Torque_G1_G0": "Torque_G1"}
+        assert demoted == []
+        assert resolved.pages[0].plots[0].curves == ["Torque_G1"]
