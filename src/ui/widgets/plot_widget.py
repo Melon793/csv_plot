@@ -42,7 +42,7 @@ from src.ui.drag_visuals import (
     drag_hotspot,
     transfer_hint,
 )
-from src.core.data_types import DRAW_MODE_AUTO, SYMBOL_POLICY_AUTO
+from src.core.data_types import DRAW_MODE_AUTO, LINE_PRESET_AUTO, SYMBOL_POLICY_AUTO
 from src.ui.transfer_broadcast import announce_selection, broadcast_transfer
 from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, XRANGE_THRESHOLD_FOR_SYMBOLS, FACTOR_SCROLL_ZOOM, DEFAULT_LINE_WIDTH, THICK_LINE_WIDTH, THIN_LINE_WIDTH, UI_DEBOUNCE_DELAY_MS, PLOT_ROW_MAX_DEFAULT, is_grouped_loader, PLOT_ROW_CURRENT_DEFAULT, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
 from src.core.logger import get_logger
@@ -1781,6 +1781,8 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
                     factor=float(getattr(ref, "factor", 1.0)),
                     offset=float(getattr(ref, "offset", 0.0)),
                     symbol_policy=getattr(ref, "symbol_policy", SYMBOL_POLICY_AUTO),
+                    line_preset=getattr(ref, "line_preset", LINE_PRESET_AUTO)
+                    or LINE_PRESET_AUTO,
                 )
         finally:
             self._batch_adding = prev_batch
@@ -2099,12 +2101,14 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         *, display_name: str | None = None,
         factor: float | None = None, offset: float | None = None,
         symbol_policy: str | None = None,
+        line_preset: str | None = None,
     ) -> None:
         """把不可绘制的变量降级为失效占位 → 委托到 PlotDataManager（不 emit）"""
         self._plot_data_manager.demote_to_invalid(
             var_name, color, visible_preference,
             display_name=display_name, factor=factor, offset=offset,
             symbol_policy=symbol_policy,
+            line_preset=line_preset,
         )
 
     def clear_current_plot(self) -> None:

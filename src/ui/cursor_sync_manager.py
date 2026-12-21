@@ -1043,6 +1043,8 @@ class CursorSyncManager(MainWindowBaseManager):
                                     symbol_policy=state.get(
                                         "symbol_policy", SYMBOL_POLICY_AUTO
                                     ),
+                                    line_preset=state.get("line_preset")
+                                    or LINE_PRESET_AUTO,
                                 )
                                 logger.debug(
                                     "[RELOAD] Plot[%d] 变量 %s 失效，降级为占位",
@@ -1132,6 +1134,8 @@ class CursorSyncManager(MainWindowBaseManager):
                                     symbol_policy=state.get(
                                         "symbol_policy", SYMBOL_POLICY_AUTO
                                     ),
+                                    line_preset=state.get("line_preset")
+                                    or LINE_PRESET_AUTO,
                                 )
                                 logger.debug(
                                     "[RELOAD] Plot[%d] 变量 %s 重建失败，降级为占位",

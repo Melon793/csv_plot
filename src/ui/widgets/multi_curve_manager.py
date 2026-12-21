@@ -1588,6 +1588,10 @@ class MultiCurveManager:
                         getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
                         if revive_ref is not None else SYMBOL_POLICY_AUTO
                     )
+                    _lp = (
+                        (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
+                        if revive_ref is not None else LINE_PRESET_AUTO
+                    )
                     y_plot = project_y(y_contiguous, _f, _o, y_format or '')
                     pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
                     # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）
@@ -1617,7 +1621,22 @@ class MultiCurveManager:
                         visible=initial_visible,
                         draw_mode=initial_mode,
                         symbol_policy=_sp,
+                        line_preset=_lp,
                     )
+                    if revive_ref is not None and (
+                        _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+                    ):
+                        apply_style = getattr(pw, "_apply_curve_style", None)
+                        if callable(apply_style):
+                            try:
+                                _xr = pw.view_box.viewRange()[0]
+                                _xw = float(_xr[1] - _xr[0])
+                            except Exception:
+                                _xw = 0.0
+                            apply_style(
+                                var_name,
+                                resolve_symbol_show(pw.curves[var_name], _xw),
+                            )
                     if not initial_visible and curve is not None:
                         try:
                             if curve.scene() is not None:
@@ -1914,6 +1933,10 @@ class MultiCurveManager:
                 getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
                 if revive_ref is not None else SYMBOL_POLICY_AUTO
             )
+            _lp = (
+                (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
+                if revive_ref is not None else LINE_PRESET_AUTO
+            )
             y_plot = project_y(y_values, _f, _o, y_format or '')
             pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
             # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）
@@ -1945,7 +1968,22 @@ class MultiCurveManager:
                 visible=initial_visible,
                 draw_mode=initial_mode,
                 symbol_policy=_sp,
+                line_preset=_lp,
             )
+            if revive_ref is not None and (
+                _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+            ):
+                apply_style = getattr(pw, "_apply_curve_style", None)
+                if callable(apply_style):
+                    try:
+                        _xr = pw.view_box.viewRange()[0]
+                        _xw = float(_xr[1] - _xr[0])
+                    except Exception:
+                        _xw = 0.0
+                    apply_style(
+                        var_name,
+                        resolve_symbol_show(pw.curves[var_name], _xw),
+                    )
             if not initial_visible and curve is not None:
                 try:
                     if curve.scene() is not None:

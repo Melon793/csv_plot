@@ -466,6 +466,8 @@ class BLFLazyLoader:
         self.zero_reason: Optional[str] = None
         self.load_errors: list[str] = []
         self._t0 = 0.0
+        self._header_start_timestamp: float = 0.0
+        self._has_absolute_start_time: bool = False
         self._database = CanDatabaseSet()
 
         self._validate_file()
@@ -530,6 +532,7 @@ class BLFLazyLoader:
         handle = open(self._path, "rb")
         try:
             reader = BLFReader(handle)
+            header_start = float(getattr(reader, "start_timestamp", 0.0) or 0.0)
             iterator = iter(reader)
             while True:
                 chunk = list(itertools.islice(iterator, BLF_SCAN_CHUNK_MESSAGES))
@@ -630,6 +633,9 @@ class BLFLazyLoader:
             b.payload.nbytes + b.lengths.nbytes for b in ordered
         )
         self._t0 = t_min if np.isfinite(t_min) else 0.0
+        has_abs = bool(np.isfinite(header_start) and header_start > 0.0)
+        self._header_start_timestamp = header_start if has_abs else 0.0
+        self._has_absolute_start_time = has_abs
         self._scan_span = (t_min, t_max) if np.isfinite(t_min) else (0.0, 1.0)
         self._notify_progress(90)
 
@@ -1021,6 +1027,9 @@ class BLFLazyLoader:
             self._database = CanDatabaseSet()
             self._cached_max_samples = 0
             self._cached_global_time_range = (0.0, 1.0)
+            self._t0 = 0.0
+            self._header_start_timestamp = 0.0
+            self._has_absolute_start_time = False
 
     # ------------------------------------------------------------------
     # 解码
@@ -1342,16 +1351,25 @@ class BLFLazyLoader:
         return f"仅在 {frame.mux_signal} == {sig.mux} 时有效"
 
     def _start_time_string(self) -> str:
-        """BLF 的绝对起始时间（python-can 给的是 unix 秒）→ 可读字符串。"""
+        """BLF 的绝对起始时间（文件头 SYSTEMTIME 无时区壁钟）→ 可读字符串。"""
+        if not getattr(self, "_has_absolute_start_time", False):
+            return ""
         t0 = getattr(self, "_t0", 0.0)
-        if not t0:
+        ts = (
+            t0
+            if (np.isfinite(t0) and t0 > 0.0)
+            else getattr(self, "_header_start_timestamp", 0.0)
+        )
+        if not np.isfinite(ts) or ts <= 0.0:
             return ""
         try:
-            return datetime.fromtimestamp(t0, tz=timezone.utc).astimezone().strftime(
+            # python-can 的 systemtime_to_timestamp 按 UTC 解释 BLF 无时区壁钟，
+            # 这里必须按 UTC 还原，避免再做 astimezone() 叠一次本地时区偏移。
+            return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S.%f"
             )
         except (OverflowError, OSError, ValueError):
-            logger.debug("BLF 起始时间转换失败 t0=%r", t0, exc_info=True)
+            logger.debug("BLF 起始时间转换失败 ts=%r", ts, exc_info=True)
             return ""
 
     def get_samples_chunked(self, display_name: str, offset: int,
@@ -1472,7 +1490,7 @@ class BLFLazyLoader:
         """文件绝对起始时间（文件详情等文件级 UI 的公开出口）。
 
         与 ``get_channel_info()["header"]["start_time_string"]`` 同源；
-        无时间戳（``_t0`` 为 0）时返回空串。
+        文件头无绝对起始时间戳时返回空串。
         """
         return self._start_time_string()
 

@@ -305,6 +305,7 @@ class InvalidCurveRef:
     factor: float = 1.0
     offset: float = 0.0
     symbol_policy: str = SYMBOL_POLICY_AUTO
+    line_preset: str = LINE_PRESET_AUTO
 
 
 @dataclass

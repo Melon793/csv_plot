@@ -410,3 +410,26 @@ class _RejectingDialog:
 
     def deleteLater(self):
         return None
+
+
+def test_r8_delta_includes_demoted_and_conflict_curves(env, monkeypatch):
+    """N-P1-08：第一遍标为 DEMOTED/CONFLICT（targets[name]==''）时，R8 改选须同步 delta。"""
+    mw, manager, _widget = env
+    snapshot = _capture_and_prepare(mw, manager, _new_loader_moved())
+    assert snapshot is not None
+    asset = snapshot.plots[0]
+    asset.targets["Press"] = ""
+    asset.targets["Speed"] = ""
+
+    recorded_deltas: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        manager,
+        "_remap_bypass",
+        lambda mapping, *, live_columns: recorded_deltas.append(dict(mapping)),
+    )
+
+    manager._apply_reload_identity_choice(
+        snapshot, {0: "Press_G0", 1: "Speed_New"}
+    )
+
+    assert recorded_deltas == [{"Press": "Press_G0", "Speed": "Speed_New"}]

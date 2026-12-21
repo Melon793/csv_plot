@@ -466,136 +466,167 @@ class FileLoaderManager(MainWindowBaseManager):
             logger.debug("钳制 pinned 值失败，返回原值", exc_info=True)
             return list(pinned_values)
 
+    def _rollback_begin_data_reload(self) -> None:
+        """_begin_data_reload 或加载启动前配置抛错时的即时回滚。"""
+        version = getattr(self.mw, "_data_version", -1)
+        try:
+            self._clear_identity_snapshot(version)
+        except Exception:
+            logger.debug("回滚清理身份快照失败", exc_info=True)
+        try:
+            self._stop_safety_timer()
+        except Exception:
+            logger.debug("回滚停止 safety timer 失败", exc_info=True)
+        self._safety_unlock_version = -1
+        for container in self._iter_all_containers():
+            widget = getattr(container, "plot_widget", None)
+            if not widget or not _qt_alive(widget):
+                continue
+            try:
+                widget._is_updating_data = False
+            except Exception:
+                logger.debug("回滚复位 _is_updating_data 失败", exc_info=True)
+            safe_qt_op(widget.setUpdatesEnabled, True)
+            try:
+                self._reattach_vlines_to_scene(widget)
+            except Exception:
+                logger.debug("回滚重挂 vline 失败", exc_info=True)
+        self.mw._is_loading_new_data = False
+
     def _begin_data_reload(self):
         if self.mw._is_loading_new_data:
             return
         self.mw._is_loading_new_data = True
-        self.mw._data_version += 1
-        # R4（§7）：旧 loader 尚未替换，此刻采集曲线身份 / 样式快照。
-        # 必须早于本函数后续的拆卸动作（会清 curves 的场景写入口）。
-        self._capture_identity_snapshot()
-
-        # v5.8 修复：取消之前的 safety timer，防止跨 reload 的过期 timer 触发 _force_unlock_all。
-        # 之前的实现仅靠版本号防污染，但 _safety_unlock_version 会被最新 _end_data_reload 覆盖，
-        # 导致旧 timer 触发时版本检查通过，误执行 _force_unlock_all 清除新曲线。
-        self._stop_safety_timer()
-        self._safety_unlock_version = -1
-
-        if hasattr(self.mw, "_crosshair_update_timer"):
-            self.mw._crosshair_update_timer.stop()
-        self.mw._pending_crosshair_x = None
-
-        # 保存 pinned cursor 状态以便重载后恢复
-        pinned_x_values = list(getattr(self.mw, "pinned_x_values", []))
-        cursor_mode = getattr(self.mw, "cursor_mode", "1 free cursor")
-        self.mw._saved_pinned_x_values = pinned_x_values
-        self.mw._saved_cursor_mode = cursor_mode
-
         try:
-            self.mw.cursor_sync_manager.reset_all_pin_states()
+            self.mw._data_version += 1
+            # R4（§7）：旧 loader 尚未替换，此刻采集曲线身份 / 样式快照。
+            # 必须早于本函数后续的拆卸动作（会清 curves 的场景写入口）。
+            self._capture_identity_snapshot()
+
+            # v5.8 修复：取消之前的 safety timer，防止跨 reload 的过期 timer 触发 _force_unlock_all。
+            # 之前的实现仅靠版本号防污染，但 _safety_unlock_version 会被最新 _end_data_reload 覆盖，
+            # 导致旧 timer 触发时版本检查通过，误执行 _force_unlock_all 清除新曲线。
+            self._stop_safety_timer()
+            self._safety_unlock_version = -1
+
+            if hasattr(self.mw, "_crosshair_update_timer"):
+                self.mw._crosshair_update_timer.stop()
+            self.mw._pending_crosshair_x = None
+
+            # 保存 pinned cursor 状态以便重载后恢复
+            pinned_x_values = list(getattr(self.mw, "pinned_x_values", []))
+            cursor_mode = getattr(self.mw, "cursor_mode", "1 free cursor")
+            self.mw._saved_pinned_x_values = pinned_x_values
+            self.mw._saved_cursor_mode = cursor_mode
+
+            try:
+                self.mw.cursor_sync_manager.reset_all_pin_states()
+            except Exception:
+                logger.debug("重置 pin 状态失败（可能数据已变更）")
+            # 拆卸场景是所有页都要做的例外（§5.5 末注）：reload 期间每个子图都
+            # 必须断信号、摘 vline、清 item，否则隐藏页会以“冻结/幽灵 region/
+            # 旧数据引用”的形式静默坏掉。非活动页拆完后不要立即重建 cursor item，
+            # 留给激活时的 restore_scene。
+            for container in self._iter_all_containers():
+                widget = getattr(container, "plot_widget", None)
+                if not widget:
+                    continue
+                # 触摸板刷选属于旧数据会话；reload 开始立即取消，不能等 250ms 静默定时器。
+                reset_scroll = getattr(widget, "_reset_trackpad_scroll", None)
+                if callable(reset_scroll):
+                    reset_scroll()
+                # v5.x: 断开 vline/vline2 信号，防止中间态触发回调导致 SIGSEGV
+                # 重复 reload 时信号可能已断开，使用 catch_warnings 抑制 libpyside 的 RuntimeWarning
+                if hasattr(widget, "vline"):
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings("ignore", category=RuntimeWarning)
+                            widget.vline.sigPositionChanged.disconnect(
+                                widget.on_vline_position_changed
+                            )
+                    except (TypeError, RuntimeError) as e:
+                        logger.debug("断开 vline 信号失败(可能已断开): %s", e)
+                if hasattr(widget, "vline2"):
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.filterwarnings("ignore", category=RuntimeWarning)
+                            widget.vline2.sigPositionChanged.disconnect(
+                                widget.on_vline_position_changed
+                            )
+                    except (TypeError, RuntimeError) as e:
+                        logger.debug("断开 vline2 信号失败(可能已断开): %s", e)
+                # v5.11: 将 vline/vline2 从 scene 中物理移除，防止 reload 期间
+                # macOS 异步 paint (sendSpontaneousEvent) 遍历 BSP 树时访问 InfiniteLine
+                # 内部已失效的 C++ 坐标缓存 → NULL+0x90 SIGSEGV。
+                # reload 完成后在 _restore_cursor_state_after_reload 中重新添加。
+                self._detach_vlines_from_scene(widget)
+                if hasattr(widget, "_safe_clear_plot_items"):
+                    try:
+                        widget._safe_clear_plot_items()
+                    except Exception:
+                        logger.debug("_safe_clear_plot_items 失败（数据重载期间）")
+                # 清除旧 X limits，防止跨文件切换时旧 limits 残留导致 X-link 钳制
+                if hasattr(widget, "plot_item") and widget.plot_item is not None:
+                    try:
+                        widget.plot_item.setLimits(xMin=None, xMax=None)
+                    except Exception:
+                        logger.debug("清除 X limits 失败（数据重载期间）")
+                if hasattr(widget, "_cursor_trash_bin"):
+                    widget._cursor_trash_bin.clear()
+                if hasattr(widget, "_pending_delete_items"):
+                    # 【崩溃修复】pending item 必须先从 scene 物理移除再释放 Python 引用。
+                    # PySide6 中 QGraphicsItem 的 Python 引用归零即销毁 C++ 对象，
+                    # 若 item 仍注册在 scene 中，BSP 树残留悬空指针 → 后续 paint
+                    # 遍历到它时 EXC_BAD_ACCESS/SIGSEGV（topLevelItem 崩溃签名）。
+                    # 移除后移入 trash bin 保持引用，延迟到下一轮清理时释放。
+                    # 注：trash bin 中是上一轮已 removeItem 的 item，此处清空安全。
+                    pending = widget._pending_delete_items
+                    scene = None
+                    plot_item = getattr(widget, "plot_item", None)
+                    if plot_item is not None:
+                        try:
+                            scene = plot_item.scene()
+                        except RuntimeError:
+                            scene = None
+                    trash = getattr(widget, "_cursor_trash_bin", None)
+                    for item in pending:
+                        if item is None:
+                            continue
+                        try:
+                            in_scene = item.scene() is not None
+                        except RuntimeError:
+                            in_scene = False
+                        if in_scene:
+                            # PlotItem.removeItem 同时清理 scene 与 PlotItem.items
+                            # （scene.removeItem 会残留 PlotItem.items 引用）
+                            removed = False
+                            if plot_item is not None:
+                                try:
+                                    plot_item.removeItem(item)
+                                    removed = True
+                                except Exception:
+                                    logger.debug(
+                                        "plot_item.removeItem 失败", exc_info=True
+                                    )
+                            if not removed and scene is not None:
+                                safe_qt_op(scene.removeItem, item)
+                        safe_qt_op(item.setVisible, False)
+                        if trash is not None:
+                            trash.append(item)
+                    widget._pending_delete_items.clear()
+                widget._is_updating_data = True
+                widget._cached_data_version = 0  # 设为0跳过版本比对，由 _is_updating_data 和 _is_loading_new_data 提供锁定
+                # 暂停视图更新，防止 scene 中间状态触发 paint event 导致 SIGSEGV
+                widget.setUpdatesEnabled(False)
+                if hasattr(widget, "_cancel_ui_refresh"):
+                    widget._cancel_ui_refresh()
+                if hasattr(widget, "_cursor_refresh_timer"):
+                    widget._cursor_refresh_timer.stop()
+                if hasattr(widget, "_interaction_timer"):
+                    widget._interaction_timer.stop()
         except Exception:
-            logger.debug("重置 pin 状态失败（可能数据已变更）")
-        # 拆卸场景是所有页都要做的例外（§5.5 末注）：reload 期间每个子图都
-        # 必须断信号、摘 vline、清 item，否则隐藏页会以“冻结/幽灵 region/
-        # 旧数据引用”的形式静默坏掉。非活动页拆完后不要立即重建 cursor item，
-        # 留给激活时的 restore_scene。
-        for container in self._iter_all_containers():
-            widget = getattr(container, "plot_widget", None)
-            if not widget:
-                continue
-            # 触摸板刷选属于旧数据会话；reload 开始立即取消，不能等 250ms 静默定时器。
-            reset_scroll = getattr(widget, "_reset_trackpad_scroll", None)
-            if callable(reset_scroll):
-                reset_scroll()
-            # v5.x: 断开 vline/vline2 信号，防止中间态触发回调导致 SIGSEGV
-            # 重复 reload 时信号可能已断开，使用 catch_warnings 抑制 libpyside 的 RuntimeWarning
-            if hasattr(widget, "vline"):
-                try:
-                    with warnings.catch_warnings():
-                        warnings.filterwarnings("ignore", category=RuntimeWarning)
-                        widget.vline.sigPositionChanged.disconnect(
-                            widget.on_vline_position_changed
-                        )
-                except (TypeError, RuntimeError) as e:
-                    logger.debug("断开 vline 信号失败(可能已断开): %s", e)
-            if hasattr(widget, "vline2"):
-                try:
-                    with warnings.catch_warnings():
-                        warnings.filterwarnings("ignore", category=RuntimeWarning)
-                        widget.vline2.sigPositionChanged.disconnect(
-                            widget.on_vline_position_changed
-                        )
-                except (TypeError, RuntimeError) as e:
-                    logger.debug("断开 vline2 信号失败(可能已断开): %s", e)
-            # v5.11: 将 vline/vline2 从 scene 中物理移除，防止 reload 期间
-            # macOS 异步 paint (sendSpontaneousEvent) 遍历 BSP 树时访问 InfiniteLine
-            # 内部已失效的 C++ 坐标缓存 → NULL+0x90 SIGSEGV。
-            # reload 完成后在 _restore_cursor_state_after_reload 中重新添加。
-            self._detach_vlines_from_scene(widget)
-            if hasattr(widget, "_safe_clear_plot_items"):
-                try:
-                    widget._safe_clear_plot_items()
-                except Exception:
-                    logger.debug("_safe_clear_plot_items 失败（数据重载期间）")
-            # 清除旧 X limits，防止跨文件切换时旧 limits 残留导致 X-link 钳制
-            if hasattr(widget, "plot_item") and widget.plot_item is not None:
-                try:
-                    widget.plot_item.setLimits(xMin=None, xMax=None)
-                except Exception:
-                    logger.debug("清除 X limits 失败（数据重载期间）")
-            if hasattr(widget, "_cursor_trash_bin"):
-                widget._cursor_trash_bin.clear()
-            if hasattr(widget, "_pending_delete_items"):
-                # 【崩溃修复】pending item 必须先从 scene 物理移除再释放 Python 引用。
-                # PySide6 中 QGraphicsItem 的 Python 引用归零即销毁 C++ 对象，
-                # 若 item 仍注册在 scene 中，BSP 树残留悬空指针 → 后续 paint
-                # 遍历到它时 EXC_BAD_ACCESS/SIGSEGV（topLevelItem 崩溃签名）。
-                # 移除后移入 trash bin 保持引用，延迟到下一轮清理时释放。
-                # 注：trash bin 中是上一轮已 removeItem 的 item，此处清空安全。
-                pending = widget._pending_delete_items
-                scene = None
-                plot_item = getattr(widget, "plot_item", None)
-                if plot_item is not None:
-                    try:
-                        scene = plot_item.scene()
-                    except RuntimeError:
-                        scene = None
-                trash = getattr(widget, "_cursor_trash_bin", None)
-                for item in pending:
-                    if item is None:
-                        continue
-                    try:
-                        in_scene = item.scene() is not None
-                    except RuntimeError:
-                        in_scene = False
-                    if in_scene:
-                        # PlotItem.removeItem 同时清理 scene 与 PlotItem.items
-                        # （scene.removeItem 会残留 PlotItem.items 引用）
-                        removed = False
-                        if plot_item is not None:
-                            try:
-                                plot_item.removeItem(item)
-                                removed = True
-                            except Exception:
-                                logger.debug(
-                                    "plot_item.removeItem 失败", exc_info=True
-                                )
-                        if not removed and scene is not None:
-                            safe_qt_op(scene.removeItem, item)
-                    safe_qt_op(item.setVisible, False)
-                    if trash is not None:
-                        trash.append(item)
-                widget._pending_delete_items.clear()
-            widget._is_updating_data = True
-            widget._cached_data_version = 0  # 设为0跳过版本比对，由 _is_updating_data 和 _is_loading_new_data 提供锁定
-            # 暂停视图更新，防止 scene 中间状态触发 paint event 导致 SIGSEGV
-            widget.setUpdatesEnabled(False)
-            if hasattr(widget, "_cancel_ui_refresh"):
-                widget._cancel_ui_refresh()
-            if hasattr(widget, "_cursor_refresh_timer"):
-                widget._cursor_refresh_timer.stop()
-            if hasattr(widget, "_interaction_timer"):
-                widget._interaction_timer.stop()
+            self._rollback_begin_data_reload()
+            raise
 
     def _end_data_reload(self):
         if not self.mw._is_loading_new_data:
@@ -721,7 +752,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 if ref not in asset.group_fingerprints:
                     asset.group_fingerprints[ref] = ggfp(gi)
                 asset.group_refs[name] = ref
-            except (KeyError, AttributeError, TypeError, IndexError):
+            except Exception:
                 logger.debug("reload 组指纹采集失败: %s", name, exc_info=True)
 
         plots: list[_ReloadPlotAsset] = []
@@ -801,6 +832,7 @@ class FileLoaderManager(MainWindowBaseManager):
             factor=state.get("factor", 1.0),
             offset=state.get("offset", 0.0),
             symbol_policy=state.get("symbol_policy", SYMBOL_POLICY_AUTO),
+            line_preset=state.get("line_preset") or LINE_PRESET_AUTO,
         )
 
     def _prepare_reload_identity_remap(self) -> None:
@@ -1180,7 +1212,7 @@ class FileLoaderManager(MainWindowBaseManager):
                     )
                     blocked.add(name)
                     demoted += 1
-                first = asset.targets.get(name, name)
+                first = asset.targets.get(name) or name
                 final = target or name
                 if first and first != final:
                     delta.setdefault(first, final)
@@ -1199,7 +1231,7 @@ class FileLoaderManager(MainWindowBaseManager):
                     # 占位选择（含取消语义）：即使新数据里同名有效也不复活
                     blocked.add(target)
                     demoted += 1
-                first = asset.targets.get(name, name)
+                first = asset.targets.get(name) or name
                 if first and first != target:
                     delta.setdefault(first, target)
             widget.curves = {}
@@ -1896,11 +1928,15 @@ class FileLoaderManager(MainWindowBaseManager):
         is_async = False
         try:
             logger.info("重新加载数据: %s", self.mw.loader.path)
-            self._load_file(self.mw.loader.path, is_reload=True,
-                            cached_sheet_name=cached_sheet_name)
-            # 判断是否走了异步路径（后台线程已启动）
-            is_async = getattr(self.mw, "_thread", None) is not None and \
-                       getattr(self.mw._thread, "isRunning", lambda: False)()
+            # 由 _load_file 显式返回本次是否启动了异步线程，避免误把
+            # 此前已取消但仍在退出的陈旧 mw._thread 当作本次异步重载。
+            is_async = bool(
+                self._load_file(
+                    self.mw.loader.path,
+                    is_reload=True,
+                    cached_sheet_name=cached_sheet_name,
+                )
+            )
         except Exception as e:
             # 同步路径异常或 _load_file 内部未启动线程就抛异常
             logger.error("数据重新加载失败: %s", e, exc_info=True)
@@ -1920,13 +1956,13 @@ class FileLoaderManager(MainWindowBaseManager):
                     self.mw.reload_btn.setEnabled(True)
 
     def _load_file(self, file_path: str, is_reload: bool = False,
-                   cached_sheet_name: str | None = None):
+                   cached_sheet_name: str | None = None) -> bool:
         # 关窗等待会放行定时器/posted event；所有加载入口最终都经过这里。
         # 必须在弹框或起线程前拦住销毁态，否则新线程不在 closeEvent 的等待快照内。
         if self._window_going_away():
             self._give_up_blf_restart()
             logger.info("主窗口正在销毁，跳过数据加载")
-            return
+            return False
         FastDataLoader = _loader_class("FastDataLoader")
         DataLoadThread = _loader_class("DataLoadThread")
         file_ext = self._extract_file_extension(file_path)
@@ -1942,7 +1978,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 "（分卷文件按末尾 .0/.1 之前的那段扩展名识别）",
             )
             self.mw.load_btn.setEnabled(True)
-            return
+            return False
         # 注：撤销栈的清空不在这里做 —— 本函数后续有 CAN 选库弹窗、Excel
         # 选表弹窗等**可取消**交互，用户点取消时数据并未替换。
         # 清栈统一放在 _swap_loader（数据真正被替换的唯一收敛点）。
@@ -1969,7 +2005,7 @@ class FileLoaderManager(MainWindowBaseManager):
             cfg = self._resolve_can_databases(file_path, is_reload=is_reload)
             if cfg is None:
                 self._cancel_pending_reload(is_reload)
-                return
+                return False
             self._blf_can_cfg = cfg
             delimiter_typ = ","
             desc_rows = 0
@@ -1985,7 +2021,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 sheet_name = SheetSelectorDialog.pick_sheet(file_path, self.mw)
                 if not sheet_name:
                     self.mw.load_btn.setEnabled(True)
-                    return
+                    return False
 
             # Excel 不需要分隔符/编码检测，desc_rows=None 触发自动检测
             delimiter_typ = ","
@@ -2041,7 +2077,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 # 这些「还没上锁就返回」的分支必须自己把它点亮，否则用户
                 # 连下一次导入都点不动
                 self.mw.load_btn.setEnabled(True)
-                return
+                return False
             except OSError as e:
                 # auto_detect 内部要 open(file_path, "rb")：文件在 isfile 校验之后
                 # 被移动/删除/占用（网盘同步、Excel 独占）时抛 OSError。旧实现只
@@ -2055,7 +2091,7 @@ class FileLoaderManager(MainWindowBaseManager):
                     f"{file_path}\n\n错误详情: {e}",
                 )
                 self.mw.load_btn.setEnabled(True)
-                return
+                return False
 
         if not is_excel_file and not is_blf_file and (delimiter_typ is None or desc_rows is None or has_unit is None):
             QMessageBox.critical(
@@ -2064,7 +2100,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 "无法确定文件的分隔符和标题行位置。\n" "请确认文件格式是否正确。",
             )
             self.mw.load_btn.setEnabled(True)
-            return
+            return False
 
         # P0-4: 取尺寸必须在 _begin_data_reload() 上锁之前 —— 文件在 isfile 校验之后、
         # getsize 之前被删除/占用（网盘同步、Excel 独占、误操作）时 OSError 若逃出
@@ -2081,7 +2117,7 @@ class FileLoaderManager(MainWindowBaseManager):
             # 与上方三个「未上锁就返回」的早退分支同口径：调用方进来前已把
             # load_btn 灰掉，这里必须自己点亮，否则导入按钮永久灰（P1-B）。
             self.mw.load_btn.setEnabled(True)
-            return
+            return False
 
         # 选库/选表等模态框会开嵌套事件循环，关窗可能已在这期间完成。
         # 初始入口守卫不足以覆盖这段返回路程；必须在改场景、起线程前再核一次。
@@ -2090,38 +2126,31 @@ class FileLoaderManager(MainWindowBaseManager):
             if self._live_mw() is not None:
                 self._cancel_pending_reload(is_reload)
             logger.info("主窗口正在销毁，跳过模态返回后的数据加载")
-            return
+            return False
 
-        self._begin_data_reload()
-        self._load_started_at = time.perf_counter()
-        self.mw.begin_load_feedback(file_path)
-        # 加载期禁能分析类按钮：模态框只挡鼠标点击，挡不住链路内部
-        # processEvents 触发的重入（本仓历史上多次修过这类丢列/崩溃）
-        self.set_button_status(False)
         started_async = False
+        setup_done = False
         _Threshold_Size_Mb = FILE_SIZE_LIMIT_BACKGROUND_LOADING
+        try:
+            self._begin_data_reload()
+            self._load_started_at = time.perf_counter()
+            self.mw.begin_load_feedback(file_path)
+            # 加载期禁能分析类按钮：模态框只挡鼠标点击，挡不住链路内部
+            # processEvents 触发的重入（本仓历史上多次修过这类丢列/崩溃）
+            self.set_button_status(False)
+            setup_done = True
 
-        if is_blf_file:
-            # BLF 一律走后台线程：扫描是逐条构造 Message 的分钟级循环，
-            # 文件再小也不该让 UI 等（且只有在线程里才能做可取消）。
-            try:
+            if is_blf_file:
+                # BLF 一律走后台线程：扫描是逐条构造 Message 的分钟级循环，
+                # 文件再小也不该让 UI 等（且只有在线程里才能做可取消）。
                 self._start_blf_load(
                     file_path,
                     getattr(self, "_blf_can_cfg", None) or CanBindings.empty(),
                     is_reload=is_reload,
                 )
                 started_async = True
-            except Exception:
-                self.mw.end_load_feedback("加载失败", level="error")
-                self._end_data_reload()
-                self.mw.load_btn.setEnabled(True)
-                if is_reload:
-                    self._reload_in_progress = False
-                    self.mw.reload_btn.setEnabled(True)
-                raise
-            return
+                return True
 
-        try:
             if file_size < _Threshold_Size_Mb * 1024 * 1024:
                 logger.info("同步加载文件 (%.1f MB)", file_size / 1024 / 1024)
                 try:
@@ -2153,58 +2182,64 @@ class FileLoaderManager(MainWindowBaseManager):
                     # 结果是失败一次后状态栏永远停在「正在加载 … Ns」、分析按钮
                     # 永久灰掉，只有下一次成功加载才清得掉。
                     self._finish_load_failure(is_reload=is_reload)
-            else:
-                logger.info("后台加载文件 (%.1f MB)", file_size / 1024 / 1024)
+                return False
 
-                thread = DataLoadThread(
-                    file_path,
-                    desc_rows=desc_rows,
-                    sep=delimiter_typ,
-                    has_unit=has_unit,
-                    encoding=encoding,
-                    sheet_name=sheet_name,
-                )
-                # P0-1（第 5 轮）：取消 BLF 后立刻导入大 CSV/MDF/Excel 时，
-                # 被取消的 BLF 线程可能还在跑，mw._thread 是它唯一强引用，
-                # 覆盖前必须收编（与 BLF→BLF 分支同口径）。
-                self._keep_alive_old_thread(thread)
-                self.mw._thread = thread
+            logger.info("后台加载文件 (%.1f MB)", file_size / 1024 / 1024)
 
-                # ≥2MB 才弹：小文件同步读，弹一次模态反而比加载本身慢
-                self.mw._progress = QProgressDialog(
-                    f"正在加载数据... [{os.path.basename(file_path)}]",
-                    None,
-                    0, 0,  # min == max → 自动切换为 indeterminate（来回摆动）
-                    self.mw
-                )
-                self.mw._progress.setCancelButton(None)
-                self.mw._progress.setWindowModality(Qt.WindowModality.ApplicationModal)
-                self.mw._progress.setAutoClose(True)
-                self.mw._progress.show()
+            thread = DataLoadThread(
+                file_path,
+                desc_rows=desc_rows,
+                sep=delimiter_typ,
+                has_unit=has_unit,
+                encoding=encoding,
+                sheet_name=sheet_name,
+            )
+            # P0-1（第 5 轮）：取消 BLF 后立刻导入大 CSV/MDF/Excel 时，
+            # 被取消的 BLF 线程可能还在跑，mw._thread 是它唯一强引用，
+            # 覆盖前必须收编（与 BLF→BLF 分支同口径）。
+            self._keep_alive_old_thread(thread)
+            self.mw._thread = thread
 
-                _load_version = self.mw._data_version
-                relay = _LoaderSignalRelay(
-                    self.mw, self, file_path, _load_version, is_reload, blf=False
-                )
-                self.mw._thread.finished.connect(relay.finished)
-                self.mw._thread.error.connect(relay.error)
-                # 跨线程 GC 死锁防护：worker 内一旦发生全量 GC（显式调用或自动分代
-                # 收集），会把主线程的 QObject 包装器拿到 worker 析构，与主线程
-                # 锁序倒置。起跑前先在本线程排空引用环垃圾，使 worker 侧无对象可错。
-                gc.collect()
-                try:
-                    self.mw._thread.start()
-                except Exception:
-                    # start 失败不会发 terminal 信号，relay 与进度框必须在这里收口，
-                    # 不能等一个永远不会到的 finished/error。
-                    relay.deleteLater()
-                    self._close_load_progress()
-                    raise
-                started_async = True
+            # ≥2MB 才弹：小文件同步读，弹一次模态反而比加载本身慢
+            self.mw._progress = QProgressDialog(
+                f"正在加载数据... [{os.path.basename(file_path)}]",
+                None,
+                0, 0,  # min == max → 自动切换为 indeterminate（来回摆动）
+                self.mw
+            )
+            self.mw._progress.setCancelButton(None)
+            self.mw._progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+            self.mw._progress.setAutoClose(True)
+            self.mw._progress.show()
+
+            _load_version = self.mw._data_version
+            relay = _LoaderSignalRelay(
+                self.mw, self, file_path, _load_version, is_reload, blf=False
+            )
+            self.mw._thread.finished.connect(relay.finished)
+            self.mw._thread.error.connect(relay.error)
+            # 跨线程 GC 死锁防护：worker 内一旦发生全量 GC（显式调用或自动分代
+            # 收集），会把主线程的 QObject 包装器拿到 worker 析构，与主线程
+            # 锁序倒置。起跑前先在本线程排空引用环垃圾，使 worker 侧无对象可错。
+            gc.collect()
+            try:
+                self.mw._thread.start()
+            except Exception:
+                # start 失败不会发 terminal 信号，relay 与进度框必须在这里收口，
+                # 不能等一个永远不会到的 finished/error。
+                relay.deleteLater()
+                self._close_load_progress()
+                raise
+            started_async = True
+            return True
         except Exception:
             if not started_async:
-                self.mw.end_load_feedback("加载失败", level="error")
-                self._end_data_reload()
+                if not setup_done:
+                    if getattr(self.mw, "_is_loading_new_data", False):
+                        self._rollback_begin_data_reload()
+                else:
+                    self._end_data_reload()
+                self._finish_load_failure(is_reload=is_reload)
             raise
 
     # ------------------------------------------------------------------

@@ -20,7 +20,11 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
 
-from src.core.data_types import SYMBOL_POLICY_OFF, SYMBOL_POLICY_ON
+from src.core.data_types import (
+    LINE_PRESET_BOLD,
+    SYMBOL_POLICY_OFF,
+    SYMBOL_POLICY_ON,
+)
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.table_dialog import DataTableDialog
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
@@ -539,3 +543,71 @@ def test_replots_reports_failed_and_resets_update_flags(env, monkeypatch):
     assert pw._is_updating_data is False
     assert pw._batch_adding is False
     assert host.updatesEnabled() is True
+
+
+def test_reload_placeholder_roundtrip_preserves_line_preset(env):
+    """P1-13：曲线降级占位再复活（reload），line_preset 与 pen 宽度均须保留。"""
+    from src.core.config import DEFAULT_LINE_WIDTH
+
+    _host, _manager, pw, _loader, reload_with = env
+    assert pw.plot_variable("a")
+    assert pw.add_variable_to_plot("b")
+    assert pw._multi_curve_manager.apply_curve_line_preset("b", LINE_PRESET_BOLD)
+
+    assert reload_with({"a": list(np.arange(N, dtype=float))}) == "restored"
+    assert "b" in pw.invalid_curves
+    assert pw.invalid_curves["b"].line_preset == LINE_PRESET_BOLD
+
+    assert reload_with({
+        "a": list(np.arange(N, dtype=float)),
+        "b": list(np.sin(np.arange(N) / 5.0)),
+    }) == "restored"
+    assert "b" in pw.curves
+    ci = pw.curves["b"]
+    assert ci.line_preset == LINE_PRESET_BOLD
+    assert ci.curve.opts["pen"].widthF() > DEFAULT_LINE_WIDTH
+    _assert_disjoint(pw)
+
+
+@pytest.mark.parametrize("mode", ["single", "batch"], ids=["plot-variable", "batch-add"])
+def test_manual_placeholder_revival_preserves_line_preset_and_pen(env, mode):
+    """P1-13：手动空图首绘/批量复活占位时，line_preset 与 pen 立即生效。"""
+    from src.core.config import DEFAULT_LINE_WIDTH
+
+    _host, _manager, pw, loader, reload_with = env
+    assert pw.plot_variable("b")
+    assert pw._multi_curve_manager.apply_curve_line_preset("b", LINE_PRESET_BOLD)
+    assert reload_with({"a": list(np.arange(N, dtype=float))}) == "restored"
+    assert pw.invalid_curves["b"].line_preset == LINE_PRESET_BOLD
+
+    loader.set_data(_df({
+        "a": list(np.arange(N, dtype=float)),
+        "b": list(np.sin(np.arange(N) / 5.0)),
+    }))
+    pw.data = loader.df
+    if mode == "single":
+        assert pw.plot_variable("b")
+    else:
+        pw._multi_curve_manager.add_variables_to_plot(["b"])
+
+    ci = pw.curves["b"]
+    assert ci.line_preset == LINE_PRESET_BOLD
+    assert ci.curve.opts["pen"].widthF() > DEFAULT_LINE_WIDTH
+    _assert_disjoint(pw)
+
+
+def test_copy_curves_from_preserves_placeholder_line_preset(env):
+    """P1-13：跨页复制占位须保留 line_preset。"""
+    host, _manager, pw, loader, _reload_with = env
+    pw.demote_to_invalid("missing_var", "#ff0000", True, line_preset=LINE_PRESET_BOLD)
+    pw2 = DraggableGraphicsLayoutWidget({}, loader.df)
+    pw2.setParent(host)
+    pw2.plot_context = pw.plot_context
+    pw2.loader = loader
+    try:
+        pw2.copy_curves_from(pw)
+        assert "missing_var" in pw2.invalid_curves
+        assert pw2.invalid_curves["missing_var"].line_preset == LINE_PRESET_BOLD
+    finally:
+        pw2._is_being_destroyed = True
+        pw2.deleteLater()

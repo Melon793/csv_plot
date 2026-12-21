@@ -147,3 +147,51 @@ def test_undo_does_not_reopen_the_y_follow_the_user_closed(empty_plot):
     settle()
 
     assert _follow_on(pw) is False, "撤销不得把用户自己关掉的 Y 跟随重开"
+
+
+def test_plot_variable_first_draw_keeps_explicit_y_follow(empty_plot):
+    """N-P1-05：空子图单变量拖入路径（plot_variable）也须保住显式 Y 跟随。"""
+    pw, _host = empty_plot
+
+    set_y_autorange(pw.view_box)
+    assert _follow_on(pw) is True
+
+    assert pw.plot_variable("speed")
+    settle()
+
+    assert _follow_on(pw) is True
+
+
+def test_plot_variable_first_draw_without_explicit_follow_defaults_off(empty_plot):
+    """N-P1-05：未显式按 Ctrl+Y 时，plot_variable 首绘仍维持默认关闭。"""
+    pw, _host = empty_plot
+
+    assert pw.plot_variable("speed")
+    settle()
+
+    assert _follow_on(pw) is False
+
+
+def test_undo_redo_y_follow_symmetry(empty_plot):
+    """N-P1-05：before=True / after=False 时，undo 恢复开启、redo 对称关闭。"""
+    pw, host = empty_plot
+    from src.ui.undo_commands import (
+        CurveAddCommand,
+        snapshot_plot_assets,
+    )
+
+    set_y_autorange(pw.view_box)
+    before = snapshot_plot_assets(pw)
+    assert before.y_follow_active is True
+
+    assert pw.plot_variable("speed")
+    pw.view_box.enableAutoRange(axis=pw.view_box.YAxis, enable=False)
+    after = snapshot_plot_assets(pw)
+    assert after.y_follow_active is False
+
+    cmd = CurveAddCommand("新增曲线 speed", before, after, pw)
+    assert cmd.undo() is True
+    assert _follow_on(pw) is True
+
+    assert cmd.redo() is True
+    assert _follow_on(pw) is False

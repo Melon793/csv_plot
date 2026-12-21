@@ -428,14 +428,21 @@ def _restore_y_follow(
     它才恢复——用户自己在命令与撤销之间手动缩放 Y（关掉跟随）后，撤销不得
     把用户的 Y 视野改回去（同 A-1 的 X 轴锁态守卫）。``None`` 表示不比较。
     """
-    if not enabled:
-        return
-    if active is False:
-        return
-    if expected_current is not None and _y_follow_active(pw) != bool(expected_current):
-        return
     vb = getattr(pw, "view_box", None)
     if vb is None:
+        return
+    current = _y_follow_active(pw)
+    if expected_current is not None and current != bool(expected_current):
+        return
+    if active is False:
+        if not current:
+            return
+        try:
+            vb.enableAutoRange(axis=vb.YAxis, enable=False)
+        except (AttributeError, RuntimeError, TypeError):
+            return
+        return
+    if not enabled:
         return
     try:
         from src.ui.widgets.axis_manager import set_y_autorange

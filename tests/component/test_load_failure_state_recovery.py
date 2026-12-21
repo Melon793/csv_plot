@@ -515,3 +515,114 @@ class TestBlfHandlersUnlockOnFailure:
         )
         assert mw.load_btn.isEnabled() is True
         assert mw.reload_btn.isEnabled() is True
+
+
+class TestReloadAsyncFlagAndBeginRollback:
+    """P1-3 & N-P1-09：陈旧线程不得锁死同步重载；准备阶段异常须即时回滚。"""
+
+    def test_sync_reload_ignores_stale_running_thread(
+        self, host, dialogs, csv_file, monkeypatch
+    ):
+        mw, mgr = host
+        mw.loader = _FakeLoader(path=str(csv_file))
+        mw.data = object()
+        # 模拟刚取消的 BLF 后台线程仍未退出
+        mw._thread = SimpleNamespace(isRunning=lambda: True)
+        monkeypatch.setattr(
+            "src.ui.file_loader_manager.FastDataLoader.auto_detect",
+            staticmethod(lambda path: _fake_fmt()),
+        )
+        load_calls = []
+
+        def fake_sync(path, *a, **k):
+            load_calls.append(path)
+            return True
+
+        monkeypatch.setattr(mgr, "_load_sync", fake_sync)
+        monkeypatch.setattr(mgr, "_end_data_reload", lambda: setattr(mw, "_is_loading_new_data", False))
+        monkeypatch.setattr(mgr, "_post_load_actions", lambda *a, **k: None)
+
+        mgr.reload_data()
+        assert len(load_calls) == 1
+        assert mgr._reload_in_progress is False
+
+        # 第二次重载不得被陈旧线程引发的 _reload_in_progress 锁死
+        mgr.reload_data()
+        assert len(load_calls) == 2
+        assert mgr._reload_in_progress is False
+
+    def test_capture_group_swallows_unexpected_exception(self, host):
+        mw, mgr = host
+
+        class _BoomGroupMdf:
+            LOADER_TYPE = "mdf"
+            var_names = ["Press"]
+
+            def get_channel_info(self, name):
+                return {"meta": SimpleNamespace(original_name=name, unit="bar"), "source": {}}
+
+            def get_var_group_index(self, name):
+                return 0
+
+            def get_group_fingerprint(self, gi):
+                raise RuntimeError("corrupt group metadata")
+
+        mw.loader = _BoomGroupMdf()
+        widget = SimpleNamespace(
+            curves={"Press": SimpleNamespace(color="#111111", visible=True, symbol_policy="auto", draw_mode="auto", draw_mode_source="auto", line_preset="auto", display_name="", factor=1.0, offset=0.0)},
+            invalid_curves={},
+        )
+        mw.plot_widgets.append(SimpleNamespace(plot_widget=widget))
+
+        # 不应向外抛异常，且快照正常建立
+        mgr._capture_identity_snapshot()
+        assert mgr._reload_identity_snapshot is not None
+        assert mgr._reload_identity_snapshot.plots[0].names == ["Press"]
+
+    def test_begin_data_reload_exception_rolls_back_lock_and_buttons(
+        self, host, dialogs, csv_file, monkeypatch
+    ):
+        mw, mgr = host
+        mw.loader = _FakeLoader(path=str(csv_file))
+        mw.data = object()
+        monkeypatch.setattr(
+            "src.ui.file_loader_manager.FastDataLoader.auto_detect",
+            staticmethod(lambda path: _fake_fmt()),
+        )
+        monkeypatch.setattr(
+            mgr,
+            "_capture_identity_snapshot",
+            lambda: (_ for _ in ()).throw(RuntimeError("snapshot boom")),
+        )
+
+        mgr.reload_data()
+
+        assert mw._is_loading_new_data is False
+        assert mgr._reload_in_progress is False
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)
+
+    def test_begin_load_feedback_exception_rolls_back_lock_and_buttons(
+        self, host, dialogs, csv_file, monkeypatch
+    ):
+        mw, mgr = host
+        mw.loader = _FakeLoader(path=str(csv_file))
+        mw.data = object()
+        monkeypatch.setattr(
+            "src.ui.file_loader_manager.FastDataLoader.auto_detect",
+            staticmethod(lambda path: _fake_fmt()),
+        )
+        monkeypatch.setattr(
+            mw,
+            "begin_load_feedback",
+            lambda _path: (_ for _ in ()).throw(RuntimeError("feedback boom")),
+        )
+
+        mgr.reload_data()
+
+        assert mw._is_loading_new_data is False
+        assert mgr._reload_in_progress is False
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)

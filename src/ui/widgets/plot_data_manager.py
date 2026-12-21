@@ -11,6 +11,7 @@ PlotDataManager - 绘图和数据管理（统一版）
 """
 
 from __future__ import annotations
+import contextlib
 from collections import OrderedDict
 from typing import Any
 
@@ -32,12 +33,15 @@ from src.core.data_types import (
     CurveInfo,
     DRAW_MODE_AUTO,
     InvalidCurveRef,
+    LINE_PRESET_AUTO,
     SYMBOL_POLICY_AUTO,
     decide_draw_mode,
+    resolve_symbol_show,
     step_mode_for,
 )
 from src.core.logger import get_logger
 from src.core.curve_transform import project_y
+from src.ui.widgets.axis_manager import y_autorange_preserved, y_follow_explicit
 
 logger = get_logger("widget.plot_data")
 
@@ -224,6 +228,14 @@ class PlotDataManager:
             _dn = revive_ref.display_name if revive_ref is not None else ""
             _f = revive_ref.factor if revive_ref is not None else 1.0
             _o = revive_ref.offset if revive_ref is not None else 0.0
+            _sp = (
+                getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
+                if revive_ref is not None else SYMBOL_POLICY_AUTO
+            )
+            _lp = (
+                (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
+                if revive_ref is not None else LINE_PRESET_AUTO
+            )
             y_plot = project_y(y_contiguous, _f, _o, y_format or '')
             _pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
             # 枚举通道自动阶梯（decide_initial_draw_mode：O(1) 元数据查表，
@@ -254,7 +266,23 @@ class PlotDataManager:
                 y_format=y_format or '',
                 visible=initial_visible,
                 draw_mode=initial_mode,
+                symbol_policy=_sp,
+                line_preset=_lp,
             )
+            if revive_ref is not None and (
+                _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+            ):
+                apply_style = getattr(pw, "_apply_curve_style", None)
+                if callable(apply_style):
+                    try:
+                        _xr = pw.view_box.viewRange()[0]
+                        _xw = float(_xr[1] - _xr[0])
+                    except Exception:
+                        _xw = 0.0
+                    apply_style(
+                        var_name,
+                        resolve_symbol_show(pw.curves[var_name], _xw),
+                    )
             if not initial_visible and curve is not None:
                 try:
                     if curve.scene() is not None:
@@ -276,31 +304,37 @@ class PlotDataManager:
     
             # F4（D15）：limits/视野一律按投影后的 y_plot 计算，否则复活
             # 带回换算时限制仍按 raw 收紧，右键自动 Y 会被陈旧 limits 钳制
-            special_limits = self.handle_single_point_limits(x_values, y_plot)
-            if special_limits:
-                min_x, max_x, min_y, max_y = special_limits
-                self._axis_manager._set_safe_y_range(min_y, max_y)
-            else:
-                data_min_y = np.nanmin(y_plot)
-                data_max_y = np.nanmax(y_plot)
-                self._axis_manager._set_safe_y_range(data_min_y, data_max_y, set_limits=True)
-    
-                # v5.x 修复问题 B：Y viewRange 基于“用户当前 viewRange 与新数据范围的交集”计算。
-                # 保留用户的 X viewRange 不变，但 Y 范围只反映用户可见窗口内实际存在的数据。
-                # 交集为空时 _get_y_range_in_x_window 内部会回退到全数据范围。
-                data_x_min = float(np.min(x_values))
-                data_x_max = float(np.max(x_values))
-                view_x_min, view_x_max = pw.view_box.viewRange()[0]
-                x_min = max(view_x_min, data_x_min)
-                x_max = min(view_x_max, data_x_max)
-                min_y, max_y = self._get_y_range_in_x_window(
-                    x_values, y_plot, x_min, x_max
-                )
-                self._axis_manager._set_safe_y_range(min_y, max_y, set_limits=False)
-                logger.debug(
-                    "[PLOT_VAR] Y轴范围计算: limits=(%.6g, %.6g), view=(%.6g, %.6g)",
-                    data_min_y, data_max_y, min_y, max_y,
-                )
+            y_guard = (
+                y_autorange_preserved(pw.view_box)
+                if y_follow_explicit(pw.view_box)
+                else contextlib.nullcontext()
+            )
+            with y_guard:
+                special_limits = self.handle_single_point_limits(x_values, y_plot)
+                if special_limits:
+                    min_x, max_x, min_y, max_y = special_limits
+                    self._axis_manager._set_safe_y_range(min_y, max_y)
+                else:
+                    data_min_y = np.nanmin(y_plot)
+                    data_max_y = np.nanmax(y_plot)
+                    self._axis_manager._set_safe_y_range(data_min_y, data_max_y, set_limits=True)
+
+                    # v5.x 修复问题 B：Y viewRange 基于“用户当前 viewRange 与新数据范围的交集”计算。
+                    # 保留用户的 X viewRange 不变，但 Y 范围只反映用户可见窗口内实际存在的数据。
+                    # 交集为空时 _get_y_range_in_x_window 内部会回退到全数据范围。
+                    data_x_min = float(np.min(x_values))
+                    data_x_max = float(np.max(x_values))
+                    view_x_min, view_x_max = pw.view_box.viewRange()[0]
+                    x_min = max(view_x_min, data_x_min)
+                    x_max = min(view_x_max, data_x_max)
+                    min_y, max_y = self._get_y_range_in_x_window(
+                        x_values, y_plot, x_min, x_max
+                    )
+                    self._axis_manager._set_safe_y_range(min_y, max_y, set_limits=False)
+                    logger.debug(
+                        "[PLOT_VAR] Y轴范围计算: limits=(%.6g, %.6g), view=(%.6g, %.6g)",
+                        data_min_y, data_max_y, min_y, max_y,
+                    )
     
             if scene:
                 min_x, max_x = np.min(x_values), np.max(x_values)
@@ -831,6 +865,7 @@ class PlotDataManager:
         *, display_name: str | None = None,
         factor: float | None = None, offset: float | None = None,
         symbol_policy: str | None = None,
+        line_preset: str | None = None,
     ) -> None:
         """把不可绘制的变量降级为失效占位（reload / 模板应用调用）。
 
@@ -862,6 +897,12 @@ class PlotDataManager:
             symbol_policy = (
                 old_ci.symbol_policy if old_ci is not None else SYMBOL_POLICY_AUTO
             )
+        if line_preset is None:
+            line_preset = (
+                getattr(old_ci, "line_preset", LINE_PRESET_AUTO)
+                if old_ci is not None else LINE_PRESET_AUTO
+            )
+        line_preset = line_preset or LINE_PRESET_AUTO
         if var_name in pw.curves:
             # 非 reload 场景（模板应用）可能曲线仍在：先轻量移除
             self._remove_single_curve_light(var_name)
@@ -873,6 +914,7 @@ class PlotDataManager:
             factor=factor,
             offset=offset,
             symbol_policy=symbol_policy,
+            line_preset=line_preset,
         )
         # F4：删曲线后按剩余可见集合收缩 Y limits（模板 scene 混有 demote
         # 的格子；reload/隐藏页在批量窗口内由收尾统一重算，此处跳过）

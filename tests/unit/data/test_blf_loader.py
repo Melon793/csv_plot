@@ -1741,3 +1741,51 @@ def test_python_can_and_vblf_agree_frame_by_frame(tmp_path):
         assert a[1:] == b[1:], f"{a} != {b}"
         # BLF 时间戳有固定粒度（实测 0.01 s 存回来是 0.00999999），只能微秒级
         assert a[0] - base == pytest.approx(b[0], abs=1e-6), f"{a} != {b}"
+
+
+def test_start_time_string_handles_relative_wallclock_and_close(tmp_path):
+    """N-P1-04：相对时间返回空串、壁钟不叠本地时区偏移、close 后清空。"""
+    from datetime import datetime, timezone
+    import can
+
+    dbc = write_dbc(tmp_path / "sig.dbc")
+
+    # 1) 相对时间戳（start_timestamp=0，首帧 0.01s）不得伪造 1970 日期
+    rel_blf = tmp_path / "rel.blf"
+    with can.io.BLFWriter(str(rel_blf)) as writer:
+        writer.start_timestamp = 0.0
+        writer.on_message_received(
+            can.Message(
+                arbitration_id=CAN_FRAMES[0]["can_id"],
+                data=b"\x01\x02\x03\x04\x05\x06\x07\x08",
+                timestamp=0.01,
+                is_extended_id=False,
+            )
+        )
+    rel_loader = BLFLazyLoader(str(rel_blf), db_paths=[str(dbc)])
+    try:
+        assert rel_loader.start_time_string == ""
+        info = rel_loader.get_channel_info(rel_loader.var_names[0])
+        assert info["header"]["start_time_string"] == ""
+        assert rel_loader.global_time_range[0] == pytest.approx(0.0, abs=1e-6)
+    finally:
+        rel_loader.close()
+
+    # 2) 壁钟时间 2026-06-01 10:00:00 不得叠本地时区偏移；close 后清空
+    wall = datetime(2026, 6, 1, 10, 0, 0, tzinfo=timezone.utc)
+    wall_blf = tmp_path / "wall.blf"
+    with can.io.BLFWriter(str(wall_blf)) as writer:
+        writer.on_message_received(
+            can.Message(
+                arbitration_id=CAN_FRAMES[0]["can_id"],
+                data=b"\x01\x02\x03\x04\x05\x06\x07\x08",
+                timestamp=wall.timestamp(),
+                is_extended_id=False,
+            )
+        )
+    wall_loader = BLFLazyLoader(str(wall_blf), db_paths=[str(dbc)])
+    try:
+        assert wall_loader.start_time_string.startswith("2026-06-01 10:00:00")
+    finally:
+        wall_loader.close()
+    assert wall_loader.start_time_string == ""
