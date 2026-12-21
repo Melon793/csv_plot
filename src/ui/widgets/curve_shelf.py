@@ -1044,6 +1044,7 @@ class CurveShelfDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        window_placement.ensure_window_on_screen(self, self.parentWidget())
         self._on_entries_changed()
         self.visibility_changed.emit(True)
 

@@ -230,7 +230,10 @@ class ExportWorkbenchService(QObject):
         if live_host is not None:
             live_host.raise_()
             live_host.activateWindow()
-        # 首次显示前按宿主所在屏幕定位（无宿主主屏兜底）；后续保留用户位置
+        # 最小化窗口 show() 不会恢复（Qt 语义），必须先 showNormal。
+        if self._workbench.isMinimized():
+            self._workbench.showNormal()
+        # 首次显示前按宿主所在屏幕定位（无宿主主屏兜底）；后续保留用户位置并防拔屏离屏
         self._workbench.ensure_initial_placement(live_host)
         self._workbench.show()
         self._workbench.raise_()

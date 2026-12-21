@@ -3237,7 +3237,10 @@ class MainWindow(QMainWindow):
         from src.ui.dialogs.log_window import LogWindow
 
         log_window = LogWindow.get_instance(self)
-        log_window.show()
+        if log_window.isMinimized():
+            log_window.showNormal()
+        else:
+            log_window.show()
         log_window.raise_()
         log_window.activateWindow()
         

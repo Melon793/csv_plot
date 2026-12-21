@@ -118,6 +118,8 @@ class FileDetailDialog(QDialog):
         self._apply_col0_width()
         self.setWindowTitle(f"文件详情 — {self._title_suffix(loader)}")
         parent = self.parentWidget()
+        if self.isMinimized():
+            self.showNormal()
         if not self._positioned:
             window_placement.center_window_on_parent(self, parent)
             self._positioned = True

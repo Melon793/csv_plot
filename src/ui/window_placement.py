@@ -162,7 +162,9 @@ def _widget_global_frame_rect(widget: QWidget | None) -> QRect | None:
             return geom if _is_valid_rect(geom) else None
         geom = QRect(widget.geometry())
         if _is_valid_rect(geom):
-            top_left = widget.mapToGlobal(geom.topLeft())
+            # 非顶层子控件：geometry() 相对父控件，mapToGlobal() 接受自身
+            # 局部坐标，传入 geom.topLeft() 会把局部偏移双重叠加。
+            top_left = widget.mapToGlobal(QPoint(0, 0))
             return QRect(top_left, geom.size())
         return None
     except (RuntimeError, TypeError):
@@ -342,13 +344,15 @@ def _fit_outer_rect(window: QWidget, desired_outer: QRect, available: QRect) -> 
         width = max(min_outer_w, available.width())
     if height > available.height():
         height = max(min_outer_h, available.height())
-    if width > available.width() or height > available.height():
+    if width > available.width():
         x = available.x()
-        y = available.y()
     else:
         max_x = available.x() + available.width() - width
-        max_y = available.y() + available.height() - height
         x = max(available.x(), min(desired.x(), max_x))
+    if height > available.height():
+        y = available.y()
+    else:
+        max_y = available.y() + available.height() - height
         y = max(available.y(), min(desired.y(), max_y))
     return QRect(x, y, width, height)
 
@@ -374,7 +378,11 @@ def center_window_on_parent(
         return
     rects = _resolve_rects(available_rects)
     parent_frame = _widget_global_frame_rect(parent)
-    if parent_frame is not None and _is_valid_rect(parent_frame):
+    if (
+        parent_frame is not None
+        and _is_valid_rect(parent_frame)
+        and select_screen_rect(parent_frame, rects) is not None
+    ):
         available = available_rect_for_widget(parent, available_rects)
         reference = parent_frame
     else:
@@ -397,13 +405,15 @@ def center_window_on_parent(
     if allow_resize:
         fitted = _fit_outer_rect(window, desired, available)
     else:
-        if outer_w > available.width() or outer_h > available.height():
+        if outer_w > available.width():
             target_x = available.x()
-            target_y = available.y()
         else:
             max_x = available.x() + available.width() - outer_w
-            max_y = available.y() + available.height() - outer_h
             target_x = max(available.x(), min(x, max_x))
+        if outer_h > available.height():
+            target_y = available.y()
+        else:
+            max_y = available.y() + available.height() - outer_h
             target_y = max(available.y(), min(y, max_y))
         fitted = QRect(target_x, target_y, outer_w, outer_h)
     current = outer_frame_rect(window)
@@ -433,13 +443,15 @@ def clamp_window_to_available(
     else:
         width = current.width()
         height = current.height()
-        if width > available.width() or height > available.height():
+        if width > available.width():
             x = available.x()
-            y = available.y()
         else:
             max_x = available.x() + available.width() - width
-            max_y = available.y() + available.height() - height
             x = max(available.x(), min(current.x(), max_x))
+        if height > available.height():
+            y = available.y()
+        else:
+            max_y = available.y() + available.height() - height
             y = max(available.y(), min(current.y(), max_y))
         target = QRect(x, y, width, height)
     if target != current:
@@ -480,6 +492,9 @@ def restore_geometry_on_screen(
         normal_client = QRect(window.normalGeometry())
         if not _is_valid_rect(normal_client):
             normal_client = QRect(window.geometry())
+        # 先回到普通态再读取 frame_margins，避免跨窗口态边距差异造成漂移。
+        if was_maximized or was_minimized:
+            window.setWindowState(Qt.WindowState.WindowNoState)
     except RuntimeError:
         return False
     left, top, right, bottom = frame_margins(window)
@@ -491,18 +506,10 @@ def restore_geometry_on_screen(
     )
     target = screen_for_rect(normal_outer, available_rects)
     if target is None:
-        try:
-            window.setWindowState(Qt.WindowState.WindowNoState)
-        except RuntimeError:
-            pass
-        return False
-    try:
-        if was_maximized or was_minimized:
-            window.setWindowState(Qt.WindowState.WindowNoState)
-    except RuntimeError:
         return False
     fitted = _fit_outer_rect(window, normal_outer, target)
-    _set_outer_geometry(window, fitted)
+    if not (was_maximized and allow_maximized and not was_minimized and fitted == normal_outer):
+        _set_outer_geometry(window, fitted)
     if was_maximized and allow_maximized:
         try:
             window.setWindowState(Qt.WindowState.WindowMaximized)
@@ -542,10 +549,11 @@ def ensure_window_on_screen(
         return
     try:
         maximized = bool(window.isMaximized())
+        minimized = bool(window.isMinimized())
         fullscreen = bool(window.isFullScreen())
     except RuntimeError:
         return
-    if fullscreen:
+    if fullscreen or minimized:
         return
     if maximized:
         try:

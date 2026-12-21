@@ -75,6 +75,8 @@ class LogWindow(QDialog):
         window_placement.center_window_on_parent(self, self.parentWidget())
 
     def _save_geometry(self):
+        if self.isMinimized():
+            return
         from src.core.settings import AppSettings
         settings = AppSettings()
         settings.set_log_window_geometry(self.saveGeometry())
@@ -86,7 +88,9 @@ class LogWindow(QDialog):
         window_placement.ensure_window_on_screen(self, self.parentWidget())
 
     def closeEvent(self, event):
-        self._save_geometry()
+        # 可见窗口关闭会紧接触发 hideEvent（统一写一次），避免双写 QSettings。
+        if not self.isVisible():
+            self._save_geometry()
         super().closeEvent(event)
 
     def hideEvent(self, event):

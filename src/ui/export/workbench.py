@@ -279,6 +279,8 @@ class ExportWorkbench(QWidget):
         位置；重置通过重建对象（_reset_for_tests）完成。
         """
         if self._initial_placement_done:
+            # 保留仍在有效屏内的用户位置；若隐藏期间拔掉原屏幕则拉回现存屏。
+            window_placement.ensure_window_on_screen(self, host)
             return
         available = window_placement.available_rect_for_widget(host)
         # 有宿主按宿主屏幕、无宿主按主屏兜底，统一重算最小/默认尺寸并居中
@@ -294,6 +296,8 @@ class ExportWorkbench(QWidget):
         if not self._initial_placement_done:
             # 直接构造并 show() 的兜底（无宿主按主屏居中）
             self.ensure_initial_placement(None)
+        else:
+            window_placement.ensure_window_on_screen(self, None)
         super().showEvent(event)
 
     def _setup_shortcuts(self) -> None:

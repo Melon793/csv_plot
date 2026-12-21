@@ -496,8 +496,8 @@ class TestExportWorkbenchPlacement:
             wb.ensure_initial_placement(host)
             assert wb.parent() is None
             assert SECONDARY.contains(wb.frameGeometry())
-            # 再次调用不重置用户位置
-            wb.move(100, 100)
+            # 再次调用不重置仍在有效屏内的用户位置
+            wb.move(2000, 120)
             QApplication.processEvents()
             moved = wb.geometry()
             wb.ensure_initial_placement(host)
@@ -587,3 +587,196 @@ class TestExportWorkbenchPlacement:
             assert wb.geometry() == moved
         finally:
             source.deleteLater()
+
+
+class TestBatch2PlacementRegressions:
+    """第 8 轮批 2：N-P1-06、N-P1-07、N-P2-02 回归锁定。"""
+
+    def test_child_widget_global_rect_no_double_offset(self, qapp):
+        parent = QWidget()
+        parent.setGeometry(100, 100, 500, 400)
+        child = QWidget(parent)
+        child.setGeometry(80, 60, 200, 100)
+        parent.show()
+        qapp.processEvents()
+        try:
+            got = wp._widget_global_frame_rect(child)
+            expected = child.mapToGlobal(QPoint(0, 0))
+            assert got is not None
+            assert (got.x(), got.y()) == (expected.x(), expected.y())
+            assert (got.width(), got.height()) == (200, 100)
+        finally:
+            parent.close()
+            parent.deleteLater()
+
+    def test_export_workbench_reopen_after_screen_removed(self, screens, hosts, qapp):
+        preferences = {"raw": "", "sync_ok": True}
+        settings = SimpleNamespace(
+            get_value=lambda _key, default=None: preferences["raw"] or default,
+            set_value=lambda _key, value: preferences.__setitem__("raw", value),
+            sync=lambda: preferences["sync_ok"],
+        )
+        old_app_settings = __import__(
+            "src.ui.export.workbench", fromlist=["AppSettings"]
+        ).AppSettings
+        __import__("src.ui.export.workbench", fromlist=["AppSettings"]).AppSettings = (
+            lambda: settings
+        )
+        host = hosts(QRect(2100, 150, 600, 400))
+        wb = ExportWorkbench()
+        try:
+            wb.ensure_initial_placement(host)
+            wb.show()
+            qapp.processEvents()
+            assert SECONDARY.contains(wb.frameGeometry())
+            wb.hide()
+            screens([PRIMARY])
+            host.setGeometry(100, 100, 600, 400)
+            wb.ensure_initial_placement(host)
+            wb.show()
+            qapp.processEvents()
+            assert PRIMARY.contains(wb.frameGeometry())
+        finally:
+            wb.hide()
+            wb.deleteLater()
+            __import__("src.ui.export.workbench", fromlist=["AppSettings"]).AppSettings = (
+                old_app_settings
+            )
+
+    def test_curve_shelf_reopen_after_screen_removed(self, screens, hosts, app_settings, qapp):
+        app_settings.set_curve_shelf_geometry(QByteArray())
+        host = hosts(QRect(2100, 80, 600, 400))
+        host.curve_shelf_anchor_global = lambda: QPoint(2300, 120)
+        dlg = CurveShelfDialog(main_window=host, parent=host)
+        try:
+            dlg.show()
+            qapp.processEvents()
+            assert SECONDARY.contains(dlg.frameGeometry())
+            dlg.hide()
+            screens([PRIMARY])
+            host.setGeometry(100, 100, 600, 400)
+            dlg.show()
+            qapp.processEvents()
+            assert PRIMARY.contains(dlg.frameGeometry())
+        finally:
+            dlg.hide()
+            dlg.deleteLater()
+            app_settings.set_curve_shelf_geometry(QByteArray())
+
+    def test_time_correction_accept_and_reject_save_geometry(self, screens, hosts):
+        host = hosts(QRect(100, 100, 600, 400))
+        for action in ("accept", "reject"):
+            host.time_correction_geometry = None
+            dlg = TimeCorrectionDialog(1.0, 0.0, host)
+            try:
+                dlg.move(140, 160)
+                getattr(dlg, action)()
+                assert host.time_correction_geometry is not None
+            finally:
+                dlg.deleteLater()
+
+    def test_ensure_window_on_screen_skips_minimized(self, screens, qapp):
+        win = QWidget()
+        win.setGeometry(5000, 5000, 300, 200)
+        win.showMinimized()
+        qapp.processEvents()
+        try:
+            before = win.geometry()
+            wp.ensure_window_on_screen(win, None, available_rects=[PRIMARY])
+            assert win.isMinimized() is True
+            assert win.geometry() == before
+        finally:
+            win.close()
+            win.deleteLater()
+
+    def test_center_on_parent_offscreen_centers_primary_not_corner(self, screens, qapp):
+        offscreen_parent = QWidget()
+        offscreen_parent.setGeometry(5000, 5000, 600, 400)
+        child = QWidget()
+        child.resize(300, 200)
+        try:
+            wp.center_window_on_parent(
+                child, offscreen_parent, available_rects=[PRIMARY]
+            )
+            center = child.frameGeometry().center()
+            assert abs(center.x() - PRIMARY.center().x()) <= 2
+            assert abs(center.y() - PRIMARY.center().y()) <= 2
+        finally:
+            offscreen_parent.deleteLater()
+            child.deleteLater()
+
+    def test_single_axis_overflow_keeps_fitting_axis_position(self, qapp):
+        win = QWidget()
+        win.setGeometry(400, 200, 200, 900)
+        avail = QRect(0, 0, 1000, 500)
+        try:
+            orig_frame_x = wp.outer_frame_rect(win).x()
+            target = wp.clamp_window_to_available(win, avail, allow_resize=False)
+            assert target.y() == 0
+            assert target.x() == orig_frame_x
+        finally:
+            win.deleteLater()
+
+    def test_data_table_popup_does_not_overwrite_saved_before_show_and_recovers(
+        self, screens, hosts, saved_offscreen_blob, qapp
+    ):
+        import pandas as pd
+
+        host = hosts(QRect(2100, 150, 600, 400))
+        host.data_table_geometry = saved_offscreen_blob
+        # 仅保留副屏：saved_offscreen_blob 落在 (100,80) 已属离屏
+        screens([SECONDARY])
+        DataTableDialog._instance = None
+        series = pd.Series([1.0, 2.0])
+        dlg = DataTableDialog.popup("sig_a", series, parent=host)
+        try:
+            qapp.processEvents()
+            assert host.data_table_geometry == saved_offscreen_blob
+            assert SECONDARY.contains(dlg.frameGeometry())
+            dlg.hide()
+            screens([PRIMARY])
+            host.setGeometry(100, 100, 600, 400)
+            DataTableDialog.popup("sig_a", series, parent=host)
+            qapp.processEvents()
+            assert PRIMARY.contains(dlg.frameGeometry())
+        finally:
+            dlg.set_skip_close_confirmation(True)
+            dlg.close()
+            DataTableDialog._instance = None
+            dlg.deleteLater()
+            flush_deferred_deletes()
+
+    def test_log_window_close_writes_once_and_skips_minimized(
+        self, screens, hosts, app_settings, monkeypatch, qapp
+    ):
+        writes = []
+        orig_set = app_settings.set_log_window_geometry
+
+        def spy_set(blob):
+            writes.append(blob)
+            return orig_set(blob)
+
+        monkeypatch.setattr(app_settings, "set_log_window_geometry", spy_set)
+        monkeypatch.setattr("src.core.settings.AppSettings", lambda: app_settings)
+        LogWindow._instance = None
+        host = hosts(QRect(100, 100, 600, 400))
+        win = LogWindow.get_instance(host)
+        try:
+            win.show()
+            qapp.processEvents()
+            writes.clear()
+            win.close()
+            qapp.processEvents()
+            assert len(writes) == 1
+
+            writes.clear()
+            win.show()
+            win.showMinimized()
+            qapp.processEvents()
+            win._save_geometry()
+            assert writes == []
+        finally:
+            win.hide()
+            LogWindow._instance = None
+            win.deleteLater()
+            flush_deferred_deletes()

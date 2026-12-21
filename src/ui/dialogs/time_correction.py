@@ -67,13 +67,25 @@ class TimeCorrectionDialog(QDialog):
             self, geom, allow_maximized=False
         ):
             return
+        # 离屏快照经 restoreGeometry 失败后可能残留异常尺寸，居中前重新按布局定尺。
+        self.adjustSize()
         window_placement.center_window_on_parent(self, parent)
 
     def values(self):
         return self.factor_spin.value(), self.offset_spin.value()
 
-    def closeEvent(self, event):
+    def _save_geometry(self) -> None:
+        if self.isMinimized():
+            return
         parent = self.parent()
         if parent is not None:
             parent.time_correction_geometry = self.saveGeometry()
+
+    def done(self, result):
+        # 确定/取消/Esc 走 done() → hide()，不触发 closeEvent。
+        self._save_geometry()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._save_geometry()
         super().closeEvent(event)

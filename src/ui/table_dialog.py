@@ -444,7 +444,8 @@ class DataTableDialog(QMainWindow):
 
         dlg = cls._instance
         dlg._ensure_loader_consistent()
-        dlg.save_geom()
+        if dlg.isVisible():
+            dlg.save_geom()
         if dlg.has_column(var_name):
             # 变量已存在：在 tab 模式下切换到对应 tab
             if dlg._tab_mode:
@@ -458,9 +459,10 @@ class DataTableDialog(QMainWindow):
                 if (dlg.main_view and not dlg._tab_mode)
                 else None
             )
-            dlg.load_geom()
             dlg._add_variable_to_table(var_name, data)  # 使用内部函数
 
+        if not dlg.isVisible() and not dlg.isMinimized():
+            dlg.load_geom()
         # 最小化窗口 show() 不会恢复（Qt 语义），必须 showNormal。否则入口
         # 再点只会把已最小化的窗口再 show 一次，用户找不到窗口。
         if dlg.isMinimized():
@@ -501,7 +503,8 @@ class DataTableDialog(QMainWindow):
 
         dlg = cls._instance
         dlg._ensure_loader_consistent()
-        dlg.save_geom()
+        if dlg.isVisible():
+            dlg.save_geom()
         dlg.load_geom()
         dlg.show()
         if dlg.isMinimized():
@@ -2327,6 +2330,8 @@ class DataTableDialog(QMainWindow):
         if self.isVisible():
             return
         if self._geometry_initialized:
+            # 隐藏复用期间可能拔掉副屏：只校验当前屏幕有效性，不重复 restoreGeometry。
+            window_placement.ensure_window_on_screen(self, self.parent())
             return
         self._init_initial_geometry()
 
