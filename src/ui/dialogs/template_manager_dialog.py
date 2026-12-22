@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QMessageBox,
     QFileDialog,
-    QSplitter,
+    QFrame,
+    QScrollArea,
+    QWidget,
 )
 from src.core.template_manager import TemplateManager
 from src.core.template_models import (
@@ -34,6 +36,13 @@ from src.ui.table_selection import select_table_row
 
 
 logger = get_logger(__name__)
+
+
+# 详情区按 9 行头部 + 最多 6 行页面摘要 + 1 行“共 N 页”预留高度
+_TABLE_MIN_HEIGHT = 120
+_DETAILS_VISIBLE_LINES = 16
+_DETAILS_VERTICAL_PADDING = 8
+_DETAILS_HEIGHT_CAP_RATIO = 0.5
 
 
 class _ProportionalTable(QTableWidget):
@@ -90,9 +99,6 @@ class TemplateManagerDialog(QDialog):
         search_layout.addWidget(self._search_edit)
         layout.addLayout(search_layout)
 
-        # 分割器
-        splitter = QSplitter(Qt.Orientation.Vertical)
-
         # 模板列表（名称/页数/变量数/子图数/时间 按比例自适应列宽）
         self._table = _ProportionalTable(ratios=[3, 1, 1, 1, 3])
         self._table.setColumnCount(5)
@@ -111,15 +117,39 @@ class TemplateManagerDialog(QDialog):
         # 显式接管选中项绘制：Win11 原生样式会给每个选中单元格左缘画
         # 1px 强调色竖条（压在文字上），见 theme.TABLE_SELECTION_QSS
         self._table.setStyleSheet(theme.table_selection_qss())
-        splitter.addWidget(self._table)
+        self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
+        layout.addWidget(self._table, 1)
 
-        # 详情面板
+        # 详情面板：固定高度的滚动区，内容再长也不挤压表格
+        self._details_scroll = QScrollArea()
+        self._details_scroll.setWidgetResizable(True)
+        self._details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._details_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._details_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._details_scroll.setStyleSheet(theme.transparent_scroll_style())
+        self._details_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._details_scroll.setFixedHeight(self._details_panel_height())
+
+        details_content = QWidget()
+        details_layout = QVBoxLayout(details_content)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(0)
         self._details_label = QLabel("选中: -")
         self._details_label.setWordWrap(True)
-        splitter.addWidget(self._details_label)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter)
+        self._details_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        details_layout.addWidget(self._details_label)
+        self._details_scroll.setWidget(details_content)
+        # setWidget 会把内容控件强制改成 autoFillBackground=True，macOS 上
+        # 会刷成窗口灰；和视口一起关掉，让透明样式表下的底色透出来。
+        self._details_scroll.viewport().setAutoFillBackground(False)
+        details_content.setAutoFillBackground(False)
+        layout.addWidget(self._details_scroll, 0)
 
         # 按钮栏
         button_layout = QHBoxLayout()
@@ -147,6 +177,36 @@ class TemplateManagerDialog(QDialog):
         for button in self._selection_buttons():
             button.setToolTip("先在列表中选中一个模板")
         self._refresh_selection_actions()
+
+    def _details_panel_height(self) -> int:
+        """详情区固定高度：按 16 行代表性中文样本在当前继承字体下估算。
+
+        主字体的 lineSpacing 低于中文回退字体实际行高，必须用同字体探针量
+        样本高度，不能按字体度量直接相乘。高度只在构造时算一次，上限为
+        对话框当前高度的 50%，大字体/高 DPI 下余下由内部滚动条承担。
+        """
+        lines = [
+            "选中: 模板名称",
+            "",
+            "描述: 模板描述内容",
+            "",
+            "创建时间: 0000-00-00 00:00",
+            "更新时间: 0000-00-00 00:00",
+            "",
+            "页数: 7（当前页: 页面标题）",
+            "页面:",
+        ]
+        # 剩余行数由 6 行页面摘要 + 1 行“共 N 页”占满
+        for index in range(1, _DETAILS_VISIBLE_LINES - len(lines)):
+            lines.append(f"  {index}. 页面标题 · 4×4 · 4 个子图")
+        lines.append("  … 共 7 页")
+
+        probe = QLabel("\n".join(lines))
+        probe.setFont(self.font())
+        probe.setWordWrap(False)
+        raw = probe.sizeHint().height() + _DETAILS_VERTICAL_PADDING
+        cap = max(1, int(self.height() * _DETAILS_HEIGHT_CAP_RATIO))
+        return min(raw, cap)
 
     def _selection_buttons(self) -> list:
         """作用对象是"某一个模板"、因此必须先选中一项的按钮。"""
@@ -232,13 +292,19 @@ class TemplateManagerDialog(QDialog):
         if selected_row is None:
             self._selected_template_id = None
             self._table.clearSelection()
-            self._details_label.setText("选中: -")
+            self._set_details_text("选中: -")
             self._refresh_selection_actions()
             return
 
         select_table_row(self._table, selected_row)
         # 行号没变时 selectRow 不发信号，原地改名就没人刷新详情
         self._on_selection_changed()
+
+    def _set_details_text(self, text: str):
+        """更新详情文案并把滚动条复位到顶部，切换模板总从开头展示。"""
+        self._details_label.setText(text)
+        self._details_scroll.verticalScrollBar().setValue(0)
+        self._details_scroll.horizontalScrollBar().setValue(0)
 
     def _on_selection_changed(self):
         """选择变化时更新详情"""
@@ -249,12 +315,12 @@ class TemplateManagerDialog(QDialog):
             self._selected_template_id = template_id
             template = self._template_manager.get_template(template_id)
             if template:
-                self._details_label.setText(self._details_text(template))
+                self._set_details_text(self._details_text(template))
                 self._refresh_selection_actions()
                 return
 
         self._selected_template_id = None
-        self._details_label.setText("选中: -")
+        self._set_details_text("选中: -")
         self._refresh_selection_actions()
 
     # ------------------------------------------------------------------
