@@ -20,6 +20,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, Qt, QTimer, QRect, Signal
 from PySide6.QtGui import QColor, QPen
 
+from src.core import config as config_module
 from src.core.config import safe_qt_op
 from src.core.keyword_match import KeywordMatcher
 from src.ui import theme
@@ -210,6 +211,9 @@ class VariableSearchBar(QWidget):
             plot_widget.curves_changed.connect(self._on_curves_changed)
 
         self._filtered: list[str] = []
+        # 异步添加读取中的变量集合（Phase 2 2B-2）：候选显示「读取中…」后缀，
+        # 结果到达/失败/过期/重载后由 coordinator 或 update_data_source 清理
+        self._pending: set[str] = set()
         # 输入来源标志：键盘 Enter 添加后选中下一个可选项；鼠标单击添加后保持当前位置
         self._last_input_was_mouse = False
 
@@ -363,6 +367,7 @@ class VariableSearchBar(QWidget):
         - 键盘 Enter：标记更新后从被操作项往后选中下一个未添加项
         - 鼠标单击：标记更新后保持当前位置（滚动条与选中完全不动）
         """
+        self._pending.discard(var_name)
         self._update_existing_marks()
         if not self._last_input_was_mouse:
             self._select_next_unadded(from_var=var_name)
@@ -377,6 +382,25 @@ class VariableSearchBar(QWidget):
         Args:
             var_name: 刚被移除的变量名
         """
+        self._pending.discard(var_name)
+        self._update_existing_marks()
+
+    def is_pending(self, var_name: str) -> bool:
+        """变量是否处于异步读取中（Phase 2 2B-2 加载态）。"""
+        return var_name in self._pending
+
+    def mark_pending(self, var_name: str):
+        """标记异步读取中：候选追加「读取中…」后缀，不重建列表/不改排序。"""
+        if not var_name or var_name in self._pending:
+            return
+        self._pending.add(var_name)
+        self._update_existing_marks()
+
+    def clear_pending(self, var_name: str):
+        """清理读取中标记（成功/失败/重复/过期/取消/重载所有出口共用）。"""
+        if var_name not in self._pending:
+            return
+        self._pending.discard(var_name)
         self._update_existing_marks()
 
     def reset_session(self):
@@ -426,6 +450,8 @@ class VariableSearchBar(QWidget):
         self._validity = dict(validity) if validity else {}
         # 全为 -2（未知）时不显示色块，与 variable_list._all_validity_unknown 一致
         self._all_validity_unknown = all(v == -2 for v in self._validity.values())
+        # 数据源已替换：旧数据上的读取中标记一并清理（coordinator 失效也会清）
+        self._pending.clear()
         self._refresh_list()
 
     # ---------------- 防抖与刷新 ----------------
@@ -543,7 +569,10 @@ class VariableSearchBar(QWidget):
         if unit:
             text = f"{text} ({unit})"
         if is_existing:
+            # 已添加样式优先；pending 与 existing 互斥（pending 变量尚未进 curves）
             text = f"{text} (已添加)"
+        elif var_name in self._pending:
+            text = f"{text}{config_module.PLOT_ADD_SEARCH_PENDING_SUFFIX}"
         return text
 
     def _display_name(self, var_name: str) -> str:
@@ -577,9 +606,12 @@ class VariableSearchBar(QWidget):
             var_name = item.data(Qt.ItemDataRole.UserRole)
             was_existing = bool(item.data(Qt.ItemDataRole.UserRole + 2))
             is_existing = var_name in existing
-            if was_existing == is_existing:
+            was_pending = bool(item.data(Qt.ItemDataRole.UserRole + 3))
+            is_pending = var_name in self._pending
+            if was_existing == is_existing and was_pending == is_pending:
                 continue
             item.setData(Qt.ItemDataRole.UserRole + 2, is_existing)
+            item.setData(Qt.ItemDataRole.UserRole + 3, is_pending)
             item.setText(self._build_display_text(var_name, is_existing))
 
     def _select_next_unadded(self, from_var: str | None = None):
@@ -638,6 +670,7 @@ class VariableSearchBar(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, var_name)
             item.setData(Qt.ItemDataRole.UserRole + 1, valid)
             item.setData(Qt.ItemDataRole.UserRole + 2, is_existing)
+            item.setData(Qt.ItemDataRole.UserRole + 3, var_name in self._pending)
             # 已添加项不再禁用：保持可选可激活，点击/Enter 触发移除（与添加逻辑对称）
             # 视觉上仍通过委托灰色斜体 + "(已添加)" 后缀区分
 

@@ -2039,10 +2039,10 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
     ) -> bool:
         """绘制变量到图表 → 委托到 PlotDataManager
 
-        ``quiet=True`` 供 reload/模板套用等程序化批量路径使用：失败不弹
+        quiet=True 供 reload/模板套用等程序化批量路径使用：失败不弹
         模态框（调用方负责降级为占位并汇总播报），只落日志。
-        ``scene=False`` 供非活动页数据重建（暂存区退回原图）：空图首绘
-        跳过场景尾，收尾交给 ``_finalize_batch_add(scene=False)``。
+        scene=False 供非活动页数据重建（暂存区退回原图）：空图首绘
+        跳过场景尾，收尾交给 _finalize_batch_add(scene=False)。
         """
         success = self._plot_data_manager.plot_variable(
             var_name,
@@ -2051,6 +2051,32 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             quiet=quiet,
             scene=scene,
         )
+        return self._finish_plot_variable_wrapper(success)
+
+    def plot_variable_prepared(
+        self,
+        prepared,
+        *,
+        show_duplicate_warning: bool = True,
+        preferred_color: str | None = None,
+        quiet: bool = False,
+        scene: bool = True,
+    ) -> bool:
+        """用 PreparedVariableData 首绘/追加（异步提交路径，不重跑准备）。
+
+        信号语义与 plot_variable 包装层完全一致：仅首绘分支 emit
+        curves_changed；成功后 notify_source_candidate("曲线")。
+        """
+        success = self._plot_data_manager.plot_prepared_variable(
+            prepared,
+            show_duplicate_warning=show_duplicate_warning,
+            preferred_color=preferred_color,
+            quiet=quiet,
+            scene=scene,
+        )
+        return self._finish_plot_variable_wrapper(success)
+
+    def _finish_plot_variable_wrapper(self, success: bool) -> bool:
         # 仅首绘分支 emit（委托给 add_variable_to_plot 时由后者 emit，避免双 emit）；
         # 批量搬运窗口内抑制逐条 emit，由 _transfer_curves 收尾统一发一次
         if (
@@ -2153,18 +2179,24 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
     def add_variable_to_plot(self, var_name: str, x_values: np.ndarray = None, y_values: np.ndarray = None,
                              y_format: str = None, skip_existence_check: bool = False,
                              show_duplicate_warning: bool = True, preferred_color: str | None = None,
-                             quiet: bool = False, announce_step: bool = True) -> bool:
+                             quiet: bool = False, announce_step: bool = True,
+                             initial_mode: str | None = None,
+                             original_index: np.ndarray | None = None) -> bool:
         """添加变量到多曲线绘图 → 委托到 MultiCurveManager
 
-        ``quiet=True`` 供 reload/模板套用等程序化批量路径使用：失败不弹
+        quiet=True 供 reload/模板套用等程序化批量路径使用：失败不弹
         模态框（调用方负责降级为占位并汇总播报），只落日志。
-        ``announce_step=False`` 供程序化重建（_recreate_curve）抑制
+        announce_step=False 供程序化重建（_recreate_curve）抑制
         枚举自动阶梯的状态栏播报。
+        initial_mode / original_index 仅供异步提交内部传入 prepared 数据，
+        跳过 decide_initial_draw_mode 与 x 反算；公共调用默认 None 行为不变。
         """
         success = self._multi_curve_manager.add_variable_to_plot(
             var_name, x_values, y_values, y_format,
             skip_existence_check, show_duplicate_warning, preferred_color,
             quiet=quiet, announce_step=announce_step,
+            initial_mode=initial_mode,
+            original_index=original_index,
         )
         # 仅成功添加才 emit；批量窗口内抑制逐条 emit，由批量收尾统一
         # 发一次（Blocking 2：避免 N 条曲线 ≈3N 次 legend/编辑器重建）

@@ -13,6 +13,7 @@ PlotDataManager - 绘图和数据管理（统一版）
 from __future__ import annotations
 import contextlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -73,6 +74,373 @@ def _lru_cache_put(cache: OrderedDict, key: str, value: tuple) -> None:
             cache.popitem(last=False)
     cache[key] = value
 
+
+@dataclass
+class PreparedVariableData:
+    """纯数据准备结果（Phase 2 2B-1 / 计划 §3.2）。
+
+    不含 QWidget/loader/Page 引用，可跨线程经 Qt queued signal 传递：
+    worker 只填字段；缓存写入（value_cache/_enum_text_maps）由 UI 线程提交时
+    通过 PlotDataManager._commit_formatted_cache 按同步顺序执行。
+    """
+
+    var_name: str
+    ok: bool = False
+    error_msg: str = ""
+    # 写 value_cache 的原始值（保持同步类型：pd.Series / ndarray）
+    y_values: Any = None
+    y_format: str = ""
+    # 最终 plot 用 y（dtype 转换/哨兵替换/全 NaN 检查之后）
+    y_array: np.ndarray | None = None
+    # loader 返回的时间轴，已截断到 len(y_array)
+    x_array: np.ndarray | None = None
+    # 枚举文本映射（UI 提交写 _enum_text_maps）
+    text_map: dict | None = None
+    unit: str = ""
+    # decide_draw_mode(meta, y_format) 结果，提交时替代 decide_initial_draw_mode
+    draw_mode: str = DRAW_MODE_AUTO
+    float32_safe: bool = False
+    abs_max: float | None = None
+    from_value_cache: bool = False
+    # 同步 _format_raw_values 曾成功写缓存（即使后续 all-NaN 等判定失败）
+    cache_write: bool = False
+    n_points: int = 0
+    approx_bytes: int = 0
+    # 错误分类："" | "invalid" | "loader_closed" | "exception"（stale 判定辅助）
+    error_kind: str = ""
+
+
+def _datetime_to_unix_seconds(series: Any) -> Any:
+    """将 datetime Series 转换为 Unix 时间戳（秒，float64 精度）。"""
+    dtype_str = str(series.dtype)
+    if "ns" in dtype_str:
+        return (series.astype("int64") / 10 ** 9).astype("float64")
+    elif "us" in dtype_str:
+        return (series.astype("int64") / 10 ** 6).astype("float64")
+    elif "ms" in dtype_str:
+        return (series.astype("int64") / 10 ** 3).astype("float64")
+    elif "[s]" in dtype_str:
+        return series.astype("int64").astype("float64")
+    else:
+        raise ValueError(f"Unsupported datetime dtype: {series.dtype}")
+
+
+def _format_raw_values_pure(
+    var_name: str,
+    raw_values,
+    text_map,
+    time_channels_info: dict | None,
+) -> tuple[Any, str | None, bool, dict | None]:
+    """_format_raw_values 的纯逻辑部分（不触碰 pw / 缓存）。
+
+    Returns:
+        (y_values, y_format, wrote_cache, enum_text_map)
+        wrote_cache=True 表示同步路径此时会写入 value_cache（text_map 时同时
+        写入 _enum_text_maps），即使后续 _prepare_plot_data_ex 因 all-NaN 等
+        判定失败，该副作用也应保持一致（复审 N4）。
+    """
+    import pandas as pd
+
+    if text_map:
+        return raw_values, "enum", True, text_map
+
+    dtype_kind = raw_values.dtype.kind
+    y_values = None
+    y_format = "number"
+
+    if dtype_kind in "iuf":
+        y_values = raw_values
+    elif dtype_kind == "b":
+        y_values = raw_values.astype(np.int32)
+    elif time_channels_info and var_name in time_channels_info:
+        fmt = time_channels_info[var_name]
+        try:
+            if fmt.startswith("%H:%M:%S"):
+                times = pd.to_datetime(raw_values, format=fmt, errors="coerce")
+                today = pd.Timestamp.today().normalize()
+                time_deltas = times - times.dt.normalize()
+                dt_values = today + time_deltas
+                y_values = _datetime_to_unix_seconds(dt_values)
+                y_format = "s"
+            else:
+                dt_values = pd.to_datetime(raw_values, format=fmt, errors="coerce")
+                y_values = _datetime_to_unix_seconds(dt_values)
+                y_format = "date"
+        except (ValueError, TypeError):
+            return None, None, False, None
+    else:
+        try:
+            numeric_values = pd.to_numeric(raw_values, errors="coerce")
+        except Exception:
+            numeric_values = None
+
+        if numeric_values is not None:
+            finite_mask = np.isfinite(
+                numeric_values.to_numpy(dtype=np.float64)
+            )
+            if finite_mask.any():
+                y_values = numeric_values
+            else:
+                return None, None, False, None
+        else:
+            return None, None, False, None
+
+    if y_values is None:
+        return None, None, False, None
+    return y_values, y_format, True, None
+
+
+def _resolve_draw_mode_from_loader(loader, var_name: str, y_format: str = "") -> str:
+    """按 loader 元数据判定绘制方式（与 decide_initial_draw_mode 逐字同口径）。
+
+    提交路径直接用 PreparedVariableData.draw_mode，不再重跑本函数；
+    仅在准备阶段调用一次（元数据无锁快路径）。
+    """
+    try:
+        get_meta = getattr(loader, "get_metadata", None)
+        if get_meta is None:
+            return DRAW_MODE_AUTO
+        meta = get_meta(var_name)
+    except Exception:
+        return DRAW_MODE_AUTO
+    return decide_draw_mode(meta, y_format or "")
+
+
+def _get_x_data_for_variable(y_len: int) -> np.ndarray:
+    return np.arange(1, y_len + 1, dtype=np.float32)
+
+
+def _get_x_for_xy_loader_pure(loader, var_name: str):
+    """value_cache 命中时只为 x 取数（与 PlotDataManager._get_x_for_xy_loader 同口径）。"""
+    get_gi = getattr(loader, "get_var_group_index", None)
+    get_time = getattr(loader, "get_group_time_array", None)
+    if callable(get_gi) and callable(get_time):
+        group_index = get_gi(var_name)
+        return get_time(group_index)
+    x_array, _, _, _ = loader.get_xy_arrays(var_name)
+    return x_array
+
+
+def _resolve_y_pure(
+    loader,
+    var_name: str,
+    *,
+    time_channels_info: dict | None,
+    data_frame,
+    cached_y: tuple | None,
+) -> tuple[Any, str | None, Any, bool, dict | None, str]:
+    """y 值解析纯逻辑（不写 value_cache/_enum_text_maps，不触碰 pw）。
+
+    Returns:
+        (y_values, y_format, x_from_xy, wrote_cache, enum_text_map, unit)
+    """
+    import pandas as pd
+
+    if cached_y is not None:
+        y_values, y_format = cached_y
+        return y_values, y_format, None, False, None, ""
+
+    get_xy_arrays = getattr(loader, "get_xy_arrays", None) if loader is not None else None
+    if callable(get_xy_arrays):
+        x_array, raw_y, unit, text_map = get_xy_arrays(var_name)
+        raw_values = pd.Series(raw_y, name=var_name)
+        y_values, y_format, wrote, enum_map = _format_raw_values_pure(
+            var_name, raw_values, text_map, time_channels_info
+        )
+        return y_values, y_format, x_array, wrote, enum_map, unit
+
+    if is_grouped_loader(loader):
+        raw_values = loader.get_series(var_name)
+    else:
+        raw_values = data_frame[var_name]
+
+    text_map = None
+    if (
+        loader is not None
+        and hasattr(loader, "get_value_from_name")
+        and is_grouped_loader(loader)
+    ):
+        try:
+            _, _, _, text_map = loader.get_value_from_name(var_name)
+        except KeyError:
+            pass  # var_name 无枚举映射，继续正常取值流程
+
+    y_values, y_format, wrote, enum_map = _format_raw_values_pure(
+        var_name, raw_values, text_map, time_channels_info
+    )
+    return y_values, y_format, None, wrote, enum_map, ""
+
+
+def prepare_xy_core(
+    loader,
+    var_name: str,
+    *,
+    time_channels_info: dict | None = None,
+    cached_y: tuple | None = None,
+    data_frame=None,
+) -> PreparedVariableData:
+    """纯准备核心（Phase 2 2B-1 / 计划 §6.2）：不接收 pw、不写 UI 缓存。
+
+    与同步 _prepare_plot_data_ex 共用同一套规则/文案：value_cache 命中走
+    cached_y（x 经 loader 时间缓存读取，不读 y）；冷路径走 get_xy_arrays；
+    非 xy loader 回退 get_series/pw.data + get_value_from_name 的原序列完全
+    保留（由调用方传入 data_frame）。输出 PreparedVariableData 携带最终
+    plot 用 x/y/dtype/float32_safe/abs_max 与 draw_mode。
+    """
+    import pandas as pd
+
+    time_info = time_channels_info or {}
+    from_cache = cached_y is not None
+    # 记录格式化阶段已产生的缓存副作用（即使后续失败也要对齐同步缓存语义）
+    fmt_y_values: Any = None
+    fmt_y_format = ""
+    fmt_write = False
+    fmt_text_map: dict | None = None
+    try:
+        y_values, y_format, x_from_xy, wrote, enum_map, unit = _resolve_y_pure(
+            loader,
+            var_name,
+            time_channels_info=time_info,
+            data_frame=data_frame,
+            cached_y=cached_y,
+        )
+        fmt_y_values = y_values
+        fmt_y_format = y_format or ""
+        fmt_write = bool(wrote)
+        fmt_text_map = enum_map
+
+        def _invalid(message: str) -> PreparedVariableData:
+            return PreparedVariableData(
+                var_name=var_name,
+                ok=False,
+                error_msg=message,
+                y_values=fmt_y_values,
+                y_format=fmt_y_format if (wrote or from_cache) else "",
+                text_map=fmt_text_map,
+                from_value_cache=from_cache,
+                cache_write=fmt_write,
+                error_kind="invalid",
+            )
+
+        if y_values is None or len(y_values) == 0:
+            return _invalid(f"变量 {var_name} 没有有效数据")
+
+        if isinstance(y_values, pd.Series):
+            array_source = y_values.to_numpy()
+            safety_source = y_values
+        else:
+            array_source = np.asarray(y_values)
+            safety_source = array_source
+
+        float32_safe, abs_max = _evaluate_float32_safety(safety_source)
+        is_time_data = bool(abs_max is not None and abs_max > 1e8)
+        prefer_float64 = is_time_data or not float32_safe
+        target_dtype = np.float64 if prefer_float64 else np.float32
+
+        conversion_fallback = False
+        try:
+            if isinstance(y_values, pd.Series):
+                y_array = y_values.to_numpy(dtype=target_dtype)
+            else:
+                y_array = np.asarray(array_source, dtype=target_dtype)
+        except (OverflowError, ValueError, TypeError):
+            conversion_fallback = True
+            if isinstance(y_values, pd.Series):
+                y_array = y_values.to_numpy(dtype=np.float64)
+            else:
+                y_array = np.asarray(array_source, dtype=np.float64)
+
+        if target_dtype == np.float32 and np.any(np.isinf(y_array)):
+            if isinstance(y_values, pd.Series):
+                y_array = y_values.to_numpy(dtype=np.float64)
+            else:
+                y_array = np.asarray(array_source, dtype=np.float64)
+
+        # 过滤 CAN/Automotive 哨兵值（约 -2^127 ≈ -1.7e38，表示"无效"信号状态）
+        SENTINEL_THRESHOLD = -1e30
+        sentinel_replaced = False
+        if y_array.dtype.kind == "f":
+            sentinel_mask = y_array < SENTINEL_THRESHOLD
+            if np.any(sentinel_mask):
+                sentinel_replaced = True
+                sentinel_count = int(np.sum(sentinel_mask))
+                logger.debug(
+                    "变量 %s 检测到 %d 个哨兵值（< %.1e），已替换为 NaN",
+                    var_name,
+                    sentinel_count,
+                    SENTINEL_THRESHOLD,
+                )
+                y_array = y_array.copy()
+                y_array[sentinel_mask] = np.nan
+
+        if np.all(np.isnan(y_array)):
+            return _invalid(f"变量 {var_name} 的数据全为无效值")
+
+        # x 解析：带 get_xy_arrays 的 loader 冷路径随 y 一次取到 x；value_cache
+        # 命中/仅缺 x 时走时间缓存（不重读 y）；其余 loader 完全沿用原回退口径。
+        if x_from_xy is not None:
+            x_array = x_from_xy
+        elif callable(getattr(loader, "get_xy_arrays", None)):
+            try:
+                x_array = _get_x_for_xy_loader_pure(loader, var_name)
+            except KeyError:
+                x_array = _get_x_data_for_variable(len(y_array))
+        elif (
+            loader is not None
+            and hasattr(loader, "get_value_from_name")
+        ):
+            try:
+                x_array, _, _, _ = loader.get_value_from_name(var_name)
+            except KeyError:
+                x_array = _get_x_data_for_variable(len(y_array))
+        else:
+            x_array = _get_x_data_for_variable(len(y_array))
+        x_array = x_array[: len(y_array)]
+
+        if sentinel_replaced or conversion_fallback:
+            float32_safe_plot, abs_max_plot = _evaluate_float32_safety(y_array)
+        else:
+            float32_safe_plot, abs_max_plot = float32_safe, abs_max
+
+        draw_mode = _resolve_draw_mode_from_loader(loader, var_name, y_format or "")
+        n_points = int(len(y_array))
+        approx_bytes = int(y_array.nbytes + (x_array.nbytes if x_array is not None else 0))
+        return PreparedVariableData(
+            var_name=var_name,
+            ok=True,
+            y_values=fmt_y_values,
+            y_format=fmt_y_format,
+            y_array=y_array,
+            x_array=x_array,
+            text_map=fmt_text_map,
+            unit=unit,
+            draw_mode=draw_mode,
+            float32_safe=float32_safe_plot,
+            abs_max=abs_max_plot,
+            from_value_cache=from_cache,
+            cache_write=fmt_write,
+            n_points=n_points,
+            approx_bytes=approx_bytes,
+        )
+    except Exception as e:
+        closed = bool(getattr(loader, "_closed", False))
+        kind = "loader_closed" if closed else "exception"
+        if isinstance(e, KeyError) and "已关闭" in str(e):
+            kind = "loader_closed"
+        logger.warning("准备绘图数据时出错: %s", e, exc_info=True)
+        return PreparedVariableData(
+            var_name=var_name,
+            ok=False,
+            error_msg=f"处理数据时出错: {str(e)}",
+            y_values=fmt_y_values,
+            y_format=fmt_y_format if (fmt_write or from_cache) else "",
+            text_map=fmt_text_map,
+            from_value_cache=from_cache,
+            cache_write=fmt_write,
+            error_kind=kind,
+        )
+
+
 class PlotDataManager:
     """负责绘图和数据管理（统一路径：始终写入 curves 字典）"""
 
@@ -86,8 +454,8 @@ class PlotDataManager:
 
         O(1) 元数据查表（decide_draw_mode），不扫描数据：loader 无
         get_metadata（CSV/Excel）恒 'auto'；查询异常按 'auto' 兜底，
-        不让绘制方式判定影响加曲线主流程。判定规则与保守边界见
-        src/core/data_types.py::decide_draw_mode。
+        不让绘制方式判定影响加曲线主流程。提交路径现在直接使用
+        PreparedVariableData.draw_mode，不再重跑本函数。
         """
         try:
             loader = (
@@ -95,13 +463,9 @@ class PlotDataManager:
                 if getattr(pw, "plot_context", None) is not None
                 else None
             )
-            get_meta = getattr(loader, "get_metadata", None)
-            if get_meta is None:
-                return DRAW_MODE_AUTO
-            meta = get_meta(var_name)
         except Exception:
             return DRAW_MODE_AUTO
-        return decide_draw_mode(meta, y_format or "")
+        return _resolve_draw_mode_from_loader(loader, var_name, y_format)
 
     @property
     def pw(self) -> Any:
@@ -120,256 +484,97 @@ class PlotDataManager:
         quiet: bool = False,
         scene: bool = True,
     ) -> bool:
-        """绘制变量到图表（统一版）
-    
-        空 plot 时创建首条曲线（色板首色）写入 curves 字典；
-        已有曲线时转交 add_variable_to_plot 路径。
+        """绘制变量到图表（统一版，同步入口，返回 bool）。
 
-        ``preferred_color`` 供模板应用/占位复活指定首绘颜色（缺省色板首色，向后兼容）。
-        首绘分支同样接住失效占位复活：变量在 ``invalid_curves`` 中时取其颜色与
-        可见性偏好复活（§4.1），保证"手动添加同名变量 = 显式复活（同色）"。
-    
-        Args:
-            var_name: 要绘制的变量名称
-            show_duplicate_warning: 是否显示重复变量警告
-            preferred_color: 首绘指定颜色（None 时按占位/色板首色规则）
-            quiet: 程序化批量路径（reload/模板套用）传 True：失败不弹
-                模态框，只落日志（调用方负责降级为占位并汇总播报）
-            scene: ``False`` 供非活动页的数据重建（暂存区退回原图）使用：
-                空图首绘跳过游标/标签/bounds/密度/minXRange 等场景尾，
-                由 ``_finalize_batch_add(scene=False)`` 静默收尾；数据与
-                Y 范围照常写入。已有曲线分支仍由 ``_batch_adding`` 守卫。
-    
-        Returns:
-            bool: 绘制是否成功
+        同步路径 = 校验 → 纯准备核心（_prepare_plot_data_for_commit：内部
+        调用 prepare_xy_core 并按调用线程写缓存）→ plot_prepared_variable。
+        外部行为/错误文案/信号时机与重构前逐位一致。
+
+        preferred_color 供模板应用/占位复活指定首绘颜色（缺省色板首色）。
+        首绘分支同样接住失效占位复活：变量在 invalid_curves 中时取其颜色与
+        可见性偏好复活（§4.1）。quiet / scene 语义同前。
         """
         pw = self.pw
         logger.debug(
             "[PLOT_VAR] plot_variable 入口: var_name=%s, 当前 curves=%s",
             var_name, list(pw.curves.keys()),
         )
-    
+
         is_valid, error_msg = self._validate_plot_data(var_name)
         if not is_valid:
             if quiet:
                 logger.warning("[PLOT_VAR] 校验失败（quiet）: %s — %s", var_name, error_msg)
             else:
                 from PySide6.QtWidgets import QMessageBox
-    
+
                 QMessageBox.warning(pw, "错误", error_msg)
             return False
-    
-        (
-            success,
-            error_msg,
-            x_array,
-            y_array,
-            y_format,
-            safe_for_float32,
-            abs_max_plot,
-        ) = self._prepare_plot_data_ex(var_name)
-        if not success:
+
+        prepared = self._prepare_plot_data_for_commit(var_name)
+        return self.plot_prepared_variable(
+            prepared,
+            show_duplicate_warning=show_duplicate_warning,
+            preferred_color=preferred_color,
+            quiet=quiet,
+            scene=scene,
+        )
+
+    def plot_prepared_variable(
+        self,
+        prepared: PreparedVariableData,
+        *,
+        show_duplicate_warning: bool = True,
+        preferred_color: str | None = None,
+        quiet: bool = False,
+        scene: bool = True,
+    ) -> bool:
+        """应用 PreparedVariableData 绘制（不重跑 loader / 准备 / 安全评估）。
+
+        缓存写入（value_cache/_enum_text_maps）由调用方在 UI 线程先经
+        _commit_formatted_cache 完成；本函数只消费 prepared 的 x/y/dtype/
+        draw_mode/float32_safe/abs_max。首绘与已有曲线分支按提交时的
+        pw.curves 当前内容决定（与同步 plot_variable 一致）。
+        """
+        pw = self.pw
+        var_name = prepared.var_name
+        if not prepared.ok:
             if quiet:
-                logger.warning("[PLOT_VAR] 备数据失败（quiet）: %s — %s", var_name, error_msg)
+                logger.warning(
+                    "[PLOT_VAR] 备数据失败（quiet）: %s — %s",
+                    var_name, prepared.error_msg,
+                )
             else:
                 from PySide6.QtWidgets import QMessageBox
-    
-                QMessageBox.warning(pw, "错误", error_msg)
+
+                QMessageBox.warning(pw, "错误", prepared.error_msg)
             return False
-    
+
         try:
             # 已有曲线时，转交 add_variable_to_plot 路径（由后者负责 emit curves_changed
-            # 与占位复活）
+            # 与占位复活）；draw_mode 使用 prepared，禁止重跑 decide_initial_draw_mode
             if pw.curves:
-                x_values = pw.offset + pw.factor * x_array
+                x_values = pw.offset + pw.factor * prepared.x_array
                 return pw.add_variable_to_plot(
                     var_name,
                     x_values,
-                    y_array,
-                    y_format,
+                    prepared.y_array,
+                    prepared.y_format,
                     show_duplicate_warning=show_duplicate_warning,
                     preferred_color=preferred_color,
                     quiet=quiet,
+                    initial_mode=prepared.draw_mode,
+                    original_index=prepared.x_array,
                 )
-    
-            # === 统一路径：始终写入 curves 字典 ===
-            # 占位复活：curves 为空但可能存在同名失效占位，取出其颜色/可见性偏好
+
             revive_ref = self._consume_invalid_ref(var_name)
-            if scene:
-                pw._clear_cursor_items(hide_only=False)
-            else:
-                # 隐藏页只建数据层；游标 item 由切页 restore_scene 统一补建
-                pw.mark_dirty_for_activation()
-            self._safe_clear_plot_items()
-            pw.curves.clear()
-            pw.current_color_index = 0
-    
-            # 性能优化：保持 ascontiguousarray + float32 动态选择；
-            # 分组数据源（MDF/BLF）的时间轴必须先保 float64 —— float32 在
-            # t≈1370 s 时 ULP≈0.12 ms，长录制会抹平毫秒级采样，小数位加长后
-            # 显示的全是量化噪声
-            loader = getattr(getattr(pw, "plot_context", None), "loader", None)
-            x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
-            original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
-            # 复用 _prepare_plot_data_ex 已完成的 float32 安全评估结果：
-            # 不再对同一 y 做第二次全量扫描，keep_float64 口径保持一致。
-            keep_float64 = (
-                y_format in ["s", "date"]
-                or not safe_for_float32
-                or (abs_max_plot is not None and abs_max_plot > 1e8)
+            return self._apply_prepared_first_draw(
+                pw,
+                prepared,
+                revive_ref=revive_ref,
+                scene=scene,
+                quiet=quiet,
+                preferred_color=preferred_color,
             )
-            target_y_dtype = np.float64 if keep_float64 else np.float32
-            y_contiguous = np.ascontiguousarray(y_array, dtype=target_y_dtype)
-            x_values = pw.offset + pw.factor * original_index
-    
-            # 颜色优先级：占位复活色 > 显式 preferred_color > 色板首色
-            if revive_ref is not None:
-                color = revive_ref.color
-            elif preferred_color:
-                color = preferred_color
-            else:
-                color = _first_palette_color(pw)
-            initial_visible = True if revive_ref is None else revive_ref.visible_preference
-            # 编辑器强化轮 D3/D6：复活带回显示名/换算；投影收口在构造点
-            # （y_raw 持原始值，重投影只从 y_raw 出发防叠乘）
-            _dn = revive_ref.display_name if revive_ref is not None else ""
-            _f = revive_ref.factor if revive_ref is not None else 1.0
-            _o = revive_ref.offset if revive_ref is not None else 0.0
-            _sp = (
-                getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
-                if revive_ref is not None else SYMBOL_POLICY_AUTO
-            )
-            _lp = (
-                (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
-                if revive_ref is not None else LINE_PRESET_AUTO
-            )
-            y_plot = project_y(y_contiguous, _f, _o, y_format or '')
-            _pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
-            # 枚举通道自动阶梯（decide_initial_draw_mode：O(1) 元数据查表，
-            # CSV/Excel 恒 'auto'）。构造时直接传 stepMode，避免事后 setData
-            # 重建路径的二次刷新
-            initial_mode = self.decide_initial_draw_mode(pw, var_name, y_format)
-            # 不显式传 connect/skipFiniteCheck，使用 pyqtgraph 默认 connect='auto'：
-            # 数据全有限时自动降级为 'all'+skipFiniteCheck=True（快速路径，性能与
-            # 原行为一致）；含 NaN（ragged CSV 短通道尾部补 NaN）时自动切 'finite'
-            # 断线，避免 NaN 坐标进入 Qt 光栅化产生平台相关的横线伪影。
-            curve = pw.plot_item.plot(
-                x_values, y_plot, pen=_pen, name=var_name,
-                stepMode=step_mode_for(initial_mode),
-            )
-    
-            # 写入 curves 字典（统一数据源）
-            pw.curves[var_name] = CurveInfo(
-                var_name=var_name,
-                curve=curve,
-                x_data=x_values,
-                y_data=y_plot,
-                y_raw=y_contiguous,
-                display_name=_dn,
-                factor=_f,
-                offset=_o,
-                original_index=original_index,
-                color=color,
-                y_format=y_format or '',
-                visible=initial_visible,
-                draw_mode=initial_mode,
-                symbol_policy=_sp,
-                line_preset=_lp,
-            )
-            if revive_ref is not None and (
-                _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
-            ):
-                apply_style = getattr(pw, "_apply_curve_style", None)
-                if callable(apply_style):
-                    try:
-                        _xr = pw.view_box.viewRange()[0]
-                        _xw = float(_xr[1] - _xr[0])
-                    except Exception:
-                        _xw = 0.0
-                    apply_style(
-                        var_name,
-                        resolve_symbol_show(pw.curves[var_name], _xw),
-                    )
-            if not initial_visible and curve is not None:
-                try:
-                    if curve.scene() is not None:
-                        curve.setVisible(False)
-                except Exception:
-                    logger.debug("复活曲线可见性恢复失败: %s", var_name, exc_info=True)
-            pw.current_color_index = 1  # 后续曲线从颜色循环第 2 色开始
-            logger.debug(
-                "[PLOT_VAR] CurveInfo 已创建: var_name=%s, x_shape=%s, y_shape=%s, "
-                "y_dtype=%s, color=%s, revived=%s",
-                var_name, x_values.shape, y_contiguous.shape,
-                y_contiguous.dtype, color, revive_ref is not None,
-            )
-    
-            pw._queue_ui_refresh(cursor=scene)
-    
-            if scene:
-                pw._update_header_for_curves()
-    
-            # F4（D15）：limits/视野一律按投影后的 y_plot 计算，否则复活
-            # 带回换算时限制仍按 raw 收紧，右键自动 Y 会被陈旧 limits 钳制
-            y_guard = (
-                y_autorange_preserved(pw.view_box)
-                if y_follow_explicit(pw.view_box)
-                else contextlib.nullcontext()
-            )
-            with y_guard:
-                special_limits = self.handle_single_point_limits(x_values, y_plot)
-                if special_limits:
-                    min_x, max_x, min_y, max_y = special_limits
-                    self._axis_manager._set_safe_y_range(min_y, max_y)
-                else:
-                    data_min_y = np.nanmin(y_plot)
-                    data_max_y = np.nanmax(y_plot)
-                    self._axis_manager._set_safe_y_range(data_min_y, data_max_y, set_limits=True)
-
-                    # v5.x 修复问题 B：Y viewRange 基于“用户当前 viewRange 与新数据范围的交集”计算。
-                    # 保留用户的 X viewRange 不变，但 Y 范围只反映用户可见窗口内实际存在的数据。
-                    # 交集为空时 _get_y_range_in_x_window 内部会回退到全数据范围。
-                    data_x_min = float(np.min(x_values))
-                    data_x_max = float(np.max(x_values))
-                    view_x_min, view_x_max = pw.view_box.viewRange()[0]
-                    x_min = max(view_x_min, data_x_min)
-                    x_max = min(view_x_max, data_x_max)
-                    min_y, max_y = self._get_y_range_in_x_window(
-                        x_values, y_plot, x_min, x_max
-                    )
-                    self._axis_manager._set_safe_y_range(min_y, max_y, set_limits=False)
-                    logger.debug(
-                        "[PLOT_VAR] Y轴范围计算: limits=(%.6g, %.6g), view=(%.6g, %.6g)",
-                        data_min_y, data_max_y, min_y, max_y,
-                    )
-    
-            if scene:
-                min_x, max_x = np.min(x_values), np.max(x_values)
-                self._axis_manager._set_vline_bounds([min_x, max_x])
-                pw.plot_item.update()
-                pw._update_cursor_after_plot(min_x, max_x)
-
-                self._axis_manager._recalc_max_point_density()
-                if not getattr(pw, "_is_updating_data", False):
-                    main_window = pw.window()
-                    if main_window is not None and hasattr(
-                        main_window, "cursor_sync_manager"
-                    ):
-                        main_window.cursor_sync_manager._sync_min_xrange()
-            else:
-                # 非活动页：vline bounds（信号阻断）、密度、minXRange 与
-                # mark_dirty 统一由 _finalize_batch_add(scene=False) 收尾。
-                # 尤其不能调 _update_cursor_after_plot：其 scene=False 分支
-                # 仍裸调 setBounds，会把钳制值写回全局 pinned。
-                pw.mark_dirty_for_activation()
-    
-            logger.debug("[PLOT_VAR] plot_variable 完成: var_name=%s, 数据点=%d", var_name, len(y_contiguous))
-            # 空图首绘路径的枚举自动阶梯播报（有曲线时经 add_variable_to_plot
-            # 尾部播报；quiet 程序化路径静默）
-            if not quiet:
-                pw._multi_curve_manager._announce_auto_step([var_name])
-            return True
-    
         except Exception as e:
             if quiet:
                 logger.error(
@@ -378,9 +583,204 @@ class PlotDataManager:
                 )
             else:
                 from PySide6.QtWidgets import QMessageBox
-    
+
                 QMessageBox.critical(pw, "绘图错误", f"绘制变量时发生错误: {str(e)}")
             return False
+
+    def _apply_prepared_first_draw(
+        self,
+        pw,
+        prepared: PreparedVariableData,
+        *,
+        revive_ref,
+        scene: bool = True,
+        quiet: bool = False,
+        preferred_color: str | None = None,
+    ) -> bool:
+        """空图首绘应用逻辑（从 plot_variable 抽出，接收 prepared 纯数据）。
+
+        不调用 loader 准备/安全评估/decide_initial_draw_mode；使用提交时的
+        pw.factor/pw.offset 计算 x_values，revive_ref 按当前换算投影 y。
+        """
+        var_name = prepared.var_name
+        y_array = prepared.y_array
+        y_format = prepared.y_format
+        safe_for_float32 = prepared.float32_safe
+        abs_max_plot = prepared.abs_max
+        initial_mode = prepared.draw_mode
+
+        if scene:
+            pw._clear_cursor_items(hide_only=False)
+        else:
+            # 隐藏页只建数据层；游标 item 由切页 restore_scene 统一补建
+            pw.mark_dirty_for_activation()
+        self._safe_clear_plot_items()
+        pw.curves.clear()
+        pw.current_color_index = 0
+
+        # 性能优化：保持 ascontiguousarray + float32 动态选择；
+        # 分组数据源（MDF/BLF）的时间轴必须先保 float64 —— float32 在
+        # t≈1370 s 时 ULP≈0.12 ms，长录制会抹平毫秒级采样，小数位加长后
+        # 显示的全是量化噪声
+        loader = getattr(getattr(pw, "plot_context", None), "loader", None)
+        x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
+        original_index = np.ascontiguousarray(prepared.x_array, dtype=x_dtype)
+        # 复用准备阶段已完成的 float32 安全评估结果：
+        # 不再对同一 y 做第二次全量扫描，keep_float64 口径保持一致。
+        keep_float64 = (
+            y_format in ["s", "date"]
+            or not safe_for_float32
+            or (abs_max_plot is not None and abs_max_plot > 1e8)
+        )
+        target_y_dtype = np.float64 if keep_float64 else np.float32
+        y_contiguous = np.ascontiguousarray(y_array, dtype=target_y_dtype)
+        x_values = pw.offset + pw.factor * original_index
+
+        # 颜色优先级：占位复活色 > 显式 preferred_color > 色板首色
+        if revive_ref is not None:
+            color = revive_ref.color
+        elif preferred_color:
+            color = preferred_color
+        else:
+            color = _first_palette_color(pw)
+        initial_visible = True if revive_ref is None else revive_ref.visible_preference
+        # 编辑器强化轮 D3/D6：复活带回显示名/换算；投影收口在构造点
+        # （y_raw 持原始值，重投影只从 y_raw 出发防叠乘）
+        _dn = revive_ref.display_name if revive_ref is not None else ""
+        _f = revive_ref.factor if revive_ref is not None else 1.0
+        _o = revive_ref.offset if revive_ref is not None else 0.0
+        _sp = (
+            getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
+            if revive_ref is not None else SYMBOL_POLICY_AUTO
+        )
+        _lp = (
+            (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
+            if revive_ref is not None else LINE_PRESET_AUTO
+        )
+        y_plot = project_y(y_contiguous, _f, _o, y_format or "")
+        _pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
+        # 枚举通道自动阶梯已在准备阶段判定并随 prepared 携带；构造时直接传
+        # stepMode，避免事后 setData 重建路径的二次刷新
+        # 不显式传 connect/skipFiniteCheck，使用 pyqtgraph 默认 connect='auto'：
+        # 数据全有限时自动降级为 'all'+skipFiniteCheck=True（快速路径，性能与
+        # 原行为一致）；含 NaN（ragged CSV 短通道尾部补 NaN）时自动切 'finite'
+        # 断线，避免 NaN 坐标进入 Qt 光栅化产生平台相关的横线伪影。
+        curve = pw.plot_item.plot(
+            x_values, y_plot, pen=_pen, name=var_name,
+            stepMode=step_mode_for(initial_mode),
+        )
+
+        # 写入 curves 字典（统一数据源）
+        pw.curves[var_name] = CurveInfo(
+            var_name=var_name,
+            curve=curve,
+            x_data=x_values,
+            y_data=y_plot,
+            y_raw=y_contiguous,
+            display_name=_dn,
+            factor=_f,
+            offset=_o,
+            original_index=original_index,
+            color=color,
+            y_format=y_format or "",
+            visible=initial_visible,
+            draw_mode=initial_mode,
+            symbol_policy=_sp,
+            line_preset=_lp,
+        )
+        if revive_ref is not None and (
+            _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+        ):
+            apply_style = getattr(pw, "_apply_curve_style", None)
+            if callable(apply_style):
+                try:
+                    _xr = pw.view_box.viewRange()[0]
+                    _xw = float(_xr[1] - _xr[0])
+                except Exception:
+                    _xw = 0.0
+                apply_style(
+                    var_name,
+                    resolve_symbol_show(pw.curves[var_name], _xw),
+                )
+        if not initial_visible and curve is not None:
+            try:
+                if curve.scene() is not None:
+                    curve.setVisible(False)
+            except Exception:
+                logger.debug("复活曲线可见性恢复失败: %s", var_name, exc_info=True)
+        pw.current_color_index = 1  # 后续曲线从颜色循环第 2 色开始
+        logger.debug(
+            "[PLOT_VAR] CurveInfo 已创建: var_name=%s, x_shape=%s, y_shape=%s, "
+            "y_dtype=%s, color=%s, revived=%s",
+            var_name, x_values.shape, y_contiguous.shape,
+            y_contiguous.dtype, color, revive_ref is not None,
+        )
+
+        pw._queue_ui_refresh(cursor=scene)
+
+        if scene:
+            pw._update_header_for_curves()
+
+        # F4（D15）：limits/视野一律按投影后的 y_plot 计算，否则复活
+        # 带回换算时限制仍按 raw 收紧，右键自动 Y 会被陈旧 limits 钳制
+        y_guard = (
+            y_autorange_preserved(pw.view_box)
+            if y_follow_explicit(pw.view_box)
+            else contextlib.nullcontext()
+        )
+        with y_guard:
+            special_limits = self.handle_single_point_limits(x_values, y_plot)
+            if special_limits:
+                min_x, max_x, min_y, max_y = special_limits
+                self._axis_manager._set_safe_y_range(min_y, max_y)
+            else:
+                data_min_y = np.nanmin(y_plot)
+                data_max_y = np.nanmax(y_plot)
+                self._axis_manager._set_safe_y_range(data_min_y, data_max_y, set_limits=True)
+
+                # v5.x 修复问题 B：Y viewRange 基于“用户当前 viewRange 与新数据范围的交集”计算。
+                # 保留用户的 X viewRange 不变，但 Y 范围只反映用户可见窗口内实际存在的数据。
+                # 交集为空时 _get_y_range_in_x_window 内部会回退到全数据范围。
+                data_x_min = float(np.min(x_values))
+                data_x_max = float(np.max(x_values))
+                view_x_min, view_x_max = pw.view_box.viewRange()[0]
+                x_min = max(view_x_min, data_x_min)
+                x_max = min(view_x_max, data_x_max)
+                min_y, max_y = self._get_y_range_in_x_window(
+                    x_values, y_plot, x_min, x_max
+                )
+                self._axis_manager._set_safe_y_range(min_y, max_y, set_limits=False)
+                logger.debug(
+                    "[PLOT_VAR] Y轴范围计算: limits=(%.6g, %.6g), view=(%.6g, %.6g)",
+                    data_min_y, data_max_y, min_y, max_y,
+                )
+
+        if scene:
+            min_x, max_x = np.min(x_values), np.max(x_values)
+            self._axis_manager._set_vline_bounds([min_x, max_x])
+            pw.plot_item.update()
+            pw._update_cursor_after_plot(min_x, max_x)
+
+            self._axis_manager._recalc_max_point_density()
+            if not getattr(pw, "_is_updating_data", False):
+                main_window = pw.window()
+                if main_window is not None and hasattr(
+                    main_window, "cursor_sync_manager"
+                ):
+                    main_window.cursor_sync_manager._sync_min_xrange()
+        else:
+            # 非活动页：vline bounds（信号阻断）、密度、minXRange 与
+            # mark_dirty 统一由 _finalize_batch_add(scene=False) 收尾。
+            # 尤其不能调 _update_cursor_after_plot：其 scene=False 分支
+            # 仍裸调 setBounds，会把钳制值写回全局 pinned。
+            pw.mark_dirty_for_activation()
+
+        logger.debug("[PLOT_VAR] plot_variable 完成: var_name=%s, 数据点=%d", var_name, len(y_contiguous))
+        # 空图首绘路径的枚举自动阶梯播报（有曲线时经 add_variable_to_plot
+        # 尾部播报；quiet 程序化路径静默）
+        if not quiet:
+            pw._multi_curve_manager._announce_auto_step([var_name])
+        return True
 
     def _validate_plot_data(self, var_name: str) -> tuple[bool, str]:
         """验证绘图数据的有效性
@@ -419,102 +819,96 @@ class PlotDataManager:
     def _get_x_data_for_variable(self, y_len: int) -> np.ndarray:
         return np.arange(1, y_len + 1, dtype=np.float32)
 
+    def _commit_formatted_cache(
+        self,
+        pw,
+        prepared: PreparedVariableData,
+        *,
+        from_value_cache: bool | None = None,
+    ) -> None:
+        """把准备阶段的格式化结果写入 UI 缓存（只允许在 UI 调用线程执行）。
+
+        与同步 _format_raw_values/_resolve_y 的缓存副作用逐位一致：
+        - value_cache 命中（from_value_cache）：只 move_to_end，不重写；
+        - 冷路径且 cache_write：text_map 时写 _enum_text_maps，再 _lru_cache_put
+          写入 (y_values, y_format)（即使后续判定失败，同步也已写入）。
+        """
+        plot_context = getattr(pw, "plot_context", None)
+        if not plot_context:
+            return
+        from_cache = (
+            prepared.from_value_cache
+            if from_value_cache is None
+            else bool(from_value_cache)
+        )
+        if from_cache:
+            value_cache = getattr(plot_context, "value_cache", None)
+            if value_cache is not None:
+                if prepared.var_name in value_cache:
+                    value_cache.move_to_end(prepared.var_name)
+                else:
+                    # pending 期间该 key 可能被其他操作逐出：按同步最终后置条件
+                    # 回填原 (y_values, y_format)，保持 LRU 结构与 128 上限不变
+                    _lru_cache_put(
+                        value_cache,
+                        prepared.var_name,
+                        (prepared.y_values, prepared.y_format),
+                    )
+            return
+        if not prepared.cache_write:
+            return
+        if prepared.text_map and hasattr(plot_context, "_enum_text_maps"):
+            plot_context._enum_text_maps[prepared.var_name] = prepared.text_map
+        if hasattr(plot_context, "value_cache"):
+            _lru_cache_put(
+                plot_context.value_cache,
+                prepared.var_name,
+                (prepared.y_values, prepared.y_format),
+            )
+
     def _format_raw_values(self, var_name: str, raw_values, text_map):
         """把原始值序列归类为 (y_values, y_format)，并写入 value_cache / 枚举表。
 
-        口径与原 get_value_from_name 完全一致：枚举文本表命中先返回；数值
-        Series/数组原样返回；bool 转 int32；时间通道按 time_channels_info 解析
-        为 date/s；其余走 pd.to_numeric(errors="coerce") 且要求至少一个有限值。
+        保留旧方法签名/语义：内部调用纯函数 _format_raw_values_pure 得到
+        归类结果，再由 _commit_formatted_cache 写缓存。
         """
-        import pandas as pd
-
         pw = self.pw
-
-        if text_map:
-            y_values = raw_values
-            y_format = "enum"
-            if pw.plot_context:
-                if hasattr(pw.plot_context, "_enum_text_maps"):
-                    pw.plot_context._enum_text_maps[var_name] = text_map
-                if hasattr(pw.plot_context, "value_cache"):
-                    _lru_cache_put(
-                        pw.plot_context.value_cache, var_name, (y_values, y_format)
-                    )
-            return y_values, y_format
-
-        dtype_kind = raw_values.dtype.kind
-        y_values = None
-        y_format = "number"
-
-        if dtype_kind in "iuf":
-            y_values = raw_values
-        elif dtype_kind == "b":
-            y_values = raw_values.astype(np.int32)
-        elif var_name in pw.time_channels_info:
-            fmt = pw.time_channels_info[var_name]
-            try:
-                # 纯时间通道的 fmt 以 %H:%M:%S 开头（日期/datetime 类 fmt 不以此开头，
-                # 旧写法 "%H:%M:%S" in fmt 会把 "%Y-%m-%d %H:%M:%S" 误判为纯时间列）
-                if fmt.startswith("%H:%M:%S"):
-                    times = pd.to_datetime(raw_values, format=fmt, errors="coerce")
-                    today = pd.Timestamp.today().normalize()
-                    time_deltas = times - times.dt.normalize()
-                    dt_values = today + time_deltas
-                    y_values = self.datetime_to_unix_seconds(dt_values)
-                    y_format = "s"
-                else:
-                    dt_values = pd.to_datetime(raw_values, format=fmt, errors="coerce")
-                    y_values = self.datetime_to_unix_seconds(dt_values)
-                    y_format = "date"
-            except (ValueError, TypeError):
-                return None, None
-        else:
-            try:
-                numeric_values = pd.to_numeric(raw_values, errors="coerce")
-            except Exception:
-                numeric_values = None
-
-            if numeric_values is not None:
-                finite_mask = np.isfinite(
-                    numeric_values.to_numpy(dtype=np.float64)
-                )
-                if finite_mask.any():
-                    y_values = numeric_values
-                else:
-                    return None, None
-            else:
-                return None, None
-
-        if y_values is None:
-            return None, None
-
-        if pw.plot_context:
-            if hasattr(pw.plot_context, "value_cache"):
-                _lru_cache_put(
-                    pw.plot_context.value_cache, var_name, (y_values, y_format)
-                )
+        y_values, y_format, wrote, enum_map = _format_raw_values_pure(
+            var_name,
+            raw_values,
+            text_map,
+            getattr(pw, "time_channels_info", None) or {},
+        )
+        if wrote:
+            self._commit_formatted_cache(
+                pw,
+                PreparedVariableData(
+                    var_name=var_name,
+                    y_values=y_values,
+                    y_format=y_format or "",
+                    text_map=enum_map,
+                    cache_write=True,
+                ),
+            )
         return y_values, y_format
 
     def _resolve_y(self, var_name: str):
         """解析绘图 y 值：返回 (y_values, y_format, x_from_xy)。
 
-        - value_cache 命中：只返回缓存值，x_from_xy 为 None（需要 x 时由调用方
-          通过 loader 的 xy/时间缓存获取，不触发无谓 MDF.get）；
-        - 带 get_xy_arrays 的 loader（MDFLazyLoader）：单次 xy 调用同时拿 x/y，
-          y 包装为 pd.Series 以保持与原 loader.get_series 返回类型一致，并按
-          原口径写 value_cache / _enum_text_maps；
+        - value_cache 命中：只返回缓存值并 move_to_end，x_from_xy 为 None
+          （需要 x 时由调用方通过 loader 的 xy/时间缓存获取，不触发无谓 MDF.get）；
+        - 带 get_xy_arrays 的 loader（MDFLazyLoader）：单次 xy 调用同时拿 x/y；
         - 其余 loader（BLF/CSV/Excel/测试替身）：完全回退原 get_series +
           枚举探测 + pw.data 路径。
+        缓存写入通过 _commit_formatted_cache 在调用线程完成（语义不变）。
         """
-        import pandas as pd
-
         pw = self.pw
-
         if not pw.plot_context:
             return None, None, None
-        if var_name in pw.plot_context.value_cache:
-            pw.plot_context.value_cache.move_to_end(var_name)
-            y_values, y_format = pw.plot_context.value_cache[var_name]
+        value_cache = getattr(pw.plot_context, "value_cache", None)
+        if value_cache is not None and var_name in value_cache:
+            value_cache.move_to_end(var_name)
+            y_values, y_format = value_cache[var_name]
             return y_values, y_format, None
 
         loader = (
@@ -522,48 +916,80 @@ class PlotDataManager:
             if hasattr(pw.plot_context, "loader")
             else None
         )
-        if loader is not None:
-            get_xy_arrays = getattr(loader, "get_xy_arrays", None)
-            if callable(get_xy_arrays):
-                x_array, raw_y, _unit, text_map = get_xy_arrays(var_name)
-                # value_cache 写入的必须是原始 y_values（pd.Series），不能是
-                # _prepare_plot_data 转换后的 y_array。
-                raw_values = pd.Series(raw_y, name=var_name)
-                y_values, y_format = self._format_raw_values(
-                    var_name, raw_values, text_map
-                )
-                return y_values, y_format, x_array
-
-        if is_grouped_loader(loader):
-            raw_values = loader.get_series(var_name)
-        else:
-            raw_values = pw.data[var_name]
-
-        text_map = None
-        if (
-            loader is not None
-            and hasattr(loader, "get_value_from_name")
-            and is_grouped_loader(loader)
-        ):
-            try:
-                _, _, _, text_map = loader.get_value_from_name(var_name)
-            except KeyError:
-                pass  # var_name 无枚举映射，继续正常取值流程
-
-        y_values, y_format = self._format_raw_values(
-            var_name, raw_values, text_map
+        y_values, y_format, x_from_xy, wrote, enum_map, _unit = _resolve_y_pure(
+            loader,
+            var_name,
+            time_channels_info=getattr(pw, "time_channels_info", None) or {},
+            data_frame=getattr(pw, "data", None),
+            cached_y=None,
         )
-        return y_values, y_format, None
+        if wrote:
+            self._commit_formatted_cache(
+                pw,
+                PreparedVariableData(
+                    var_name=var_name,
+                    y_values=y_values,
+                    y_format=y_format or "",
+                    text_map=enum_map,
+                    cache_write=True,
+                ),
+            )
+        return y_values, y_format, x_from_xy
 
     def _get_x_for_xy_loader(self, loader, var_name: str):
         """value_cache 命中时只为 x 取数：优先走 loader 时间缓存，避免读 y。"""
-        get_gi = getattr(loader, "get_var_group_index", None)
-        get_time = getattr(loader, "get_group_time_array", None)
-        if callable(get_gi) and callable(get_time):
-            group_index = get_gi(var_name)
-            return get_time(group_index)
-        x_array, _, _, _ = loader.get_xy_arrays(var_name)
-        return x_array
+        return _get_x_for_xy_loader_pure(loader, var_name)
+
+    def _prepare_plot_data_for_commit(self, var_name: str) -> PreparedVariableData:
+        """同步准备入口：核心准备 + 调用线程写缓存，返回 PreparedVariableData。
+
+        plot_variable / _prepare_plot_data_ex 共用这一入口，保证同步行为、
+        缓存写入时机与调用序列（get_xy_arrays 一次、value_cache 命中只取 x）
+        与重构前一致；异步路径由 worker 调 prepare_xy_core，UI 提交时另行
+        调用 _commit_formatted_cache，二者不重复写缓存。
+        """
+        pw = self.pw
+        try:
+            if not pw.plot_context:
+                return PreparedVariableData(
+                    var_name=var_name,
+                    ok=False,
+                    error_msg=f"变量 {var_name} 没有有效数据",
+                    error_kind="invalid",
+                )
+            loader = (
+                pw.plot_context.loader
+                if hasattr(pw.plot_context, "loader")
+                else None
+            )
+            cached_y = None
+            from_cache = False
+            value_cache = getattr(pw.plot_context, "value_cache", None)
+            if value_cache is not None and var_name in value_cache:
+                value_cache.move_to_end(var_name)
+                cached_y = value_cache[var_name]
+                from_cache = True
+            prepared = prepare_xy_core(
+                loader,
+                var_name,
+                time_channels_info=getattr(pw, "time_channels_info", None) or {},
+                cached_y=cached_y,
+                data_frame=getattr(pw, "data", None),
+            )
+            if from_cache:
+                prepared.from_value_cache = True
+            self._commit_formatted_cache(
+                pw, prepared, from_value_cache=from_cache
+            )
+            return prepared
+        except Exception as e:
+            logger.warning("准备绘图数据时出错: %s", e, exc_info=True)
+            return PreparedVariableData(
+                var_name=var_name,
+                ok=False,
+                error_msg=f"处理数据时出错: {str(e)}",
+                error_kind="exception",
+            )
 
     def _prepare_plot_data(
         self, var_name: str
@@ -584,128 +1010,22 @@ class PlotDataManager:
     ) -> tuple[bool, str, np.ndarray, np.ndarray, str, bool, float | None]:
         """准备绘图数据，并附带已完成的 float32 安全评估结果。
 
-        返回 7 元组供 plot_variable 空图首绘复用安全评估（避免同一 y 被
-        _evaluate_float32_safety 全量扫描两次）；公共 _prepare_plot_data 仍
-        通过切片保持原 5 元组签名。
-
-        Returns:
-            tuple: (是否成功, 错误信息, x数组, y数组, y格式,
-                    float32_safe, abs_max)
+        返回 7 元组（公共签名/调用方兼容保持不变）。内部改为调用同步准备
+        入口 _prepare_plot_data_for_commit（纯核心 prepare_xy_core + 调用
+        线程缓存写入）。
         """
-        pw = self.pw
-
-        import pandas as pd
-
-        try:
-            y_values, y_format, x_from_xy = self._resolve_y(var_name)
-
-            if y_values is None or len(y_values) == 0:
-                return False, f"变量 {var_name} 没有有效数据", None, None, "", False, None
-
-            if isinstance(y_values, pd.Series):
-                array_source = y_values.to_numpy()
-                safety_source = y_values
-            else:
-                array_source = np.asarray(y_values)
-                safety_source = array_source
-
-            float32_safe, abs_max = _evaluate_float32_safety(safety_source)
-            is_time_data = bool(abs_max is not None and abs_max > 1e8)
-            prefer_float64 = is_time_data or not float32_safe
-            target_dtype = np.float64 if prefer_float64 else np.float32
-
-            conversion_fallback = False
-            try:
-                if isinstance(y_values, pd.Series):
-                    y_array = y_values.to_numpy(dtype=target_dtype)
-                else:
-                    y_array = np.asarray(array_source, dtype=target_dtype)
-            except (OverflowError, ValueError, TypeError):
-                conversion_fallback = True
-                if isinstance(y_values, pd.Series):
-                    y_array = y_values.to_numpy(dtype=np.float64)
-                else:
-                    y_array = np.asarray(array_source, dtype=np.float64)
-
-            if target_dtype == np.float32 and np.any(np.isinf(y_array)):
-                if isinstance(y_values, pd.Series):
-                    y_array = y_values.to_numpy(dtype=np.float64)
-                else:
-                    y_array = np.asarray(array_source, dtype=np.float64)
-
-            # 过滤 CAN/Automotive 哨兵值（约 -2^127 ≈ -1.7e38，表示"无效"信号状态）
-            # 这类值会将 Y 轴范围撑到 1e38 量级，导致 QTransform 浮点精度丢失，
-            # 进而使 InfiniteLine 的 mapFromScene 失效，cursor 无法被鼠标选中。
-            SENTINEL_THRESHOLD = -1e30
-            sentinel_replaced = False
-            if y_array.dtype.kind == "f":
-                sentinel_mask = y_array < SENTINEL_THRESHOLD
-                if np.any(sentinel_mask):
-                    sentinel_replaced = True
-                    sentinel_count = int(np.sum(sentinel_mask))
-                    logger.debug(
-                        "变量 %s 检测到 %d 个哨兵值（< %.1e），已替换为 NaN",
-                        var_name,
-                        sentinel_count,
-                        SENTINEL_THRESHOLD,
-                    )
-                    y_array = y_array.copy()
-                    y_array[sentinel_mask] = np.nan
-
-            if np.all(np.isnan(y_array)):
-                return False, f"变量 {var_name} 的数据全为无效值", None, None, "", False, None
-
-            # x 解析：带 get_xy_arrays 的 loader 冷路径随 y 一次取到 x；value_cache
-            # 命中/仅缺 x 时走时间缓存（不重读 y）；其余 loader 完全沿用原回退口径。
-            loader = None
-            if getattr(pw, "plot_context", None) is not None and hasattr(
-                pw.plot_context, "loader"
-            ):
-                loader = pw.plot_context.loader
-            if x_from_xy is not None:
-                x_array = x_from_xy
-            elif callable(getattr(loader, "get_xy_arrays", None)):
-                try:
-                    x_array = self._get_x_for_xy_loader(loader, var_name)
-                except KeyError:
-                    x_array = self._get_x_data_for_variable(len(y_array))
-            elif (
-                pw.plot_context
-                and hasattr(pw.plot_context, "loader")
-                and hasattr(pw.plot_context.loader, "get_value_from_name")
-            ):
-                try:
-                    x_array, _, _, _ = pw.plot_context.loader.get_value_from_name(
-                        var_name
-                    )
-                except KeyError:
-                    x_array = self._get_x_data_for_variable(len(y_array))
-            else:
-                x_array = self._get_x_data_for_variable(len(y_array))
-            x_array = x_array[: len(y_array)]
-
-            # 安全评估复用：常规路径直接沿用首次结果；仅当数组值在首次评估后
-            # 确实被改写（哨兵替换 / dtype 回退）时才按原口径重评，保证最终
-            # keep_float64 判定与旧实现逐位一致。
-            if sentinel_replaced or conversion_fallback:
-                float32_safe_plot, abs_max_plot = _evaluate_float32_safety(y_array)
-            else:
-                float32_safe_plot, abs_max_plot = float32_safe, abs_max
-            return (
-                True,
-                "",
-                x_array,
-                y_array,
-                y_format,
-                float32_safe_plot,
-                abs_max_plot,
-            )
-
-        except Exception as e:
-            logger.warning(
-                "准备绘图数据时出错: %s", e, exc_info=True
-            )
-            return False, f"处理数据时出错: {str(e)}", None, None, "", False, None
+        prepared = self._prepare_plot_data_for_commit(var_name)
+        if not prepared.ok:
+            return False, prepared.error_msg, None, None, "", False, None
+        return (
+            True,
+            "",
+            prepared.x_array,
+            prepared.y_array,
+            prepared.y_format,
+            prepared.float32_safe,
+            prepared.abs_max,
+        )
 
     def _compute_valid_min_max(self, values) -> tuple[float | None, float | None]:
         """Safely compute min/max ignoring NaN/INF values."""
@@ -840,18 +1160,7 @@ class PlotDataManager:
 
     def datetime_to_unix_seconds(self, series: Any) -> Any:
         """将datetime Series转换为Unix时间戳（秒，float64精度）"""
-        dtype_str = str(series.dtype)
-        if "ns" in dtype_str:
-            return (series.astype("int64") / 10**9).astype("float64")
-        elif "us" in dtype_str:
-            return (series.astype("int64") / 10**6).astype("float64")
-        elif "ms" in dtype_str:
-            return (series.astype("int64") / 10**3).astype("float64")
-        elif "[s]" in dtype_str:
-            # 秒精度（如 calamine 引擎输出 datetime64[s]）
-            return series.astype("int64").astype("float64")
-        else:
-            raise ValueError(f"Unsupported datetime dtype: {series.dtype}")
+        return _datetime_to_unix_seconds(series)
 
     def get_value_from_name(self, var_name: str) -> tuple | None:
         """根据变量名获取值和格式（公共签名与返回口径保持不变）"""

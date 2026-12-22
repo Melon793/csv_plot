@@ -394,22 +394,28 @@ class TestCloseHardening:
     def test_close_survives_bare_instance(self):
         """完全未构造的实例（连锁都没有）调 close() 也不得抛异常。
 
-        对应 close() 首行的 ``getattr(self, "_access_lock", None)`` 兜底。
+        对应 close() 首行的 ``getattr(self, "_io_lock", None)`` 兜底。
         """
-        MDFLazyLoader.__new__(MDFLazyLoader).close()
+        loader = MDFLazyLoader.__new__(MDFLazyLoader)
+        loader.close()
+        assert loader._closed is True
 
     def test_close_survives_lock_only_instance(self):
         """锁已建但容器未建的中间态：close() 仍需完整执行并置位。
 
-        修复前此处抛 AttributeError，且会跳过后续的 ``_mdf.close()``，
-        导致文件句柄泄露。
+        锁拆分后三把锁都走 getattr 兜底；修复前此处抛 AttributeError，且会
+        跳过后续的 ``_mdf.close()``，导致文件句柄泄露。
         """
         loader = MDFLazyLoader.__new__(MDFLazyLoader)
-        loader._access_lock = threading.RLock()
+        loader._io_lock = threading.RLock()
+        loader._meta_lock = threading.Lock()
+        loader._state_lock = threading.Lock()
         loader._closed = False
         loader._mdf = None
         loader.close()
         assert loader._closed is True
+        assert loader._signal_cache_bytes == 0
+        assert loader._time_cache_bytes == 0
 
     def test_close_releases_mdf_handle(self, mdf4_path):
         """close() 必须真正关闭 asammdf 句柄并置 None（不保留可误用的引用）。"""

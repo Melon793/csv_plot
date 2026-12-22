@@ -455,14 +455,34 @@ class VarInfoWorker(QThread):
                 self._cancel.add(self._current)
             self._cond.notify_all()
 
-    def shutdown(self, timeout_ms: int = 3000) -> None:
-        """彻底终止线程。主窗口 closeEvent 调用，避免
-        "QThread: Destroyed while thread is still running" 崩溃。
+    def shutdown(self, timeout_ms: int = 3000) -> bool:
+        """置停/取消并等待线程真正结束（Phase 2 2A-2 修正）。
+
+        旧实现 ``wait(timeout_ms)`` 超时即返回弃等：慢盘分块读盘超过 3 s 时
+        线程仍在运行，宿主销毁便触发 "QThread: Destroyed while thread is
+        still running" 甚至 abort。现语义（已拍板决策 6）：
+        - ``timeout_ms`` 保留签名兼容，解释为首次告警阈值（毫秒；<=0 取
+          config 默认 3 s），不再是「超时放弃」；
+        - 循环 wait(50)+processEvents(ExcludeUserInputEvents) 直到线程停止，
+          3 s / 10 s 只打 warning，不 terminate、不提前析构运行中线程；
+        - 幂等：未启动/已停止快速返回 True。
         """
         self._stop.set()
         self.cancel_all()
-        if self.isRunning():
-            self.wait(timeout_ms)
+        try:
+            if not self.isRunning():
+                return True
+        except RuntimeError:
+            return True
+        warn_after_s = timeout_ms / 1000.0 if timeout_ms and timeout_ms > 0 else None
+        from src.ui.qt_thread_wait import wait_qthread_gracefully
+
+        return wait_qthread_gracefully(
+            self,
+            label="变量信息统计线程",
+            warn_after_s=warn_after_s,
+            log=logger,
+        )
 
     def queue_size(self) -> int:
         with self._cond:
@@ -1700,7 +1720,12 @@ class VariableInfoDialog(QDialog):
         self.status_label.setText("　".join(parts))
 
     def shutdown_worker(self) -> None:
-        """主窗口关闭时调用：确保 QThread 不在运行中被销毁。"""
+        """主窗口关闭时调用：确保 QThread 不在运行中被销毁。
+
+        Phase 2 2A-2 起 worker.shutdown() 以事件循环泵等待到当前不可中断读盘
+        结束（3 s/10 s 仅告警，不 terminate）；等待窗口仍放行非用户输入事件，
+        窗口保持可重绘，不再出现超时弃等后的运行中线程析构。
+        """
         # 先置退出标记：closeEvent 靠它判定“现在不该弹确认框”。
         # 刻意不用 QApplication.closingDown()：实测 closeAllWindows() 期间
         # 它仍为 False（Qt 只在 ~QCoreApplication 里置位），拦不住。
