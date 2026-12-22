@@ -733,6 +733,27 @@ class MDFLazyLoader:
     # Core data access
     # ------------------------------------------------------------------
 
+    def _read_samples_only_locked(self, meta: VarMetadata) -> np.ndarray:
+        """在锁内按 samples_only=True 读取单个通道 samples（调用方持锁）。
+
+        asammdf 8.8.33 的 MDF3/MDF4 都返回 ``(samples, invalidation_bits)``
+        二元组；仍保留 Signal 兼容分支，供历史上忽略 samples_only 语义的
+        实现/替身解包，避免静默改变行为。
+        """
+        result = self._mdf.get(
+            name=None,
+            group=meta.group_index,
+            index=meta.channel_index,
+            raw=meta.is_enum,
+            samples_only=True,
+        )
+        if isinstance(result, tuple):
+            return result[0]
+        samples = getattr(result, "samples", None)
+        if samples is None:
+            raise TypeError("MDF.get(samples_only=True) 返回了无法识别的结果")
+        return samples
+
     def get_series(self, display_name: str) -> pd.Series:
         with self._access_lock:
             self._ensure_open()
@@ -742,17 +763,99 @@ class MDFLazyLoader:
 
             y = self._cache_get(display_name)
             if y is None:
-                signal = self._mdf.get(
-                    name=None,
-                    group=meta.group_index,
-                    index=meta.channel_index,
-                    raw=meta.is_enum,
-                )
-                y = signal.samples
+                y = self._read_samples_only_locked(meta)
                 self._cache_put(display_name, y)
 
         # 锁外构造：纯内存操作，无需占用共享 handle
         return pd.Series(y, name=display_name)
+
+    def get_xy_arrays(self, display_name: str):
+        """一次返回 ``(x, y, unit, enum_map)``，复用与 get_value_from_name 相同的缓存。
+
+        全程持有 ``_access_lock``，首行检查关闭状态与元数据；x/y 分别复用
+        ``_time_cache``（按 group_index）与 ``_signal_cache``（按 display_name）
+        的 LRU + 字节预算，命中/写入维护 move_to_end，返回缓存数组本身不额外
+        复制。读取组合：
+
+        - 两者均未命中：调用一次 ``MDF.get(samples_only=False)``，同时
+          取 ``signal.samples`` 与 ``signal.timestamps.astype(float64)``；
+          若合并读取的 timestamps 因 MDF4 invalidation bits 被过滤（长度与
+          组 cycles_nr 不符），回退旧 master 读取以保持既有 x 语义；
+        - 仅 y 未命中：``samples_only=True`` 只取通道 samples，不读 master；
+        - 仅 x 未命中：读取 master 时间轴（不使用 ``get_master``）；
+        - 两者均命中：不调用 asammdf。
+
+        Raises:
+            KeyError: 数据源已关闭或变量不存在（口径与 get_value_from_name 一致）。
+        """
+        with self._access_lock:
+            self._ensure_open()
+            meta = self._var_to_meta.get(display_name)
+            if meta is None:
+                raise KeyError(f"变量 '{display_name}' 不存在")
+            return self._get_xy_arrays_locked(display_name, meta)
+
+    def _get_xy_arrays_locked(self, display_name: str, meta: VarMetadata):
+        """get_xy_arrays / get_value_from_name 共用实现（调用方持锁）。"""
+        gi = meta.group_index
+        x = self._time_cache.get(gi)
+        y = self._signal_cache.get(display_name)
+
+        if x is not None:
+            self._time_cache.move_to_end(gi)
+        if y is not None:
+            self._signal_cache.move_to_end(display_name)
+
+        if x is None and y is None:
+            # 一次默认读取同时拿到 samples 与 master timestamps，避免
+            # get_series + get_value_from_name 对同一组读两遍。
+            signal = self._mdf.get(
+                name=None,
+                group=gi,
+                index=meta.channel_index,
+                raw=meta.is_enum,
+            )
+            new_y = signal.samples
+            new_x = signal.timestamps.astype(np.float64)
+            # 兼容分支：MDF4 invalidation bits 会让合并读取的 signal.timestamps
+            # 随无效样本一起被过滤，而旧 get_value_from_name 单独读 master 得到
+            # 完整时间轴。检测到时间轴长度短于组 cycles_nr 时回退旧 master 读取，
+            # 不静默改变既有 x 语义（仅此类异常组多一次 MDF.get）。
+            channel_group = getattr(self._mdf.groups[gi], "channel_group", None)
+            cycles_nr = getattr(channel_group, "cycles_nr", None)
+            if cycles_nr is not None and len(new_x) != cycles_nr:
+                master_ci = self._group_master_ci.get(gi, 0)
+                master_signal = self._mdf.get(
+                    name=None,
+                    group=gi,
+                    index=master_ci,
+                )
+                new_x = master_signal.timestamps.astype(np.float64)
+            self._cache_put(display_name, new_y)
+            y = new_y
+            x = self._cache_put_time(gi, new_x)
+        elif y is None:
+            y = self._read_samples_only_locked(meta)
+            self._cache_put(display_name, y)
+        elif x is None:
+            master_ci = self._group_master_ci.get(gi, 0)
+            master_signal = self._mdf.get(
+                name=None,
+                group=gi,
+                index=master_ci,
+            )
+            x = self._cache_put_time(
+                gi, master_signal.timestamps.astype(np.float64)
+            )
+
+        enum_map = None
+        if meta.is_enum:
+            if display_name not in self._enum_cache and meta.enum_map:
+                self._enum_cache[display_name] = meta.enum_map
+            enum_map = self._enum_cache.get(display_name)
+        unit = meta.unit
+
+        return x, y, unit, enum_map or {}
 
     def get_value_from_name(self, display_name: str):
         with self._access_lock:
@@ -760,41 +863,7 @@ class MDFLazyLoader:
             meta = self._var_to_meta.get(display_name)
             if meta is None:
                 raise KeyError(f"变量 '{display_name}' 不存在")
-
-            gi = meta.group_index
-            x = self._time_cache.get(gi)
-            if x is None:
-                master_ci = self._group_master_ci.get(gi, 0)
-                master_signal = self._mdf.get(
-                    name=None,
-                    group=gi,
-                    index=master_ci,
-                )
-                x = self._cache_put_time(
-                    gi, master_signal.timestamps.astype(np.float64)
-                )
-            else:
-                self._time_cache.move_to_end(gi)
-
-            y = self._cache_get(display_name)
-            if y is None:
-                signal = self._mdf.get(
-                    name=None,
-                    group=gi,
-                    index=meta.channel_index,
-                    raw=meta.is_enum,
-                )
-                y = signal.samples
-                self._cache_put(display_name, y)
-
-            enum_map = None
-            if meta.is_enum:
-                if display_name not in self._enum_cache and meta.enum_map:
-                    self._enum_cache[display_name] = meta.enum_map
-                enum_map = self._enum_cache.get(display_name)
-            unit = meta.unit
-
-        return x, y, unit, enum_map or {}
+            return self._get_xy_arrays_locked(display_name, meta)
 
     # ------------------------------------------------------------------
     # Group-level access (供变量数值表 tab 模式使用)

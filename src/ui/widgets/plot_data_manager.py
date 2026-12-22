@@ -159,9 +159,15 @@ class PlotDataManager:
                 QMessageBox.warning(pw, "错误", error_msg)
             return False
     
-        success, error_msg, x_array, y_array, y_format = self._prepare_plot_data(
-            var_name
-        )
+        (
+            success,
+            error_msg,
+            x_array,
+            y_array,
+            y_format,
+            safe_for_float32,
+            abs_max_plot,
+        ) = self._prepare_plot_data_ex(var_name)
         if not success:
             if quiet:
                 logger.warning("[PLOT_VAR] 备数据失败（quiet）: %s — %s", var_name, error_msg)
@@ -205,7 +211,8 @@ class PlotDataManager:
             loader = getattr(getattr(pw, "plot_context", None), "loader", None)
             x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
             original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
-            safe_for_float32, abs_max_plot = _evaluate_float32_safety(y_array)
+            # 复用 _prepare_plot_data_ex 已完成的 float32 安全评估结果：
+            # 不再对同一 y 做第二次全量扫描，keep_float64 口径保持一致。
             keep_float64 = (
                 y_format in ["s", "date"]
                 or not safe_for_float32
@@ -412,10 +419,156 @@ class PlotDataManager:
     def _get_x_data_for_variable(self, y_len: int) -> np.ndarray:
         return np.arange(1, y_len + 1, dtype=np.float32)
 
+    def _format_raw_values(self, var_name: str, raw_values, text_map):
+        """把原始值序列归类为 (y_values, y_format)，并写入 value_cache / 枚举表。
+
+        口径与原 get_value_from_name 完全一致：枚举文本表命中先返回；数值
+        Series/数组原样返回；bool 转 int32；时间通道按 time_channels_info 解析
+        为 date/s；其余走 pd.to_numeric(errors="coerce") 且要求至少一个有限值。
+        """
+        import pandas as pd
+
+        pw = self.pw
+
+        if text_map:
+            y_values = raw_values
+            y_format = "enum"
+            if pw.plot_context:
+                if hasattr(pw.plot_context, "_enum_text_maps"):
+                    pw.plot_context._enum_text_maps[var_name] = text_map
+                if hasattr(pw.plot_context, "value_cache"):
+                    _lru_cache_put(
+                        pw.plot_context.value_cache, var_name, (y_values, y_format)
+                    )
+            return y_values, y_format
+
+        dtype_kind = raw_values.dtype.kind
+        y_values = None
+        y_format = "number"
+
+        if dtype_kind in "iuf":
+            y_values = raw_values
+        elif dtype_kind == "b":
+            y_values = raw_values.astype(np.int32)
+        elif var_name in pw.time_channels_info:
+            fmt = pw.time_channels_info[var_name]
+            try:
+                # 纯时间通道的 fmt 以 %H:%M:%S 开头（日期/datetime 类 fmt 不以此开头，
+                # 旧写法 "%H:%M:%S" in fmt 会把 "%Y-%m-%d %H:%M:%S" 误判为纯时间列）
+                if fmt.startswith("%H:%M:%S"):
+                    times = pd.to_datetime(raw_values, format=fmt, errors="coerce")
+                    today = pd.Timestamp.today().normalize()
+                    time_deltas = times - times.dt.normalize()
+                    dt_values = today + time_deltas
+                    y_values = self.datetime_to_unix_seconds(dt_values)
+                    y_format = "s"
+                else:
+                    dt_values = pd.to_datetime(raw_values, format=fmt, errors="coerce")
+                    y_values = self.datetime_to_unix_seconds(dt_values)
+                    y_format = "date"
+            except (ValueError, TypeError):
+                return None, None
+        else:
+            try:
+                numeric_values = pd.to_numeric(raw_values, errors="coerce")
+            except Exception:
+                numeric_values = None
+
+            if numeric_values is not None:
+                finite_mask = np.isfinite(
+                    numeric_values.to_numpy(dtype=np.float64)
+                )
+                if finite_mask.any():
+                    y_values = numeric_values
+                else:
+                    return None, None
+            else:
+                return None, None
+
+        if y_values is None:
+            return None, None
+
+        if pw.plot_context:
+            if hasattr(pw.plot_context, "value_cache"):
+                _lru_cache_put(
+                    pw.plot_context.value_cache, var_name, (y_values, y_format)
+                )
+        return y_values, y_format
+
+    def _resolve_y(self, var_name: str):
+        """解析绘图 y 值：返回 (y_values, y_format, x_from_xy)。
+
+        - value_cache 命中：只返回缓存值，x_from_xy 为 None（需要 x 时由调用方
+          通过 loader 的 xy/时间缓存获取，不触发无谓 MDF.get）；
+        - 带 get_xy_arrays 的 loader（MDFLazyLoader）：单次 xy 调用同时拿 x/y，
+          y 包装为 pd.Series 以保持与原 loader.get_series 返回类型一致，并按
+          原口径写 value_cache / _enum_text_maps；
+        - 其余 loader（BLF/CSV/Excel/测试替身）：完全回退原 get_series +
+          枚举探测 + pw.data 路径。
+        """
+        import pandas as pd
+
+        pw = self.pw
+
+        if not pw.plot_context:
+            return None, None, None
+        if var_name in pw.plot_context.value_cache:
+            pw.plot_context.value_cache.move_to_end(var_name)
+            y_values, y_format = pw.plot_context.value_cache[var_name]
+            return y_values, y_format, None
+
+        loader = (
+            pw.plot_context.loader
+            if hasattr(pw.plot_context, "loader")
+            else None
+        )
+        if loader is not None:
+            get_xy_arrays = getattr(loader, "get_xy_arrays", None)
+            if callable(get_xy_arrays):
+                x_array, raw_y, _unit, text_map = get_xy_arrays(var_name)
+                # value_cache 写入的必须是原始 y_values（pd.Series），不能是
+                # _prepare_plot_data 转换后的 y_array。
+                raw_values = pd.Series(raw_y, name=var_name)
+                y_values, y_format = self._format_raw_values(
+                    var_name, raw_values, text_map
+                )
+                return y_values, y_format, x_array
+
+        if is_grouped_loader(loader):
+            raw_values = loader.get_series(var_name)
+        else:
+            raw_values = pw.data[var_name]
+
+        text_map = None
+        if (
+            loader is not None
+            and hasattr(loader, "get_value_from_name")
+            and is_grouped_loader(loader)
+        ):
+            try:
+                _, _, _, text_map = loader.get_value_from_name(var_name)
+            except KeyError:
+                pass  # var_name 无枚举映射，继续正常取值流程
+
+        y_values, y_format = self._format_raw_values(
+            var_name, raw_values, text_map
+        )
+        return y_values, y_format, None
+
+    def _get_x_for_xy_loader(self, loader, var_name: str):
+        """value_cache 命中时只为 x 取数：优先走 loader 时间缓存，避免读 y。"""
+        get_gi = getattr(loader, "get_var_group_index", None)
+        get_time = getattr(loader, "get_group_time_array", None)
+        if callable(get_gi) and callable(get_time):
+            group_index = get_gi(var_name)
+            return get_time(group_index)
+        x_array, _, _, _ = loader.get_xy_arrays(var_name)
+        return x_array
+
     def _prepare_plot_data(
         self, var_name: str
     ) -> tuple[bool, str, np.ndarray, np.ndarray, str]:
-        """准备绘图数据
+        """准备绘图数据（兼容入口：保持 5 元组返回签名）
 
         Args:
             var_name: 变量名称
@@ -423,15 +576,31 @@ class PlotDataManager:
         Returns:
             tuple: (是否成功, 错误信息, x数组, y数组, y格式)
         """
+        prepared = self._prepare_plot_data_ex(var_name)
+        return prepared[:5]
+
+    def _prepare_plot_data_ex(
+        self, var_name: str
+    ) -> tuple[bool, str, np.ndarray, np.ndarray, str, bool, float | None]:
+        """准备绘图数据，并附带已完成的 float32 安全评估结果。
+
+        返回 7 元组供 plot_variable 空图首绘复用安全评估（避免同一 y 被
+        _evaluate_float32_safety 全量扫描两次）；公共 _prepare_plot_data 仍
+        通过切片保持原 5 元组签名。
+
+        Returns:
+            tuple: (是否成功, 错误信息, x数组, y数组, y格式,
+                    float32_safe, abs_max)
+        """
         pw = self.pw
 
         import pandas as pd
 
         try:
-            y_values, y_format = self.get_value_from_name(var_name=var_name)
+            y_values, y_format, x_from_xy = self._resolve_y(var_name)
 
             if y_values is None or len(y_values) == 0:
-                return False, f"变量 {var_name} 没有有效数据", None, None, ""
+                return False, f"变量 {var_name} 没有有效数据", None, None, "", False, None
 
             if isinstance(y_values, pd.Series):
                 array_source = y_values.to_numpy()
@@ -445,12 +614,14 @@ class PlotDataManager:
             prefer_float64 = is_time_data or not float32_safe
             target_dtype = np.float64 if prefer_float64 else np.float32
 
+            conversion_fallback = False
             try:
                 if isinstance(y_values, pd.Series):
                     y_array = y_values.to_numpy(dtype=target_dtype)
                 else:
                     y_array = np.asarray(array_source, dtype=target_dtype)
             except (OverflowError, ValueError, TypeError):
+                conversion_fallback = True
                 if isinstance(y_values, pd.Series):
                     y_array = y_values.to_numpy(dtype=np.float64)
                 else:
@@ -466,9 +637,11 @@ class PlotDataManager:
             # 这类值会将 Y 轴范围撑到 1e38 量级，导致 QTransform 浮点精度丢失，
             # 进而使 InfiniteLine 的 mapFromScene 失效，cursor 无法被鼠标选中。
             SENTINEL_THRESHOLD = -1e30
+            sentinel_replaced = False
             if y_array.dtype.kind == "f":
                 sentinel_mask = y_array < SENTINEL_THRESHOLD
                 if np.any(sentinel_mask):
+                    sentinel_replaced = True
                     sentinel_count = int(np.sum(sentinel_mask))
                     logger.debug(
                         "变量 %s 检测到 %d 个哨兵值（< %.1e），已替换为 NaN",
@@ -480,9 +653,23 @@ class PlotDataManager:
                     y_array[sentinel_mask] = np.nan
 
             if np.all(np.isnan(y_array)):
-                return False, f"变量 {var_name} 的数据全为无效值", None, None, ""
+                return False, f"变量 {var_name} 的数据全为无效值", None, None, "", False, None
 
-            if (
+            # x 解析：带 get_xy_arrays 的 loader 冷路径随 y 一次取到 x；value_cache
+            # 命中/仅缺 x 时走时间缓存（不重读 y）；其余 loader 完全沿用原回退口径。
+            loader = None
+            if getattr(pw, "plot_context", None) is not None and hasattr(
+                pw.plot_context, "loader"
+            ):
+                loader = pw.plot_context.loader
+            if x_from_xy is not None:
+                x_array = x_from_xy
+            elif callable(getattr(loader, "get_xy_arrays", None)):
+                try:
+                    x_array = self._get_x_for_xy_loader(loader, var_name)
+                except KeyError:
+                    x_array = self._get_x_data_for_variable(len(y_array))
+            elif (
                 pw.plot_context
                 and hasattr(pw.plot_context, "loader")
                 and hasattr(pw.plot_context.loader, "get_value_from_name")
@@ -491,19 +678,34 @@ class PlotDataManager:
                     x_array, _, _, _ = pw.plot_context.loader.get_value_from_name(
                         var_name
                     )
-                    x_array = x_array[: len(y_array)]
                 except KeyError:
                     x_array = self._get_x_data_for_variable(len(y_array))
             else:
                 x_array = self._get_x_data_for_variable(len(y_array))
+            x_array = x_array[: len(y_array)]
 
-            return True, "", x_array, y_array, y_format
+            # 安全评估复用：常规路径直接沿用首次结果；仅当数组值在首次评估后
+            # 确实被改写（哨兵替换 / dtype 回退）时才按原口径重评，保证最终
+            # keep_float64 判定与旧实现逐位一致。
+            if sentinel_replaced or conversion_fallback:
+                float32_safe_plot, abs_max_plot = _evaluate_float32_safety(y_array)
+            else:
+                float32_safe_plot, abs_max_plot = float32_safe, abs_max
+            return (
+                True,
+                "",
+                x_array,
+                y_array,
+                y_format,
+                float32_safe_plot,
+                abs_max_plot,
+            )
 
         except Exception as e:
             logger.warning(
                 "准备绘图数据时出错: %s", e, exc_info=True
             )
-            return False, f"处理数据时出错: {str(e)}", None, None, ""
+            return False, f"处理数据时出错: {str(e)}", None, None, "", False, None
 
     def _compute_valid_min_max(self, values) -> tuple[float | None, float | None]:
         """Safely compute min/max ignoring NaN/INF values."""
@@ -602,15 +804,33 @@ class PlotDataManager:
                 max_y = np.nanmax(y_values)
             return min_x, max_x, min_y, max_y
         else:
-            unique_x = set(x_values)
-            if len(unique_x) == 1:
-                x = list(unique_x)[0]
+            # 长度 > 1：判断是否全部相等。旧实现 set(x_values) 会为每个点构造
+            # Python 对象（2.93M 点约 0.32 s），这里改用 C 级 min/max 比较；
+            # 保持原 set 等价口径：NaN 视为不等（仅 list/tuple 中同一 NaN 对象
+            # 重复时旧 set 因身份折叠判全等，保留该旁路）、同号 ±inf 全等、±0 全等。
+            x_min = np.min(x_values)
+            x_max = np.max(x_values)
+            if x_min == x_max:
+                x = x_min
                 min_x, max_x = self._axis_manager._get_safe_x_range(x, x)
                 min_y = np.nanmin(y_values)
                 max_y = np.nanmax(y_values)
                 return min_x, max_x, min_y, max_y
-            else:
-                return None
+
+            if isinstance(x_values, (list, tuple)) and len(x_values) > 1:
+                first = x_values[0]
+                if (
+                    isinstance(first, (float, np.floating))
+                    and bool(np.isnan(first))
+                    and all(item is first for item in x_values)
+                ):
+                    min_x, max_x = self._axis_manager._get_safe_x_range(
+                        first, first
+                    )
+                    min_y = np.nanmin(y_values)
+                    max_y = np.nanmax(y_values)
+                    return min_x, max_x, min_y, max_y
+            return None
 
     def clear_value_cache(self):
         """清除值缓存"""
@@ -634,93 +854,8 @@ class PlotDataManager:
             raise ValueError(f"Unsupported datetime dtype: {series.dtype}")
 
     def get_value_from_name(self, var_name: str) -> tuple | None:
-        """根据变量名获取值和格式"""
-        import pandas as pd
-
-        pw = self.pw
-
-        if not pw.plot_context:
-            return None, None
-        if var_name in pw.plot_context.value_cache:
-            pw.plot_context.value_cache.move_to_end(var_name)
-            return pw.plot_context.value_cache[var_name]
-
-        if hasattr(pw.plot_context, "loader") and pw.plot_context.loader is not None:
-            loader = pw.plot_context.loader
-            if is_grouped_loader(loader):
-                raw_values = loader.get_series(var_name)
-            else:
-                raw_values = pw.data[var_name]
-        else:
-            raw_values = pw.data[var_name]
-
-        if (
-            hasattr(pw.plot_context, "loader")
-            and pw.plot_context.loader is not None
-            and hasattr(pw.plot_context.loader, "get_value_from_name")
-            and is_grouped_loader(pw.plot_context.loader)
-        ):
-            try:
-                _, _, _, text_map = pw.plot_context.loader.get_value_from_name(var_name)
-                if text_map:
-                    y_values = raw_values
-                    y_format = "enum"
-                    if pw.plot_context:
-                        if hasattr(pw.plot_context, "_enum_text_maps"):
-                            pw.plot_context._enum_text_maps[var_name] = text_map
-                        if hasattr(pw.plot_context, "value_cache"):
-                            _lru_cache_put(pw.plot_context.value_cache, var_name, (y_values, y_format))
-                    return y_values, y_format
-            except KeyError:
-                pass  # var_name 无枚举映射，继续正常取值流程
-
-        dtype_kind = raw_values.dtype.kind
-        y_values = None
-        y_format = "number"
-
-        if dtype_kind in "iuf":
-            y_values = raw_values
-        elif dtype_kind == "b":
-            y_values = raw_values.astype(np.int32)
-        elif var_name in pw.time_channels_info:
-            fmt = pw.time_channels_info[var_name]
-            try:
-                # 纯时间通道的 fmt 以 %H:%M:%S 开头（日期/datetime 类 fmt 不以此开头，
-                # 旧写法 "%H:%M:%S" in fmt 会把 "%Y-%m-%d %H:%M:%S" 误判为纯时间列）
-                if fmt.startswith("%H:%M:%S"):
-                    times = pd.to_datetime(raw_values, format=fmt, errors="coerce")
-                    today = pd.Timestamp.today().normalize()
-                    time_deltas = times - times.dt.normalize()
-                    dt_values = today + time_deltas
-                    y_values = self.datetime_to_unix_seconds(dt_values)
-                    y_format = "s"
-                else:
-                    dt_values = pd.to_datetime(raw_values, format=fmt, errors="coerce")
-                    y_values = self.datetime_to_unix_seconds(dt_values)
-                    y_format = "date"
-            except (ValueError, TypeError):
-                return None, None
-        else:
-            try:
-                numeric_values = pd.to_numeric(raw_values, errors="coerce")
-            except Exception:
-                numeric_values = None
-
-            if numeric_values is not None:
-                finite_mask = np.isfinite(numeric_values.to_numpy(dtype=np.float64))
-                if finite_mask.any():
-                    y_values = numeric_values
-                else:
-                    return None, None
-            else:
-                return None, None
-
-        if y_values is None:
-            return None, None
-
-        if pw.plot_context:
-            if hasattr(pw.plot_context, "value_cache"):
-                _lru_cache_put(pw.plot_context.value_cache, var_name, (y_values, y_format))
+        """根据变量名获取值和格式（公共签名与返回口径保持不变）"""
+        y_values, y_format, _x_from_xy = self._resolve_y(var_name)
         return y_values, y_format
 
     def update_time_correction(
