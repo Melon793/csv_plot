@@ -757,9 +757,21 @@ class MainWindow(QMainWindow):
         discard_width = getattr(new, "discard_pending_axis_width", None)
         if callable(discard_width):
             discard_width()
+        new._follow_x_range_usable = False
         if old_range is not None and self._x_range_follow_enabled:
-            # “跟随”= 新页沿用旧页当前的 X 范围；关闭跟随时各页保留各自范围
+            # “跟随”= 新页沿用旧页当前的 X 范围；关闭跟随时各页保留各自范围。
+            # 同时记录该范围是否来自有可见真实曲线的源页，供模板懒对齐页
+            # “先对齐、再重放 X”判定（invalid_curves 占位不算可用源）。
             new.saved_x_range = old_range
+            has_visible = getattr(old, "has_visible_curve_data", None)
+            if callable(has_visible):
+                new._follow_x_range_usable = bool(has_visible())
+            else:
+                # 兼容仅实现 has_plot_content 的测试替身
+                fallback = getattr(old, "has_plot_content", None)
+                new._follow_x_range_usable = (
+                    bool(fallback()) if callable(fallback) else True
+                )
         self._cancel_app_level_pending()
         self._current_page = new
         self._schedule_page_activation(new)
@@ -816,20 +828,37 @@ class MainWindow(QMainWindow):
                 # 激活时补一次全局 X limits（否则可无限缩放）
                 page.apply_global_x_limits()
             locked_range = self._locked_x_range if self._x_axis_locked else None
+            # 1) 快照并消费跟随范围（与现状一致：锁定态也消费，不写回陈旧值）
+            follow_range = None
             if page.saved_x_range and self._x_range_follow_enabled:
-                # 锁定态以全局锁定窗口为准；未锁定时才沿用切页前范围。
-                # 跳过分支同样消费 saved_x_range，避免解锁后重激活写回陈旧范围。
                 if locked_range is None:
-                    page.apply_x_range(*page.saved_x_range)
+                    follow_range = page.saved_x_range
                 page.saved_x_range = None
-            # 模板恢复的对齐标志：跟随范围落地后，把视图对齐到恢复后的数据域
-            # （模板不保存视角；置脏见 PlotConfigManager.apply_config）
+            follow_usable = bool(
+                follow_range is not None
+                and getattr(page, "_follow_x_range_usable", False)
+            )
+            page._follow_x_range_usable = False
+            # 2) 模板恢复的懒对齐：模板目标页已由 apply_config 清空跟随范围，
+            # 这里只做数据域对齐；其他隐藏页首次激活时先完成完整页作用域对齐
+            # （X/Y 范围、全局 X limits、vline bounds），若本次跟随来自有效源页，
+            # 再重放跟随 X（只改 X，Y/limits 保持对齐）。
             if getattr(page, "_range_dirty", False):
                 page._range_dirty = False
                 self._align_restored_page_range(page)
-            # 复制页遗留 X 范围：必须晚于 saved_x_range 跟随分支（否则会被
-            # 当前页范围覆盖）。放在 sync_cursor_scene 之前，标签随后按新
-            # 范围补刷（refresh_cursor_labels）。
+                if follow_usable:
+                    apply_x = getattr(page, "apply_x_range", None)
+                    if callable(apply_x) and not apply_x(*follow_range):
+                        _widget_logger.debug(
+                            "懒对齐页重放跟随 X 失败，保留数据域对齐: %s",
+                            follow_range,
+                        )
+            elif follow_range is not None:
+                # 非模板脏页：保持原切页跟随行为
+                page.apply_x_range(*follow_range)
+            # 3) 复制页遗留 X 范围：必须晚于跟随分支（否则会被当前页范围
+            # 覆盖）。放在 sync_cursor_scene 之前，标签随后按新范围补刷
+            # （refresh_cursor_labels）。
             copy_range = getattr(page, "_copy_x_range", None)
             if copy_range is not None:
                 page._copy_x_range = None
@@ -869,6 +898,8 @@ class MainWindow(QMainWindow):
     def _align_restored_page_range(self, page: PlotPage) -> None:
         """消费模板恢复遗留的 _range_dirty：视图对齐恢复后的数据域。
 
+        仅负责完整页作用域对齐（X/Y 范围、全局 limits、vline bounds）；
+        懒对齐页若本次跟随来自有效源页，由调用方在此之后重放跟随 X。
         复用 apply_x_range 的 _is_syncing_range 套路，避免 auto_range 的
         程序化 setXRange 触发 _on_range_changed 交互态级联
         （event_handler 排 _end_interaction 定时器）。
