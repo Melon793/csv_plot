@@ -169,6 +169,25 @@ CURVE_HIT_TOLERANCE_PX = 8      # plot 点击命中容差（逻辑像素，Qt �
 # 且位移未过 startDragDistance 时才做一次 hit_test_curve。
 CURVE_LIFT_LONG_PRESS_MS = 300
 UI_DEBOUNCE_DELAY_MS = 50  # UI事件防抖延迟时间
+
+# ---------------------------------------------------------------------------
+# MF4 超大数据异步添加管线（Phase 2 / P0-2）预算与文案常量
+# 决策记录见 tmp/2026-12-22/phase2-plan-revised.md（v2.1）：常量集中于此便于
+# 测试断言与统一调整；入口按模块运行时读取（monkeypatch 可验证回退/预算）。
+# ---------------------------------------------------------------------------
+PLOT_ADD_ASYNC_ENABLED = True          # 紧急回退开关：False 时两入口完整走同步路径
+MAX_PENDING_ADD_JOBS = 16              # coordinator 全局 pending 请求上限（本窗口内）
+MAX_PENDING_ADD_ITEMS = 64             # 解析去重后的 pending 变量项上限（全局）
+MAX_BATCH_PREPARED_BYTES = 256 * 1024 * 1024  # 批量 payload 估算上限（超限顺序分块）
+RESULT_QUEUE_DEPTH = 1                 # pull/ack：最多 1 个已发结果待 UI 处理
+SHUTDOWN_WARN_AFTER_S = 3.0            # 关闭等待首次告警阈值（秒）
+SHUTDOWN_SECOND_WARN_AFTER_S = 10.0    # 关闭等待二次告警阈值（秒）
+# 以下为界面文案（已拍板：状态栏持久 pending 数量 + 可选摘要；搜索候选「读取中…」后缀）
+PLOT_ADD_PENDING_STATUS_TEXT = "正在读取 {count} 个变量…"
+PLOT_ADD_PENDING_STATUS_LABEL_TEXT = "正在读取 {count} 个变量…（{label}）"
+PLOT_ADD_SEARCH_PENDING_SUFFIX = " (读取中…)"
+PLOT_ADD_BUSY_MESSAGE = "正在读取的变量较多，请稍后再试"
+# VALUE_CACHE_MAX_BYTES 本期未启用（保持 value_cache 128 条结构不变，Phase 2 后候选）
 # ---- Y 轴左边缘宽度自适应（列级实测 + 量化/死区，见 tmp/2026-12-02 方案 v2）----
 Y_AXIS_WIDTH_MIN_PX = 48        # 基础宽度：吸收实测 4~9% 视图的 48 档（"0.0001" 类）
 Y_AXIS_WIDTH_MAX_PX = 160       # 绝对上限：极端数值下优先保绘图区

@@ -104,6 +104,9 @@ def add_variables_to_blank_plot(var_names, main_window, msg_parent=None) -> bool
     epoch = getattr(page, "epoch", None) if page is not None else None
 
     def _job():
+        # 关闭等待泵事件期间到期回调不得再派发新任务（复审 N2）
+        if getattr(main_window, "_is_being_destroyed", False):
+            return
         if target_page is not None:
             if epoch is not None and target_page.epoch != epoch:
                 return
@@ -111,6 +114,35 @@ def add_variables_to_blank_plot(var_names, main_window, msg_parent=None) -> bool
                 return
         if not widget_alive(blank_plot):
             return
+        # 异步管线（Phase 2 2B-2）：callable get_xy_arrays + coordinator + 开关开启
+        # + plot_context.loader 即 mw.loader 时走异步；否则完整回退原同步路径。
+        from src.ui.plot_add_coordinator import resolve_async_coordinator
+
+        coordinator = resolve_async_coordinator(main_window, blank_plot)
+        if coordinator is not None:
+            loader = blank_plot.plot_context.loader
+            result = coordinator.submit(
+                blank_plot,
+                var_list,
+                source="variable_list",
+                options={},
+                page=target_page,
+                epoch=epoch,
+                loader=loader,
+            )
+            if result.accepted or result.status == "already_pending":
+                return
+            if result.status == "rejected_busy":
+                broadcast = getattr(main_window, "_broadcast", None)
+                if callable(broadcast):
+                    from src.core import config as config_module
+
+                    broadcast(config_module.PLOT_ADD_BUSY_MESSAGE, level="warn")
+                return
+            if result.status in ("rejected_stale", "rejected_empty"):
+                return
+            # unsupported 等返回：回退原同步路径
+
         # 4. 将变量添加至空白图中
         blank_plot.add_variables_to_plot(var_list)
         main_window.layout_manager.request_mark_stats_refresh()

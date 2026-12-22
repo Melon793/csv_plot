@@ -499,6 +499,15 @@ class FileLoaderManager(MainWindowBaseManager):
         self.mw._is_loading_new_data = True
         try:
             self.mw._data_version += 1
+            # Phase 2 2B-3：数据版本递增后立刻让异步添加请求失效（清普通队列
+            # + 撤 pending 状态/搜索栏标记 + 标记在途 job 取消；不等待 worker）。
+            # 必须在身份快照采集之前，保证新版本 token 先失效。
+            coordinator = getattr(self.mw, "plot_add_coordinator", None)
+            if coordinator is not None:
+                try:
+                    coordinator.invalidate_for_version(self.mw._data_version)
+                except Exception:
+                    logger.debug("重载使异步添加请求失效失败", exc_info=True)
             # R4（§7）：旧 loader 尚未替换，此刻采集曲线身份 / 样式快照。
             # 必须早于本函数后续的拆卸动作（会清 curves 的场景写入口）。
             self._capture_identity_snapshot()
@@ -3182,19 +3191,31 @@ class FileLoaderManager(MainWindowBaseManager):
             except Exception:
                 logger.debug("取消变量信息统计任务失败", exc_info=True)
 
-            # 4) 释放旧 loader
+            # 4) 释放旧 loader（Phase 2 2B-3：有 coordinator 时交 retire_loader
+            # 后台关闭，UI 不阻塞；coordinator 强持旧 loader 直到 worker close 完成）
             if self._has_valid_loader:
                 old_loader = self.mw.loader
-                if hasattr(old_loader, "close"):
+                coordinator = getattr(self.mw, "plot_add_coordinator", None)
+                retired = False
+                if coordinator is not None:
                     try:
-                        old_loader.close()
+                        coordinator.retire_loader(old_loader)
+                        retired = True
                     except Exception:
-                        logger.debug("关闭旧 loader 时发生异常", exc_info=True)
-                if hasattr(old_loader, "release_memory"):
-                    try:
-                        old_loader.release_memory()
-                    except Exception:
-                        logger.debug("释放旧 loader 内存时发生异常", exc_info=True)
+                        logger.debug(
+                            "异步关闭旧 loader 失败，回退同步关闭", exc_info=True
+                        )
+                if not retired:
+                    if hasattr(old_loader, "close"):
+                        try:
+                            old_loader.close()
+                        except Exception:
+                            logger.debug("关闭旧 loader 时发生异常", exc_info=True)
+                    if hasattr(old_loader, "release_memory"):
+                        try:
+                            old_loader.release_memory()
+                        except Exception:
+                            logger.debug("释放旧 loader 内存时发生异常", exc_info=True)
                 self.mw.loader = None
 
             # 4.5) F 路径暂存的「扫完但 0 信号」loader 同样属于旧数据

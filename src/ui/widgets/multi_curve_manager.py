@@ -1551,10 +1551,115 @@ class MultiCurveManager:
 
         return invalid_vars, duplicate_vars, variables_data
 
+    def _format_batch_feedback_message(
+        self,
+        invalid_vars,
+        duplicate_vars,
+        *,
+        replacement: bool = False,
+        success_count: int = 0,
+    ) -> str:
+        """构造批量添加/替换后的统一反馈文案（同步与异步提交共用）。"""
+        if replacement:
+            if not (invalid_vars or duplicate_vars):
+                return ""
+            msg_parts = []
+            if success_count:
+                msg_parts.append(
+                    f"已替换当前子图，成功 {success_count} 个变量，"
+                    f"失败 {len(invalid_vars)} 个"
+                )
+            else:
+                msg_parts.append("当前子图未更改")
+            if invalid_vars:
+                msg_parts.append(
+                    f"以下 {len(invalid_vars)} 个变量没有有效数据:\n"
+                    + "\n".join(invalid_vars)
+                )
+            if duplicate_vars:
+                msg_parts.append(
+                    f"以下 {len(duplicate_vars)} 个变量已跳过:\n"
+                    + "\n".join(duplicate_vars)
+                )
+            return "\n\n".join(msg_parts)
+        if not invalid_vars and not duplicate_vars:
+            return ""
+        msg_parts = []
+        if invalid_vars:
+            msg_parts.append(
+                "以下变量没有有效数据:\n" + "\n".join(invalid_vars)
+            )
+        if duplicate_vars:
+            msg_parts.append(
+                "以下变量已在绘图中:\n" + "\n".join(duplicate_vars)
+            )
+        return "\n\n".join(msg_parts)
+
+    def _show_batch_feedback(
+        self,
+        invalid_vars,
+        duplicate_vars,
+        *,
+        replacement: bool = False,
+        success_count: int = 0,
+    ) -> None:
+        message = self._format_batch_feedback_message(
+            invalid_vars,
+            duplicate_vars,
+            replacement=replacement,
+            success_count=success_count,
+        )
+        if not message:
+            return
+        if replacement:
+            QMessageBox.information(self.pw, "替换结果", message)
+        else:
+            QMessageBox.information(self.pw, "提示", message)
+
+    def _finish_prepared_batch(
+        self,
+        success_vars,
+        invalid_vars,
+        duplicate_vars,
+    ) -> None:
+        """分块批量提交收尾：一次 finalize + 汇总播报 + 统一反馈（非替换）。
+
+        与同步 _add_prepared_variables 的收尾动作一致；每块提交时只应用
+        曲线并保持 _batch_adding 仅在该同步回调内为 True。
+        """
+        pw = self.pw
+        if success_vars:
+            pw._batch_adding = True
+            try:
+                self._finalize_batch_add()
+            finally:
+                pw._batch_adding = False
+        self._announce_auto_step(success_vars, batch=True)
+        self._show_batch_feedback(
+            invalid_vars,
+            duplicate_vars,
+            replacement=False,
+            success_count=len(success_vars),
+        )
+
     def _add_prepared_variables(
-        self, variables_data, invalid_vars, duplicate_vars, *, replacement: bool = False
+        self,
+        variables_data,
+        invalid_vars,
+        duplicate_vars,
+        *,
+        replacement: bool = False,
+        defer_feedback: bool = False,
+        finalize: bool = True,
     ):
-        """提交已备好的数据；普通添加与 Shift 替换共用同一绘制路径。"""
+        """提交已备好的数据；普通添加、Shift 替换与异步提交共用同一绘制路径。
+
+        variables_data 元素可为旧式 4 元组 (var_name, x_array, y_array, y_format)
+        或 PreparedVariableData（异步提交：直接使用其 x/y/draw_mode，不重跑
+        decide_initial_draw_mode）。defer_feedback=True 供 256 MB 预算分块提交
+        由协调器在最后统一弹一次汇总框；finalize=False 时由协调器在所有块应用
+        完成后调用 _finish_prepared_batch 统一收尾。
+        """
         pw = self.pw
         success_vars = []
         pw._batch_adding = True
@@ -1564,7 +1669,17 @@ class MultiCurveManager:
                 # 见 plot_data_manager.plot_variable 同处说明）
                 loader = getattr(getattr(pw, "plot_context", None), "loader", None)
                 x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
-                for var_name, x_array, y_array, y_format in variables_data:
+                for entry in variables_data:
+                    if isinstance(entry, tuple):
+                        var_name, x_array, y_array, y_format = entry
+                        initial_mode = None
+                    else:
+                        # PreparedVariableData：提交路径不重跑 loader/准备/draw_mode
+                        var_name = entry.var_name
+                        x_array = entry.x_array
+                        y_array = entry.y_array
+                        y_format = entry.y_format
+                        initial_mode = entry.draw_mode
                     original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
                     x_values = pw.offset + pw.factor * original_index
                     y_contiguous = np.ascontiguousarray(y_array)
@@ -1596,10 +1711,11 @@ class MultiCurveManager:
                     )
                     y_plot = project_y(y_contiguous, _f, _o, y_format or '')
                     pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
-                    # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）
-                    initial_mode = self._data_manager.decide_initial_draw_mode(
-                        pw, var_name, y_format or ''
-                    )
+                    # 枚举通道自动阶梯（legacy 元组按元数据现算；Prepared 用其值）
+                    if initial_mode is None:
+                        initial_mode = self._data_manager.decide_initial_draw_mode(
+                            pw, var_name, y_format or ''
+                        )
                     # 默认 connect='auto'：全有限数据走 'all'+skipFiniteCheck
                     # 快速路径；含 NaN（ragged CSV 尾部补 NaN）自动断线，
                     # 避免 NaN 坐标进入 Qt 光栅化产生横线伪影。
@@ -1648,7 +1764,7 @@ class MultiCurveManager:
 
                     success_vars.append(var_name)
 
-            if success_vars:
+            if success_vars and finalize:
                 self._finalize_batch_add()
         finally:
             # try/finally 保证异常路径也复位 flag（对齐 cursor_sync_manager
@@ -1656,38 +1772,18 @@ class MultiCurveManager:
             # 显隐切换静默跳过 header/vline/密度等全部刷新
             pw._batch_adding = False
 
-        # 批量拖入：枚举自动阶梯汇总播报（单条，不逐条刷屏；
-        # 只统计本次新建曲线，已在图上的重复项不计入）
-        self._announce_auto_step(success_vars, batch=True)
-
-        if replacement:
-            if invalid_vars or duplicate_vars:
-                msg_parts = []
-                if success_vars:
-                    msg_parts.append(
-                        f"已替换当前子图，成功 {len(success_vars)} 个变量，"
-                        f"失败 {len(invalid_vars)} 个"
-                    )
-                else:
-                    msg_parts.append("当前子图未更改")
-                if invalid_vars:
-                    msg_parts.append(
-                        f"以下 {len(invalid_vars)} 个变量没有有效数据:\n"
-                        + "\n".join(invalid_vars)
-                    )
-                if duplicate_vars:
-                    msg_parts.append(
-                        f"以下 {len(duplicate_vars)} 个变量已跳过:\n"
-                        + "\n".join(duplicate_vars)
-                    )
-                QMessageBox.information(pw, "替换结果", "\n\n".join(msg_parts))
-        elif invalid_vars or duplicate_vars:
-            msg_parts = []
-            if invalid_vars:
-                msg_parts.append("以下变量没有有效数据:\n" + "\n".join(invalid_vars))
-            if duplicate_vars:
-                msg_parts.append("以下变量已在绘图中:\n" + "\n".join(duplicate_vars))
-            QMessageBox.information(pw, "提示", "\n\n".join(msg_parts))
+        if finalize:
+            # 批量拖入：枚举自动阶梯汇总播报（单条，不逐条刷屏；
+            # 只统计本次新建曲线，已在图上的重复项不计入）
+            self._announce_auto_step(success_vars, batch=True)
+            if not defer_feedback:
+                self._show_batch_feedback(
+                    invalid_vars,
+                    duplicate_vars,
+                    replacement=replacement,
+                    success_count=len(success_vars),
+                )
+        return success_vars
 
     def add_variables_to_plot(self, var_names: list[str]):
         """批量添加变量到当前绘图区（统一版）"""
@@ -1862,7 +1958,9 @@ class MultiCurveManager:
     def add_variable_to_plot(self, var_name: str, x_values: np.ndarray = None, y_values: np.ndarray = None,
                              y_format: str = None, skip_existence_check: bool = False,
                              show_duplicate_warning: bool = True, preferred_color: str | None = None,
-                             quiet: bool = False, announce_step: bool = True) -> bool:
+                             quiet: bool = False, announce_step: bool = True,
+                             initial_mode: str | None = None,
+                             original_index: np.ndarray | None = None) -> bool:
         """添加变量到曲线绘图（统一版：无模式切换，始终写入 curves 字典）
 
         ``quiet=True`` 供 reload/模板套用等程序化批量路径使用：失败不弹
@@ -1886,7 +1984,6 @@ class MultiCurveManager:
 
             loader = getattr(getattr(pw, "plot_context", None), "loader", None)
             x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
-            original_index = None
             if x_values is None or y_values is None:
                 success, error_msg, x_array, y_array, y_format = pw._prepare_plot_data(var_name)
                 if not success:
@@ -1904,8 +2001,12 @@ class MultiCurveManager:
                 x_values = pw.offset + pw.factor * original_index
                 y_values = np.ascontiguousarray(y_array)
             else:
-                # 外部传入的 x_values 已含 factor/offset，尝试反算 original_index
-                if pw.factor != 0:
+                # 外部传入的 x_values 已含 factor/offset；内部异步提交可显式
+                # 传入 prepared.x_array 作为 original_index（避免反算精度差），
+                # 其余调用方保持原反算口径不变。
+                if original_index is not None:
+                    original_index = np.ascontiguousarray(original_index, dtype=x_dtype)
+                elif pw.factor != 0:
                     original_index = np.ascontiguousarray(
                         (np.asarray(x_values) - pw.offset) / pw.factor, dtype=x_dtype
                     )
@@ -1941,10 +2042,12 @@ class MultiCurveManager:
             )
             y_plot = project_y(y_values, _f, _o, y_format or '')
             pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
-            # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）
-            initial_mode = self._data_manager.decide_initial_draw_mode(
-                pw, var_name, y_format or ''
-            )
+            # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）；
+            # PreparedVariableData 提交路径直接复用准备阶段的 draw_mode。
+            if initial_mode is None:
+                initial_mode = self._data_manager.decide_initial_draw_mode(
+                    pw, var_name, y_format or ''
+                )
             # 默认 connect='auto'：全有限数据走 'all'+skipFiniteCheck 快速路径；
             # 含 NaN（ragged CSV 尾部补 NaN）自动断线，避免 NaN 坐标进入 Qt
             # 光栅化产生横线伪影。

@@ -76,12 +76,18 @@ class MDFLazyLoader:
         # __del__ 会调用 close()，而 _validate_file() 与 asammdf.MDF() 均可能抛异常，
         # 此时若锁尚未创建，close() 自身会再抛 AttributeError。
         #
-        # 为何共享 handle 而不为后台统计开独立 handle：实测 776 MB .mf4 重开需
-        # 737 ms 且元数据内存翻倍。UI 线程绘图与统计 worker 共用同一 handle，
-        # 由 RLock 串行化；CPython 无竞争 RLock 约 50-80 ns，相对 18 ms 级的
-        # 通道读取可忽略。
-        self._access_lock = threading.RLock()
-        # close() 先置位再关句柄；所有数据访问在同一把锁内首行检查此标志，
+        # 锁拆分（Phase 2 2A-1）：共享 handle（重开成本高、元数据翻倍）保留，
+        # 但不再用一把大锁罩住所有路径：
+        #   _io_lock（RLock）  —— 仅包裹 self._mdf.get / close / 句柄初始化；
+        #   _meta_lock（Lock） —— 惰性元数据缓存（组标签/指纹/header/来源索引等）
+        #                         与 _mdf.groups 的内存读取（微秒级，不做磁盘 I/O）；
+        #   _state_lock（Lock）—— _signal_cache / _time_cache / 字节账 / 枚举缓存。
+        # 固定锁序：_io_lock → _meta_lock → _state_lock；任何方法不得持有
+        # _meta_lock/_state_lock 时再取 _io_lock（否则慢读会重新冻结 UI 元数据路径）。
+        self._io_lock = threading.RLock()
+        self._meta_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        # close() 先置位再关句柄；所有数据访问首行检查此标志（以及锁内复核），
         # 使并发方在 loader 关闭后拿到可预期的 KeyError 而非 AttributeError。
         self._closed = False
         self._mdf = None
@@ -103,6 +109,9 @@ class MDFLazyLoader:
         # 身份一致性（R2/R5）：组指纹与来源索引跟随 loader 实例缓存；
         # 换 loader 即自然重建，无需额外失效逻辑。
         self._group_fp_cache: dict[int, dict] = {}
+        self._group_label_cache: dict[int, str] = {}
+        self._channel_info_cache: dict[str, dict] = {}
+        self._header_attrs_cache: dict | None = None
         self._source_index: dict[str, dict] | None = None
         # 「显示名 → 原始名」索引按 loader 实例缓存：整表 1.2 万条，
         # 每次现取会把「打开多变量表」拖到秒级。
@@ -608,6 +617,7 @@ class MDFLazyLoader:
     # ------------------------------------------------------------------
 
     def _cache_get(self, name: str) -> Optional[np.ndarray]:
+        """读取信号缓存并维护 LRU 顺序（调用方必须已持有 _state_lock）。"""
         if name in self._signal_cache:
             self._signal_cache.move_to_end(name)
             return self._signal_cache[name]
@@ -623,8 +633,8 @@ class MDFLazyLoader:
     ) -> int:
         """LRU 逐出到「条数 + 字节」双双达标，返回逐出后的字节总量。
 
-        调用方必须已持有 self._access_lock。至少保留一条：单通道数组本身就可能超过
-        预算，把它也逐出等于刚读出来就丢，下次同一通道再读一遍。
+        调用方必须已持有 self._state_lock。至少保留一条：单通道数组本身就可能
+        超过预算，把它也逐出等于刚读出来就丢，下次同一通道再读一遍。
         """
         while len(cache) > 1 and (
             len(cache) > max_entries or byte_total > max_bytes
@@ -634,6 +644,7 @@ class MDFLazyLoader:
         return byte_total
 
     def _cache_put(self, name: str, data: np.ndarray):
+        """写入信号缓存（调用方必须已持有 _state_lock）。"""
         if name in self._signal_cache:
             self._signal_cache.move_to_end(name)
         else:
@@ -647,7 +658,7 @@ class MDFLazyLoader:
             )
 
     def _cache_put_time(self, group_index: int, timestamps: np.ndarray) -> np.ndarray:
-        """写入时间轴 LRU 缓存（调用方持锁），返回入缓存的那份数组"""
+        """写入时间轴 LRU 缓存（调用方必须已持有 _state_lock），返回入缓存的那份数组"""
         if group_index in self._time_cache:
             self._time_cache.move_to_end(group_index)
             return self._time_cache[group_index]
@@ -662,139 +673,255 @@ class MDFLazyLoader:
         return timestamps
 
     def _ensure_open(self):
-        """调用方必须已持有 self._access_lock。
+        """校验数据源仍打开（不要求持锁：只读 _closed/_mdf 两个属性）。
 
-        close() 在同一把锁内置位 _closed 并关闭句柄，因此 RLock 互斥保证
-        并发读取与 close 不可能交叉：进入临界区时 close 要么已完成（此处抛
-        KeyError，调用方可预期地降级），要么尚未开始（本次读取完成后 close
-        才拿到锁）。这消除了"在已关闭的 asammdf 句柄上继续读取"导致的
-        C 扩展层崩溃风险。
+        close() 先置位 _closed（无需等待慢读），再在 _io_lock 内关闭句柄；
+        读取方法在取得 _io_lock 后再次调用本方法复核，因此不会在已关闭的
+        asammdf 句柄上继续读取（消除 C 扩展层崩溃风险）。元数据/缓存命中
+        路径只检查 _closed 快照或各自短锁，不等待在途 MDF.get。
         """
         if self._closed or getattr(self, "_mdf", None) is None:
             raise KeyError("MDF 数据源已关闭")
 
     def _clear_lru_caches(self):
-        """清空两份 LRU 缓存并归零字节账（调用方持锁）"""
+        """清空两份 LRU 缓存并归零字节账（调用方必须已持有 _state_lock）"""
         self._signal_cache.clear()
         self._time_cache.clear()
         self._signal_cache_bytes = 0
         self._time_cache_bytes = 0
 
     def clear_cache(self):
-        with self._access_lock:
+        with self._state_lock:
             self._clear_lru_caches()
 
     def release_memory(self):
         """清空 LRU 缓存（信号数据可以按需重新加载）。"""
-        with self._access_lock:
+        with self._state_lock:
             self._clear_lru_caches()
 
     def close(self):
         # getattr 兜底：__init__ 极端早期失败时 __del__ 仍可能调用到这里。
-        lock = getattr(self, "_access_lock", None)
-        if lock is None:
+        # 先无条件置位 _closed（无需等 io 锁）：新调用立刻得到可预期的
+        # KeyError，不让等待慢读的关闭过程继续接受新读取。
+        self._closed = True
+        io_lock = getattr(self, "_io_lock", None)
+        if io_lock is None:
             return
-        with lock:
-            # 先置位再关句柄，顺序不可颠倒。
-            self._closed = True
-            # 逐个 getattr 兜底：__del__ 可能在任意构造阶段被触发（包括锁已
-            # 建但容器未建的中间态），此处的 AttributeError 会变成难以诊断的
-            # "Exception ignored in __del__" 噪声，而且会跳过后续的 _mdf.close()。
-            for attr in (
-                "_signal_cache",
-                "_time_cache",
-                "_enum_cache",
-                "_metadata",
-                "_var_to_meta",
-                "_group_fp_cache",
-            ):
-                container = getattr(self, attr, None)
-                if container is not None:
-                    container.clear()
-            self._source_index = None
-            self._original_name_index = None
-            # 上面只清容器，两份 LRU 的字节账要单独归零（直接赋值：__del__ 走到
-            # 早期构造失败态时这两个属性可能还不存在）
-            self._signal_cache_bytes = 0
-            self._time_cache_bytes = 0
-            self._cached_max_samples = 0
-            self._cached_global_time_range = (0.0, 1.0)
-            if getattr(self, "_mdf", None) is not None:
-                try:
-                    self._mdf.close()
-                except Exception:
-                    logger.debug("关闭 MDF 文件时异常\n%s", traceback.format_exc())
-                # 不再 del：del 后紧接赋值语义混乱，且会让并发方拿到
-                # AttributeError('NoneType' object has no attribute 'get')
-                # 而非 _ensure_open 抛出的可预期 KeyError。
-                self._mdf = None
+        meta_lock = getattr(self, "_meta_lock", None)
+        state_lock = getattr(self, "_state_lock", None)
+        with io_lock:
+            # 固定锁序 _io_lock → _meta_lock → _state_lock：close 等待在途
+            # MDF.get 返回后，同时持有 meta/state 两把短锁再关闭句柄并替换
+            # 容器引用（替换而非就地 clear，保证已拿到旧快照的无锁读者不会
+            # 在迭代时看到容器被清空；元数据/缓存方法取得各自锁后复核
+            # _closed，不会在关句柄窗口里继续读 _mdf.groups）。
+            if meta_lock is not None:
+                meta_lock.acquire()
+            if state_lock is not None:
+                state_lock.acquire()
+            try:
+                mdf = getattr(self, "_mdf", None)
+                if mdf is not None:
+                    try:
+                        mdf.close()
+                    except Exception:
+                        logger.debug("关闭 MDF 文件时异常\n%s", traceback.format_exc())
+                    # 不再 del：del 后紧接赋值语义混乱，且会让并发方拿到
+                    # AttributeError('NoneType' object has no attribute 'get')
+                    # 而非 _ensure_open 抛出的可预期 KeyError。
+                    self._mdf = None
+                # 逐项赋值：__del__ 可能在任意构造阶段被触发（包括锁已建但
+                # 容器未建的中间态），赋值新容器不会触发 AttributeError。
+                self._signal_cache = OrderedDict()
+                self._time_cache = OrderedDict()
+                self._signal_cache_bytes = 0
+                self._time_cache_bytes = 0
+                self._enum_cache = {}
+                self._metadata = []
+                self._var_to_meta = {}
+                self._group_fp_cache = {}
+                self._group_label_cache = {}
+                self._channel_info_cache = {}
+                self._header_attrs_cache = None
+                self._source_index = None
+                self._original_name_index = None
+                self._hd_devices_cache = None
+                self._cached_max_samples = 0
+                self._cached_global_time_range = (0.0, 1.0)
+            finally:
+                if state_lock is not None:
+                    state_lock.release()
+                if meta_lock is not None:
+                    meta_lock.release()
 
     # ------------------------------------------------------------------
     # Core data access
     # ------------------------------------------------------------------
 
-    def get_series(self, display_name: str) -> pd.Series:
-        with self._access_lock:
-            self._ensure_open()
-            meta = self._var_to_meta.get(display_name)
-            if meta is None:
-                raise KeyError(f"变量 '{display_name}' 不存在")
+    def _read_samples_only_locked(self, meta: VarMetadata) -> np.ndarray:
+        """在锁内按 samples_only=True 读取单个通道 samples（调用方持锁）。
 
+        asammdf 8.8.33 的 MDF3/MDF4 都返回 ``(samples, invalidation_bits)``
+        二元组；仍保留 Signal 兼容分支，供历史上忽略 samples_only 语义的
+        实现/替身解包，避免静默改变行为。
+        """
+        result = self._mdf.get(
+            name=None,
+            group=meta.group_index,
+            index=meta.channel_index,
+            raw=meta.is_enum,
+            samples_only=True,
+        )
+        if isinstance(result, tuple):
+            return result[0]
+        samples = getattr(result, "samples", None)
+        if samples is None:
+            raise TypeError("MDF.get(samples_only=True) 返回了无法识别的结果")
+        return samples
+
+    def get_series(self, display_name: str) -> pd.Series:
+        """读取单通道 samples（缓存命中只取 _state_lock；未命中才进 _io_lock）。"""
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        meta = self._var_to_meta.get(display_name)
+        if meta is None:
+            raise KeyError(f"变量 '{display_name}' 不存在")
+
+        with self._state_lock:
+            if self._closed:
+                raise KeyError("MDF 数据源已关闭")
             y = self._cache_get(display_name)
-            if y is None:
-                signal = self._mdf.get(
-                    name=None,
-                    group=meta.group_index,
-                    index=meta.channel_index,
-                    raw=meta.is_enum,
-                )
-                y = signal.samples
-                self._cache_put(display_name, y)
+
+        if y is None:
+            with self._io_lock:
+                self._ensure_open()
+                # double-check：等 io 锁期间另一线程可能已把同名字段读入缓存
+                with self._state_lock:
+                    y = self._cache_get(display_name)
+                if y is None:
+                    y = self._read_samples_only_locked(meta)
+                    with self._state_lock:
+                        self._cache_put(display_name, y)
 
         # 锁外构造：纯内存操作，无需占用共享 handle
         return pd.Series(y, name=display_name)
 
-    def get_value_from_name(self, display_name: str):
-        with self._access_lock:
-            self._ensure_open()
-            meta = self._var_to_meta.get(display_name)
-            if meta is None:
-                raise KeyError(f"变量 '{display_name}' 不存在")
+    def get_xy_arrays(self, display_name: str):
+        """一次返回 ``(x, y, unit, enum_map)``，复用与 get_value_from_name 相同的缓存。
 
-            gi = meta.group_index
+        锁拆分后缓存命中路径只取 ``_state_lock``（不等待在途 ``_io_lock``）；
+        未命中才进入 ``_io_lock`` 并在锁内 double-check 状态缓存，随后：
+        x/y 分别复用 ``_time_cache``（按 group_index）与 ``_signal_cache``
+        （按 display_name）的 LRU + 字节预算，命中/写入维护 move_to_end，返回
+        缓存数组本身不额外复制。读取组合：
+
+        - 两者均未命中：调用一次 ``MDF.get(samples_only=False)``，同时
+          取 ``signal.samples`` 与 ``signal.timestamps.astype(float64)``；
+          若合并读取的 timestamps 因 MDF4 invalidation bits 被过滤（长度与
+          组 cycles_nr 不符），回退旧 master 读取以保持既有 x 语义；
+        - 仅 y 未命中：``samples_only=True`` 只取通道 samples，不读 master；
+        - 仅 x 未命中：读取 master 时间轴（不使用 ``get_master``）；
+        - 两者均命中：不调用 asammdf。
+
+        Raises:
+            KeyError: 数据源已关闭或变量不存在（口径与 get_value_from_name 一致）。
+        """
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        meta = self._var_to_meta.get(display_name)
+        if meta is None:
+            raise KeyError(f"变量 '{display_name}' 不存在")
+        return self._get_xy_arrays_impl(display_name, meta)
+
+    def _get_xy_arrays_impl(self, display_name: str, meta: VarMetadata):
+        """get_xy_arrays / get_value_from_name 共用实现（锁拆分版）。"""
+        gi = meta.group_index
+        with self._state_lock:
+            if self._closed:
+                raise KeyError("MDF 数据源已关闭")
             x = self._time_cache.get(gi)
-            if x is None:
-                master_ci = self._group_master_ci.get(gi, 0)
-                master_signal = self._mdf.get(
-                    name=None,
-                    group=gi,
-                    index=master_ci,
-                )
-                x = self._cache_put_time(
-                    gi, master_signal.timestamps.astype(np.float64)
-                )
-            else:
+            y = self._signal_cache.get(display_name)
+            if x is not None:
                 self._time_cache.move_to_end(gi)
+            if y is not None:
+                self._signal_cache.move_to_end(display_name)
 
-            y = self._cache_get(display_name)
-            if y is None:
-                signal = self._mdf.get(
-                    name=None,
-                    group=gi,
-                    index=meta.channel_index,
-                    raw=meta.is_enum,
-                )
-                y = signal.samples
-                self._cache_put(display_name, y)
+        if x is None or y is None:
+            with self._io_lock:
+                self._ensure_open()
+                with self._state_lock:
+                    x = self._time_cache.get(gi)
+                    y = self._signal_cache.get(display_name)
+                    if x is not None:
+                        self._time_cache.move_to_end(gi)
+                    if y is not None:
+                        self._signal_cache.move_to_end(display_name)
 
-            enum_map = None
-            if meta.is_enum:
+                if x is None and y is None:
+                    # 一次默认读取同时拿到 samples 与 master timestamps，避免
+                    # get_series + get_value_from_name 对同一组读两遍。
+                    signal = self._mdf.get(
+                        name=None,
+                        group=gi,
+                        index=meta.channel_index,
+                        raw=meta.is_enum,
+                    )
+                    new_y = signal.samples
+                    new_x = signal.timestamps.astype(np.float64)
+                    # 兼容分支：MDF4 invalidation bits 会让合并读取的
+                    # signal.timestamps 随无效样本一起被过滤，而旧
+                    # get_value_from_name 单独读 master 得到完整时间轴。检测到
+                    # 时间轴长度短于组 cycles_nr 时回退旧 master 读取，不静默
+                    # 改变既有 x 语义（仅此类异常组多一次 MDF.get）。
+                    channel_group = getattr(
+                        self._mdf.groups[gi], "channel_group", None
+                    )
+                    cycles_nr = getattr(channel_group, "cycles_nr", None)
+                    if cycles_nr is not None and len(new_x) != cycles_nr:
+                        master_ci = self._group_master_ci.get(gi, 0)
+                        master_signal = self._mdf.get(
+                            name=None,
+                            group=gi,
+                            index=master_ci,
+                        )
+                        new_x = master_signal.timestamps.astype(np.float64)
+                    with self._state_lock:
+                        self._cache_put(display_name, new_y)
+                        y = new_y
+                        x = self._cache_put_time(gi, new_x)
+                elif y is None:
+                    new_y = self._read_samples_only_locked(meta)
+                    with self._state_lock:
+                        self._cache_put(display_name, new_y)
+                        y = new_y
+                elif x is None:
+                    master_ci = self._group_master_ci.get(gi, 0)
+                    master_signal = self._mdf.get(
+                        name=None,
+                        group=gi,
+                        index=master_ci,
+                    )
+                    new_x = master_signal.timestamps.astype(np.float64)
+                    with self._state_lock:
+                        x = self._cache_put_time(gi, new_x)
+
+        enum_map = None
+        if meta.is_enum:
+            with self._state_lock:
                 if display_name not in self._enum_cache and meta.enum_map:
                     self._enum_cache[display_name] = meta.enum_map
                 enum_map = self._enum_cache.get(display_name)
-            unit = meta.unit
+        unit = meta.unit
 
         return x, y, unit, enum_map or {}
+
+    def get_value_from_name(self, display_name: str):
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        meta = self._var_to_meta.get(display_name)
+        if meta is None:
+            raise KeyError(f"变量 '{display_name}' 不存在")
+        return self._get_xy_arrays_impl(display_name, meta)
 
     # ------------------------------------------------------------------
     # Group-level access (供变量数值表 tab 模式使用)
@@ -806,6 +933,9 @@ class MDFLazyLoader:
     def get_var_group_index(self, display_name: str) -> int:
         """返回变量所属的 channel group 索引。
 
+        无锁快路径（计划要求）：_var_to_meta 在加载完成后只读，close() 用
+        新字典替换引用而不是就地清空，读取不会迭代被清空的容器。
+
         Args:
             display_name: 变量的显示名称（重名时带来源段 / 通道号段后缀，
                 如 ``Press_ECU_A_Dev1`` / ``Press_~1``；**不含组号**）
@@ -814,8 +944,10 @@ class MDFLazyLoader:
             int: channel group 索引
 
         Raises:
-            KeyError: 变量不存在
+            KeyError: 变量不存在或数据源已关闭
         """
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
         meta = self._var_to_meta.get(display_name)
         if meta is None:
             raise KeyError(f"变量 '{display_name}' 不存在")
@@ -825,6 +957,8 @@ class MDFLazyLoader:
         """返回指定 group 的 master 时间戳数组。
 
         复用已有 _time_cache（LRU 淘汰），与 get_value_from_name 共享缓存。
+        缓存命中只取 _state_lock（慢 get 期间仍为微秒级）；未命中才进
+        _io_lock 读取 master 时间轴并 double-check。
 
         Args:
             group_index: channel group 索引
@@ -832,28 +966,38 @@ class MDFLazyLoader:
         Returns:
             np.ndarray: float64 时间戳数组
         """
-        with self._access_lock:
-            self._ensure_open()
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        with self._state_lock:
+            if self._closed:
+                raise KeyError("MDF 数据源已关闭")
             timestamps = self._time_cache.get(group_index)
-            if timestamps is None:
-                master_ci = self._group_master_ci.get(group_index, 0)
-                master_signal = self._mdf.get(
-                    name=None,
-                    group=group_index,
-                    index=master_ci,
-                )
-                timestamps = self._cache_put_time(
-                    group_index, master_signal.timestamps.astype(np.float64)
-                )
-            else:
+            if timestamps is not None:
                 self._time_cache.move_to_end(group_index)
-            return timestamps
+                return timestamps
+        with self._io_lock:
+            self._ensure_open()
+            with self._state_lock:
+                timestamps = self._time_cache.get(group_index)
+                if timestamps is not None:
+                    self._time_cache.move_to_end(group_index)
+                    return timestamps
+            master_ci = self._group_master_ci.get(group_index, 0)
+            master_signal = self._mdf.get(
+                name=None,
+                group=group_index,
+                index=master_ci,
+            )
+            new_ts = master_signal.timestamps.astype(np.float64)
+            with self._state_lock:
+                return self._cache_put_time(group_index, new_ts)
 
     def get_group_label(self, group_index: int) -> str:
         """返回 group 的可读标签。
 
         优先使用 acq_name，其次 comment 前 20 字符，兜底 "G{index}"。
-        用于 tooltip 和搜索栏候选列表。
+        用于 tooltip 和搜索栏候选列表。结果按 loader 实例缓存为纯字符串快照，
+        后续调用不再读 asammdf 对象（只需 _meta_lock 微秒级）。
 
         Args:
             group_index: channel group 索引
@@ -861,20 +1005,32 @@ class MDFLazyLoader:
         Returns:
             str: 可读标签（如 "ECU1 (G0)" 或 "G5"）
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
-            if group_index not in self._raw_metadata:
-                return f"G{group_index}"
+            return self._group_label_locked(group_index)
+
+    def _group_label_locked(self, group_index: int) -> str:
+        """组标签计算/缓存（调用方必须已持有 _meta_lock）。"""
+        cached = self._group_label_cache.get(group_index)
+        if cached is not None:
+            return cached
+        if group_index not in self._raw_metadata:
+            label = f"G{group_index}"
+        else:
             group_obj = self._mdf.groups[group_index]
             cg = getattr(group_obj, "channel_group", None)
             acq_name = getattr(cg, "acq_name", "") or ""
             if acq_name.strip():
-                return f"{acq_name.strip()} (G{group_index})"
-            comment = getattr(cg, "comment", "") or ""
-            if comment.strip():
-                short = comment.strip()[:20]
-                return f"{short} (G{group_index})"
-            return f"G{group_index}"
+                label = f"{acq_name.strip()} (G{group_index})"
+            else:
+                comment = getattr(cg, "comment", "") or ""
+                if comment.strip():
+                    short = comment.strip()[:20]
+                    label = f"{short} (G{group_index})"
+                else:
+                    label = f"G{group_index}"
+        self._group_label_cache[group_index] = label
+        return label
 
     def get_group_fingerprint(self, group_index: int) -> dict:
         """返回指定 channel group 的组指纹（R2）。
@@ -892,7 +1048,7 @@ class MDFLazyLoader:
         Raises:
             KeyError: 数据源已关闭或组不存在
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
             cached = self._group_fp_cache.get(group_index)
             if cached is None:
@@ -929,11 +1085,17 @@ class MDFLazyLoader:
         与 ``get_channel_info()["header"]`` 取值完全同源（同一份
         ``_HEADER_ATTRS``），零磁盘 I/O（实测单次约 0.045 ms）。
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
-            return self._block_attrs(
+            return dict(self._header_attrs_locked())
+
+    def _header_attrs_locked(self) -> dict:
+        """HD 块属性快照（调用方必须已持有 _meta_lock）。"""
+        if self._header_attrs_cache is None:
+            self._header_attrs_cache = self._block_attrs(
                 getattr(self._mdf, "header", None), self._HEADER_ATTRS
             )
+        return self._header_attrs_cache
 
     def get_original_name_index(self) -> dict[str, str]:
         """返回 显示名 → 原始通道名 的索引（显示层降级兜底）。
@@ -947,7 +1109,7 @@ class MDFLazyLoader:
         Returns:
             dict[str, str]: 显示名 → 原始通道名（副本）。
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
             if self._original_name_index is None:
                 self._original_name_index = {
@@ -956,16 +1118,14 @@ class MDFLazyLoader:
                 }
             return dict(self._original_name_index)
 
-    def _hd_device_list(self) -> frozenset[str]:
-        """HD 注释里的设备白名单（按 loader 实例缓存）。
+    def _hd_device_list_locked(self) -> frozenset[str]:
+        """HD 注释里的设备白名单（调用方必须已持有 _meta_lock）。
 
         通道名后缀推断设备时要它当护栏：只有 ``Devices:`` 清单里列出的
         名字才算设备（实测真实文件里 ``CalcDev`` 这类计算设备不带冒号）。
         """
         if self._hd_devices_cache is None:
-            header = self._block_attrs(
-                getattr(self._mdf, "header", None), self._HEADER_ATTRS
-            )
+            header = self._header_attrs_locked()
             self._hd_devices_cache = parse_hd_devices(header.get("comment"))
         return self._hd_devices_cache
 
@@ -989,7 +1149,7 @@ class MDFLazyLoader:
         fields = source_fields(
             {"name": getattr(ch, "name", "") or "", "source": source},
             cg_info,
-            self._hd_device_list(),
+            self._hd_device_list_locked(),
         )
         return str(fields.get("device") or "")
 
@@ -1014,13 +1174,11 @@ class MDFLazyLoader:
         Returns:
             dict[str, dict]: 仅包含有来源信息的变量（副本）。
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
             if self._source_index is not None:
                 return {k: dict(v) for k, v in self._source_index.items()}
-            header = self._block_attrs(
-                getattr(self._mdf, "header", None), self._HEADER_ATTRS
-            )
+            header = self._header_attrs_locked()
             devices = parse_hd_devices(header.get("comment"))
             index: dict[str, dict] = {}
             cg_cache: dict[int, dict] = {}
@@ -1079,7 +1237,7 @@ class MDFLazyLoader:
         Returns:
             list[str]: 该组的变量显示名，顺序与文件内通道顺序一致
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
             return [m.name for m in self._metadata if m.group_index == group_index]
 
@@ -1101,18 +1259,16 @@ class MDFLazyLoader:
         """
         keyword_lower = keyword.lower()
         results: list[tuple[str, int, str]] = []
-        # 加锁统一元数据读取纪律（_access_lock 是 RLock，内部 get_group_label
-        # 可重入）；_ensure_open 要求调用方已持锁，且 close() 后还能给出
-        # 明确报错而不是拿着已释放的句柄报意外异常
-        with self._access_lock:
+        # 元数据查询只取 _meta_lock（不碰 _io_lock）；组标签走缓存后是纯内存
+        # 字符串，整次搜索在微秒~毫秒级完成，慢 get 期间不阻塞 UI。
+        with self._meta_lock:
             self._ensure_open()
-            # 缓存已查过的 group_label，避免重复加锁访问
             label_cache: dict[int, str] = {}
             for meta in self._metadata:
                 if keyword_lower in meta.name.lower():
                     gi = meta.group_index
                     if gi not in label_cache:
-                        label_cache[gi] = self.get_group_label(gi)
+                        label_cache[gi] = self._group_label_locked(gi)
                     results.append((meta.name, gi, label_cache[gi]))
                     if len(results) >= limit:
                         break
@@ -1185,7 +1341,9 @@ class MDFLazyLoader:
         抛 KeyError。若此处静默返回 None，调用方就无法区分"变量不存在"与
         "数据源已关闭"，改进 I 的统一降级契约也就失效了。
         """
-        with self._access_lock:
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        with self._meta_lock:
             self._ensure_open()
             return self._var_to_meta.get(display_name)
 
@@ -1202,8 +1360,11 @@ class MDFLazyLoader:
         channel 组额外携带 description / display_names 两个文本字段，
         供 src.data.mdf_attribution 提取变量归属信息（设备 / ECU / 函数）。
         """
-        with self._access_lock:
+        with self._meta_lock:
             self._ensure_open()
+            cached_info = self._channel_info_cache.get(display_name)
+            if cached_info is not None:
+                return self._copy_channel_info(cached_info)
             meta = self._var_to_meta.get(display_name)
             if meta is None:
                 raise KeyError(f"变量 '{display_name}' 不存在")
@@ -1259,7 +1420,7 @@ class MDFLazyLoader:
                 # 同一套 device，否则别名写进模板也命中不了。
                 source["device"] = resolved_device
 
-            return {
+            info = {
                 "meta": meta,
                 "version": version,
                 "dtype": dtype_str,
@@ -1270,9 +1431,7 @@ class MDFLazyLoader:
                 "conversion": self._block_attrs(
                     getattr(ch, "conversion", None), self._CONV_ATTRS
                 ),
-                "header": self._block_attrs(
-                    getattr(self._mdf, "header", None), self._HEADER_ATTRS
-                ),
+                "header": self._header_attrs_locked(),
                 "time_base": {
                     "master_name": master_name,
                     "nominal_raster_s": meta.nominal_raster_s,
@@ -1289,6 +1448,21 @@ class MDFLazyLoader:
                 },
                 "enum_map": meta.enum_map,
             }
+            self._channel_info_cache[display_name] = info
+            return self._copy_channel_info(info)
+
+    @staticmethod
+    def _copy_channel_info(info: dict) -> dict:
+        """返回 channel info 的浅层副本：嵌套 dict 逐键拷贝，避免调用方污染缓存。"""
+        out = dict(info)
+        for key in (
+            "channel", "channel_group", "source", "conversion",
+            "header", "time_base", "file",
+        ):
+            value = out.get(key)
+            if isinstance(value, dict):
+                out[key] = dict(value)
+        return out
 
     def get_samples_chunked(
         self, display_name: str, offset: int, count: int
@@ -1307,11 +1481,15 @@ class MDFLazyLoader:
 
         ``count <= 0`` 表示"读到末尾"（供 sample_count 未回填的通道降级使用）。
         """
-        with self._access_lock:
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        with self._meta_lock:
             self._ensure_open()
             meta = self._var_to_meta.get(display_name)
-            if meta is None:
-                raise KeyError(f"变量 '{display_name}' 不存在")
+        if meta is None:
+            raise KeyError(f"变量 '{display_name}' 不存在")
+        with self._io_lock:
+            self._ensure_open()
             # 必须把"读到末尾"规范化为 None 再交给 asammdf：实测 MDF4 会把
             # -1 当真实点数用于计算缓冲区大小，抛
             # ValueError: negative count（mdf_v4.py 的 bytearray(split_size)）；
@@ -1393,8 +1571,12 @@ class MDFLazyLoader:
     @property
     def time_values(self):
         gi = self._current_group_index
-        if gi in self._time_cache:
-            return pd.Series(self._time_cache[gi], name=self.time_column_name or "time")
+        with self._state_lock:
+            cached_timestamps = self._time_cache.get(gi)
+        if cached_timestamps is not None:
+            return pd.Series(
+                cached_timestamps, name=self.time_column_name or "time"
+            )
         if not self._metadata:
             return pd.Series(np.arange(1), name="index")
         return pd.Series(np.arange(self.datalength), name="index")

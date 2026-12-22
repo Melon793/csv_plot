@@ -803,17 +803,66 @@ class PlotVariableEditorDialog(QDialog):
     def _on_variable_selected(self, var_name: str):
         """处理搜索栏中选中（未添加）变量的添加请求
 
-        - show_duplicate_warning=False：搜索栏已跳过已添加项
-          保证不会重复添加，此处抑制底层 warning 避免双重提示（双保险）
-        - 表格刷新由 curves_changed 信号触发增量更新，无需显式调用
+        Phase 2 2B-2：可异步时这里只提交 coordinator 后立即返回（不抓
+        undo 快照、不调用 add_variable_to_plot、不阻塞读盘）；候选进入
+        「读取中…」pending 标记，结果到达后由 coordinator 在 UI 线程提交：
+        抓 before 快照、应用曲线、mark_added 并 push CurveAddCommand。
+        同一变量 pending 期间再次 Enter/点击直接忽略，不重复排 job。
+        不可异步（无 get_xy_arrays/无 coordinator/开关关闭/loader 非当前）时
+        完整走原同步代码，行为逐字不变。
         """
+        pw = self.plot_widget
+        if pw is None:
+            return
+        if self.search_bar is not None and self.search_bar.is_pending(var_name):
+            return
+        main_window = None
+        try:
+            main_window = pw.window()
+        except RuntimeError:
+            main_window = None
+        from src.ui.plot_add_coordinator import resolve_async_coordinator
+
+        coordinator = resolve_async_coordinator(main_window, pw)
+        if coordinator is not None:
+            if coordinator.is_pending(pw, var_name):
+                if self.search_bar is not None:
+                    self.search_bar.mark_pending(var_name)
+                return
+            try:
+                loader = pw.plot_context.loader
+            except (AttributeError, RuntimeError):
+                loader = None
+            page = getattr(pw, "page", None)
+            epoch = getattr(page, "epoch", None) if page is not None else None
+            result = coordinator.submit(
+                pw,
+                [var_name],
+                source="editor_search",
+                options={
+                    "show_duplicate_warning": False,
+                    "quiet": False,
+                    "editor_ref": weakref.ref(self),
+                },
+                page=page,
+                epoch=epoch,
+                loader=loader,
+            )
+            if result.accepted or result.status == "already_pending":
+                if self.search_bar is not None:
+                    self.search_bar.mark_pending(var_name)
+                return
+            if result.status != "unsupported":
+                # rejected_stale / rejected_empty / rejected_busy：不重复排 job，
+                # 也不阻塞到同步读盘（保持入口立即返回）。
+                return
+
         from src.ui.undo_commands import (
             CurveAddCommand,
             push_asset_command,
             snapshot_plot_assets,
         )
 
-        pw = self.plot_widget
         before = snapshot_plot_assets(pw)
         success = pw.add_variable_to_plot(var_name, show_duplicate_warning=False)
         if success:

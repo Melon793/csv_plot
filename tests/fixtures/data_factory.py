@@ -522,6 +522,127 @@ def write_mdf(
     return Path(out)
 
 
+def write_mdf_xy_variants(
+    path: Path | str,
+    *,
+    version: str = "4.10",
+    n: int = 8,
+) -> Path:
+    """写入覆盖 xy 读取语义的合成 MDF 夹具（MDF3 / MDF4）。
+
+    仅使用合成名称，供 MDFLazyLoader.get_xy_arrays / get_series 的等价性
+    测试使用。包含：
+    - MainGroup：float32、int32、枚举码值（带文本表）、字节串、
+      bool、带线性转换的 float32 通道，显式 float64 时间主通道；
+    - VirtualGroup（仅 v4）：带线性转换的虚拟 master（时间 = 0.5 + 0.25*i）
+      与一个 uint16 数据通道；
+    - InvGroup：带 invalidation bits 的 uint16 通道（v4 真实过滤，v3
+      写入器不支持 invalidation bits，读取为全量样本）。
+
+    Args:
+        path: 目标路径（扩展名会被 asammdf 改写）
+        version: "4.10" 生成 MDF4，"3.30" 生成 MDF3
+        n: 每组采样点数
+
+    Returns:
+        asammdf 实际写出的 Path
+    """
+    from asammdf import MDF, Signal
+    from asammdf.blocks import conversion_utils
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mdf = MDF(version=version)
+
+    t = np.arange(n, dtype=np.float64) * 0.1
+    enum_conv: dict = {}
+    for i, (code, text) in enumerate(sorted(ENUM_TEXTS.items())):
+        enum_conv[f"val_{i}"] = code
+        enum_conv[f"text_{i}"] = text
+
+    main_signals = [
+        Signal(
+            np.linspace(-2.0, 3.0, n).astype(np.float32),
+            t,
+            unit="bar",
+            name="FloatCh",
+        ),
+        Signal(
+            (np.arange(n, dtype=np.int32) * 3 - 5),
+            t,
+            unit="cnt",
+            name="IntCh",
+        ),
+        Signal(
+            np.array([i % len(ENUM_TEXTS) for i in range(n)], dtype=np.uint8),
+            t,
+            unit="st",
+            name="EnumCh",
+            conversion=enum_conv,
+        ),
+        Signal(
+            np.array([chr(ord("a") + i % 26).encode() for i in range(n)]),
+            t,
+            unit="",
+            name="Label",
+            encoding="utf-8",
+        ),
+        Signal(
+            np.array([bool(i % 2) for i in range(n)], dtype=bool),
+            t,
+            unit="",
+            name="BoolCh",
+        ),
+        Signal(
+            np.linspace(1.0, 5.0, n).astype(np.float32),
+            t,
+            unit="bar",
+            name="ScaledCh",
+            conversion={"a": 0.5, "b": 1.0},
+        ),
+    ]
+    mdf.append(
+        main_signals,
+        acq_name="MainGroup",
+        comment="synthetic xy variants main group",
+        units={"FloatCh": "bar", "EnumCh": "st", "ScaledCh": "bar"},
+    )
+
+    if version.startswith("4"):
+        t_virtual = np.arange(n, dtype=np.float64)
+        vm_conv = conversion_utils.from_dict({"a": 0.25, "b": 0.5})
+        vm_signal = Signal(
+            np.arange(n, dtype=np.uint16),
+            t_virtual,
+            unit="cnt",
+            name="VmValue",
+            flags=Signal.Flags.virtual_master,
+            virtual_master_conversion=vm_conv,
+        )
+        mdf.append([vm_signal], acq_name="VirtualGroup",
+                   comment="virtual master with linear conversion")
+
+    t_inv = np.arange(n, dtype=np.float64) * 0.2
+    invalid_bits = np.array([i % 3 == 1 for i in range(n)], dtype=bool)
+    mdf.append(
+        [
+            Signal(
+                np.arange(n, dtype=np.uint16),
+                t_inv,
+                unit="cnt",
+                name="InvCh",
+                invalidation_bits=invalid_bits,
+            )
+        ],
+        acq_name="InvGroup",
+        comment="group with invalidation bits",
+    )
+
+    out = mdf.save(str(path), overwrite=True)
+    mdf.close()
+    return Path(out)
+
+
 def write_mdf_channels(
     path: Path | str,
     groups: list[tuple[str, list[tuple[str, str, str, str]]]],

@@ -5,7 +5,7 @@
 """
 
 from collections import OrderedDict
-from threading import RLock
+from threading import Lock
 
 import numpy as np
 
@@ -15,9 +15,13 @@ MB = 1024 * 1024
 
 
 def _bare_loader() -> MDFLazyLoader:
-    """只搭缓存层所需的最小状态（不打开文件、不构造 asammdf 句柄）"""
+    """只搭缓存层所需的最小状态（不打开文件、不构造 asammdf 句柄）。
+
+    锁拆分（2A-1）后缓存层统一由 _state_lock 保护；这里绕过真实构造直接
+    注入该锁，与 _cache_put/_cache_get 的"调用方持 _state_lock"契约一致。
+    """
     loader = MDFLazyLoader.__new__(MDFLazyLoader)
-    loader._access_lock = RLock()
+    loader._state_lock = Lock()
     loader._signal_cache = OrderedDict()
     loader._time_cache = OrderedDict()
     loader._signal_cache_bytes = 0

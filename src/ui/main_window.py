@@ -1212,6 +1212,12 @@ class MainWindow(QMainWindow):
             return False
         if len(self.pages) == 1:
             self.activate_page(page)
+            coordinator = getattr(self, "plot_add_coordinator", None)
+            if coordinator is not None:
+                try:
+                    coordinator.purge_page(page)
+                except Exception:
+                    self._logger.debug("清理终止页异步添加请求失败", exc_info=True)
             self.cursor_sync_manager.clear_all_plots()
             return False
         has_curves = self._page_curve_count(page) > 0
@@ -1234,6 +1240,12 @@ class MainWindow(QMainWindow):
         index = self.plot_tabs.indexOf(page.widget)
         page.epoch += 1               # 丢弃在途回调
         page.cancel_pending()
+        coordinator = getattr(self, "plot_add_coordinator", None)
+        if coordinator is not None:
+            try:
+                coordinator.purge_page(page)
+            except Exception:
+                self._logger.debug("清理关页异步添加请求失败", exc_info=True)
         layout_manager = getattr(self, "layout_manager", None)
         if layout_manager is not None:
             layout_manager._mark_all_plots_being_destroyed(page)
@@ -2525,6 +2537,12 @@ class MainWindow(QMainWindow):
         status_bar.addWidget(self._can_segment_separator)
         status_bar.addWidget(self._can_segment)
 
+        self._plot_add_pending_label = QLabel("")
+        self._plot_add_pending_label.setObjectName("plot_add_pending")
+        self._plot_add_pending_label.setToolTip("")
+        self._plot_add_pending_label.hide()
+        status_bar.addPermanentWidget(self._plot_add_pending_label)
+
         self._message_text = ""
         self._message_level = "info"
         self._message_label = QLabel("")
@@ -2713,6 +2731,38 @@ class MainWindow(QMainWindow):
         self._message_label.setToolTip("")
         self._log_separator.hide()
         self._apply_can_segment_fit()
+
+    def _set_plot_add_pending(self, count: int, current_label: str = "") -> None:
+        """状态栏持久 pending 文案（Phase 2 加载态：数量 + 可选当前变量摘要）。
+
+        独立于一次性 _broadcast/_message_label：pending 期间常驻，count 归零
+        （成功/失败/重复/过期/取消/reload/关闭所有出口）立即隐藏清空。
+        """
+        try:
+            label_widget = getattr(self, "_plot_add_pending_label", None)
+            if label_widget is None:
+                return
+            count = int(count or 0)
+            if count <= 0:
+                label_widget.setText("")
+                label_widget.setToolTip("")
+                label_widget.hide()
+                return
+            from src.core import config as config_module
+
+            if current_label:
+                text = config_module.PLOT_ADD_PENDING_STATUS_LABEL_TEXT.format(
+                    count=count, label=current_label
+                )
+            else:
+                text = config_module.PLOT_ADD_PENDING_STATUS_TEXT.format(
+                    count=count
+                )
+            label_widget.setText(text)
+            label_widget.setToolTip(text)
+            label_widget.show()
+        except RuntimeError:
+            pass
 
     def _set_busy_cursor(self, busy: bool):
         """沙漏光标只在加载期覆盖，成对调用避免光标覆盖栈泄漏。"""
@@ -3083,6 +3133,14 @@ class MainWindow(QMainWindow):
         self._log_manager = LogManager.get_instance()
         self._logger = self._log_manager.get_logger("app.main")
 
+        # Phase 2 2B-2：异步添加协调器（轻量 QObject，worker 懒启动）
+        from src.ui.plot_add_coordinator import PlotAddCoordinator
+
+        self.plot_add_coordinator = PlotAddCoordinator(self)
+        self.plot_add_coordinator.pending_changed.connect(
+            self._set_plot_add_pending
+        )
+
         self.file_loader_manager.set_button_status(False)
 
         # 信号连接（需要 Manager 已初始化）
@@ -3183,8 +3241,24 @@ class MainWindow(QMainWindow):
             shelf.hide()
         if self.loader is not None:
             self.plot_config_manager.save_auto_save(self)
+        # Phase 2 2B-3 关闭顺序：先收异步添加协调器（置停止/清队列与 pending/
+        # 等待 PlotAddWorker join，worker 优先排空 retire close 任务）；再收
+        # 变量信息统计线程与后台数据加载线程；两者都 join 后由 UI 线程兜底
+        # 关闭 worker 未完成的 retire loader；最后才关当前 loader。
+        coordinator = getattr(self, "plot_add_coordinator", None)
+        if coordinator is not None:
+            try:
+                self._set_plot_add_pending(0, "")
+                coordinator.shutdown()
+            except Exception:
+                self._logger.debug("关闭异步添加协调器失败", exc_info=True)
         self._shutdown_var_info_worker()
         self._shutdown_data_load_thread()
+        if coordinator is not None:
+            try:
+                coordinator.finish_retire_cleanup()
+            except Exception:
+                self._logger.debug("兜底关闭旧 loader 失败", exc_info=True)
         self.layout_manager._handle_close()
         # 退出前释放 loader 资源（文件句柄、内存映射等）
         try:
@@ -3244,22 +3318,17 @@ class MainWindow(QMainWindow):
                 if thread.isRunning():
                     if hasattr(thread, "request_cancel"):
                         thread.request_cancel()
-                    # 超时后继续等，防止销毁运行中 QThread；轮询放行事件，避免关窗假死。
+                    # 统一等待门控（2A-2）：wait(50)+processEvents(排除用户输入)，
+                    # 3 s/10 s 只告警、不 terminate、不放弃等待，避免销毁运行中 QThread。
                     self._logger.info("等待后台数据加载线程安全退出")
-                    started = time.monotonic()
-                    warned = False
-                    while thread.isRunning():
-                        if thread.wait(50):
-                            break
-                        QApplication.processEvents(
-                            QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
-                        )
-                        elapsed = time.monotonic() - started
-                        if elapsed >= 5.0 and not warned:
-                            self._logger.warning(
-                                "后台加载线程 5s 内未退出；继续等待并保持窗口响应"
-                            )
-                            warned = True
+                    from src.ui.qt_thread_wait import wait_qthread_gracefully
+
+                    wait_qthread_gracefully(
+                        thread,
+                        label="后台数据加载线程",
+                        pump_events=True,
+                        log=self._logger,
+                    )
             except (RuntimeError, TypeError):
                 self._logger.debug("收尾后台数据加载线程失败", exc_info=True)
         if flm is None:
