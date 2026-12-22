@@ -121,6 +121,9 @@ class PlotPage:
         self.saved_x_range: tuple[float, float] | None = None
         #: 模板恢复后待对齐数据域（一次性，由 _post_activation 消费）
         self._range_dirty: bool = False
+        #: saved_x_range 是否来自有可见真实曲线的源页，可用于模板懒对齐后的
+        #: X 重放（一次性；invalid_curves 占位不算可用源）
+        self._follow_x_range_usable: bool = False
         #: 复制页待消费的 X 范围（一次性）。独立于 saved_x_range：切页跟随会
         #: 用“当前页范围”覆盖 saved_x_range，复制页不能依赖它传递源页范围。
         self._copy_x_range: tuple[float, float] | None = None
@@ -198,6 +201,18 @@ class PlotPage:
             if getattr(plot_widget, "curves", None):
                 return True
             if getattr(plot_widget, "invalid_curves", None):
+                return True
+        return False
+
+    def has_visible_curve_data(self) -> bool:
+        """可见单元格是否持有非空真实曲线；invalid_curves 占位不算。
+
+        用于判定切页跟随范围能否作为模板懒对齐页的 X 重放源：仅含占位或
+        空页的默认/旧范围不得覆盖尚未激活页的数据域对齐结果。
+        """
+        for container in self.visible_containers():
+            plot_widget = getattr(container, "plot_widget", None)
+            if plot_widget is not None and getattr(plot_widget, "curves", None):
                 return True
         return False
 

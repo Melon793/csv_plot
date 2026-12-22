@@ -452,8 +452,10 @@ class PlotConfigManager(QObject):
             total_plots = 0
 
             for page, page_config in zip(pages, page_cfgs):
-                # 模板 = 整套替换曲线：恢复后视图对齐数据域，
-                # 由页激活收尾 _post_activation 消费（覆盖 saved_x_range 跟随值）
+                # 模板 = 整套替换曲线：所有页先置一次性懒对齐标志。
+                # 目标页正常激活时数据域对齐优先（下方 activate_page 后清空
+                # 本次切页可能写入的跟随范围）；其他隐藏页保留此标志作为首次
+                # 激活兜底，并在有效跟随范围内先对齐、再重放跟随 X。
                 page._range_dirty = True
                 self._apply_page_title(main_window, page, page_config.title)
 
@@ -579,6 +581,11 @@ class PlotConfigManager(QObject):
 
             target = pages[min(max(config.active_page, 0), len(pages) - 1)]
             main_window.activate_page(target)
+            # 模板目标页优先数据域对齐：清空本次切页可能写入的跟随范围与
+            # 可用性标志。activate_page 通过 0ms 定时器异步执行 _post_activation
+            # （P1-J 同样依赖该契约），同步清空后目标页激活时只会对齐数据域。
+            target.saved_x_range = None
+            target._follow_x_range_usable = False
 
             # 可选视图态：缺省保留当前值，不覆盖。放在激活之后，
             # set_cursor_mode / toggle_mark_region 的参考视图才是目标页。
