@@ -409,6 +409,9 @@ class PlotConfigManager(QObject):
                 return False
             pages = list(getattr(main_window, "pages", []) or [])
             if not pages:
+                from src.ui.plot_add_coordinator import cancel_pending_for_all_plots
+
+                cancel_pending_for_all_plots(main_window)
                 # 旧式替身：保留单页路径
                 return self._apply_single_page_config(main_window, config)
             if actual_pages != len(page_cfgs):
@@ -447,6 +450,10 @@ class PlotConfigManager(QObject):
                     logger.warning("模板页面 %s 的所有目标格均越界，取消套用", page_config.title)
                     return False
 
+            from src.ui.plot_add_coordinator import cancel_pending_for_all_plots
+
+            # 模板确定套用：先取消所有页（含隐藏页）旧内容的在途异步添加
+            cancel_pending_for_all_plots(main_window)
             current = getattr(main_window, "current_page", None)
             applied_count = 0
             total_plots = 0

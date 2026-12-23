@@ -290,6 +290,16 @@ def restore_plot_assets(
     from src.core.data_types import resolve_symbol_show, step_mode_for
 
     try:
+        from src.ui.plot_add_coordinator import cancel_pending_for_plot
+
+        # 资产快照回放 = 该子图内容作废：取消在途异步添加并作废清空前排队的延迟提交
+        cancel_pending_for_plot(
+            pw.window() if hasattr(pw, "window") else None, pw
+        )
+        try:
+            pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
+        except Exception:
+            pass
         # 快照里没有的曲线：连同场景项一起清掉
         for name, ci in list(pw.curves.items()):
             if name in assets.curves:

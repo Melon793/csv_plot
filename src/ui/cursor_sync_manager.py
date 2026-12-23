@@ -396,6 +396,14 @@ class CursorSyncManager(MainWindowBaseManager):
         if getattr(self.mw, "cursor_mode", "1 free cursor") == "1 free cursor":
             return
 
+        # 时间修正入口已拒绝非正/非有限 factor；realign 被直调时同样自保
+        if (
+            not np.isfinite(new_factor)
+            or new_factor <= 0
+            or not np.isfinite(new_offset)
+        ):
+            return
+
         pinned_indices = list(
             getattr(self.mw, "_time_correction_pinned_index_values", []) or []
         )
@@ -414,30 +422,57 @@ class CursorSyncManager(MainWindowBaseManager):
         if not pinned_indices:
             return
 
-        datalength = 0
-        if hasattr(self.mw, "loader") and self.mw.loader is not None:
-            datalength = max(int(self.mw.loader.datalength), 0)
-        else:
-            first_widget = all_containers[0].plot_widget
-            first_ci = next(iter(first_widget.curves.values()), None)
-            if first_ci is not None and first_ci.original_index is not None:
-                datalength = len(first_ci.original_index)
+        # loader 类型决定 index_pos 的量纲（R8F-P1-02）：
+        # - 分组 loader（MDF/BLF）：original_index 是时间（秒），不是行号。
+        #   按新基准线性映射后收敛到权威全局“裸”数据域（compute_global_x_limits
+        #   的 min_x/max_x；已套新 factor/offset、含 min==max 扩展、不含 ±5% padding），
+        #   绝不能用 datalength（采样点数）当上界。
+        # - 非分组（CSV/Excel）：original_index 是 1 基行号，保持既有
+        #   [1, datalength] 行索引钳制语义不变。
+        loader = getattr(self.mw, "loader", None)
+        grouped = is_grouped_loader(loader)
 
         new_display_values = []
-        for index_pos in pinned_indices:
-            if index_pos is None or not np.isfinite(index_pos):
-                continue
-            if datalength > 0:
-                index_pos = min(max(index_pos, 1), datalength)
-            new_display_x = new_offset + new_factor * index_pos
-            if np.isfinite(new_display_x):
+        if grouped:
+            limits = compute_global_x_limits(
+                loader, factor=new_factor, offset=new_offset
+            )
+            domain = (limits[0], limits[1]) if limits is not None else None
+            for index_pos in pinned_indices:
+                if index_pos is None or not np.isfinite(index_pos):
+                    continue
+                new_display_x = new_offset + new_factor * index_pos
+                if not np.isfinite(new_display_x):
+                    continue
+                if domain is not None:
+                    new_display_x = min(max(new_display_x, domain[0]), domain[1])
                 new_display_values.append(new_display_x)
+        else:
+            datalength = 0
+            if loader is not None:
+                datalength = max(int(getattr(loader, "datalength", 0) or 0), 0)
+            elif all_containers:
+                first_widget = all_containers[0].plot_widget
+                first_ci = next(iter(first_widget.curves.values()), None)
+                if first_ci is not None and first_ci.original_index is not None:
+                    datalength = len(first_ci.original_index)
+            for index_pos in pinned_indices:
+                if index_pos is None or not np.isfinite(index_pos):
+                    continue
+                if datalength > 0:
+                    index_pos = min(max(index_pos, 1), datalength)
+                new_display_x = new_offset + new_factor * index_pos
+                if np.isfinite(new_display_x):
+                    new_display_values.append(new_display_x)
 
         if not new_display_values:
             return
 
         self.mw.pinned_x_values = new_display_values
-        self.mw.pinned_index_values = list(pinned_indices)
+        # 与 PlotWidget.pinned_index_values 同口径（最终显示值在新基准下的反算）
+        self.mw.pinned_index_values = [
+            (value - new_offset) / new_factor for value in new_display_values
+        ]
 
         for container in all_containers:
             widget = getattr(container, "plot_widget", None)
@@ -448,26 +483,31 @@ class CursorSyncManager(MainWindowBaseManager):
                 widget.mark_dirty_for_activation()
                 continue
 
-            # 统一版：有可见曲线时用本图曲线域，否则用全局数据 X 域（唯一权威源，
-            # 随当前 factor/offset 现算）。曾经这里手写 offset+factor*1 / datalength，
-            # 与 compute_global_x_limits 是同一公式的两份实现，容易漂移。
-            x_arrays = widget._collect_visible_curve_arrays('x_data')
-            if x_arrays:
-                combined = np.concatenate(x_arrays)
-                widget._set_vline_bounds(
-                    [np.nanmin(combined), np.nanmax(combined)]
-                )
-            else:
-                # 本图无可见曲线：回落到全局数据 X 域（随当前 factor/offset 现算）；
-                # loader 也无效时内部会写 [None, None]，即放开成无界
-                widget._apply_cursor_x_domain()
+            previous_suppress = getattr(widget, "_suppress_pin_update", False)
+            widget._suppress_pin_update = True
+            try:
+                # 统一版：有可见曲线时用本图曲线域，否则用全局数据 X 域（唯一权威源，
+                # 随当前 factor/offset 现算）。曾经这里手写 offset+factor*1 / datalength，
+                # 与 compute_global_x_limits 是同一公式的两份实现，容易漂移。
+                x_arrays = widget._collect_visible_curve_arrays('x_data')
+                if x_arrays:
+                    combined = np.concatenate(x_arrays)
+                    widget._set_vline_bounds(
+                        [np.nanmin(combined), np.nanmax(combined)]
+                    )
+                else:
+                    # 本图无可见曲线：回落到全局数据 X 域（随当前 factor/offset 现算）；
+                    # loader 也无效时内部会写 [None, None]，即放开成无界
+                    widget._apply_cursor_x_domain()
 
-            widget.apply_cursor_mode(self.mw.cursor_mode, new_display_values)
-            if hasattr(widget.view_box, "is_cursor_pinned"):
-                widget.view_box.is_cursor_pinned = True
-            if hasattr(widget, "_last_cursor_update_time"):
-                widget._last_cursor_update_time = 0
-            widget.update_cursor_label()
+                widget.apply_cursor_mode(self.mw.cursor_mode, new_display_values)
+                if hasattr(widget.view_box, "is_cursor_pinned"):
+                    widget.view_box.is_cursor_pinned = True
+                if hasattr(widget, "_last_cursor_update_time"):
+                    widget._last_cursor_update_time = 0
+                widget.update_cursor_label()
+            finally:
+                widget._suppress_pin_update = previous_suppress
 
     def sync_crosshair(self, x, sender_widget):
         if not self.mw.cursor_btn.isChecked():
@@ -603,6 +643,10 @@ class CursorSyncManager(MainWindowBaseManager):
         curves, invalid = self._page_plot_counts(target)
         if not curves and not invalid:
             return False
+        from src.ui.plot_add_coordinator import cancel_pending_for_page
+
+        # 整页作废：先取消该页（含隐藏子图）在途异步添加，再清可见资产
+        cancel_pending_for_page(self.mw, target)
         if curves:
             self.mw.set_x_axis_locked(False, reason="绘图已清空")
         for container in list(target.plot_widgets):
@@ -633,6 +677,9 @@ class CursorSyncManager(MainWindowBaseManager):
         """程序化全局清空，不弹确认框（重选库/关末页/测试等路径）。"""
         if self.mw.reject_when_loading("清空全部页"):
             return
+        from src.ui.plot_add_coordinator import cancel_pending_for_all_plots
+
+        cancel_pending_for_all_plots(self.mw)
         # CAN 重选必须跨页清除旧库曲线，否则隐藏页会在 _apply_loader(is_reload=True)
         # 里按同名静默重绑到新数据；顶部用户入口另走 clear_current_page。
         # 隐藏页先清旧场景，再置脏等待激活链补建游标和标记区。
@@ -1252,4 +1299,3 @@ class CursorSyncManager(MainWindowBaseManager):
                 )
 
         return "restored" if had_assets else "empty"
-

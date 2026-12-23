@@ -123,6 +123,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         self.pinned_index_values = []
         self._is_updating_data = False  # 标志：正在更新数据，禁止某些操作
         self._is_being_destroyed = False  # 标志：对象正在被销毁
+        self._clear_epoch = 0  # 内容清空代次：作废清空前排队的延迟提交（R8F-P1-03）
         # X 轴锁定（MainWindow.set_x_axis_locked 广播 / 建图补种）：
         # 滚轮 zoom_x、Shift 框选 release、右键菜单可见性都读它
         self._x_mouse_locked = False
@@ -2116,6 +2117,11 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         模板应用 / 用户显式清空传 True（完整还原，不留孤儿占位，§4.3）。
         ``strict=True`` 仅供 Shift 替换：失败抛给调用方做局部回滚。
         """
+        from src.ui.plot_add_coordinator import cancel_pending_for_plot
+
+        # 内容作废在先：取消该子图的在途异步添加，并作废清空前排队的延迟提交
+        cancel_pending_for_plot(self.window(), self)
+        self._clear_epoch = getattr(self, "_clear_epoch", 0) + 1
         self._plot_data_manager.clear_plot_item(
             clear_invalid=clear_invalid, strict=strict
         )
@@ -2145,6 +2151,8 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         clear_plot_item 或替换助手，那些路径各有自己的说法，不该被这句播报认领。
         标记统计刷新仍由各调用点自理（本函数只管清 + 播报）。
         用户显式清空连带清占位（clear_invalid=True，§7），不留孤儿资产。
+        清空同时作废该子图在途的异步添加与排队中的延迟提交（经
+        clear_plot_item 中心钩子取消并递增 ``_clear_epoch``）。
         """
         cleared = len(self.curves)  # 必须在清之前取
         # D4（review M1）：用户主动清当前子图 → 自动解锁+播报。clear_plot_item
@@ -2888,5 +2896,4 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
 
     def _on_vb_var_editor(self, pw):
         self._event_handler._on_vb_var_editor(pw)
-
 

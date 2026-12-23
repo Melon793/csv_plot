@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import struct
 from dataclasses import replace
 from decimal import Decimal
 
@@ -213,6 +214,109 @@ def test_float_bits_are_viewed_not_scaled(size, little_endian, fmt):
     assert extract_raw(payload[:, : size // 8], sig)[0] == pytest.approx(-12.75)
     # factor/offset 对 float 信号不再生效（否则会变成双重换算）
     assert decode_single(row, sig) != pytest.approx(-12.75 * 2.0 + 100.0)
+    # 生产向量化热路径同样不得二次换算；原测试只测了 scalar/rows/raw
+    phys = decode_physical(payload[:, : size // 8], sig)
+    assert phys[0] == pytest.approx(-12.75)
+    assert phys[0] != pytest.approx(-12.75 * 2.0 + 100.0)
+
+
+@pytest.mark.parametrize("size,little_endian,fmt",
+                         [(32, True, "<f"), (32, False, ">f"), (64, True, "<d"), (64, False, ">d")])
+@pytest.mark.parametrize("factor,offset", [
+    (2.0, 100.0), (0.0, 5.0), (-1.0, 0.0), (1.0, 100.0), (0.1, -3.0), (2.0, 0.0),
+])
+@pytest.mark.parametrize("value", [-12.75, 0.0, 12.5])
+def test_float_physical_ignores_factor_and_offset(size, little_endian, fmt, factor, offset, value):
+    """float32/64 的四种 API 必须给出同一个 IEEE 值；DBC factor/offset 只作元数据。"""
+    import struct
+
+    packed = struct.pack(fmt, value)
+    payload = np.zeros((1, size // 8), np.uint8)
+    payload[0, : len(packed)] = np.frombuffer(packed, dtype=np.uint8)
+    sig = _spec(size=size, little_endian=little_endian, is_float=True,
+                factor=factor, offset=offset)
+    expected = float(struct.unpack(fmt, packed)[0])
+    row = payload[0].tobytes()
+    assert decode_physical(payload, sig)[0] == pytest.approx(expected)
+    assert decode_single(row, sig) == pytest.approx(expected)
+    assert decode_rows(payload, sig)[0] == pytest.approx(expected)
+    assert extract_raw(payload, sig)[0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("size,little_endian,fmt",
+                         [(32, True, "<f"), (32, False, ">f"), (64, True, "<d"), (64, False, ">d")])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), -0.0, 1e-300, -1e-300])
+@pytest.mark.parametrize("factor,offset", [(2.0, 100.0), (0.0, 5.0), (-1.0, 3.0)])
+def test_float_physical_preserves_special_ieee_values(size, little_endian, fmt, value, factor, offset):
+    """±Inf、NaN、-0.0 等位模式必须原样保留：Inf*0 不能变成 NaN，-Inf 不能翻符号。"""
+    import struct
+    import warnings
+
+    packed = struct.pack(fmt, value)
+    expected = float(struct.unpack(fmt, packed)[0])   # 按位模式实际值：float32 的 ±1e-300 会下溢为 ±0.0
+    payload = np.zeros((1, size // 8), np.uint8)
+    payload[0, : len(packed)] = np.frombuffer(packed, dtype=np.uint8)
+    sig = _spec(size=size, little_endian=little_endian, is_float=True, factor=factor, offset=offset)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = decode_physical(payload, sig)[0]
+        rows = decode_rows(payload, sig)[0]
+    assert not [w for w in caught if "invalid value" in str(w.message) or "overflow" in str(w.message)]
+    for actual in (got, rows):
+        if np.isnan(expected):
+            assert np.isnan(actual)
+        elif np.isinf(expected):
+            assert np.isinf(actual) and (actual > 0) == (expected > 0)
+        elif expected == 0.0:
+            assert actual == 0.0 and np.signbit(actual) == np.signbit(expected)
+        else:
+            assert actual == pytest.approx(expected)
+            assert np.signbit(actual) == np.signbit(expected)
+
+
+def test_float_physical_property_matches_ieee_reference():
+    """固定种子随机属性：float32/64 × LE/BE × 随机 factor/offset × 随机字节对齐位段。
+
+    真值用 Python struct 按位宽/端序直接解出（不取 canmatrix/cantools 的 phys_value ——
+    它们对 float 也做 factor/offset，是相反口径）。只取字节对齐 start_bit，避免依赖
+    R8F-P0-01（Intel 跨 64-bit 窗口）的修复状态；P0 修复后 FD 跨窗口测试另见 BLF 测试。
+    """
+    import struct
+
+    rng = np.random.default_rng(0xF10A7)
+    checks = 0
+    for size, little_endian, fmt in ((32, True, "<f"), (32, False, ">f"),
+                                     (64, True, "<d"), (64, False, ">d")):
+        for _ in range(8):
+            factor, offset = float(rng.choice([1.0, 2.0, 0.5, 0.1, -3.0, 1000.0])), float(rng.choice([0.0, 100.0, -5.5, 1e-3]))
+            start_bit = int(rng.integers(0, 3)) * 8          # 内部位号：0/8/16，字节对齐
+            stride = 16
+            n = 80
+            rows = np.zeros((n, stride), np.uint8)
+            values = rng.normal(0, 1e4, size=n).astype(np.float64)
+            values[0], values[1], values[2] = 0.0, -0.0, -12.75
+            for i, v in enumerate(values):
+                rows[i, start_bit // 8: start_bit // 8 + size // 8] = \
+                    np.frombuffer(struct.pack(fmt, float(v)), dtype=np.uint8)
+            sig = _spec(name="F", start_bit=start_bit, size=size, little_endian=little_endian,
+                        is_float=True, factor=factor, offset=offset)
+            expected = np.array([struct.unpack(fmt, struct.pack(fmt, float(v)))[0] for v in values])
+            got = decode_physical(rows, sig)
+            np.testing.assert_array_equal(got, expected)   # 含 NaN（如果有）相等；-0.0 相等
+            assert np.signbit(got[1]) == np.signbit(expected[1])  # -0.0 符号保持
+            # 同一 payload 换一套 factor/offset，物理值不变（契约性质）
+            sig2 = _spec(name="F", start_bit=start_bit, size=size, little_endian=little_endian,
+                         is_float=True, factor=-7.0, offset=123.0)
+            np.testing.assert_array_equal(decode_physical(rows, sig2), expected)
+            # 全路径一致（decode_single 逐行；decode_rows 无 frame 时逐行 decode_single）
+            single = np.array([decode_single(rows[i].tobytes(), sig) for i in range(n)])
+            rows_slow = decode_rows(rows, sig)
+            raw = extract_raw(rows, sig)
+            np.testing.assert_array_equal(got, single)
+            np.testing.assert_array_equal(got, rows_slow)
+            np.testing.assert_array_equal(got, raw)
+            checks += n * 2
+    assert checks >= 2500, checks
 
 
 def test_float32_nan_from_uninitialised_region_is_not_an_error(db):
@@ -519,6 +623,155 @@ def test_motorola_window_crossing_the_uint64_boundary():
     assert int(extract_raw(rows[:, :8], sig)[0]) != int(ref)
 
 
+# ---------------------------------------------------------------------------
+# Intel（小端）跨 64-bit 窗口：第 9 字节的缺口必须是低 needed 位
+# ---------------------------------------------------------------------------
+
+def _bigint_ref(row: bytes, start_bit: int, size: int, little_endian: bool) -> int:
+    """独立参考：只依赖模块头声明的位序规则 + Python 大整数，不调用被测实现。"""
+    total = len(row) * 8
+    if start_bit + size > total:
+        raise ValueError("row too short for bit span")
+    if little_endian:
+        return (int.from_bytes(row, "little") >> start_bit) & ((1 << size) - 1)
+    return (int.from_bytes(row, "big") >> (total - start_bit - size)) & ((1 << size) - 1)
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,byte8,expected_raw",
+    [
+        (5, 63, 0x01, 0x0800000000000000),  # needed=4, 低4位=1 → bit 59
+        (5, 63, 0x0F, 0x7800000000000000),
+        (4, 64, 0x05, 0x5000000000000000),
+        (1, 64, 0x03, 0x8000000000000000),  # needed=1, 最低位=1 → bit 63
+        (7, 58, 0x15, 0x0200000000000000),  # needed=1, 只取最低位
+    ],
+)
+def test_intel_window_crossing_takes_the_low_bits_of_the_ninth_byte(
+    start_bit, size, byte8, expected_raw,
+):
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    rows = np.zeros((1, 12), dtype=np.uint8)
+    rows[0, 8] = byte8
+    row = rows[0].tobytes()
+    assert _bigint_ref(row, start_bit, size, True) == expected_raw
+    assert int(extract_raw(rows, sig)[0]) == expected_raw
+    assert _same(decode_single(row, sig), float(expected_raw))
+    assert _same(decode_rows(rows, sig)[0], float(expected_raw))
+    assert _same(decode_physical(rows, sig)[0], float(expected_raw))
+
+
+@pytest.mark.parametrize("start_bit,size", [(b, 64) for b in range(1, 8)])
+def test_intel_window_crossing_low_bits_exhaustive(start_bit, size):
+    """start=1..7 / size=64 → needed=1..7 全覆盖；byte8 每个取值都只取低 needed 位。"""
+    bit0 = start_bit % 8
+    needed = bit0 + size - 64
+    assert needed > 0
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    rows = np.zeros((256, 12), dtype=np.uint8)
+    rows[:, 8] = np.arange(256, dtype=np.uint8)
+    raw = extract_raw(rows, sig)
+    for b8 in range(256):
+        ref = ((b8 & ((1 << needed) - 1)) << (64 - bit0)) & ((1 << size) - 1)
+        assert int(raw[b8]) == ref, f"start={start_bit} size={size} b8={b8:#04x}"
+        assert int(raw[b8]) == _bigint_ref(
+            bytes([0] * 8 + [b8] + [0] * 3), start_bit, size, True)
+        wrong = (((b8 >> (8 - needed)) & ((1 << needed) - 1))
+                 << (64 - bit0)) & ((1 << size) - 1)
+        if wrong != ref:
+            assert int(raw[b8]) != wrong, (
+                f"start={start_bit} size={size} b8={b8:#04x}: 仍取高位（旧 bug 复现）")
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,dlc",
+    [(5, 63, 12), (4, 64, 12), (1, 64, 12), (7, 58, 12), (3, 62, 16),
+     (5, 63, 16), (7, 64, 24), (69, 63, 24), (7, 64, 64), (1, 64, 64)],
+)
+def test_intel_window_crossing_random_payload_matches_bigint_reference(
+    start_bit, size, dlc,
+):
+    rows = _payloads(200, dlc, SEED ^ (start_bit * 131 + size * 17 + dlc))
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    raw = extract_raw(rows, sig)
+    for i in range(200):
+        ref = _bigint_ref(rows[i].tobytes(), start_bit, size, True)
+        assert float(raw[i]) == float(ref), f"row {i} raw {raw[i]!r} != {ref:#x}"
+        assert decode_single(rows[i].tobytes(), sig) == float(ref)
+        assert float(decode_rows(rows[i:i + 1], sig)[0]) == float(ref)
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,byte8,expected_signed",
+    [
+        (5, 63, 0x08, -(1 << 62)),      # 低 4 位 = 8 → raw bit62（符号位）→ -2^62
+        (1, 64, 0x01, -(1 << 63)),      # 缺口 1 位 = 1 → bit63
+        (7, 58, 0x15, -(1 << 57)),      # needed=1, 最低位=1 → raw bit57 是符号位
+    ],
+)
+def test_intel_window_crossing_signed_two_complement(
+    start_bit, size, byte8, expected_signed,
+):
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True, signed=True)
+    rows = np.zeros((1, 12), dtype=np.uint8)
+    rows[0, 8] = byte8
+    raw_ref = _bigint_ref(rows[0].tobytes(), start_bit, size, True)
+    ref = raw_ref - (1 << size) if (raw_ref >> (size - 1)) & 1 else raw_ref
+    assert ref == expected_signed
+    assert float(extract_raw(rows, sig)[0]) == float(ref)
+    assert decode_single(rows[0].tobytes(), sig) == float(ref)
+    assert float(decode_rows(rows, sig)[0]) == float(ref)
+    assert decode_physical(rows, sig)[0] == float(ref)
+
+
+@pytest.mark.parametrize("start_bit,value", [(3, -12.75), (5, 100.0), (7, -0.0), (1, 1.5)])
+def test_intel_window_crossing_float64_bit_pattern(start_bit, value):
+    """float64 位模式跨窗仍按 IEEE 视图解释；decode_physical 的 factor/offset
+    二次换算是相邻的 P1 项（R8F-P1-01），此处不断言它。"""
+    bits = int.from_bytes(struct.pack(">d", value), "big")
+    row = (bits << start_bit).to_bytes(12, "little")
+    rows = np.frombuffer(row, dtype=np.uint8).reshape(1, 12)
+    sig = _spec(start_bit=start_bit, size=64, little_endian=True, is_float=True)
+    raw = extract_raw(rows, sig)
+    # 位级比较（含 -0.0 的符号位）
+    assert np.float64(raw[0]).tobytes() == np.array([value], dtype=np.float64).tobytes()
+    assert decode_single(row, sig) == value
+    assert str(decode_single(row, sig)) == str(value)  # -0.0 → "-0.0"
+    assert float(decode_rows(rows, sig)[0]) == value
+    assert np.signbit(decode_rows(rows, sig)[0]).item() == np.signbit(np.float64(value)).item()
+
+
+def test_intel_window_crossing_short_payload_keeps_row_validity_contract():
+    sig = _spec(start_bit=5, size=63, little_endian=True)
+    rows8 = np.zeros((1, 8), dtype=np.uint8)     # 8 字节，位段 68 > 64
+    rows9 = np.zeros((1, 9), dtype=np.uint8)
+    rows9[0, 8] = 0x01
+    assert row_validity(np.array([8], np.uint8), sig).tolist() == [False]
+    assert row_validity(np.array([9], np.uint8), sig).tolist() == [True]
+    assert np.isnan(decode_single(rows8[0].tobytes(), sig))
+    assert np.isnan(decode_rows(rows8, sig)[0])
+    assert float(decode_single(rows9[0].tobytes(), sig)) == float(1 << 59)
+    assert float(decode_rows(rows9, sig)[0]) == float(1 << 59)
+    assert float(decode_physical(rows9, sig)[0]) == float(1 << 59)
+    # decode_physical 自身不读 lengths；由调用方传入的行级有效性掩码置 NaN
+    assert np.isnan(decode_physical(rows9[:, :8], sig, mask=[False])[0])
+    # b8 越界 guard：不抛、不越界读，短行判定交给 row_validity
+    sig_far = _spec(start_bit=69, size=63, little_endian=True)
+    rows12 = np.zeros((1, 12), dtype=np.uint8)
+    assert row_validity(np.array([12], np.uint8), sig_far).tolist() == [False]
+    assert np.isnan(decode_single(rows12[0].tobytes(), sig_far))
+    assert extract_raw(rows12, sig_far).shape == (1,)
+
+
+def test_intel_window_crossing_motorola_branch_unchanged():
+    sig = _spec(size=64, little_endian=False, start_bit=7)
+    rows = np.arange(9, dtype=np.uint8).reshape(1, 9) + 1
+    ref = _bigint_ref(rows[0].tobytes(), 7, 64, False)
+    assert _same(float(extract_raw(rows, sig)[0]), float(ref))
+    # 缺口必须真的来自第 9 字节：去掉它结果就不同（无符号 64 位按契约走 float64）
+    assert float(extract_raw(rows[:, :8], sig)[0]) != float(ref)
+
+
 def test_short_payload_yields_nan_instead_of_truncating_silently():
     """``valid_bytes`` 小于 dlc 的历史样本（pcan_issue_1905 那一类）：位段越界
     必须给 NaN，不能按缺 0 补全后给出一个看似合理的错值。
@@ -656,3 +909,102 @@ def test_enum_signal_decodes_raw_codes_not_text(db):
     values = decode_physical(rows, sig)
     assert list(values) == [0.0, 1.0, 2.0]
     assert sig.values == {0: "off", 1: "run", 2: "error"}
+
+
+# ---------------------------------------------------------------------------
+# 回落分支的 IEEE float 契约：canmatrix entry 的 raw_value vs phys_value
+# ---------------------------------------------------------------------------
+
+class _FakeCMDecoded:
+    """模拟 canmatrix.DecodedSignal：raw 是未缩放码值，phys 是 raw*scale+offset。"""
+    def __init__(self, raw_value, phys_value):
+        self.raw_value = raw_value
+        self.phys_value = phys_value
+
+
+@pytest.mark.parametrize("size", [32, 64])
+@pytest.mark.parametrize("little_endian", [True, False])
+def test_canmatrix_fallback_keeps_raw_ieee_for_float(size, little_endian):
+    """容器/复杂 mux 回落分支的 float 必须取 raw_value（IEEE），不得再取 phys_value（会二次换算）。"""
+    import struct
+    fmt = ("<f" if size == 32 else "<d") if little_endian else (">f" if size == 32 else ">d")
+    rows = np.zeros((1, size // 8), np.uint8)
+    rows[0, :] = np.frombuffer(struct.pack(fmt, -12.75), dtype=np.uint8)
+    sig = _spec(name="F", size=size, little_endian=little_endian, is_float=True, factor=2.0, offset=100.0)
+    frame = _frame(is_pdu_container=True, cm_frame=_FakeCanMatrixFrame(
+        {rows[0].tobytes(): {"F": _FakeCMDecoded(-12.75, 74.5)}}))
+    assert decode_rows(rows, sig, frame)[0] == pytest.approx(-12.75)
+    # 非 float 对照：仍须使用 canmatrix 的 phys_value（不能误取 raw_value）
+    int_sig = _spec(name="F", size=16, start_bit=0, is_float=False, factor=1.0, offset=0.0)
+    int_rows = np.array([[0x01, 0x02, 0, 0, 0, 0, 0, 0]], np.uint8)
+    int_frame = _frame(cm_frame=_FakeCanMatrixFrame(
+        {int_rows[0].tobytes(): {"F": _FakeCMDecoded(0x0201, 7.5)}}))
+    assert decode_rows(int_rows, int_sig, int_frame)[0] == pytest.approx(7.5)
+
+
+class _OnlyPhys:
+    """只有 phys_value、无 raw_value 属性的异构 entry（canmatrix 1.2 不会产出）。"""
+    phys_value = 74.5
+
+
+class _RawNone:
+    raw_value = None
+    phys_value = 74.5
+
+
+@pytest.mark.parametrize("bad_entry", [_OnlyPhys(), _RawNone()], ids=["no_raw_attr", "raw_none"])
+def test_canmatrix_fallback_without_raw_value_is_nan_and_warned_once(bad_entry, caplog):
+    """B2：float entry 无可用 raw_value 时不回退 phys_value（会二次换算），按行 NaN、告警一次、不冒泡。"""
+    import struct
+    rows = np.zeros((3, 4), np.uint8)
+    for i, v in enumerate((-12.75, 12.5, 3.25)):
+        rows[i, :] = np.frombuffer(struct.pack("<f", v), dtype=np.uint8)
+    sig = _spec(name="F", size=32, little_endian=True, is_float=True, factor=2.0, offset=100.0)
+    table = {
+        rows[0].tobytes(): {"F": _FakeCMDecoded(-12.75, 74.5)},
+        rows[1].tobytes(): {"F": bad_entry},            # 坏行在中间，验证只影响该行
+        rows[2].tobytes(): {"F": _FakeCMDecoded(3.25, 106.5)},
+    }
+    frame = _frame(cm_frame=_FakeCanMatrixFrame(table))
+    with caplog.at_level("WARNING", logger="src.data.can_decode"):
+        got = decode_rows(rows, sig, frame)   # 不得抛 TypeError
+    assert got[0] == pytest.approx(-12.75) and got[2] == pytest.approx(3.25)
+    assert np.isnan(got[1])
+    assert sum("canmatrix 解码报文" in r.getMessage() for r in caplog.records) == 1
+
+
+_MUX_FLOAT_DBC = "\n".join([
+    'VERSION ""',
+    "",
+    "NS_ :",
+    "\tCM_ BA_DEF_ BA_ VAL_ SIG_VALTYPE_ SG_MUL_VAL_",
+    "",
+    "BS_:",
+    "BU_: DemoECU",
+    "",
+    "BO_ 2024 Cmplx: 8 DemoECU",
+    ' SG_ service M : 11|4@0+ (1,0) [0|15] "" DemoECU',
+    ' SG_ FloatB m16 : 31|32@0+ (2,100) [-1e6|1e6] "V" DemoECU',
+    "SG_MUL_VAL_ 2024 FloatB service 1-1;",
+    "SIG_VALTYPE_ 2024 FloatB : 1;",
+    "",
+])
+
+
+def test_canmatrix_fallback_real_complex_mux_float_dbc(tmp_path):
+    """真实 canmatrix 解析的复杂 mux DBC：FloatB 的 phys_value 被二次换算，回落分支须取 raw_value。"""
+    dbc = tmp_path / "mux_float.dbc"
+    dbc.write_text(_MUX_FLOAT_DBC, encoding="utf-8")
+    db = CanDatabaseSet([str(dbc)])
+    frame = db.find_frame(0, 2024)
+    assert frame.name == "Cmplx"
+    assert frame.is_vectorizable is False and frame.is_complex_multiplexed is True
+    sig = frame.signal_by_name("FloatB")
+    assert sig.is_float is True and sig.size == 32 and sig.mux == 16
+    rows = np.frombuffer(bytes.fromhex("000100c14c000000"), np.uint8).reshape(1, 8)
+    got = decode_rows(rows, sig, frame)
+    assert got[0] == pytest.approx(-12.75)
+    assert decode_single(rows[0].tobytes(), sig) == pytest.approx(-12.75)
+    # 未选中组：canmatrix 缺键 → NaN
+    other = np.frombuffer(bytes.fromhex("000000c14c000000"), np.uint8).reshape(1, 8)
+    assert np.isnan(decode_rows(other, sig, frame)[0])

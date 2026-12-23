@@ -170,6 +170,27 @@ class PlotPage:
                 except RuntimeError:
                     pass
 
+    def _cancel_pending_for_plots(self) -> None:
+        """销毁/重建矩阵前取消本页各子图在途异步添加（F2-I 防御）。
+
+        须在 ``mark_all_plots_being_destroyed`` 之前调用：已置销毁位的 plot 在
+        ``_request_is_live`` 里会被判死，但队列中的请求仍占用配额，这里先行作废。
+        页无 services 注入（组件替身）时跳过。
+        """
+        services = getattr(self, "services", None)
+        mw = getattr(services, "mw", None)
+        if mw is None:
+            return
+        from src.ui.plot_add_coordinator import cancel_pending_for_plot
+
+        for container in list(self.plot_widgets):
+            pw = getattr(container, "plot_widget", None)
+            if pw is not None:
+                try:
+                    cancel_pending_for_plot(mw, pw)
+                except RuntimeError:
+                    continue
+
     # ------------------------------------------------------------------
     # 选择作用域（同页单持有）
     # ------------------------------------------------------------------
@@ -243,6 +264,7 @@ class PlotPage:
 
     def clear_matrix(self) -> None:
         """摘掉全部子图容器（页容器本身保留）。"""
+        self._cancel_pending_for_plots()
         self.mark_all_plots_being_destroyed()
         for index in reversed(range(self.plot_layout.count())):
             widget = self.plot_layout.itemAt(index).widget()
@@ -316,6 +338,7 @@ class PlotPage:
         if services is None:
             raise RuntimeError("PlotPage.build_matrix: PageServices 未注入")
 
+        self._cancel_pending_for_plots()
         self.mark_all_plots_being_destroyed()
         for index in reversed(range(self.plot_layout.count())):
             widget = self.plot_layout.itemAt(index).widget()

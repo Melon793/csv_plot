@@ -102,10 +102,14 @@ def add_variables_to_blank_plot(var_names, main_window, msg_parent=None) -> bool
     # 延迟回调带令牌：期间用户切页/关页都必须丢弃（§6.6 #2）
     target_page = page
     epoch = getattr(page, "epoch", None) if page is not None else None
+    submit_epoch = getattr(blank_plot, "_clear_epoch", 0)
 
     def _job():
         # 关闭等待泵事件期间到期回调不得再派发新任务（复审 N2）
         if getattr(main_window, "_is_being_destroyed", False):
+            return
+        # 延迟窗口内目标子图被清空/模板替换：本次添加作废（R8F-P1-03）
+        if getattr(blank_plot, "_clear_epoch", 0) != submit_epoch:
             return
         if target_page is not None:
             if epoch is not None and target_page.epoch != epoch:

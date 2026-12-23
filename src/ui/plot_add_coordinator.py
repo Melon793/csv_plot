@@ -673,6 +673,8 @@ class PlotAddCoordinator(QObject):
         plot = req.plot_ref()
         if plot is None or not widget_alive(plot):
             return False
+        if getattr(plot, "_is_being_destroyed", False):
+            return False
         if req.page_ref is not None:
             page = req.page_ref()
             if page is None:
@@ -1239,3 +1241,46 @@ def resolve_async_coordinator(main_window, plot_widget):
     if getattr(main_window, "loader", None) is not loader:
         return None
     return coordinator
+
+
+def cancel_pending_for_plot(main_window, plot_widget) -> None:
+    """某子图内容作废后取消其异步添加（目标不存在/无 coordinator 时 no-op）。"""
+    if main_window is None or plot_widget is None:
+        return
+    coordinator = getattr(main_window, "plot_add_coordinator", None)
+    purge = getattr(coordinator, "purge_plot", None)
+    if callable(purge):
+        try:
+            purge(plot_widget)
+        except RuntimeError:
+            pass  # 已销毁的 Qt 包装器安全兜底
+
+
+def cancel_pending_for_page(main_window, page) -> None:
+    """整页内容作废后取消该页全部子图的异步添加。"""
+    if main_window is None or page is None:
+        return
+    coordinator = getattr(main_window, "plot_add_coordinator", None)
+    purge = getattr(coordinator, "purge_page", None)
+    if callable(purge):
+        try:
+            purge(page)
+        except RuntimeError:
+            pass
+
+
+def cancel_pending_for_all_plots(main_window) -> None:
+    """清全部页/模板：逐页 purge_page；无 pages 的旧替身退化为逐容器 purge_plot。"""
+    if main_window is None:
+        return
+    coordinator = getattr(main_window, "plot_add_coordinator", None)
+    if coordinator is None:
+        return
+    pages = list(getattr(main_window, "pages", None) or [])
+    if pages and callable(getattr(coordinator, "purge_page", None)):
+        for page in pages:
+            cancel_pending_for_page(main_window, page)
+        return
+    for container in list(getattr(main_window, "plot_widgets", None) or []):
+        pw = getattr(container, "plot_widget", container)
+        cancel_pending_for_plot(main_window, pw)
