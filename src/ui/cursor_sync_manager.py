@@ -603,6 +603,10 @@ class CursorSyncManager(MainWindowBaseManager):
         curves, invalid = self._page_plot_counts(target)
         if not curves and not invalid:
             return False
+        from src.ui.plot_add_coordinator import cancel_pending_for_page
+
+        # 整页作废：先取消该页（含隐藏子图）在途异步添加，再清可见资产
+        cancel_pending_for_page(self.mw, target)
         if curves:
             self.mw.set_x_axis_locked(False, reason="绘图已清空")
         for container in list(target.plot_widgets):
@@ -633,6 +637,9 @@ class CursorSyncManager(MainWindowBaseManager):
         """程序化全局清空，不弹确认框（重选库/关末页/测试等路径）。"""
         if self.mw.reject_when_loading("清空全部页"):
             return
+        from src.ui.plot_add_coordinator import cancel_pending_for_all_plots
+
+        cancel_pending_for_all_plots(self.mw)
         # CAN 重选必须跨页清除旧库曲线，否则隐藏页会在 _apply_loader(is_reload=True)
         # 里按同名静默重绑到新数据；顶部用户入口另走 clear_current_page。
         # 隐藏页先清旧场景，再置脏等待激活链补建游标和标记区。
@@ -1252,4 +1259,3 @@ class CursorSyncManager(MainWindowBaseManager):
                 )
 
         return "restored" if had_assets else "empty"
-
