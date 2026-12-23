@@ -39,6 +39,33 @@ _MASK64 = (1 << 64) - 1
 # 曲线卡了几秒」在日志里对得上号（评审 M1 的短期收敛；分块解码另行跟进）。
 _ROW_FALLBACK_WARN_ROWS = 100_000
 
+_ABSENT = object()
+
+
+def _is_ieee_float(sig: CanSignalSpec) -> bool:
+    """IEEE-754 binary32/binary64 位模式即物理值的信号（DBC factor/offset 不二次应用）。"""
+    return bool(getattr(sig, "is_float", False)) and getattr(sig, "size", None) in (32, 64)
+
+
+def _canmatrix_entry_value(entry: object, is_float: bool) -> float:
+    """把 canmatrix 的逐帧结果转为物理值；float 只取未缩放的 ``raw_value``。
+
+    非 float 沿用 ``phys_value``（缺失时退回 entry 本身）。IEEE float32/64 若
+    没有可用的 ``raw_value``（只有 ``phys_value`` 或属性缺失的异构对象），**不回退**
+    ``phys_value``——它会二次乘 factor/加 offset；抛 ValueError 由调用方按
+    「该行 NaN + 告警一次」处理。仅纯数值 entry（现有假实现）可直接 float。
+    """
+    if is_float:
+        raw_value = getattr(entry, "raw_value", _ABSENT)
+        if raw_value is not _ABSENT and raw_value is not None:
+            return float(raw_value)
+        if isinstance(entry, (int, float, np.number)) and not isinstance(entry, bool):
+            return float(entry)
+        raise ValueError(
+            "float entry without usable raw_value (refusing scaled phys_value fallback)"
+        )
+    return float(getattr(entry, "phys_value", entry))
+
 
 def _mask_for(size: int) -> int:
     return (1 << size) - 1
@@ -74,6 +101,9 @@ def _shift_right(values: np.ndarray, shift: int) -> np.ndarray:
 
 def extract_raw(payload: np.ndarray, sig: CanSignalSpec) -> np.ndarray:
     """向量化提取原始码值（未做 factor/offset 变换）。
+
+    例外：IEEE float32/64 返回的 ``float64`` 是位模式还原后的浮点物理值——
+    浮点的码值本身就是 IEEE 位模式，DBC 的 factor/offset 对 float 只是元数据。
 
     Args:
         payload: ``(N, stride)`` uint8 报文数据区
@@ -135,7 +165,7 @@ def extract_raw(payload: np.ndarray, sig: CanSignalSpec) -> np.ndarray:
 
 def _finalize(raw: np.ndarray, sig: CanSignalSpec, n_rows: int) -> np.ndarray:
     """把 uint64 码值转成可参与物理换算的数值（补码 / IEEE float）。"""
-    if sig.is_float and sig.size in (32, 64):
+    if _is_ieee_float(sig):
         int_dtype = np.dtype(">u4") if sig.size == 32 else np.dtype(">u8")
         flt_dtype = np.dtype(">f4") if sig.size == 32 else np.dtype(">f8")
         values = raw.astype(np.uint64).astype(int_dtype).view(flt_dtype)
@@ -225,15 +255,23 @@ def mux_validity(payload: np.ndarray, frame: CanFrameSpec,
 def decode_physical(payload: np.ndarray, sig: CanSignalSpec,
                     mask: Optional[Sequence[bool] | np.ndarray] = None,
                     frame: Optional[CanFrameSpec] = None) -> np.ndarray:
-    """向量化解码物理值：``raw * factor + offset``，mux 之外的采样点填 NaN。
+    """向量化解码物理值：非 float 做 ``raw * factor + offset``，mux 外采样点填 NaN。
+
+    IEEE float32/64 的位模式还原值**就是**物理值（DBC 的 factor/offset 只作元数据，
+    不二次应用）；与 :func:`decode_single`、:func:`extract_raw` 的 float 口径一致。
 
     Raises:
         ValueError: 位宽不适用向量化（调用方回落 :func:`decode_rows`）
     """
     raw = extract_raw(payload, sig)
-    factor = sig.factor if sig.factor is not None else 1.0
-    offset = sig.offset or 0.0
-    values = np.asarray(raw, dtype=np.float64) * factor + offset
+    if _is_ieee_float(sig):
+        # extract_raw/_finalize 已把位模式还原成 IEEE 浮点（-12.75 等），
+        # 这里不得再乘 factor/加 offset；也不对 NaN/Inf 做额外数值运算。
+        values = np.asarray(raw, dtype=np.float64)
+    else:
+        factor = sig.factor if sig.factor is not None else 1.0
+        offset = sig.offset or 0.0
+        values = np.asarray(raw, dtype=np.float64) * factor + offset
     if mask is not None:
         values = values.copy()
         valid = np.asarray(mask, dtype=bool)
@@ -284,7 +322,7 @@ def decode_single(payload_row: bytes | memoryview, sig: CanSignalSpec,
         value = int.from_bytes(payload_row, "big") >> (total_bits - end)
 
     value &= _mask_for(sig.size)
-    if sig.is_float and sig.size in (32, 64):
+    if _is_ieee_float(sig):
         import struct
 
         fmt = ">f" if sig.size == 32 else ">d"
@@ -342,6 +380,10 @@ def decode_rows_via_canmatrix(payload: np.ndarray, sig: CanSignalSpec,
     长度，喂短行会抛 ``DecodingFrameLength``。这里仍喂对齐后的整行（缺失字节
     为 0），有效段内信号的解码结果不受影响；跨越缺失字节的信号由调用方的
     ``row_ok`` 掩码置 NaN，不会把补出来的 0 当数据。
+
+    IEEE float32/64 信号在本回落分支同样以 canmatrix 的 ``raw_value``（IEEE 位模式
+    还原值）为准，不用 ``phys_value``——后者的 ``raw2phys`` 会再乘 factor/加 offset，
+    与项目 float 契约相反。
     """
     n_rows = payload.shape[0]
     _log_row_fallback("容器/复杂多路复用帧", n_rows, frame.name, sig.name)
@@ -359,12 +401,15 @@ def decode_rows_via_canmatrix(payload: np.ndarray, sig: CanSignalSpec,
     use = min(stride, dlc)
     view = _rows_view(payload, use)
     warned = False
+    is_float = _is_ieee_float(sig)
     for i in range(n_rows):
         if lengths is not None and int(lengths[i]) <= 0:
             continue
         row = bytes(view[i * use:(i + 1) * use])
         try:
             entry = cm_frame.decode(bytearray(row)).get(sig.name)
+            if entry is not None:
+                out[i] = _canmatrix_entry_value(entry, is_float)
         except Exception:
             if not warned:
                 logger.warning(
@@ -373,8 +418,6 @@ def decode_rows_via_canmatrix(payload: np.ndarray, sig: CanSignalSpec,
                 )
                 warned = True
             continue
-        if entry is not None:
-            out[i] = float(getattr(entry, "phys_value", entry))
     return out
 
 

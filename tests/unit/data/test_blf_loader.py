@@ -1754,6 +1754,93 @@ def test_blf_fd_intel_window_crossing_enum_uses_fixed_raw_codes(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# IEEE float32/64 CAN 信号：DBC factor/offset 只作元数据，曲线不得二次换算
+# ---------------------------------------------------------------------------
+
+def test_float_series_equal_ieee_bits_for_non_identity_factor(tmp_path):
+    """DBC 的 float factor/offset 只是元数据：曲线/表格/分块/统计必须返回 IEEE 位模式值。"""
+    import struct
+    from src.data.var_info import compute_stats
+
+    frames = (
+        {"name": "F32LE", "can_id": 0x500, "size": 8, "sender": "DemoECU",
+         "signals": ({"name": "F32LE", "start": 0, "size": 32, "order": "intel",
+                      "float_bits": 32, "factor": 2.0, "offset": 100.0,
+                      "minimum": 0.0, "maximum": 100.0, "unit": "V"},)},
+        {"name": "F64BE", "can_id": 0x503, "size": 8, "sender": "DemoECU",
+         "signals": ({"name": "F64BE", "start": 7, "size": 64, "order": "motorola",
+                      "float_bits": 64, "factor": 0.5, "offset": -3.0,
+                      "minimum": 0.0, "maximum": 100.0, "unit": "V"},)},
+    )
+    dbc = write_dbc(tmp_path / "float_contract.dbc", frames)
+    t0 = 1_700_000_000.0
+    msgs = []
+    v32 = [-12.75, 0.0, 12.5, float("nan")]
+    v64 = [3.25, -7.5, float("inf"), 1e300]
+    for i, v in enumerate(v32):
+        msgs.append({"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x500, "data": struct.pack("<f", v)})
+    for i, v in enumerate(v64):
+        msgs.append({"timestamp": t0 + 0.005 + i * 0.01, "channel": 0, "can_id": 0x503, "data": struct.pack(">d", v)})
+    blf = write_blf(tmp_path / "float_contract.blf", msgs)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        s32 = loader.get_series("F32LE").to_numpy()
+        assert s32[:3] == pytest.approx([-12.75, 0.0, 12.5])
+        assert np.isnan(s32[3])
+        _, y32, unit, _ = loader.get_value_from_name("F32LE")
+        assert y32[:3] == pytest.approx([-12.75, 0.0, 12.5])
+        assert np.isnan(y32[3]) and unit == "V"
+        assert loader.get_samples_chunked("F32LE", 1, 2) == pytest.approx([0.0, 12.5])
+
+        s64 = loader.get_series("F64BE").to_numpy()
+        assert s64[:2] == pytest.approx([3.25, -7.5])
+        assert np.isinf(s64[2]) and s64[2] > 0
+        assert s64[3] == pytest.approx(1e300)
+        assert loader.get_samples_chunked("F64BE", 1, 2)[0] == pytest.approx(-7.5)
+
+        info = loader.get_channel_info("F32LE")
+        assert info["can"]["factor"] == pytest.approx(2.0)      # 元数据仍展示 DBC 声明
+        assert info["can"]["offset"] == pytest.approx(100.0)
+        stats = compute_stats(loader, "F32LE")
+        assert stats.min == pytest.approx(-12.75) and stats.max == pytest.approx(12.5)
+        assert stats.nan_count == 1 and stats.error == ""
+    finally:
+        loader.close()
+
+
+def test_fd_float64_cross_window_rows_and_short_rows(tmp_path):
+    """CAN FD 64-bit float 位于 byte4..11：长行给 IEEE 值，短行/空行必须 NaN。"""
+    import struct
+
+    fd_frames = ({"name": "FdFloat", "can_id": 0x7A0, "size": 64, "sender": "DemoECU",
+                  "signals": ({"name": "WideTail", "start": 32, "size": 64, "order": "intel",
+                               "float_bits": 64, "factor": 2.0, "offset": 100.0,
+                               "minimum": 0.0, "maximum": 100.0, "unit": "V"},)},)
+    dbc = write_dbc(tmp_path / "fd_float.dbc", fd_frames)
+    t0 = 1_700_000_000.0
+    data12 = bytes(4) + struct.pack("<d", -12.75)   # 4 + 8 = 12 字节（byte4..11 为 LE float64）
+    rows = [
+        {"timestamp": t0 + 0.0, "channel": 0, "can_id": 0x7A0, "fd": True, "dlc": 64, "data": data12 + bytes(52)},
+        {"timestamp": t0 + 0.1, "channel": 0, "can_id": 0x7A0, "fd": True, "dlc": 12, "data": data12},
+        {"timestamp": t0 + 0.2, "channel": 0, "can_id": 0x7A0, "fd": True, "dlc": 12, "data": data12[:8]},
+        {"timestamp": t0 + 0.3, "channel": 0, "can_id": 0x7A0, "fd": True, "dlc": 64, "data": b""},
+    ]
+    blf = write_blf(tmp_path / "fd_float.blf", rows)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        bucket = loader._buckets[0]
+        assert bucket.stride == 64 and list(bucket.lengths) == [64, 12, 8, 0]
+        got = loader.get_series("WideTail").to_numpy()
+        assert got[:2] == pytest.approx([-12.75, -12.75])
+        assert np.isnan(got[2]) and np.isnan(got[3])
+        chunk = loader.get_samples_chunked("WideTail", 0, 4)
+        assert chunk[:2] == pytest.approx([-12.75, -12.75])
+        assert np.isnan(chunk[2]) and np.isnan(chunk[3])
+    finally:
+        loader.close()
+
+
+# ---------------------------------------------------------------------------
 # 真实公开夹具：python-can 的每一种 CAN 对象类型
 # ---------------------------------------------------------------------------
 

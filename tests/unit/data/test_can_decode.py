@@ -214,6 +214,109 @@ def test_float_bits_are_viewed_not_scaled(size, little_endian, fmt):
     assert extract_raw(payload[:, : size // 8], sig)[0] == pytest.approx(-12.75)
     # factor/offset 对 float 信号不再生效（否则会变成双重换算）
     assert decode_single(row, sig) != pytest.approx(-12.75 * 2.0 + 100.0)
+    # 生产向量化热路径同样不得二次换算；原测试只测了 scalar/rows/raw
+    phys = decode_physical(payload[:, : size // 8], sig)
+    assert phys[0] == pytest.approx(-12.75)
+    assert phys[0] != pytest.approx(-12.75 * 2.0 + 100.0)
+
+
+@pytest.mark.parametrize("size,little_endian,fmt",
+                         [(32, True, "<f"), (32, False, ">f"), (64, True, "<d"), (64, False, ">d")])
+@pytest.mark.parametrize("factor,offset", [
+    (2.0, 100.0), (0.0, 5.0), (-1.0, 0.0), (1.0, 100.0), (0.1, -3.0), (2.0, 0.0),
+])
+@pytest.mark.parametrize("value", [-12.75, 0.0, 12.5])
+def test_float_physical_ignores_factor_and_offset(size, little_endian, fmt, factor, offset, value):
+    """float32/64 的四种 API 必须给出同一个 IEEE 值；DBC factor/offset 只作元数据。"""
+    import struct
+
+    packed = struct.pack(fmt, value)
+    payload = np.zeros((1, size // 8), np.uint8)
+    payload[0, : len(packed)] = np.frombuffer(packed, dtype=np.uint8)
+    sig = _spec(size=size, little_endian=little_endian, is_float=True,
+                factor=factor, offset=offset)
+    expected = float(struct.unpack(fmt, packed)[0])
+    row = payload[0].tobytes()
+    assert decode_physical(payload, sig)[0] == pytest.approx(expected)
+    assert decode_single(row, sig) == pytest.approx(expected)
+    assert decode_rows(payload, sig)[0] == pytest.approx(expected)
+    assert extract_raw(payload, sig)[0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("size,little_endian,fmt",
+                         [(32, True, "<f"), (32, False, ">f"), (64, True, "<d"), (64, False, ">d")])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), -0.0, 1e-300, -1e-300])
+@pytest.mark.parametrize("factor,offset", [(2.0, 100.0), (0.0, 5.0), (-1.0, 3.0)])
+def test_float_physical_preserves_special_ieee_values(size, little_endian, fmt, value, factor, offset):
+    """±Inf、NaN、-0.0 等位模式必须原样保留：Inf*0 不能变成 NaN，-Inf 不能翻符号。"""
+    import struct
+    import warnings
+
+    packed = struct.pack(fmt, value)
+    expected = float(struct.unpack(fmt, packed)[0])   # 按位模式实际值：float32 的 ±1e-300 会下溢为 ±0.0
+    payload = np.zeros((1, size // 8), np.uint8)
+    payload[0, : len(packed)] = np.frombuffer(packed, dtype=np.uint8)
+    sig = _spec(size=size, little_endian=little_endian, is_float=True, factor=factor, offset=offset)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = decode_physical(payload, sig)[0]
+        rows = decode_rows(payload, sig)[0]
+    assert not [w for w in caught if "invalid value" in str(w.message) or "overflow" in str(w.message)]
+    for actual in (got, rows):
+        if np.isnan(expected):
+            assert np.isnan(actual)
+        elif np.isinf(expected):
+            assert np.isinf(actual) and (actual > 0) == (expected > 0)
+        elif expected == 0.0:
+            assert actual == 0.0 and np.signbit(actual) == np.signbit(expected)
+        else:
+            assert actual == pytest.approx(expected)
+            assert np.signbit(actual) == np.signbit(expected)
+
+
+def test_float_physical_property_matches_ieee_reference():
+    """固定种子随机属性：float32/64 × LE/BE × 随机 factor/offset × 随机字节对齐位段。
+
+    真值用 Python struct 按位宽/端序直接解出（不取 canmatrix/cantools 的 phys_value ——
+    它们对 float 也做 factor/offset，是相反口径）。只取字节对齐 start_bit，避免依赖
+    R8F-P0-01（Intel 跨 64-bit 窗口）的修复状态；P0 修复后 FD 跨窗口测试另见 BLF 测试。
+    """
+    import struct
+
+    rng = np.random.default_rng(0xF10A7)
+    checks = 0
+    for size, little_endian, fmt in ((32, True, "<f"), (32, False, ">f"),
+                                     (64, True, "<d"), (64, False, ">d")):
+        for _ in range(8):
+            factor, offset = float(rng.choice([1.0, 2.0, 0.5, 0.1, -3.0, 1000.0])), float(rng.choice([0.0, 100.0, -5.5, 1e-3]))
+            start_bit = int(rng.integers(0, 3)) * 8          # 内部位号：0/8/16，字节对齐
+            stride = 16
+            n = 80
+            rows = np.zeros((n, stride), np.uint8)
+            values = rng.normal(0, 1e4, size=n).astype(np.float64)
+            values[0], values[1], values[2] = 0.0, -0.0, -12.75
+            for i, v in enumerate(values):
+                rows[i, start_bit // 8: start_bit // 8 + size // 8] = \
+                    np.frombuffer(struct.pack(fmt, float(v)), dtype=np.uint8)
+            sig = _spec(name="F", start_bit=start_bit, size=size, little_endian=little_endian,
+                        is_float=True, factor=factor, offset=offset)
+            expected = np.array([struct.unpack(fmt, struct.pack(fmt, float(v)))[0] for v in values])
+            got = decode_physical(rows, sig)
+            np.testing.assert_array_equal(got, expected)   # 含 NaN（如果有）相等；-0.0 相等
+            assert np.signbit(got[1]) == np.signbit(expected[1])  # -0.0 符号保持
+            # 同一 payload 换一套 factor/offset，物理值不变（契约性质）
+            sig2 = _spec(name="F", start_bit=start_bit, size=size, little_endian=little_endian,
+                         is_float=True, factor=-7.0, offset=123.0)
+            np.testing.assert_array_equal(decode_physical(rows, sig2), expected)
+            # 全路径一致（decode_single 逐行；decode_rows 无 frame 时逐行 decode_single）
+            single = np.array([decode_single(rows[i].tobytes(), sig) for i in range(n)])
+            rows_slow = decode_rows(rows, sig)
+            raw = extract_raw(rows, sig)
+            np.testing.assert_array_equal(got, single)
+            np.testing.assert_array_equal(got, rows_slow)
+            np.testing.assert_array_equal(got, raw)
+            checks += n * 2
+    assert checks >= 2500, checks
 
 
 def test_float32_nan_from_uninitialised_region_is_not_an_error(db):
@@ -806,3 +909,102 @@ def test_enum_signal_decodes_raw_codes_not_text(db):
     values = decode_physical(rows, sig)
     assert list(values) == [0.0, 1.0, 2.0]
     assert sig.values == {0: "off", 1: "run", 2: "error"}
+
+
+# ---------------------------------------------------------------------------
+# 回落分支的 IEEE float 契约：canmatrix entry 的 raw_value vs phys_value
+# ---------------------------------------------------------------------------
+
+class _FakeCMDecoded:
+    """模拟 canmatrix.DecodedSignal：raw 是未缩放码值，phys 是 raw*scale+offset。"""
+    def __init__(self, raw_value, phys_value):
+        self.raw_value = raw_value
+        self.phys_value = phys_value
+
+
+@pytest.mark.parametrize("size", [32, 64])
+@pytest.mark.parametrize("little_endian", [True, False])
+def test_canmatrix_fallback_keeps_raw_ieee_for_float(size, little_endian):
+    """容器/复杂 mux 回落分支的 float 必须取 raw_value（IEEE），不得再取 phys_value（会二次换算）。"""
+    import struct
+    fmt = ("<f" if size == 32 else "<d") if little_endian else (">f" if size == 32 else ">d")
+    rows = np.zeros((1, size // 8), np.uint8)
+    rows[0, :] = np.frombuffer(struct.pack(fmt, -12.75), dtype=np.uint8)
+    sig = _spec(name="F", size=size, little_endian=little_endian, is_float=True, factor=2.0, offset=100.0)
+    frame = _frame(is_pdu_container=True, cm_frame=_FakeCanMatrixFrame(
+        {rows[0].tobytes(): {"F": _FakeCMDecoded(-12.75, 74.5)}}))
+    assert decode_rows(rows, sig, frame)[0] == pytest.approx(-12.75)
+    # 非 float 对照：仍须使用 canmatrix 的 phys_value（不能误取 raw_value）
+    int_sig = _spec(name="F", size=16, start_bit=0, is_float=False, factor=1.0, offset=0.0)
+    int_rows = np.array([[0x01, 0x02, 0, 0, 0, 0, 0, 0]], np.uint8)
+    int_frame = _frame(cm_frame=_FakeCanMatrixFrame(
+        {int_rows[0].tobytes(): {"F": _FakeCMDecoded(0x0201, 7.5)}}))
+    assert decode_rows(int_rows, int_sig, int_frame)[0] == pytest.approx(7.5)
+
+
+class _OnlyPhys:
+    """只有 phys_value、无 raw_value 属性的异构 entry（canmatrix 1.2 不会产出）。"""
+    phys_value = 74.5
+
+
+class _RawNone:
+    raw_value = None
+    phys_value = 74.5
+
+
+@pytest.mark.parametrize("bad_entry", [_OnlyPhys(), _RawNone()], ids=["no_raw_attr", "raw_none"])
+def test_canmatrix_fallback_without_raw_value_is_nan_and_warned_once(bad_entry, caplog):
+    """B2：float entry 无可用 raw_value 时不回退 phys_value（会二次换算），按行 NaN、告警一次、不冒泡。"""
+    import struct
+    rows = np.zeros((3, 4), np.uint8)
+    for i, v in enumerate((-12.75, 12.5, 3.25)):
+        rows[i, :] = np.frombuffer(struct.pack("<f", v), dtype=np.uint8)
+    sig = _spec(name="F", size=32, little_endian=True, is_float=True, factor=2.0, offset=100.0)
+    table = {
+        rows[0].tobytes(): {"F": _FakeCMDecoded(-12.75, 74.5)},
+        rows[1].tobytes(): {"F": bad_entry},            # 坏行在中间，验证只影响该行
+        rows[2].tobytes(): {"F": _FakeCMDecoded(3.25, 106.5)},
+    }
+    frame = _frame(cm_frame=_FakeCanMatrixFrame(table))
+    with caplog.at_level("WARNING", logger="src.data.can_decode"):
+        got = decode_rows(rows, sig, frame)   # 不得抛 TypeError
+    assert got[0] == pytest.approx(-12.75) and got[2] == pytest.approx(3.25)
+    assert np.isnan(got[1])
+    assert sum("canmatrix 解码报文" in r.getMessage() for r in caplog.records) == 1
+
+
+_MUX_FLOAT_DBC = "\n".join([
+    'VERSION ""',
+    "",
+    "NS_ :",
+    "\tCM_ BA_DEF_ BA_ VAL_ SIG_VALTYPE_ SG_MUL_VAL_",
+    "",
+    "BS_:",
+    "BU_: DemoECU",
+    "",
+    "BO_ 2024 Cmplx: 8 DemoECU",
+    ' SG_ service M : 11|4@0+ (1,0) [0|15] "" DemoECU',
+    ' SG_ FloatB m16 : 31|32@0+ (2,100) [-1e6|1e6] "V" DemoECU',
+    "SG_MUL_VAL_ 2024 FloatB service 1-1;",
+    "SIG_VALTYPE_ 2024 FloatB : 1;",
+    "",
+])
+
+
+def test_canmatrix_fallback_real_complex_mux_float_dbc(tmp_path):
+    """真实 canmatrix 解析的复杂 mux DBC：FloatB 的 phys_value 被二次换算，回落分支须取 raw_value。"""
+    dbc = tmp_path / "mux_float.dbc"
+    dbc.write_text(_MUX_FLOAT_DBC, encoding="utf-8")
+    db = CanDatabaseSet([str(dbc)])
+    frame = db.find_frame(0, 2024)
+    assert frame.name == "Cmplx"
+    assert frame.is_vectorizable is False and frame.is_complex_multiplexed is True
+    sig = frame.signal_by_name("FloatB")
+    assert sig.is_float is True and sig.size == 32 and sig.mux == 16
+    rows = np.frombuffer(bytes.fromhex("000100c14c000000"), np.uint8).reshape(1, 8)
+    got = decode_rows(rows, sig, frame)
+    assert got[0] == pytest.approx(-12.75)
+    assert decode_single(rows[0].tobytes(), sig) == pytest.approx(-12.75)
+    # 未选中组：canmatrix 缺键 → NaN
+    other = np.frombuffer(bytes.fromhex("000000c14c000000"), np.uint8).reshape(1, 8)
+    assert np.isnan(decode_rows(other, sig, frame)[0])
