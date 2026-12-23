@@ -1612,6 +1612,148 @@ def test_fd_valid_bytes_below_dlc_does_not_decode_missing_bytes(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# CAN FD Intel 信号跨 64-bit 窗口（生产链路 get_series / get_samples_chunked）
+# ---------------------------------------------------------------------------
+
+_FD_CROSS_T0 = 1_700_000_000.0
+
+
+def _fd_cross_frames(size: int):
+    return (
+        {"name": "FdU63", "can_id": 0x1A0, "size": size, "sender": "DemoECU",
+         "signals": ({"name": "WideU63", "start": 5, "size": 63, "order": "intel",
+                      "factor": 1.0, "offset": 0.0, "minimum": 0.0,
+                      "maximum": 1e19, "unit": "raw"},)},
+        {"name": "FdS63", "can_id": 0x1A2, "size": size, "sender": "DemoECU",
+         "signals": ({"name": "WideS63", "start": 5, "size": 63, "order": "intel",
+                      "signed": True, "factor": 1.0, "offset": 0.0,
+                      "minimum": -1e19, "maximum": 1e19, "unit": "raw"},)},
+    )
+
+
+def _payload_intel(start_bit: int, size: int, raw: int, dlc: int) -> bytes:
+    return ((raw & ((1 << size) - 1)) << start_bit).to_bytes(dlc, "little")
+
+
+@pytest.mark.parametrize("dlc", [12, 16, 24, 64])
+def test_blf_fd_intel_window_crossing_series_matches_bigint(tmp_path, dlc):
+    frames = _fd_cross_frames(dlc)
+    dbc = write_dbc(tmp_path / "fd_cross.dbc", frames)
+    t0 = _FD_CROSS_T0
+    u63 = [1 << 59, 0, (1 << 63) - 1, 0x123456789ABCDEF >> 4]
+    s63 = [1 << 59, 1 << 62, (1 << 62) | (1 << 61), 0]
+    rows = []
+    for i, raw in enumerate(u63):
+        rows.append({"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x1A0,
+                     "fd": True, "dlc": dlc,
+                     "data": _payload_intel(5, 63, raw, dlc)})
+    for i, raw in enumerate(s63):
+        rows.append({"timestamp": t0 + 1.0 + i * 0.01, "channel": 0, "can_id": 0x1A2,
+                     "fd": True, "dlc": dlc,
+                     "data": _payload_intel(5, 63, raw, dlc)})
+    blf = write_blf(tmp_path / "fd_cross.blf", rows)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        got = loader.get_series("WideU63").to_numpy()
+        exp = np.array([float(r) for r in u63])
+        np.testing.assert_array_equal(got, exp)
+        np.testing.assert_array_equal(loader.get_samples_chunked("WideU63", 0, 0), got)
+        # 独立大整数参考（与 src.data.can_decode 无关）
+        rows_big = [int.from_bytes(_payload_intel(5, 63, r, dlc), "little") >> 5 & ((1 << 63) - 1)
+                    for r in u63]
+        np.testing.assert_array_equal(got, np.array([float(r) for r in rows_big]))
+        got_s = loader.get_series("WideS63").to_numpy()
+        exp_s = np.array([float(r - (1 << 63) if (r >> 62) & 1 else r) for r in s63])
+        np.testing.assert_array_equal(got_s, exp_s)
+        np.testing.assert_array_equal(loader.get_samples_chunked("WideS63", 0, 0), got_s)
+    finally:
+        loader.close()
+
+
+def test_blf_fd_intel_window_crossing_24b_high_start_matches_bigint(tmp_path):
+    """24B FD，byte0>0（start=69 → bit0=5, needed=5）同样只取第 9 字节低位。"""
+    frames = ({
+        "name": "FdU63Hi", "can_id": 0x1A6, "size": 24, "sender": "DemoECU",
+        "signals": ({"name": "WideHi", "start": 69, "size": 63, "order": "intel",
+                     "factor": 1.0, "offset": 0.0, "minimum": 0.0,
+                     "maximum": 1e19, "unit": "raw"},),
+    },)
+    dbc = write_dbc(tmp_path / "fd_cross_hi.dbc", frames)
+    t0 = _FD_CROSS_T0
+    raws = [1 << 62, 0, (1 << 63) - 1, 0x123456789ABCDEF]
+    rows = [
+        {"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x1A6, "fd": True,
+         "dlc": 24, "data": _payload_intel(69, 63, raw, 24)}
+        for i, raw in enumerate(raws)
+    ]
+    blf = write_blf(tmp_path / "fd_cross_hi.blf", rows)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        got = loader.get_series("WideHi").to_numpy()
+        np.testing.assert_array_equal(got, np.array([float(r) for r in raws]))
+        np.testing.assert_array_equal(loader.get_samples_chunked("WideHi", 0, 0), got)
+    finally:
+        loader.close()
+
+
+@pytest.mark.parametrize("dlc", [12, 16])
+def test_blf_fd_intel_window_crossing_mixed_short_rows_stay_nan(tmp_path, dlc):
+    """短行（valid_bytes<DLC）的 NaN 契约：缺失第 9 字节的行不能出数。"""
+    frames = _fd_cross_frames(dlc)[:1]
+    dbc = write_dbc(tmp_path / "fd_cross.dbc", frames)
+    t0 = _FD_CROSS_T0
+    full = _payload_intel(5, 63, 1 << 59, dlc)
+    rows = [
+        {"timestamp": t0, "channel": 0, "can_id": 0x1A0, "fd": True, "dlc": dlc, "data": full},
+        {"timestamp": t0 + 0.01, "channel": 0, "can_id": 0x1A0, "fd": True, "dlc": dlc, "data": full[:8]},
+        {"timestamp": t0 + 0.02, "channel": 0, "can_id": 0x1A0, "fd": True, "dlc": dlc, "data": full[:9]},
+        {"timestamp": t0 + 0.03, "channel": 0, "can_id": 0x1A0, "fd": True, "dlc": dlc, "data": b""},
+    ]
+    blf = write_blf(tmp_path / "fd_cross_short.blf", rows)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        got = loader.get_series("WideU63").to_numpy()
+        assert got[0] == float(1 << 59)
+        assert np.isnan(got[1])
+        assert got[2] == float(1 << 59)
+        assert np.isnan(got[3])
+        chunk = loader.get_samples_chunked("WideU63", 0, 0)
+        assert chunk[0] == float(1 << 59) and np.isnan(chunk[1])
+        assert chunk[2] == float(1 << 59) and np.isnan(chunk[3])
+    finally:
+        loader.close()
+
+
+def test_blf_fd_intel_window_crossing_enum_uses_fixed_raw_codes(tmp_path):
+    """枚举信号走 blf_loader 的 extract_raw 取码值，而不是 decode_physical。"""
+    frames = ({
+        "name": "FdEnum", "can_id": 0x1A4, "size": 12, "sender": "DemoECU",
+        "signals": ({"name": "WideEnum", "start": 5, "size": 63, "order": "intel",
+                     "factor": 1.0, "offset": 0.0,
+                     "values": {0: "ZERO", 1 << 59: "HIGH_HALF"}},),
+    },)
+    dbc = write_dbc(tmp_path / "fd_enum.dbc", frames)
+    t0 = _FD_CROSS_T0
+    raw = [1 << 59, 0, 1 << 59]
+    rows = [
+        {"timestamp": t0 + i * 0.01, "channel": 0, "can_id": 0x1A4,
+         "fd": True, "dlc": 12, "data": _payload_intel(5, 63, r, 12)}
+        for i, r in enumerate(raw)
+    ]
+    blf = write_blf(tmp_path / "fd_enum.blf", rows)
+    loader = BLFLazyLoader(str(blf), db_paths=[str(dbc)])
+    try:
+        got = loader.get_series("WideEnum").to_numpy()
+        np.testing.assert_array_equal(got, np.array([float(r) for r in raw]))
+        # 统计分块不做码值化（枚举按物理值口径），只断言其与 get_series 同值
+        chunk = loader.get_samples_chunked("WideEnum", 0, 0)
+        assert chunk.shape == got.shape
+        np.testing.assert_allclose(chunk, got, rtol=0, atol=0)
+    finally:
+        loader.close()
+
+
+# ---------------------------------------------------------------------------
 # 真实公开夹具：python-can 的每一种 CAN 对象类型
 # ---------------------------------------------------------------------------
 

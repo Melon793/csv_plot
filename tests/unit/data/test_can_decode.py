@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import struct
 from dataclasses import replace
 from decimal import Decimal
 
@@ -517,6 +518,155 @@ def test_motorola_window_crossing_the_uint64_boundary():
     assert _same(float(decode_rows(rows, sig)[0]), float(ref))
     # 缺口必须真的来自第 9 字节：去掉它就与 64 位窗口不同，能区分「静默截断」
     assert int(extract_raw(rows[:, :8], sig)[0]) != int(ref)
+
+
+# ---------------------------------------------------------------------------
+# Intel（小端）跨 64-bit 窗口：第 9 字节的缺口必须是低 needed 位
+# ---------------------------------------------------------------------------
+
+def _bigint_ref(row: bytes, start_bit: int, size: int, little_endian: bool) -> int:
+    """独立参考：只依赖模块头声明的位序规则 + Python 大整数，不调用被测实现。"""
+    total = len(row) * 8
+    if start_bit + size > total:
+        raise ValueError("row too short for bit span")
+    if little_endian:
+        return (int.from_bytes(row, "little") >> start_bit) & ((1 << size) - 1)
+    return (int.from_bytes(row, "big") >> (total - start_bit - size)) & ((1 << size) - 1)
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,byte8,expected_raw",
+    [
+        (5, 63, 0x01, 0x0800000000000000),  # needed=4, 低4位=1 → bit 59
+        (5, 63, 0x0F, 0x7800000000000000),
+        (4, 64, 0x05, 0x5000000000000000),
+        (1, 64, 0x03, 0x8000000000000000),  # needed=1, 最低位=1 → bit 63
+        (7, 58, 0x15, 0x0200000000000000),  # needed=1, 只取最低位
+    ],
+)
+def test_intel_window_crossing_takes_the_low_bits_of_the_ninth_byte(
+    start_bit, size, byte8, expected_raw,
+):
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    rows = np.zeros((1, 12), dtype=np.uint8)
+    rows[0, 8] = byte8
+    row = rows[0].tobytes()
+    assert _bigint_ref(row, start_bit, size, True) == expected_raw
+    assert int(extract_raw(rows, sig)[0]) == expected_raw
+    assert _same(decode_single(row, sig), float(expected_raw))
+    assert _same(decode_rows(rows, sig)[0], float(expected_raw))
+    assert _same(decode_physical(rows, sig)[0], float(expected_raw))
+
+
+@pytest.mark.parametrize("start_bit,size", [(b, 64) for b in range(1, 8)])
+def test_intel_window_crossing_low_bits_exhaustive(start_bit, size):
+    """start=1..7 / size=64 → needed=1..7 全覆盖；byte8 每个取值都只取低 needed 位。"""
+    bit0 = start_bit % 8
+    needed = bit0 + size - 64
+    assert needed > 0
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    rows = np.zeros((256, 12), dtype=np.uint8)
+    rows[:, 8] = np.arange(256, dtype=np.uint8)
+    raw = extract_raw(rows, sig)
+    for b8 in range(256):
+        ref = ((b8 & ((1 << needed) - 1)) << (64 - bit0)) & ((1 << size) - 1)
+        assert int(raw[b8]) == ref, f"start={start_bit} size={size} b8={b8:#04x}"
+        assert int(raw[b8]) == _bigint_ref(
+            bytes([0] * 8 + [b8] + [0] * 3), start_bit, size, True)
+        wrong = (((b8 >> (8 - needed)) & ((1 << needed) - 1))
+                 << (64 - bit0)) & ((1 << size) - 1)
+        if wrong != ref:
+            assert int(raw[b8]) != wrong, (
+                f"start={start_bit} size={size} b8={b8:#04x}: 仍取高位（旧 bug 复现）")
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,dlc",
+    [(5, 63, 12), (4, 64, 12), (1, 64, 12), (7, 58, 12), (3, 62, 16),
+     (5, 63, 16), (7, 64, 24), (69, 63, 24), (7, 64, 64), (1, 64, 64)],
+)
+def test_intel_window_crossing_random_payload_matches_bigint_reference(
+    start_bit, size, dlc,
+):
+    rows = _payloads(200, dlc, SEED ^ (start_bit * 131 + size * 17 + dlc))
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True)
+    raw = extract_raw(rows, sig)
+    for i in range(200):
+        ref = _bigint_ref(rows[i].tobytes(), start_bit, size, True)
+        assert float(raw[i]) == float(ref), f"row {i} raw {raw[i]!r} != {ref:#x}"
+        assert decode_single(rows[i].tobytes(), sig) == float(ref)
+        assert float(decode_rows(rows[i:i + 1], sig)[0]) == float(ref)
+
+
+@pytest.mark.parametrize(
+    "start_bit,size,byte8,expected_signed",
+    [
+        (5, 63, 0x08, -(1 << 62)),      # 低 4 位 = 8 → raw bit62（符号位）→ -2^62
+        (1, 64, 0x01, -(1 << 63)),      # 缺口 1 位 = 1 → bit63
+        (7, 58, 0x15, -(1 << 57)),      # needed=1, 最低位=1 → raw bit57 是符号位
+    ],
+)
+def test_intel_window_crossing_signed_two_complement(
+    start_bit, size, byte8, expected_signed,
+):
+    sig = _spec(start_bit=start_bit, size=size, little_endian=True, signed=True)
+    rows = np.zeros((1, 12), dtype=np.uint8)
+    rows[0, 8] = byte8
+    raw_ref = _bigint_ref(rows[0].tobytes(), start_bit, size, True)
+    ref = raw_ref - (1 << size) if (raw_ref >> (size - 1)) & 1 else raw_ref
+    assert ref == expected_signed
+    assert float(extract_raw(rows, sig)[0]) == float(ref)
+    assert decode_single(rows[0].tobytes(), sig) == float(ref)
+    assert float(decode_rows(rows, sig)[0]) == float(ref)
+    assert decode_physical(rows, sig)[0] == float(ref)
+
+
+@pytest.mark.parametrize("start_bit,value", [(3, -12.75), (5, 100.0), (7, -0.0), (1, 1.5)])
+def test_intel_window_crossing_float64_bit_pattern(start_bit, value):
+    """float64 位模式跨窗仍按 IEEE 视图解释；decode_physical 的 factor/offset
+    二次换算是相邻的 P1 项（R8F-P1-01），此处不断言它。"""
+    bits = int.from_bytes(struct.pack(">d", value), "big")
+    row = (bits << start_bit).to_bytes(12, "little")
+    rows = np.frombuffer(row, dtype=np.uint8).reshape(1, 12)
+    sig = _spec(start_bit=start_bit, size=64, little_endian=True, is_float=True)
+    raw = extract_raw(rows, sig)
+    # 位级比较（含 -0.0 的符号位）
+    assert np.float64(raw[0]).tobytes() == np.array([value], dtype=np.float64).tobytes()
+    assert decode_single(row, sig) == value
+    assert str(decode_single(row, sig)) == str(value)  # -0.0 → "-0.0"
+    assert float(decode_rows(rows, sig)[0]) == value
+    assert np.signbit(decode_rows(rows, sig)[0]).item() == np.signbit(np.float64(value)).item()
+
+
+def test_intel_window_crossing_short_payload_keeps_row_validity_contract():
+    sig = _spec(start_bit=5, size=63, little_endian=True)
+    rows8 = np.zeros((1, 8), dtype=np.uint8)     # 8 字节，位段 68 > 64
+    rows9 = np.zeros((1, 9), dtype=np.uint8)
+    rows9[0, 8] = 0x01
+    assert row_validity(np.array([8], np.uint8), sig).tolist() == [False]
+    assert row_validity(np.array([9], np.uint8), sig).tolist() == [True]
+    assert np.isnan(decode_single(rows8[0].tobytes(), sig))
+    assert np.isnan(decode_rows(rows8, sig)[0])
+    assert float(decode_single(rows9[0].tobytes(), sig)) == float(1 << 59)
+    assert float(decode_rows(rows9, sig)[0]) == float(1 << 59)
+    assert float(decode_physical(rows9, sig)[0]) == float(1 << 59)
+    # decode_physical 自身不读 lengths；由调用方传入的行级有效性掩码置 NaN
+    assert np.isnan(decode_physical(rows9[:, :8], sig, mask=[False])[0])
+    # b8 越界 guard：不抛、不越界读，短行判定交给 row_validity
+    sig_far = _spec(start_bit=69, size=63, little_endian=True)
+    rows12 = np.zeros((1, 12), dtype=np.uint8)
+    assert row_validity(np.array([12], np.uint8), sig_far).tolist() == [False]
+    assert np.isnan(decode_single(rows12[0].tobytes(), sig_far))
+    assert extract_raw(rows12, sig_far).shape == (1,)
+
+
+def test_intel_window_crossing_motorola_branch_unchanged():
+    sig = _spec(size=64, little_endian=False, start_bit=7)
+    rows = np.arange(9, dtype=np.uint8).reshape(1, 9) + 1
+    ref = _bigint_ref(rows[0].tobytes(), 7, 64, False)
+    assert _same(float(extract_raw(rows, sig)[0]), float(ref))
+    # 缺口必须真的来自第 9 字节：去掉它结果就不同（无符号 64 位按契约走 float64）
+    assert float(extract_raw(rows[:, :8], sig)[0]) != float(ref)
 
 
 def test_short_payload_yields_nan_instead_of_truncating_silently():

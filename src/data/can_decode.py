@@ -105,13 +105,13 @@ def extract_raw(payload: np.ndarray, sig: CanSignalSpec) -> np.ndarray:
         acc = _byte_window_le(payload, byte0, n_rows)
         raw = _shift_right(acc, bit0)
         if bit0:
-            # acc 的低 64-bit 装不下 bit0 + size 位，缺口来自第 9 字节的高位
+            # acc 的低 64-bit 装不下 bit0 + size 位，缺口来自第 9 字节的低位
             needed = bit0 + sig.size - 64
             if needed > 0:
                 b8 = byte0 + 8
                 if b8 < payload.shape[1]:
                     extra = (payload[:, b8].astype(_UINT64)
-                             >> _UINT64(8 - needed)) & _UINT64((1 << needed) - 1)
+                             & _UINT64((1 << needed) - 1))
                     raw |= extra << _UINT64(64 - bit0)
         raw &= mask
     else:
