@@ -28,6 +28,102 @@ FrameKey = tuple[int, bool]
 
 
 @dataclass(frozen=True)
+class BindingProjection:
+    """通道绑定变更的纯投影：每个有正帧权的 ``(CAN ID, 扩展位)`` 前后对比。
+
+    类别按有效绑定允许的定义链首个库（池序 first-match）判断：
+
+    * ``lost``：变更有定义 → 变更后无定义（已解 ID 会变成未解）；
+    * ``gained``：变更前无定义 → 变更后有定义；
+    * ``winner_changed``：前后都有定义且生效库不同。
+
+    前后都未解不分类；非正帧权的项不计入任何集合或帧数合计。``*_frames``
+    是对应类别集合内的帧数之和；``before/after_covered_frames`` 是两边各自
+    可解的总帧数。此对象只描述绑定语义，不预测 UI 是否允许写入。
+    """
+
+    channel: int
+    lost: frozenset[FrameKey] = frozenset()
+    gained: frozenset[FrameKey] = frozenset()
+    winner_changed: frozenset[FrameKey] = frozenset()
+    lost_frames: int = 0
+    gained_frames: int = 0
+    winner_changed_frames: int = 0
+    before_covered_frames: int = 0
+    after_covered_frames: int = 0
+    winner_changes: Mapping[FrameKey, tuple[str, str]] = field(
+        default_factory=dict,
+    )
+
+
+def project_channel_binding(
+    channel: int,
+    counts: Mapping[tuple[int, int, bool], int],
+    id_index: Mapping[FrameKey, Iterable[str]],
+    before_allowed: Iterable[str],
+    after_allowed: Iterable[str],
+) -> BindingProjection:
+    """按池序定义链投影一次绑定变更（不修改输入，不访问 UI/IO）。
+
+    Args:
+        channel: 0 基通道。
+        counts: 预扫计数 ``(channel, CAN ID, 扩展位) → 帧数``。
+        id_index: 有序 ``(CAN ID, 扩展位) → (库路径, ...)``，tuple 顺序即池序。
+        before_allowed: 变更前该通道有效允许的库集合。
+        after_allowed: 变更后该通道有效允许的库集合。
+    """
+    weights: dict[FrameKey, int] = {}
+    for (ch, can_id, ext), n in (counts or {}).items():
+        if ch != channel or n <= 0:
+            continue
+        key: FrameKey = (can_id, bool(ext))
+        weights[key] = weights.get(key, 0) + n
+
+    before = set(before_allowed)
+    after = set(after_allowed)
+    lost: set[FrameKey] = set()
+    gained: set[FrameKey] = set()
+    winner_changed: set[FrameKey] = set()
+    winner_changes: dict[FrameKey, tuple[str, str]] = {}
+    lost_frames = gained_frames = winner_changed_frames = 0
+    before_covered = after_covered = 0
+    for key, weight in weights.items():
+        defined = tuple(id_index.get(key, ()))
+        before_winner = next((p for p in defined if p in before), None)
+        after_winner = next((p for p in defined if p in after), None)
+        if before_winner is not None:
+            before_covered += weight
+        if after_winner is not None:
+            after_covered += weight
+        if before_winner is not None and after_winner is None:
+            lost.add(key)
+            lost_frames += weight
+        elif before_winner is None and after_winner is not None:
+            gained.add(key)
+            gained_frames += weight
+        elif (
+            before_winner is not None
+            and after_winner is not None
+            and before_winner != after_winner
+        ):
+            winner_changed.add(key)
+            winner_changed_frames += weight
+            winner_changes[key] = (before_winner, after_winner)
+    return BindingProjection(
+        channel=channel,
+        lost=frozenset(lost),
+        gained=frozenset(gained),
+        winner_changed=frozenset(winner_changed),
+        lost_frames=lost_frames,
+        gained_frames=gained_frames,
+        winner_changed_frames=winner_changed_frames,
+        before_covered_frames=before_covered,
+        after_covered_frames=after_covered,
+        winner_changes=winner_changes,
+    )
+
+
+@dataclass(frozen=True)
 class ChannelHint:
     """小通道的补充建议（贪心因阈值给不出推荐时用）。
 

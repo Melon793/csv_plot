@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QSignalSpy
+from PySide6.QtWidgets import QApplication, QDialog
 
 from src.core.curve_proposal import (
     CurveProposal,
@@ -134,6 +136,218 @@ class TestKeyboardFlow:
         assert combo.current_target() == before
         assert edit.text() == combo.itemText(combo.currentIndex())
         dialog.close()
+
+
+class TestUncommittedInputDiscard:
+    """P2-18：未提交过滤文本不是绑定；确认时回显已选候选并丢弃输入。"""
+
+    @staticmethod
+    def _press_combo(dialog):
+        # 行 2 = Press（原始提案序号 1），当前已选候选 Press_G0。
+        row = 2
+        return row, dialog._original_index[row], dialog._combos[row]
+
+    def test_unmatched_tab_and_backtab_restore_committed_display(
+        self, dialog, qtbot, qapp
+    ):
+        for key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            row, orig, combo = self._press_combo(dialog)
+            edit = combo.lineEdit()
+            before_index = combo.currentIndex()
+            before_target = combo.current_target()
+            before_assignments = dialog.assignments()
+            before_user_set = set(dialog._user_set)
+            assert combo.itemText(before_index) == edit.text()
+            edits_commit = QSignalSpy(combo.targetChanged)
+
+            dialog.show()
+            qapp.processEvents()
+            edit.setFocus()
+            qapp.processEvents()
+            assert combo.hasFocus() or edit.hasFocus(), "焦点应落在行内编辑框"
+            before_focus = QApplication.focusWidget()
+            assert before_focus in (edit, combo)
+            edit.setText("完全不存在的过滤词")
+            assert edit.text() != combo.itemText(combo.currentIndex())
+
+            qtbot.keyClick(edit, key)
+            qapp.processEvents()
+
+            assert QApplication.focusWidget() is not before_focus, (
+                "Tab/Backtab 必须交还焦点链"
+            )
+            assert not edit.hasFocus()
+            assert edit.text() == combo.itemText(combo.currentIndex()), (
+                "无匹配 Tab/Backtab 后必须回显当前已选候选，不得残留过滤词"
+            )
+            assert combo.currentIndex() == before_index
+            assert combo.current_target() == before_target
+            assert dialog.assignments() == before_assignments
+            assert dialog.assignments()[orig] == before_target
+            assert dialog._user_set == before_user_set
+            assert edits_commit.count() == 0, "回显丢弃不得 emit targetChanged"
+            assert dialog.isVisible()
+            assert dialog.result() != QDialog.DialogCode.Accepted
+            dialog.reject()
+            qapp.processEvents()
+
+    def test_confirm_click_with_unmatched_text_echoes_old_candidate(
+        self, dialog, qtbot, qapp, monkeypatch
+    ):
+        dialog.show()
+        qapp.processEvents()
+        row, orig, combo = self._press_combo(dialog)
+        edit = combo.lineEdit()
+        before_index = combo.currentIndex()
+        before_item = combo.itemText(before_index)
+        before_assignments = dialog.assignments()
+        before_user_set = set(dialog._user_set)
+        commits = QSignalSpy(combo.targetChanged)
+        searches = []
+        monkeypatch.setattr(
+            dialog, "_exec_menu", lambda *args: searches.append(args)
+        )
+
+        edit.setText("完全不存在的过滤词")
+        qtbot.mouseClick(dialog._confirm, Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert searches == [], "确认归一不得新开全域搜索"
+        assert combo.currentIndex() == before_index
+        assert combo.current_target() == before_assignments[orig]
+        assert edit.text() == before_item
+        assert dialog.assignments() == before_assignments
+        assert dialog._user_set == before_user_set
+        assert commits.count() == 0
+        assert combo.lineEdit().text() == combo.itemText(combo.currentIndex())
+
+    def test_confirm_click_with_matching_partial_filter_echoes_old_candidate(
+        self, dialog, qtbot, qapp, monkeypatch
+    ):
+        dialog.show()
+        qapp.processEvents()
+        row, orig, combo = self._press_combo(dialog)
+        edit = combo.lineEdit()
+        before_index = combo.currentIndex()
+        old_target = combo.current_target()
+        before_assignments = dialog.assignments()
+        before_user_set = set(dialog._user_set)
+        assert old_target == "Press_G0"
+        commits = QSignalSpy(combo.targetChanged)
+        searches = []
+        monkeypatch.setattr(
+            dialog, "_exec_menu", lambda *args: searches.append(args)
+        )
+
+        # 过滤串命中候选 Press_G1，但用户未 Enter/Tab/下拉选中。
+        edit.setText("ecu_b")
+        assert combo.current_target() == old_target
+        assert dialog.assignments() == before_assignments
+        qtbot.mouseClick(dialog._confirm, Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert searches == []
+        assert combo.currentIndex() == before_index
+        assert combo.current_target() == old_target, "未提交过滤串不得成为绑定"
+        assert edit.text() == combo.itemText(before_index)
+        assert dialog.assignments() == before_assignments
+        assert dialog._user_set == before_user_set
+        assert commits.count() == 0
+
+    def test_empty_text_confirm_click_echoes_previous_candidate(
+        self, dialog, qtbot, qapp, monkeypatch
+    ):
+        """S-7：清空文本直接确认 = 丢弃未提交输入，回显旧候选、不改绑定。"""
+        dialog.show()
+        qapp.processEvents()
+        row, orig, combo = self._press_combo(dialog)
+        edit = combo.lineEdit()
+        before_index = combo.currentIndex()
+        old_target = combo.current_target()
+        before_item = combo.itemText(before_index)
+        before_assignments = dialog.assignments()
+        before_user_set = set(dialog._user_set)
+        commits = QSignalSpy(combo.targetChanged)
+        searches = []
+        monkeypatch.setattr(
+            dialog, "_exec_menu", lambda *args: searches.append(args)
+        )
+
+        edit.setText("")
+        qtbot.mouseClick(dialog._confirm, Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert searches == []
+        assert combo.currentIndex() == before_index
+        assert combo.current_target() == old_target
+        assert edit.text() == before_item
+        assert edit.text() == combo.itemText(combo.currentIndex())
+        assert dialog.assignments() == before_assignments
+        assert dialog._user_set == before_user_set
+        assert commits.count() == 0
+
+    @pytest.mark.parametrize("via", ["commit_text", "enter"])
+    def test_empty_text_commit_selects_index0_placeholder_regression(
+        self, dialog, qtbot, qapp, via
+    ):
+        """S-7：同一空串按 Enter/_commit_text 提交 = 选 index0 占位（不是回显旧候选）。"""
+        dialog.show()
+        qapp.processEvents()
+        row, orig, combo = self._press_combo(dialog)
+        edit = combo.lineEdit()
+        before_assignments = dialog.assignments()
+        before_user_set = set(dialog._user_set)
+        commits = QSignalSpy(combo.targetChanged)
+
+        edit.setFocus()
+        edit.setText("")
+        if via == "commit_text":
+            combo._commit_text()
+        else:
+            qtbot.keyClick(edit, Qt.Key.Key_Return)
+        qapp.processEvents()
+
+        assert combo.count() > 0
+        assert combo.currentIndex() == 0, "空串提交按占位 index0"
+        assert combo.current_target() == ""
+        assert combo.itemText(0) == edit.text()
+        assert dialog.assignments()[orig] == ""
+        assert dialog.assignments() != before_assignments
+        assert dialog._user_set != before_user_set
+        assert commits.count() == 1
+
+    def test_confirm_click_after_tab_committed_selection_accepts_consistent(
+        self, dialog, qtbot, qapp
+    ):
+        """回归：Tab 提交后真实点击确认——Accepted、回显与 assignments 一致、无残留。"""
+        dialog.show()
+        qapp.processEvents()
+        row, orig, combo = self._press_combo(dialog)
+        edit = combo.lineEdit()
+        edit.setFocus()
+        edit.setText("ecu_b")
+        qtbot.keyClick(edit, Qt.Key.Key_Tab)
+        qapp.processEvents()
+        assert combo.current_target() == "Press_G1", "Tab 匹配必须提交第一候选"
+        assert edit.text() == combo.itemText(combo.currentIndex())
+        assert dialog.assignments()[orig] == "Press_G1"
+        assert dialog._user_set, "提交候选选择仍走原 _on_changed 标记用户指定"
+
+        qtbot.mouseClick(dialog._confirm, Qt.MouseButton.LeftButton)
+        qapp.processEvents()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert dialog.assignments()[orig] == "Press_G1"
+        for index, row_combo in enumerate(dialog._combos):
+            assert row_combo.lineEdit().text() == row_combo.itemText(
+                row_combo.currentIndex()
+            )
+            assert (
+                dialog.assignments()[dialog._original_index[index]]
+                == row_combo.current_target()
+            )
 
 
 class TestRowsAndSummary:

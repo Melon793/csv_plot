@@ -1621,11 +1621,16 @@ class MultiCurveManager:
         success_vars,
         invalid_vars,
         duplicate_vars,
+        *,
+        batch: bool = True,
     ) -> None:
         """分块批量提交收尾：一次 finalize + 汇总播报 + 统一反馈（非替换）。
 
         与同步 _add_prepared_variables 的收尾动作一致；每块提交时只应用
         曲线并保持 _batch_adding 仅在该同步回调内为 True。
+        batch 仅决定 _announce_auto_step 的量词：来自多条原始批的请求若实际
+        只新增 1 条成功，调用方传 False 使用单条“通道 … 为枚举量 …”文案；
+        _show_batch_feedback 的签名/行为不变。
         """
         pw = self.pw
         if success_vars:
@@ -1634,7 +1639,7 @@ class MultiCurveManager:
                 self._finalize_batch_add()
             finally:
                 pw._batch_adding = False
-        self._announce_auto_step(success_vars, batch=True)
+        self._announce_auto_step(success_vars, batch=batch)
         self._show_batch_feedback(
             invalid_vars,
             duplicate_vars,

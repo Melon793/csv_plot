@@ -260,32 +260,62 @@ def _resolve_db_path(raw: str, bases: list[str],
     return resolved
 
 
-def load_yaml(path: str, blf_path: Optional[str] = None) -> tuple[CanBindings, list[str]]:
-    """读取显式配置。**不抛异常**：坏文件 / 版本不符 → ``(empty, issues)``。"""
+@dataclass(frozen=True)
+class YamlApplyResult:
+    """一次配置载入的可应用视图：``fatal`` 表示整份不可载入，不能用来覆盖现状。
+
+    ``fatal=False`` 时允许局部降级（如忽略坏形状条目、缺库/重复池等提示），
+    调用方继续应用 ``cfg`` 并展示 ``issues``。``fatal=True`` 时 ``cfg`` 为空，
+    ``issues`` 是失败原因；调用方只应展示失败并保持原配置不动。
+    """
+
+    cfg: CanBindings
+    issues: list[str]
+    fatal: bool
+
+
+def load_yaml_for_apply(
+    path: str, blf_path: Optional[str] = None,
+) -> YamlApplyResult:
+    """读取显式配置并显式分类整份失败/局部降级。**不抛异常**。"""
     import yaml
 
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = yaml.safe_load(handle)
     except OSError as exc:
-        return CanBindings.empty(), [f"配置文件无法读取：{exc}"]
+        return YamlApplyResult(
+            CanBindings.empty(), [f"配置文件无法读取：{exc}"], True,
+        )
     except UnicodeDecodeError as exc:
         # P1-2（第 5 轮）：Windows 记事本等工具可能以 GBK/UTF-16 保存含中文
         # 别名的配置；不捕则异常穿透导入链，该 BLF 每次导入必失败。
-        return CanBindings.empty(), [f"配置文件不是有效 UTF-8 编码：{exc}"]
+        return YamlApplyResult(
+            CanBindings.empty(), [f"配置文件不是有效 UTF-8 编码：{exc}"], True,
+        )
     except yaml.YAMLError as exc:
-        return CanBindings.empty(), [f"配置文件不是有效 YAML：{exc}"]
+        return YamlApplyResult(
+            CanBindings.empty(), [f"配置文件不是有效 YAML：{exc}"], True,
+        )
     except RecursionError:
         # 评审 B1（第 5 轮批次 2）：病态深层嵌套是合法 YAML 语法，但 PyYAML
         # 递归下降会抛 RecursionError（不是 YAMLError 子类），同样不得穿透。
-        return CanBindings.empty(), ["配置文件嵌套过深，无法解析"]
+        return YamlApplyResult(
+            CanBindings.empty(), ["配置文件嵌套过深，无法解析"], True,
+        )
     except ValueError as exc:
         # 复审 BL-1：PyYAML 时间戳构造对越界月/日/时抛裸 ValueError（如未加
         # 引号的 2020-99-99），超长整数超 CPython 转换上限同理；必须排在
         # UnicodeDecodeError（其子类）之后。顺带覆盖路径含 NUL 的 ValueError。
-        return CanBindings.empty(), [f"配置文件含非法标量值：{exc}"]
+        return YamlApplyResult(
+            CanBindings.empty(), [f"配置文件含非法标量值：{exc}"], True,
+        )
     if not isinstance(data, dict):
-        return CanBindings.empty(), ["配置文件顶层必须是映射（schema / databases / channels）"]
+        return YamlApplyResult(
+            CanBindings.empty(),
+            ["配置文件顶层必须是映射（schema / databases / channels）"],
+            True,
+        )
 
     issues: list[str] = []
     schema = data.get("schema")
@@ -298,9 +328,11 @@ def load_yaml(path: str, blf_path: Optional[str] = None) -> tuple[CanBindings, l
             schema_desc = (
                 schema[:80] if isinstance(schema, str) else type(schema).__name__
             )
-            return CanBindings.empty(), [
-                f"配置版本 {schema_desc!r} 不受支持（需要 {SCHEMA_VERSION}）"
-            ]
+            return YamlApplyResult(
+                CanBindings.empty(),
+                [f"配置版本 {schema_desc!r} 不受支持（需要 {SCHEMA_VERSION}）"],
+                True,
+            )
 
     bases: list[str] = []
     for folder in (
@@ -370,13 +402,19 @@ def load_yaml(path: str, blf_path: Optional[str] = None) -> tuple[CanBindings, l
     try:
         cfg = CanBindings.from_yaml_dict(resolved)
     except ValueError as exc:
-        return CanBindings.empty(), [str(exc)]
+        return YamlApplyResult(CanBindings.empty(), [str(exc)], True)
 
     for db_path in cfg.pool:
         if not os.path.exists(db_path):
             issues.append(f"数据库不存在：{db_path}")
     issues.extend(cfg.validate())
-    return cfg, issues
+    return YamlApplyResult(cfg, issues, False)
+
+
+def load_yaml(path: str, blf_path: Optional[str] = None) -> tuple[CanBindings, list[str]]:
+    """读取显式配置。**不抛异常**：坏文件 / 版本不符 → ``(empty, issues)``。"""
+    result = load_yaml_for_apply(path, blf_path)
+    return result.cfg, result.issues
 
 
 def save_yaml(cfg: CanBindings, path: str) -> list[str]:

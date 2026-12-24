@@ -123,6 +123,10 @@ class _TargetCombo(QComboBox):
         # Tab：只做相邻行流转，不弹全局搜索，避免连续编辑被打断。
         if search_all:
             self.noMatch.emit(text)
+        else:
+            # 未命中候选的过滤串只是未提交输入：Tab/Backtab 离开时回显
+            # 当前已选候选（不改 index/Data，也不 emit）。
+            self.normalize_uncommitted()
 
     def eventFilter(self, obj, event):
         """V10 键盘流：Tab/Shift+Tab 提交并流转，Esc 放弃当前输入。"""
@@ -138,6 +142,16 @@ class _TargetCombo(QComboBox):
 
     def reset_display(self):
         self.setEditText(self.itemText(self.currentIndex()))
+
+    def normalize_uncommitted(self) -> None:
+        """丢弃未提交的过滤文本，回显当前已选候选。
+
+        只把显示文本恢复为 ``itemText(currentIndex)``；不改 currentIndex /
+        currentData，不 emit targetChanged，不碰对话框的用户指定 / 组跟随
+        状态，也不新开全域搜索。
+        """
+        if self.lineEdit().text() != self.itemText(self.currentIndex()):
+            self.reset_display()
 
     def set_target(self, name: str) -> bool:
         index = self.findData(name)
@@ -738,6 +752,13 @@ class IdentityConfirmDialog(QDialog):
 
     def confirm_enabled(self) -> bool:
         return self._confirm.isEnabled()
+
+    def accept(self):
+        # 已选候选是唯一真相：确认前把每一行未提交的过滤文本回显丢弃，
+        # 再走 QDialog.accept（按钮仍只连 self.accept 一次）。
+        for combo in self._combos:
+            combo.normalize_uncommitted()
+        super().accept()
 
     def row_status(self, row: int) -> str:
         return self._status_labels[row].text()

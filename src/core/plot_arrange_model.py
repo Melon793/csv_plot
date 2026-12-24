@@ -3,8 +3,8 @@
 两套语义各管一手势（设计稿 v4）：
 
 - 拖拽落位按**格位（行优先视觉序）**交换/安放，只动源格段与目标格段；
-- 踢出/回填按**可见区优先阅读序**（先可见矩形，再隐藏区）前向补洞，
-  空位恒在该序末尾。
+- 踢出按**可见区优先阅读序**（先可见矩形，再隐藏区）前向补洞；回填只填
+  阅读序上**真正空着**的格位，不移动已有图（短 cells 的尾格按空位算）。
 
 恒等式：各页格子里的 plot 数 + 等候区数 = 常数（空位不计）。
 """
@@ -53,6 +53,29 @@ def order_of(page: PageState) -> list[int]:
 
 def ordered_ids(page: PageState) -> list[str]:
     return [pid for i in order_of(page) for pid in [page.cells[i]] if pid]
+
+
+def visible_seats(page: PageState) -> list[int]:
+    """按可见区优先阅读序返回当前可见矩形内的格位（纯查询，不改状态）。"""
+    return [seat for seat in order_of(page) if seat_visible(page, seat)]
+
+
+def backfill_seats(page: PageState, *, allow_hidden: bool) -> list[int]:
+    """按阅读序返回可回填的**真实空位**；纯查询，不要求调用方先补齐 cells。
+
+    ``allow_hidden=False`` 只返回可见格位内的空位；``True`` 先可见、后隐藏。
+    短 ``cells`` 缺失的尾格视作 None（不越界），已有非空格位（包括隐藏区
+    里的图）一律跳过，不会被移动或覆盖。
+    """
+    order = order_of(page)
+    seats: list[int] = []
+    for seat in order:
+        if not allow_hidden and not seat_visible(page, seat):
+            continue
+        cell = page.cells[seat] if seat < len(page.cells) else None
+        if cell is None:
+            seats.append(seat)
+    return seats
 
 
 def _rewrite(page: PageState, ids: list[str]) -> None:
@@ -338,20 +361,33 @@ def backfill(
     *,
     allow_hidden: bool = False,
 ) -> int:
-    """等候区头部图依次填入当前页序末尾空位。
+    """等候区头部图逐个填入本页真正的空位，返回实际写入数（FIFO）。
 
-    默认仅填入可见区空位（``allow_hidden=False``），避免隐藏区收起时
-    将图静默塞入不可见格；调用方在隐藏区已展开时传 ``allow_hidden=True``。
+    候选只取 ``backfill_seats`` 找到的空格位，已有图（无论可见还是隐藏）
+    一律原样保留，**不会为了凑满而压缩前移**。因此托盘里的图少于空位时，
+    只填阅读序最靠前的空位，其余空位继续留空——这是与旧版"先清空全部
+    格位再按序回写"不同的显式契约变更。默认只填可见区真实空位
+    （``allow_hidden=False``）；隐藏区已展开时由调用方传 ``allow_hidden=True``，
+    先填可见区空位、再按隐藏区阅读序填空位。无空位或托盘为空时返回 0，
+    不改任何格位与托盘。
+
+    入口先按既有重写契约把短 ``cells`` 补 ``None`` 到 ``rows*cols``、把超长
+    ``cells`` 截到该长度（非空值原样保留）；随后只从 ``state.tray`` 逐个
+    弹出并写入空位，不调用 ``_rewrite``，也不按图数估算空位。
     """
     page = state.pages[page_index]
-    ids = ordered_ids(page)
+    total = max(0, page.rows * page.cols)
+    if len(page.cells) != total:
+        page.cells = (list(page.cells) + [None] * total)[:total]
+    if not state.tray:
+        return 0
+    seats = backfill_seats(page, allow_hidden=allow_hidden)
     placed = 0
-    total = page.rows * page.cols
-    limit = total if allow_hidden else min(max(0, page.vis_rows * page.vis_cols), total)
-    while state.tray and len(ids) < limit:
-        ids.append(state.tray.pop(0))
+    for seat in seats:
+        if not state.tray:
+            break
+        page.cells[seat] = state.tray.pop(0)
         placed += 1
-    _rewrite(page, ids)
     return placed
 
 

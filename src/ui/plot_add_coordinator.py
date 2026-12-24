@@ -118,7 +118,6 @@ class _AddRequest:
     success_vars: list = field(default_factory=list)
     invalid_vars: list = field(default_factory=list)
     duplicate_vars: list = field(default_factory=list)
-    prev_curve_count: int | None = None
 
 
 class PlotAddWorker(QThread):
@@ -328,6 +327,7 @@ class PlotAddCoordinator(QObject):
         super().__init__(parent if isinstance(parent, QObject) else None)
         self._mw = main_window
         self._worker: PlotAddWorker | None = None
+        self._failed_workers: list[PlotAddWorker] = []
         self._job_queue: deque = deque()
         self._active_request: _AddRequest | None = None
         self._inflight_job: AddJob | None = None
@@ -562,6 +562,15 @@ class PlotAddCoordinator(QObject):
             editor_ref=editor_ref,
             created_monotonic=time.monotonic(),
         )
+        # P2-01：登记任何 pending/queue 之前先确保有可提交任务的已启动 worker。
+        # 启动失败时零残留返回 rejected_worker，不写 pending/不发信号/不派发。
+        if self._worker is None and self._ensure_worker() is None:
+            return SubmitResult(
+                False,
+                "rejected_worker",
+                pending_count=len(self._pending_items),
+                var_names=tuple(filtered),
+            )
         now = time.monotonic()
         for name in filtered:
             self._pending_items[(plot_id, name)] = _PendingEntry(
@@ -575,6 +584,20 @@ class PlotAddCoordinator(QObject):
         self._job_queue.append(req)
         self._emit_pending_changed()
         self._dispatch_next()
+        # SubmitResult 表示“本次请求已登记/派发到队列”，不是已读完成。派发后
+        # 若自身 request_id 的 pending 已被同步派发失败取消，则如实返回拒绝；
+        # 仅排队等待、尚未派发的请求仍在 pending 中，返回 accepted。
+        if not any(
+            entry.request_id == request_id
+            for entry in self._pending_items.values()
+        ):
+            return SubmitResult(
+                False,
+                "rejected_worker",
+                request_id=request_id,
+                pending_count=len(self._pending_items),
+                var_names=tuple(filtered),
+            )
         return SubmitResult(
             True,
             "accepted",
@@ -588,9 +611,21 @@ class PlotAddCoordinator(QObject):
     # ------------------------------------------------------------------
 
     def _ensure_worker(self) -> PlotAddWorker | None:
+        """惰性创建并启动唯一读取线程；返回真正已启动的 worker 或 None。
+
+        活性判据是 ``worker.isRunning()`` 而非“start() 没抛异常”：PySide6 下
+        线程创建失败可能静默 no-op，对已在运行的线程重复 start 也只告警不抛。
+        只有 isRunning() 为真才赋给 self._worker 并返回；否则保持 None。
+        异态（start 抛出但线程已运行）request_stop 并转交 shutdown 等待回收，
+        绝不赋给 self._worker，也绝不向它提交 job / retire。
+        """
         if self._stopping:
             return None
-        if self._worker is None:
+        if self._worker is not None:
+            return self._worker
+        worker = None
+        start_failed = False
+        try:
             worker = PlotAddWorker()
             worker.job_result.connect(
                 self._on_job_result, Qt.ConnectionType.QueuedConnection
@@ -598,9 +633,46 @@ class PlotAddCoordinator(QObject):
             worker.loader_closed.connect(
                 self._on_loader_closed, Qt.ConnectionType.QueuedConnection
             )
-            self._worker = worker
             worker.start()
-        return self._worker
+        except Exception:
+            start_failed = True
+            logger.warning("绘图添加读取线程启动失败", exc_info=True)
+        try:
+            running = worker is not None and bool(worker.isRunning())
+        except Exception:
+            logger.warning("绘图添加读取线程运行态检查失败", exc_info=True)
+            running = False
+        if start_failed or not running:
+            if worker is not None and running:
+                # start 异常但线程确实在运行：request_stop 并保留引用让 shutdown
+                # join 回收，绝不赋给 self._worker，也不向它提交 job/retire。
+                try:
+                    worker.request_stop()
+                except Exception:
+                    logger.debug("清理启动失败的读取线程异常", exc_info=True)
+                self._failed_workers.append(worker)
+            elif not start_failed:
+                logger.warning("绘图添加读取线程未进入运行态，丢弃未启动 worker")
+            return None
+        self._worker = worker
+        return worker
+
+    def _abort_unserved_requests(self) -> None:
+        """派发预检拿不到可用 worker：取消 active 与全部已接受队列请求。
+
+        按 request_id 清理各自 pending（无成功，不标记已添加），清缓存、清队列、
+        清 inflight/active；不递归重试启动（一次失败只尝试一次）。
+        """
+        active = self._active_request
+        self._inflight_job = None
+        requests = ([active] if active is not None else []) + list(self._job_queue)
+        self._job_queue.clear()
+        self._active_request = None
+        for req in requests:
+            req.cancelled = True
+            req.cancel_event.set()
+            self._remove_pending_for_request(req, req.var_names)
+            req.cached_y_map.clear()
 
     def _dispatch_next(self) -> None:
         if self._stopping or self._inflight_job is not None:
@@ -624,9 +696,7 @@ class PlotAddCoordinator(QObject):
             return
         worker = self._ensure_worker()
         if worker is None:
-            req.cancelled = True
-            self._remove_pending_for_request(req, req.var_names)
-            self._end_active_request(req, dispatch=False)
+            self._abort_unserved_requests()
             return
         chunk = req.chunks[req.chunk_index]
         job_id = self._next_job_id
@@ -650,8 +720,11 @@ class PlotAddCoordinator(QObject):
         if not worker.submit_job(job):
             self._inflight_job = None
             req.cancelled = True
+            req.cancel_event.set()
             self._remove_pending_for_request(req, req.var_names)
-            self._end_active_request(req, dispatch=False)
+            # worker 没接收这枚 job：只清理本请求并继续排空已有队列，
+            # 不给其它已入队的健康请求留悬空队首。
+            self._end_active_request(req, dispatch=True)
 
     def _end_active_request(self, req: _AddRequest, *, dispatch: bool = True) -> None:
         if self._active_request is req:
@@ -735,7 +808,9 @@ class PlotAddCoordinator(QObject):
         plot = req.plot_ref()
         is_last = req.chunk_index >= len(req.chunks) - 1
         try:
-            self._commit_chunk(req, plot, result, chunk_names, is_last)
+            succeeded = self._commit_chunk(
+                req, plot, result, chunk_names, is_last
+            )
         except Exception:
             logger.warning("异步添加变量提交失败", exc_info=True)
             req.cancelled = True
@@ -746,7 +821,11 @@ class PlotAddCoordinator(QObject):
 
         for name in chunk_names:
             req.cached_y_map.pop(name, None)
-        self._remove_pending_for_request(req, chunk_names)
+        # 仅本块真正成功的名字交给统一收口：原请求者 mark_added 至多一次，
+        # 其它同 plot 活编辑器只清 pending/刷样式；之前块已通知的不会重复标。
+        self._remove_pending_for_request(
+            req, chunk_names, succeeded_names=succeeded
+        )
         if is_last:
             self._end_active_request(req, dispatch=True)
         else:
@@ -783,16 +862,24 @@ class PlotAddCoordinator(QObject):
         result: AddJobResult,
         chunk_names: tuple[str, ...],
         is_last: bool,
-    ) -> None:
+    ) -> list[str]:
+        """提交本块结果并返回本块真正新加入曲线的变量名（供成功通知/计数）。
+
+        invalid/duplicate/失败均不计入；成功名以 plot.curves 实际新增为准
+        （批量走 _add_prepared_variables 的返回，单条看提交 bool）。
+        """
         try:
             if req.is_batch:
-                self._commit_batch_chunk(req, plot, result.items, chunk_names, is_last)
+                return self._commit_batch_chunk(
+                    req, plot, result.items, chunk_names, is_last
+                )
             elif req.source == "editor_search":
                 item = result.items[0] if result.items else None
-                self._commit_editor_single(req, plot, item)
+                ok = self._commit_editor_single(req, plot, item)
             else:
                 item = result.items[0] if result.items else None
-                self._commit_variable_list_single(req, plot, item)
+                ok = self._commit_variable_list_single(req, plot, item)
+            return [item.var_name] if (ok and item is not None) else []
         finally:
             if req.source in ("variable_list", "variable_info"):
                 if req.is_batch:
@@ -856,14 +943,6 @@ class PlotAddCoordinator(QObject):
         if not success:
             logger.debug("搜索栏添加变量失败: %s", item.var_name)
             return False
-        editor = req.editor_ref() if req.editor_ref is not None else None
-        if editor is not None:
-            try:
-                bar = getattr(editor, "search_bar", None)
-                if bar is not None:
-                    safe_qt_op(bar.mark_added, item.var_name)
-            except RuntimeError:
-                pass
         try:
             push_asset_command(
                 plot.window(),
@@ -883,11 +962,15 @@ class PlotAddCoordinator(QObject):
         items,
         chunk_names: tuple[str, ...],
         is_last: bool,
-    ) -> None:
+    ) -> list[str]:
+        """批量提交一块；返回本块真正新增的成功变量名（不含 invalid/duplicate）。
+
+        req.is_batch 表示请求来自多条原始批（normalized>1），只是批量数据
+        路由；实际新增数以 _add_prepared_variables 返回的 success 为准，
+        量词/emit 均按真实成功名单判定。
+        """
         pwd = plot._plot_data_manager
         mcm = plot._multi_curve_manager
-        if req.prev_curve_count is None:
-            req.prev_curve_count = len(plot.curves)
         valid_items = []
         chunk_invalid = []
         chunk_duplicate = []
@@ -912,21 +995,132 @@ class PlotAddCoordinator(QObject):
             defer_feedback=True,
             finalize=False,
         )
-        req.success_vars.extend(success or [])
+        chunk_success = list(success or [])
+        req.success_vars.extend(chunk_success)
         req.invalid_vars.extend(chunk_invalid)
         req.duplicate_vars.extend(chunk_duplicate)
         if is_last:
             mcm._finish_prepared_batch(
-                req.success_vars, req.invalid_vars, req.duplicate_vars
+                req.success_vars,
+                req.invalid_vars,
+                req.duplicate_vars,
+                batch=len(req.success_vars) > 1,
             )
-            if len(req.var_names) > 1 and len(plot.curves) != req.prev_curve_count:
+            # 仅本次请求真实新增成功且到了末块时收口发一次（finish 之后、
+            # _batch_adding 已恢复）。失败/无效/重复/取消/过期不 emit。
+            if req.success_vars:
                 plot.curves_changed.emit()
+        return chunk_success
 
     # ------------------------------------------------------------------
     # pending 清理
     # ------------------------------------------------------------------
 
+    def _finish_pending_editors(
+        self,
+        plot_id: int,
+        names,
+        *,
+        succeeded_names=(),
+        original_ref=None,
+    ) -> None:
+        """按同 plot 广播本次移除的 pending 收口（不保存编辑器强引用）。
+
+        - 延迟导入 ``open_editors``：coordinator 模块加载期不依赖编辑器对话框；
+        - 快照过滤存活的、同 plot 的、实际未 teardown 的编辑器；
+        - 原请求者（``original_ref() is editor``）只对 ``succeeded_names`` 中各名
+          调 ``mark_added`` 恰一次（沿用其键盘推进规则），其余移除名只
+          ``clear_pending``；原请求者已关闭/解引用则跳过，不阻塞其它实例；
+        - 其它同 plot 活编辑器：所有 ``names`` 只 ``clear_pending``，有成功名时再
+          非导航地 ``refresh_marks()``；绝不调用 ``mark_added``；
+        - 无成功（失败/重复/过期/取消）：所有活编辑器只 ``clear_pending``。
+        """
+        names = tuple(names)
+        if not names:
+            return
+        succeeded = set(succeeded_names or ())
+        from src.ui.plot_variable_editor import open_editors
+
+        try:
+            live_editors = list(open_editors())
+        except Exception:
+            logger.debug("获取打开中的编辑器快照失败", exc_info=True)
+            live_editors = []
+        original = None
+        if callable(original_ref):
+            try:
+                original = original_ref()
+            except Exception:
+                original = None
+
+        candidates = []
+        seen = set()
+
+        def _eligible(editor, is_original: bool) -> bool:
+            if editor is None:
+                return False
+            key = id(editor)
+            if key in seen:
+                return False
+            try:
+                if not widget_alive(editor):
+                    return False
+                if getattr(editor, "_teardown_done", False):
+                    return False
+                plot = getattr(editor, "plot_widget", None)
+            except RuntimeError:
+                return False
+            if plot is not None:
+                if id(plot) != plot_id:
+                    return False
+            elif not is_original:
+                # live 快照里的其它编辑器必须能证明属于本 plot（真实对话框
+                # 始终暴露 plot_widget）；只有请求自带的 original_ref 允许是
+                # 未提供 plot_widget 的旧式替身，以免遗漏原请求者的清理。
+                return False
+            seen.add(key)
+            return True
+
+        for editor in live_editors:
+            if _eligible(editor, editor is original):
+                candidates.append((editor, editor is original))
+        if original is not None and _eligible(original, True):
+            candidates.append((original, True))
+
+        for editor, is_original in candidates:
+            try:
+                bar = getattr(editor, "search_bar", None)
+            except RuntimeError:
+                continue
+            if bar is None:
+                continue
+            if is_original:
+                for name in names:
+                    try:
+                        if name in succeeded:
+                            bar.mark_added(name)
+                        else:
+                            bar.clear_pending(name)
+                    except RuntimeError:
+                        break
+            else:
+                for name in names:
+                    try:
+                        bar.clear_pending(name)
+                    except RuntimeError:
+                        break
+                if succeeded:
+                    try:
+                        refresh = getattr(bar, "refresh_marks", None)
+                        if callable(refresh):
+                            refresh()
+                    except RuntimeError:
+                        pass
+
     def _cleanup_editor_ref(self, editor_ref, names) -> None:
+        """兼容保留：仅为旧调用点清理单个引用的编辑器；正常内部走
+        ``_finish_pending_editors``（按 plot 广播给所有活编辑器）。
+        """
         if editor_ref is None:
             return
         editor = editor_ref() if callable(editor_ref) else None
@@ -944,33 +1138,50 @@ class PlotAddCoordinator(QObject):
             except Exception:
                 pass
 
-    def _remove_pending_for_request(self, req: _AddRequest, names) -> None:
+    def _remove_pending_for_request(
+        self, req: _AddRequest, names, *, succeeded_names=()
+    ) -> None:
+        """按 request_id 独占移除本次请求的 pending，并把实际移除结果按 plot
+        统一交收口（成功名仅对原请求者 mark_added；其它活编辑器只清/刷）。"""
         removed = []
         for name in names:
             key = (req.plot_id, name)
             entry = self._pending_items.get(key)
             if entry is not None and entry.request_id == req.request_id:
                 del self._pending_items[key]
-                removed.append((name, entry.editor_ref))
+                removed.append(entry)
         if not removed:
             return
-        for name, editor_ref in removed:
-            self._cleanup_editor_ref(editor_ref, [name])
+        removed_names = tuple(entry.var_name for entry in removed)
+        removed_set = set(removed_names)
+        notify_success = tuple(
+            dict.fromkeys(n for n in (succeeded_names or ()) if n in removed_set)
+        )
+        original_ref = removed[0].editor_ref
+        self._finish_pending_editors(
+            req.plot_id,
+            removed_names,
+            succeeded_names=notify_success,
+            original_ref=original_ref,
+        )
         self._emit_pending_changed()
 
     def _clear_all_pending(self) -> None:
-        entries = list(self._pending_items.values())
+        entries = list(self._pending_items.items())
         self._pending_items.clear()
-        by_editor: dict[int, tuple[Any, list[str]]] = {}
-        for entry in entries:
-            if entry.editor_ref is None:
-                continue
-            key = id(entry.editor_ref)
-            if key not in by_editor:
-                by_editor[key] = (entry.editor_ref, [])
-            by_editor[key][1].append(entry.var_name)
-        for editor_ref, names in by_editor.values():
-            self._cleanup_editor_ref(editor_ref, names)
+        by_plot: dict[int, tuple[list[str], Any]] = {}
+        for (plot_id, _name), entry in entries:
+            names, original_ref = by_plot.setdefault(plot_id, ([], None))
+            if entry.var_name not in names:
+                names.append(entry.var_name)
+            if original_ref is None and entry.editor_ref is not None:
+                # 无成功名时“original 身份”不产生导航/样式刷新，仅供旧式 fake
+                # （未登记 open_editors）仍能收到 clear_pending。
+                by_plot[plot_id] = (names, entry.editor_ref)
+        for plot_id, (names, original_ref) in by_plot.items():
+            self._finish_pending_editors(
+                plot_id, names, succeeded_names=(), original_ref=original_ref
+            )
         self._emit_pending_changed()
 
     # ------------------------------------------------------------------
@@ -1050,10 +1261,27 @@ class PlotAddCoordinator(QObject):
             for key in stale_keys:
                 entry = self._pending_items.pop(key, None)
                 if entry is not None:
-                    removed.append((entry.var_name, entry.editor_ref))
-            for name, editor_ref in removed:
-                self._cleanup_editor_ref(editor_ref, [name])
-            self._emit_pending_changed()
+                    removed.append((key[0], entry.var_name, entry.editor_ref))
+            if removed:
+                self._finish_stale_pending(removed)
+                self._emit_pending_changed()
+
+    def _finish_stale_pending(self, removed) -> None:
+        """按被移除 stale entries 的 plot_id 分组广播（无成功/不标记已添加）。
+
+        不依赖 plot/页面仍存活：只用 plot_id 比较；已关闭编辑器在快照中被剔除。
+        """
+        groups: dict[int, tuple[list[str], Any]] = {}
+        for plot_id, name, editor_ref in removed:
+            names, original_ref = groups.setdefault(plot_id, ([], None))
+            if name not in names:
+                names.append(name)
+            if original_ref is None and editor_ref is not None:
+                groups[plot_id] = (names, editor_ref)
+        for plot_id, (names, original_ref) in groups.items():
+            self._finish_pending_editors(
+                plot_id, names, succeeded_names=(), original_ref=original_ref
+            )
 
     def purge_page(self, page) -> None:
         if page is None:
@@ -1083,10 +1311,10 @@ class PlotAddCoordinator(QObject):
             for key in stale_keys:
                 entry = self._pending_items.pop(key, None)
                 if entry is not None:
-                    removed.append((entry.var_name, entry.editor_ref))
-            for name, editor_ref in removed:
-                self._cleanup_editor_ref(editor_ref, [name])
-            self._emit_pending_changed()
+                    removed.append((key[0], entry.var_name, entry.editor_ref))
+            if removed:
+                self._finish_stale_pending(removed)
+                self._emit_pending_changed()
 
     # ------------------------------------------------------------------
     # retire_loader（后台关闭旧 loader，不阻塞 UI）
@@ -1111,8 +1339,16 @@ class PlotAddCoordinator(QObject):
             return
         worker = self._ensure_worker()
         if worker is None:
+            logger.warning(
+                "绘图添加读取线程未能启动，旧 loader 保留至关闭收尾时同步释放"
+            )
             return
-        worker.submit_retire(_RetireTask(loader_id=loader_id, loader=loader))
+        if not worker.submit_retire(
+            _RetireTask(loader_id=loader_id, loader=loader)
+        ):
+            logger.warning(
+                "旧 loader 的后台关闭任务未被读取线程接受，保留至关闭收尾时同步释放"
+            )
 
     def _on_loader_closed(self, loader_id: int) -> None:
         self._retired_loaders.pop(loader_id, None)
@@ -1158,15 +1394,17 @@ class PlotAddCoordinator(QObject):
         self._job_queue.clear()
         self._clear_all_pending()
         worker = self._worker
+        failed_workers = list(self._failed_workers)
+        self._failed_workers.clear()
+        from src.ui.qt_thread_wait import wait_qthread_gracefully
+
+        warn_after_s = (
+            timeout_ms / 1000.0
+            if timeout_ms and timeout_ms > 0
+            else None
+        )
         if worker is not None:
             worker.request_stop()
-            from src.ui.qt_thread_wait import wait_qthread_gracefully
-
-            warn_after_s = (
-                timeout_ms / 1000.0
-                if timeout_ms and timeout_ms > 0
-                else None
-            )
             wait_qthread_gracefully(
                 worker,
                 label="绘图添加读取线程",
@@ -1174,6 +1412,21 @@ class PlotAddCoordinator(QObject):
                 pump_events=True,
                 log=logger,
             )
+        # 启动时异常但仍进入运行态的异态 worker 从未接收任务：request_stop 后
+        # 在这里 join，避免 QThread 随宿主析构时仍在运行。
+        for failed in failed_workers:
+            try:
+                failed.request_stop()
+            except Exception:
+                logger.debug("停止异常启动的读取线程失败", exc_info=True)
+            wait_qthread_gracefully(
+                failed,
+                label="绘图添加读取线程（启动异常）",
+                warn_after_s=warn_after_s,
+                pump_events=True,
+                log=logger,
+            )
+        if worker is not None or failed_workers:
             app = QApplication.instance()
             if app is not None:
                 app.processEvents(

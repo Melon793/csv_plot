@@ -397,3 +397,203 @@ def test_small_channel_gap_hint_picks_libraries_covering_the_gap():
     assert hint.gain_frames == 10
     assert set(hint.libraries) == {"b.dbc", "c.dbc"}
     assert hint.library in {"b.dbc", "c.dbc"}
+
+
+# ---------------------------------------------------------------------------
+# P2-15：通道绑定的纯投影（lost / gained / winner_changed）
+# ---------------------------------------------------------------------------
+
+
+def test_projection_winner_changed_on_same_id_keeps_total_coverage():
+    from src.data.can_db_recommend import project_channel_binding
+
+    key = (0x100, False)
+    projection = project_channel_binding(
+        0,
+        {(0, 0x100, False): 100, (1, 0x100, False): 1_000},
+        {key: ("b.dbc", "a.dbc")},  # 定义链顺序 = 池序，集合次序不算
+        {"a.dbc"},
+        {"b.dbc"},
+    )
+    assert projection.channel == 0
+    assert projection.lost == frozenset()
+    assert projection.gained == frozenset()
+    assert projection.winner_changed == frozenset({key})
+    assert projection.before_covered_frames == 100
+    assert projection.after_covered_frames == 100
+    assert projection.winner_changed_frames == 100
+    assert projection.lost_frames == 0
+    assert projection.gained_frames == 0
+    assert projection.winner_changes == {key: ("a.dbc", "b.dbc")}
+
+
+def test_projection_lost_when_id_loses_definition():
+    from src.data.can_db_recommend import project_channel_binding
+
+    key = (0x100, False)
+    projection = project_channel_binding(
+        0, {(0, 0x100, False): 10}, {key: ("a.dbc",)}, {"a.dbc"}, {"b.dbc"},
+    )
+    assert projection.lost == frozenset({key})
+    assert projection.gained == frozenset()
+    assert projection.winner_changed == frozenset()
+    assert projection.lost_frames == 10
+    assert projection.before_covered_frames == 10
+    assert projection.after_covered_frames == 0
+    assert projection.winner_changes == {}
+
+
+def test_projection_gained_when_id_gets_definition():
+    from src.data.can_db_recommend import project_channel_binding
+
+    key = (0x100, False)
+    projection = project_channel_binding(
+        0, {(0, 0x100, False): 10}, {key: ("a.dbc",)}, {"b.dbc"}, {"a.dbc"},
+    )
+    assert projection.gained == frozenset({key})
+    assert projection.lost == frozenset()
+    assert projection.winner_changed == frozenset()
+    assert projection.gained_frames == 10
+    assert projection.before_covered_frames == 0
+    assert projection.after_covered_frames == 10
+
+
+def test_projection_ignores_unresolved_ids_and_nonpositive_weights():
+    from src.data.can_db_recommend import project_channel_binding
+
+    zero = (0x200, False)
+    negative = (0x201, False)
+    projection = project_channel_binding(
+        0,
+        {
+            (0, 0x100, False): 50,   # 两边都没有定义 → 不计入任何类别或覆盖帧
+            (0, 0x200, False): 0,    # 0 帧 → 忽略
+            (0, 0x201, False): -3,   # 非正帧权 → 忽略
+        },
+        {zero: ("a.dbc", "b.dbc"), negative: ("a.dbc", "b.dbc")},
+        {"a.dbc"},
+        {"b.dbc"},
+    )
+    assert projection.lost == frozenset()
+    assert projection.gained == frozenset()
+    assert projection.winner_changed == frozenset()
+    assert projection.before_covered_frames == 0
+    assert projection.after_covered_frames == 0
+    assert projection.lost_frames == 0
+    assert projection.gained_frames == 0
+    assert projection.winner_changed_frames == 0
+
+
+def test_projection_equal_weight_lost_and_gained_are_separate_and_totals_equal():
+    from src.data.can_db_recommend import project_channel_binding
+
+    lost_key = (0x100, False)
+    gained_key = (0x200, False)
+    flipped = (0x300, False)
+    projection = project_channel_binding(
+        0,
+        {
+            (0, 0x100, False): 10,
+            (0, 0x200, False): 10,
+            (0, 0x300, False): 30,
+        },
+        {
+            lost_key: ("a.dbc",),
+            gained_key: ("b.dbc",),
+            flipped: ("a.dbc", "b.dbc"),
+        },
+        {"a.dbc"},
+        {"b.dbc"},
+    )
+    assert projection.lost == frozenset({lost_key})
+    assert projection.gained == frozenset({gained_key})
+    assert projection.winner_changed == frozenset({flipped})
+    assert projection.lost_frames == 10
+    assert projection.gained_frames == 10
+    assert projection.winner_changed_frames == 30
+    assert projection.before_covered_frames == 40
+    assert projection.after_covered_frames == 40
+    assert projection.winner_changes == {flipped: ("a.dbc", "b.dbc")}
+
+
+def test_projection_uses_ordered_definition_chain_and_normalizes_extended_flag():
+    from src.data.can_db_recommend import project_channel_binding
+
+    key = (0x100, True)
+    # 定义链的 tuple 顺序就是池序：两个库都允许时由靠前的 b.dbc 生效，
+    # 与传入的 set 迭代次序无关。
+    index = {key: ("b.dbc", "a.dbc")}
+    both_before = project_channel_binding(
+        0, {(0, 0x100, 1): 7}, index, {"a.dbc", "b.dbc"}, {"a.dbc"},
+    )
+    assert both_before.winner_changed == frozenset({key})
+    assert both_before.winner_changes == {key: ("b.dbc", "a.dbc")}
+    assert both_before.lost == frozenset()
+    assert both_before.before_covered_frames == 7
+    assert both_before.after_covered_frames == 7
+
+    # after 同时允许 a/b 时仍是定义链里靠前的 b.dbc → 没有变更。
+    no_change = project_channel_binding(
+        0, {(0, 0x100, 1): 7}, index, {"b.dbc"}, {"a.dbc", "b.dbc"},
+    )
+    assert no_change.winner_changed == frozenset()
+    assert no_change.lost == frozenset()
+    assert no_change.gained == frozenset()
+    assert no_change.winner_changes == {}
+
+
+def test_projection_both_unresolved_and_extended_zero_weight_ignored():
+    from src.data.can_db_recommend import project_channel_binding
+
+    zero = (0x100, True)
+    projection = project_channel_binding(
+        0,
+        {(0, 0x100, False): 5, (0, 0x100, True): 0},
+        {zero: ("a.dbc", "b.dbc")},
+        {"a.dbc"},
+        {"b.dbc"},
+    )
+    assert projection.lost == frozenset()
+    assert projection.gained == frozenset()
+    assert projection.winner_changed == frozenset()
+    assert projection.winner_changes == {}
+    assert projection.before_covered_frames == 0
+    assert projection.after_covered_frames == 0
+
+
+def test_projection_all_ids_kept_winner_only_is_not_lost():
+    from src.data.can_db_recommend import project_channel_binding
+
+    winner = (0x101, False)
+    kept = (0x103, False)
+    projection = project_channel_binding(
+        0,
+        {(0, 0x101, False): 20, (0, 0x103, False): 10, (0, 0x104, False): 20},
+        {winner: ("a.dbc", "b.dbc"), kept: ("b.dbc", "c.dbc")},
+        {"a.dbc", "b.dbc", "c.dbc"},   # 未绑定 = 全体池
+        {"b.dbc"},                     # 限定到推荐库
+    )
+    assert projection.lost == frozenset()
+    assert projection.gained == frozenset()
+    assert projection.winner_changed == frozenset({winner})
+    assert projection.winner_changes == {winner: ("a.dbc", "b.dbc")}
+    assert projection.before_covered_frames == 30
+    assert projection.after_covered_frames == 30
+    assert projection.winner_changed_frames == 20
+
+
+def test_projection_gained_only_when_unbound_pool_is_superset():
+    """未绑定全局池已含全部推荐库：只能是换定义库/lost，不能声称 gained。
+    真正 gained-only 发生在原受限绑定缺少的 ID 定义被推荐库补上。"""
+    from src.data.can_db_recommend import project_channel_binding
+
+    key = (0x100, False)
+    limited = project_channel_binding(
+        0, {(0, 0x100, False): 7}, {key: ("b.dbc",)},
+        {"a.dbc"}, {"a.dbc", "b.dbc"},
+    )
+    assert limited.gained == frozenset({key})
+    assert limited.lost == frozenset()
+    assert limited.winner_changed == frozenset()
+    assert limited.before_covered_frames == 0
+    assert limited.after_covered_frames == 7

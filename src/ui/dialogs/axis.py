@@ -1,6 +1,8 @@
 """坐标轴设置对话框"""
 
 from __future__ import annotations
+import math
+
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog,
@@ -13,6 +15,9 @@ from PySide6.QtWidgets import (
 )
 from src.core.config import DEFAULT_PADDING_VAL_X, DEFAULT_PADDING_VAL_Y
 from src.ui import theme
+
+# 坐标轴对话框一次最多接受的固定刻度数量（数量级检查与提示文案共用）。
+AXIS_DIALOG_MAX_TICKS = 1000
 
 
 class AxisDialog(QDialog):
@@ -83,41 +88,82 @@ class AxisDialog(QDialog):
             self.accept()
             return
         try:
-            min_val = float(self.min_input.text())
-            max_val = float(self.max_input.text())
-            if min_val >= max_val:
-                QMessageBox.warning(self, "错误", "最小值必须小于最大值")
-                return
-
-            # 处理刻度数量
-            tick_count_text = self.tick_count_input.text().strip()
-            if tick_count_text:
-                tick_count = int(tick_count_text)
-                if tick_count < 2:
-                    QMessageBox.warning(self, "错误", "刻度数量必须大于等于 2")
-                    return
-            else:
-                tick_count = None  # 自动
-
-            # 设置范围
-            if self.axis_type == "X":
-                self.view_box.setXRange(min_val, max_val, padding=DEFAULT_PADDING_VAL_X)
-            else:
-                self.view_box.setYRange(min_val, max_val, padding=DEFAULT_PADDING_VAL_Y)
-
-            # 设置固定刻度
-            if tick_count:
-                step = (max_val - min_val) / (tick_count - 1)
-                ticks = [
-                    (min_val + i * step, str(round(min_val + i * step, 6)))
-                    for i in range(tick_count)
-                ]
-                self.axis.setTicks([ticks])
-            else:
-                self.axis.setTicks(None)
-            self.accept()
-
+            min_val = float(self.min_input.text().strip())
+            max_val = float(self.max_input.text().strip())
         except ValueError:
             QMessageBox.warning(
                 self, "错误", "请输入有效的数值（最小值、最大值、刻度数量）"
             )
+            return
+
+        if not (math.isfinite(min_val) and math.isfinite(max_val)):
+            self._warn_invalid_numbers()
+            return
+        if min_val >= max_val:
+            QMessageBox.warning(self, "错误", "最小值必须小于最大值")
+            return
+        delta = max_val - min_val
+        if not (math.isfinite(delta) and delta > 0):
+            self._warn_invalid_numbers()
+            return
+
+        # 处理刻度数量：先做上限比较，再预构造刻度列表
+        tick_count_text = self.tick_count_input.text().strip()
+        if tick_count_text:
+            try:
+                tick_count = int(tick_count_text)
+            except ValueError:
+                self._warn_invalid_numbers()
+                return
+            if tick_count < 2:
+                QMessageBox.warning(self, "错误", "刻度数量必须大于等于 2")
+                return
+            if tick_count > AXIS_DIALOG_MAX_TICKS:
+                QMessageBox.warning(
+                    self,
+                    "错误",
+                    f"刻度数量不能超过 {AXIS_DIALOG_MAX_TICKS}",
+                )
+                return
+        else:
+            tick_count = None  # 自动
+
+        # 先全验证并预构造刻度/标签，暂不写入视图和坐标轴
+        ticks = None
+        if tick_count is not None:
+            step = delta / (tick_count - 1)
+            if not (math.isfinite(step) and step > 0):
+                self._warn_invalid_numbers()
+                return
+            ticks = [
+                (min_val + i * step, str(round(min_val + i * step, 6)))
+                for i in range(tick_count)
+            ]
+            for value, label in ticks:
+                if not math.isfinite(value) or not self._is_finite_label(label):
+                    self._warn_invalid_numbers()
+                    return
+
+        # 全部验证通过后才一次性写入：写入阶段的 Qt/pyqtgraph 异常不吞
+        if self.axis_type == "X":
+            self.view_box.setXRange(min_val, max_val, padding=DEFAULT_PADDING_VAL_X)
+        else:
+            self.view_box.setYRange(min_val, max_val, padding=DEFAULT_PADDING_VAL_Y)
+        if ticks is not None:
+            self.axis.setTicks([ticks])
+        else:
+            self.axis.setTicks(None)
+        self.accept()
+
+    def _warn_invalid_numbers(self):
+        # 保留原有文案与标题
+        QMessageBox.warning(
+            self, "错误", "请输入有效的数值（最小值、最大值、刻度数量）"
+        )
+
+    @staticmethod
+    def _is_finite_label(label: str) -> bool:
+        try:
+            return math.isfinite(float(label))
+        except (ValueError, OverflowError):
+            return False

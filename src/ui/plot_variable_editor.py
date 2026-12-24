@@ -853,8 +853,8 @@ class PlotVariableEditorDialog(QDialog):
                     self.search_bar.mark_pending(var_name)
                 return
             if result.status != "unsupported":
-                # rejected_stale / rejected_empty / rejected_busy：不重复排 job，
-                # 也不阻塞到同步读盘（保持入口立即返回）。
+                # rejected_stale / rejected_empty / rejected_busy / rejected_worker：
+                # 不标本地 pending、不重复排 job，也不阻塞到同步读盘（保持入口立即返回）。
                 return
 
         from src.ui.undo_commands import (

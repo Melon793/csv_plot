@@ -1854,7 +1854,7 @@ class DataTableDialog(QMainWindow):
 
         menu = QMenu(self)
         scatter_added = self._build_plot_menu(menu, analysis)
-        self._build_copy_menu(menu, analysis, scatter_added)
+        self._build_copy_menu(menu, analysis, scatter_added, view=view)
         menu.exec(view.mapToGlobal(pos))
         # 第 6 轮 E-2：exec 后释放，防长寿命对话框下右键菜单累积
         menu.deleteLater()
@@ -2070,8 +2070,12 @@ class DataTableDialog(QMainWindow):
             act2.setEnabled(False)
             return False
 
-    def _build_copy_menu(self, menu, analysis, scatter_added):
-        """构建复制子菜单（含禁用绘图项的补位逻辑）。"""
+    def _build_copy_menu(self, menu, analysis, scatter_added, *, view=None):
+        """构建复制子菜单（含禁用绘图项的补位逻辑）。
+
+        ``view`` 是弹出菜单的发送方视图（tab 模式为所属 tab 的 QTableView），
+        供全表复制按该表头的视觉列序取列。
+        """
         can_copy = analysis["can_copy"]
         ordered_cols = analysis["ordered_cols"]
         rows_order = analysis["rows_order"]
@@ -2095,7 +2099,9 @@ class DataTableDialog(QMainWindow):
         act_copy_all.setEnabled(enable_all)
         if enable_all:
             act_copy_all.triggered.connect(
-                lambda checked=False, d=cur_df: self._copy_all_to_clipboard(d)
+                lambda checked=False, d=cur_df, v=view: self._copy_all_to_clipboard(
+                    d, view=v
+                )
             )
 
         if scatter_added:
@@ -2226,18 +2232,29 @@ class DataTableDialog(QMainWindow):
         text = "\n".join(lines)
         QApplication.clipboard().setText(text)
 
-    def _copy_all_to_clipboard(self, df=None):
+    def _copy_all_to_clipboard(self, df=None, *, view=None):
         """复制表内所有数据到剪贴板，列顺序按可视顺序（先冻结区再主区）。
 
-        tab 模式传入的 df 属于单个 tab，无冻结区概念，按 df 列序直接复制。
+        ``view`` 是发出复制动作的表格视图。tab 模式下，若发送方确为某个
+        tab 的视图且 ``state.df is df``（同一 tab 自己的数据），按该 tab 表头
+        拖列后的视觉顺序复制（tab 单视图无冻结区，不套用单表的分区表头）。
+        没有 ``view`` 的旧调用仍保持原语义：单表按冻结区+主区表头，别的
+        df（旧 tab helper 直接传 df）按逻辑列序。
         """
         if df is None:
             df = self._df
         if df is None or df.shape[0] == 0 or df.shape[1] == 0:
             return
 
-        if df is not self._df:
-            # tab 模式：单视图无冻结分割，按当前 tab 的表头视觉顺序
+        tab_state = self._group_state_by_view(view) if view is not None else None
+        if tab_state is not None and tab_state.df is df:
+            # tab 模式：单视图无冻结分割，按当前 tab 表头的视觉顺序
+            tab_header = tab_state.view.horizontalHeader()
+            ordered_cols = sorted(
+                range(df.shape[1]), key=tab_header.visualIndex
+            )
+        elif df is not self._df:
+            # 无 view（或不属于该 view 的旧 tab helper 调用）：按 df 逻辑列序
             ordered_cols = list(range(df.shape[1]))
         else:
             # 计算可视列顺序：先冻结区，再主区

@@ -663,3 +663,131 @@ def test_slow_plot_add_worker_and_slow_var_info_chunk_no_deadlock(
         except Exception:
             pass
 
+
+
+# ---------------------------------------------------------------------------
+# R8F-P2-01 / I-1：retire 在启动失败/静默未启动/拒绝时滞留到 finish 关闭
+# ---------------------------------------------------------------------------
+
+
+def test_retire_loader_start_failure_keeps_loader_until_finish_cleanup(
+    env, monkeypatch
+):
+    from src.ui import plot_add_coordinator as coord_mod
+
+    loader = _LifecycleLoader()
+    mw, pw, coordinator = env(loader)
+
+    class _FailingStartWorker(coord_mod.PlotAddWorker):
+        instances = []
+
+        def __init__(self):
+            super().__init__()
+            self.start_calls = 0
+            type(self).instances.append(self)
+
+        def start(self):
+            self.start_calls += 1
+            if self.start_calls == 1:
+                raise RuntimeError("模拟线程启动失败")
+            super().start()
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _FailingStartWorker)
+    coordinator.retire_loader(loader)
+    assert coordinator._worker is None
+    assert coordinator.has_retired() is True
+    assert loader.close_calls == 0
+    assert len(_FailingStartWorker.instances) == 1
+    failed = _FailingStartWorker.instances[0]
+    assert failed.isRunning() is False
+    assert failed.pending_retire_count() == 0
+    coordinator.retire_loader(loader)  # 幂等：同 loader 不重复强持/启动
+    assert len(_FailingStartWorker.instances) == 1
+    assert coordinator.finish_retire_cleanup() == 1
+    assert loader.close_calls == 1 and loader.release_calls == 1
+    assert coordinator.has_retired() is False
+    assert coordinator.finish_retire_cleanup() == 0
+    coordinator.shutdown(timeout_ms=1000)
+
+
+def test_retire_loader_silent_start_lingers_until_finish_cleanup(
+    env, monkeypatch, silent_dialogs
+):
+    """I-1 retire 残余：静默未启动 start() 不抛，submit_retire 也返回 True
+    且任务永久滞留 worker._retire；loader 仍由协调器保留到 finish 同步关闭。
+    """
+    from src.ui import plot_add_coordinator as coord_mod
+
+    loader = _LifecycleLoader()
+    mw, pw, coordinator = env(loader)
+    silent_workers = []
+    real_worker_cls = coord_mod.PlotAddWorker
+
+    class _SilentStartWorker(coord_mod.PlotAddWorker):
+        def __init__(self):
+            super().__init__()
+            silent_workers.append(self)
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _SilentStartWorker)
+    coordinator.retire_loader(loader)
+    assert len(silent_workers) == 1
+    silent = silent_workers[0]
+    assert silent.isRunning() is False
+    assert coordinator._worker is None, "静默未启动的 worker 不赋 _worker"
+    assert coordinator.has_retired() is True
+    assert loader.close_calls == 0 and loader.release_calls == 0
+    assert silent.pending_retire_count() == 0, "协调器预检失败不向未启动线程提交 retire"
+    # I-1 残余本身：静默未启动线程上直接 submit_retire 仍返回 True 且任务滞留。
+    from src.ui.plot_add_coordinator import _RetireTask
+
+    stale_loader = _LifecycleLoader(name="stale")
+    assert silent.submit_retire(
+        _RetireTask(loader_id=id(stale_loader), loader=stale_loader)
+    ) is True
+    assert silent.pending_retire_count() == 1
+    assert silent.isRunning() is False
+    # live B/真实使用不受阻：后续正常提交仍能成功读入
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", real_worker_cls)
+    assert coordinator.submit(pw, ["a"], loader=loader).accepted
+    assert wait_until(
+        lambda: "a" in pw.curves and coordinator.pending_count() == 0
+        and coordinator._active_request is None and coordinator._inflight_job is None,
+        5.0,
+    )
+    assert loader.gate is None
+    assert coordinator.finish_retire_cleanup() == 1, "finish 关闭静默滞留的旧 loader"
+    assert loader.close_calls == 1 and loader.release_calls == 1
+    assert coordinator.has_retired() is False
+    assert coordinator.finish_retire_cleanup() == 0
+    assert coordinator.shutdown(timeout_ms=1000) is True
+    assert silent_dialogs["warning"] == []
+
+
+def test_retire_loader_submit_retire_false_retains_until_finish(env, monkeypatch):
+    from src.ui import plot_add_coordinator as coord_mod
+
+    loader = _LifecycleLoader()
+    mw, pw, coordinator = env(loader)
+    refused = []
+
+    class _RefuseRetireWorker(coord_mod.PlotAddWorker):
+        def __init__(self):
+            super().__init__()
+            refused.append(self)
+
+        def submit_retire(self, task):
+            return False  # 真正拒绝：任务不入 _retire，loader 交由 finish 兜底同步关闭
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _RefuseRetireWorker)
+    coordinator.retire_loader(loader)
+    assert len(refused) == 1 and refused[0].isRunning() is True
+    assert coordinator.has_retired() is True, "False 不得误报已完成或丢弃 loader"
+    assert loader.close_calls == 0 and loader.release_calls == 0
+    assert refused[0].pending_retire_count() == 0
+    assert coordinator.finish_retire_cleanup() == 1
+    assert loader.close_calls == 1 and loader.release_calls == 1
+    assert coordinator.has_retired() is False
+    coordinator.shutdown(timeout_ms=1000)
