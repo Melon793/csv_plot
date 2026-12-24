@@ -143,6 +143,18 @@ def add_variables_to_blank_plot(var_names, main_window, msg_parent=None) -> bool
 
                     broadcast(config_module.PLOT_ADD_BUSY_MESSAGE, level="warn")
                 return
+            if result.status == "rejected_worker":
+                # 读取线程未能启动：告警一次并收口，绝不回退同步读盘（同步路径
+                # 会阻塞 UI 并绕过已失效的异步状态机）。
+                broadcast = getattr(main_window, "_broadcast", None)
+                if callable(broadcast):
+                    from src.core import config as config_module
+
+                    broadcast(
+                        config_module.PLOT_ADD_WORKER_UNAVAILABLE_MESSAGE,
+                        level="warn",
+                    )
+                return
             if result.status in ("rejected_stale", "rejected_empty"):
                 return
             # unsupported 等返回：回退原同步路径

@@ -360,6 +360,15 @@ class VariableSearchBar(QWidget):
         else:
             safe_qt_op(self._refresh_list)
 
+    def refresh_marks(self):
+        """按当前曲线集合刷新候选标记样式（无选择副作用）。
+
+        只做 _update_existing_marks()：不重建列表、不排序、不改 currentRow/
+        滚动位置；列表为空时为 no-op，多次调用幂等。用于多个编辑器同时打开
+        时，非原请求者仅刷新「已添加」样式而不触发 mark_added 的键盘推进。
+        """
+        self._update_existing_marks()
+
     def mark_added(self, var_name: str):
         """标记变量为"本次刚添加"：增量更新标记，不重建列表
 

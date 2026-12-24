@@ -350,3 +350,83 @@ def test_blue_tokens_come_from_theme(bar):
     search_bar, _ = bar
     assert theme.ACCENT in search_bar.search_edit.styleSheet()
     assert theme.TINT_SOFT in search_bar.candidate_list.styleSheet()
+
+
+def test_refresh_marks_idempotent_no_navigation_and_empty_safe(bar):
+    """refresh_marks：仅按实时 curves 刷新样式；幂等，不动选中/滚动，不重建 item。"""
+    search_bar, pw = bar
+    search_bar.search_edit.setText("rpm")
+    search_bar._refresh_list()
+    list_widget = search_bar.candidate_list
+    items_before = [list_widget.item(i) for i in range(list_widget.count())]
+    list_widget.setCurrentRow(20)
+    list_widget.scrollToBottom()
+    current_before = list_widget.currentRow()
+    scroll_before = list_widget.verticalScrollBar().value()
+    assert current_before == 20
+    search_bar._last_input_was_mouse = False
+
+    added = _item_names(search_bar)[5]
+    pw.curves[added] = object()
+    search_bar.mark_pending(added)
+    search_bar.refresh_marks()
+    assert search_bar.is_pending(added) is True, "refresh_marks 只刷样式，不代替 clear/mark_added"
+    assert search_bar.candidate_list.item(5).text().endswith(" (已添加)"), "已添加样式优先于读取中"
+    assert search_bar.candidate_list.currentRow() == 20, "不得导航/推进到下一未添加项"
+    assert search_bar.candidate_list.verticalScrollBar().value() == scroll_before
+    assert [
+        search_bar.candidate_list.item(i) for i in range(search_bar.candidate_list.count())
+    ] == items_before, "不得重建列表"
+
+    snapshot = [
+        search_bar.candidate_list.item(i).text()
+        for i in range(search_bar.candidate_list.count())
+    ]
+    search_bar.refresh_marks()
+    search_bar.refresh_marks()
+    assert search_bar.candidate_list.count() == len(items_before), "幂等，不重复插入/重建"
+    assert [
+        search_bar.candidate_list.item(i).text()
+        for i in range(search_bar.candidate_list.count())
+    ] == snapshot
+    assert search_bar.candidate_list.currentRow() == current_before
+    assert search_bar.candidate_list.verticalScrollBar().value() == scroll_before
+
+    # 键盘 Enter 场景下真正的 mark_added 才推进（旧契约保持不变）
+    search_bar.mark_added(added)
+    assert search_bar.is_pending(added) is False
+    assert search_bar.candidate_list.currentRow() != 20, "键盘 mark_added 仍推进到下一个未添加项"
+    list_widget.setCurrentRow(-1)
+    search_bar.refresh_marks()
+    assert search_bar.candidate_list.currentRow() == -1, "无选中时 refresh_marks 也不自动选首项"
+
+    # 列表为空（空查询/折叠）安全 no-op
+    search_bar.search_edit.setText("")
+    search_bar._refresh_list()
+    assert search_bar.candidate_list.count() == 0
+    for _ in range(3):
+        search_bar.refresh_marks()
+    assert search_bar.candidate_list.count() == 0
+    assert search_bar.candidate_list.currentRow() == -1
+
+
+def test_clear_pending_contract_for_non_pending_name_early_returns(bar, monkeypatch):
+    """clear_pending 对未处于 pending 的名字照旧 early-return，不触任何刷新。"""
+    search_bar, _pw = bar
+    search_bar.search_edit.setText("rpm")
+    search_bar._refresh_list()
+    calls = []
+    original = search_bar._update_existing_marks
+    monkeypatch.setattr(
+        search_bar, "_update_existing_marks", lambda: calls.append(1) or original()
+    )
+    search_bar.clear_pending("engine_rpm_0")
+    assert calls == []
+    current = search_bar.candidate_list.currentRow()
+    search_bar.mark_pending("engine_rpm_1")
+    assert calls == [1]
+    search_bar.clear_pending("engine_rpm_1")
+    assert calls == [1, 1]
+    search_bar.clear_pending("engine_rpm_1")
+    assert calls == [1, 1]
+    assert search_bar.candidate_list.currentRow() == current, "clear_pending 也不导航"

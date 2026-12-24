@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 import weakref
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 from src.core import config as config_module
 from src.ui import plot_add_coordinator as coord_mod
 from src.ui import undo_commands
-from src.ui.plot_add_coordinator import PlotAddCoordinator
+from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker
 from src.ui.widgets import plot_data_manager as pdm_module
 from tests.fixtures.waits import wait_until
 
@@ -1093,3 +1094,761 @@ def test_cached_y_invalid_item_cache_side_effect_matches_sync(
     assert prepared_sync.y_format == "number"
     assert list(vc_s) == ["other", "a"]
     assert vc_s["a"][0] is nan_series and vc_s["a"][1] == "number"
+
+
+# ---------------------------------------------------------------------------
+# R8F-P2-01：worker 启动失败不登记半提交 / 派发失败只清被拒请求并继续排空
+# ---------------------------------------------------------------------------
+
+
+def test_worker_start_exception_rejected_without_pending_then_retry(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """FailingStartWorker：首次 start 抛 RuntimeError（后续 super().start）。
+
+    旧码：异常从 submit 外抛且 _worker 已赋值、pending 已写入。
+    新码：零残留 rejected_worker，同协调器下一次真实 start 能读入 a。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]}, gate=gate)
+    mw, pw, coordinator = coord_env(loader)
+
+    class _FailingStartWorker(PlotAddWorker):
+        instances: list = []
+        total_start_calls = 0
+
+        def __init__(self):
+            super().__init__()
+            self.start_calls = 0
+            type(self).instances.append(self)
+
+        def start(self):
+            self.start_calls += 1
+            type(self).total_start_calls += 1
+            if type(self).total_start_calls == 1:
+                raise RuntimeError("模拟线程启动失败")
+            super().start()
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _FailingStartWorker)
+    states = []
+    coordinator.pending_changed.connect(lambda c, label: states.append((c, label)))
+    emit_calls = []
+    orig_emit = coordinator._emit_pending_changed
+
+    def emit_spy():
+        emit_calls.append(len(coordinator._pending_items))
+        return orig_emit()
+
+    monkeypatch.setattr(coordinator, "_emit_pending_changed", emit_spy)
+
+    out = coordinator.submit(pw, ["a"], loader=loader)
+    assert out.accepted is False
+    assert out.status == "rejected_worker"
+    assert out.pending_count == coordinator.pending_count() == 0
+    assert out.var_names == ("a",)
+    assert coordinator._worker is None
+    assert coordinator._inflight_job is None
+    assert coordinator._active_request is None
+    assert not coordinator._job_queue
+    assert coordinator._pending_items == {}
+    assert states == [] and emit_calls == [], "启动失败不得发布/撤销 pending 信号"
+    assert loader.read_calls == []
+    assert not loader.read_started.is_set()
+    assert "a" not in pw.curves
+    assert pw.window().undo_stack.undo_depth() == 0
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    assert len(_FailingStartWorker.instances) == 1
+    bad = _FailingStartWorker.instances[0]
+    assert bad.isRunning() is False
+    assert bad.pending_job_count() == 0, "未启动 worker 不得收到 job"
+
+    # 同 coordinator 再 submit：新 worker 真实 start；不消耗/复用坏对象
+    out2 = coordinator.submit(pw, ["a"], loader=loader)
+    assert out2.accepted is True and out2.status == "accepted"
+    assert out2.var_names == ("a",)
+    assert loader.read_started.wait(2.0)
+    assert coordinator.pending_count() == 1
+    assert "a" not in pw.curves
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert "a" in pw.curves
+    assert loader.read_calls == ["a"]
+    assert coordinator.pending_count() == 0
+    assert states == [(1, "a"), (0, "")]
+    assert emit_calls == [1, 0], "预检失败零写入零信号，成功提交各一次"
+    assert silent_dialogs["warning"] == []
+    assert len(_FailingStartWorker.instances) == 2
+    good = _FailingStartWorker.instances[1]
+    assert coordinator._worker is good
+    assert bad.start_calls == 1 and good.start_calls == 1
+    assert _FailingStartWorker.total_start_calls == 2, "仅第一次 start 抛异常，之后真实启动"
+    assert good.isRunning() is True
+    assert bad.pending_job_count() == 0
+
+
+def test_silent_start_worker_not_running_rejected_then_healthy_retry(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """I-1 主线：start() 不抛但线程静默未进入运行态（isRunning False）。
+
+    旧码：submit accepted True、pending=1、worker._jobs 留 1 个 job、永不完成。
+    新码：显式 isRunning() 判活，rejected_worker 零残留；换正常 worker 后成功。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]}, gate=gate)
+    mw, pw, coordinator = coord_env(loader)
+
+    class _SilentStartWorker(PlotAddWorker):
+        instances: list = []
+
+        def __init__(self):
+            super().__init__()
+            type(self).instances.append(self)
+
+        def start(self):  # 模拟线程未进入运行态：不抛异常也不运行
+            return None
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _SilentStartWorker)
+    states = []
+    coordinator.pending_changed.connect(lambda c, label: states.append((c, label)))
+
+    out = coordinator.submit(pw, ["a"], loader=loader)
+    silent = _SilentStartWorker.instances[0]
+    assert silent.isRunning() is False
+    assert out.accepted is False, "start 不抛不等于启动成功"
+    assert out.status == "rejected_worker"
+    assert out.pending_count == coordinator.pending_count() == 0
+    assert out.var_names == ("a",)
+    assert coordinator._worker is None
+    assert coordinator._inflight_job is None
+    assert coordinator._active_request is None
+    assert not coordinator._job_queue
+    assert coordinator._pending_items == {}
+    assert silent.pending_job_count() == 0
+    assert loader.read_calls == []
+    assert not loader.read_started.is_set()
+    assert states == [], "未发布 pending，无 loading 0→1 假记录"
+    assert "a" not in pw.curves
+    assert pw.window().undo_stack.undo_depth() == 0
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+
+    # 换成正常 worker 再提交：读盘一次且仅一次
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", PlotAddWorker)
+    out2 = coordinator.submit(pw, ["a"], loader=loader)
+    assert out2.accepted is True and out2.status == "accepted"
+    assert loader.read_started.wait(2.0)
+    assert coordinator.pending_count() == 1
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert "a" in pw.curves
+    assert loader.read_calls == ["a"]
+    assert coordinator.pending_count() == 0
+    assert states == [(1, "a"), (0, "")]
+    assert silent_dialogs["warning"] == []
+
+
+def test_start_raises_but_thread_running_quarantined_and_cleaned_on_shutdown(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """异态：super().start() 成功（isRunning 真）后 start 才抛异常。
+
+    start 抛但线程确实在跑：request_stop，保留给生命周期清理，绝不赋 _worker
+    也不投向队列；shutdown 必须把它 request_stop + join。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]}, gate=gate)
+    mw, pw, coordinator = coord_env(loader)
+    abnormal_workers = []
+
+    class _StartThenRaiseWorker(PlotAddWorker):
+        def __init__(self):
+            super().__init__()
+            abnormal_workers.append(self)
+
+        def start(self):
+            super().start()
+            raise RuntimeError("启动抛异常但线程在跑")
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _StartThenRaiseWorker)
+    out = coordinator.submit(pw, ["a"], loader=loader)
+    assert len(abnormal_workers) == 1
+    abnormal = abnormal_workers[0]
+    assert out.accepted is False and out.status == "rejected_worker"
+    assert out.pending_count == coordinator.pending_count() == 0
+    assert coordinator._worker is None
+    assert coordinator._inflight_job is None
+    assert coordinator._active_request is None
+    assert not coordinator._job_queue
+    assert coordinator._pending_items == {}
+    assert abnormal.is_stop_requested() is True
+    assert abnormal.pending_job_count() == 0
+    assert loader.read_calls == []
+    assert "a" not in pw.curves
+    assert pw.window().undo_stack.undo_depth() == 0
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+
+    # 异常 worker 不会被复用作请求 worker：恢复 normal 后新提交走新线程
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", PlotAddWorker)
+    out2 = coordinator.submit(pw, ["a"], loader=loader)
+    assert out2.accepted is True
+    assert loader.read_started.wait(2.0)
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert "a" in pw.curves
+    assert len(abnormal_workers) == 1
+
+    assert coordinator.shutdown(timeout_ms=1000) is True
+    assert abnormal.isRunning() is False, "生命周期清理必须停掉并等待异常启动线程"
+
+
+def test_active_kept_and_queued_job_submit_false_drains_queue(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """健康 worker：a 读盘 gate 住时 b/c 正常排队 accepted；释放 a 后 b 拒绝
+    只取消 b 并清 pending，继续排空 c 成功；a 不被取消、不误删。
+    旧码：b submit_job False 后 dispatch=False 留队，c pending 永驻且不读。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader(
+        [0.0, 1.0],
+        {"a": [1.0, 2.0], "b": [3.0, 4.0], "c": [5.0, 6.0]},
+        gate=gate,
+    )
+    mw, pw, coordinator = coord_env(loader)
+    submitted_jobs = []
+
+    class _RejectBWorker(PlotAddWorker):
+        def submit_job(self, job):
+            submitted_jobs.append(tuple(job.var_names))
+            if "b" in job.var_names:
+                return False
+            return super().submit_job(job)
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _RejectBWorker)
+    end_calls = []
+    orig_end = coordinator._end_active_request
+
+    def end_spy(req, *, dispatch=True):
+        end_calls.append((req.request_id, tuple(req.var_names), bool(dispatch)))
+        return orig_end(req, dispatch=dispatch)
+
+    monkeypatch.setattr(coordinator, "_end_active_request", end_spy)
+
+    r_a = _submit(coordinator, pw, ["a"])
+    assert r_a.accepted
+    assert loader.read_started.wait(2.0)
+    r_b = _submit(coordinator, pw, ["b"])
+    r_c = _submit(coordinator, pw, ["c"])
+    assert r_b.accepted is True and r_b.status == "accepted"
+    assert r_b.var_names == ("b",)
+    assert r_c.accepted is True and r_c.status == "accepted"
+    assert r_c.var_names == ("c",)
+    assert submitted_jobs == [("a",)], "a 在途时 b 只能已登记排队，不能提前派发"
+    assert coordinator.pending_count() == 3
+    assert coordinator.is_pending(pw, "b") and coordinator.is_pending(pw, "c")
+    assert list(pw.curves) == []
+
+    gate.set()
+    assert wait_until(
+        lambda: coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        3.0,
+    ), "b 被拒后 c 必须被继续派发并完成"
+    assert coordinator.wait_idle(1000)
+    assert "a" in pw.curves
+    assert "b" not in pw.curves
+    assert "c" in pw.curves
+    assert loader.read_calls == ["a", "c"]
+    assert submitted_jobs == [("a",), ("b",), ("c",)]
+    assert coordinator.pending_count() == 0
+    assert coordinator._pending_items == {}
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    # 失败请求 b 的 _end_active_request 必须 dispatch=True（继续排空）
+    b_end = [c for c in end_calls if c[1] == ("b",)]
+    assert b_end == [(r_b.request_id, ("b",), True)]
+    assert all(c[2] is True for c in end_calls), f"不得以 dispatch=False 留队: {end_calls}"
+
+
+def test_synchronous_submit_job_false_returns_rejected_and_can_retry(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """无 active 时首次 submit_job False：本次 submit 同步返回 rejected_worker，
+    pending/queue/active/inflight 零残留；worker 健康仍保留，恢复后重试成功。
+    旧码：无条件 accepted True。
+    """
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]})
+    mw, pw, coordinator = coord_env(loader)
+    reject = {"on": True}
+    jobs = []
+    end_calls = []
+    orig_end = coordinator._end_active_request
+
+    def end_spy(req, *, dispatch=True):
+        end_calls.append((req.request_id, tuple(req.var_names), bool(dispatch)))
+        return orig_end(req, dispatch=dispatch)
+
+    monkeypatch.setattr(coordinator, "_end_active_request", end_spy)
+
+    class _ToggleRejectWorker(PlotAddWorker):
+        def submit_job(self, job):
+            jobs.append(tuple(job.var_names))
+            if reject["on"]:
+                return False
+            return super().submit_job(job)
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _ToggleRejectWorker)
+    states = []
+    coordinator.pending_changed.connect(lambda c, label: states.append((c, label)))
+
+    out = coordinator.submit(pw, ["a"], loader=loader)
+    assert out.accepted is False, "同步提交失败不得回报 accepted"
+    assert out.status == "rejected_worker"
+    assert out.pending_count == coordinator.pending_count() == 0
+    assert out.var_names == ("a",)
+    assert coordinator._pending_items == {}
+    assert not coordinator._job_queue
+    assert coordinator._active_request is None
+    assert coordinator._inflight_job is None
+    assert states == [(1, "a"), (0, "")], "曾登记后同步派发失败应清 pending 并发 0"
+    assert jobs == [("a",)]
+    assert loader.read_calls == []
+    assert list(pw.curves) == []
+    assert pw.window().undo_stack.undo_depth() == 0
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    worker = coordinator._worker
+    assert worker is not None and worker.isRunning() is True
+    assert worker.pending_job_count() == 0
+    assert end_calls == [(out.request_id, ("a",), True)], (
+        "同步 submit_job 失败收口后必须 dispatch=True（继续排空），不得留队/悬空"
+    )
+
+    reject["on"] = False
+    out2 = coordinator.submit(pw, ["a"], loader=loader)
+    assert out2.accepted is True and out2.status == "accepted"
+    assert out2.var_names == ("a",)
+    assert wait_until(lambda: "a" in pw.curves and coordinator.pending_count() == 0, 3.0)
+    assert coordinator.wait_idle(1000)
+    assert loader.read_calls == ["a"]
+    assert jobs == [("a",), ("a",)], "不重投旧失败 job；重试是本次新提交"
+    assert coordinator._worker is worker, "已有健康 worker 原样复用不重启"
+    assert silent_dialogs["warning"] == []
+
+
+def test_dispatch_worker_unavailable_cancels_active_and_all_queued_once(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """dispatch 预检 _ensure_worker 返回 None：当前 active 与所有已入队请求
+    全部取消并各清一次 pending，队列清空、inflight None、不递归重试、不标 added。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader(
+        [0.0, 1.0],
+        {"a": [1.0, 2.0], "b": [3.0, 4.0], "c": [5.0, 6.0]},
+        gate=gate,
+    )
+    mw, pw, coordinator = coord_env(loader)
+    r_a = _submit(coordinator, pw, ["a"])
+    assert r_a.accepted
+    assert loader.read_started.wait(2.0)
+    r_b = _submit(coordinator, pw, ["b"])
+    r_c = _submit(coordinator, pw, ["c"])
+    assert r_b.accepted and r_c.accepted
+    queued = list(coordinator._job_queue)
+    assert [tuple(r.var_names) for r in queued] == [("b",), ("c",)]
+    assert coordinator.pending_count() == 3
+    emit_states = []
+    coordinator.pending_changed.connect(lambda c, label: emit_states.append((c, label)))
+    ensure_calls = []
+
+    def fail_ensure():
+        ensure_calls.append(1)
+        return None
+
+    monkeypatch.setattr(coordinator, "_ensure_worker", fail_ensure)
+    gate.set()
+    assert wait_until(
+        lambda: coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        3.0,
+    )
+    assert coordinator.wait_idle(1000)
+    assert ensure_calls == [1], "一次失败只尝试一次，不递归重试启动"
+    assert "a" in pw.curves
+    assert "b" not in pw.curves and "c" not in pw.curves
+    assert loader.read_calls == ["a"], "被取消的 b/c 不得读盘"
+    assert coordinator._pending_items == {}
+    assert coordinator._worker is not None and coordinator._worker.isRunning() is True
+    assert all(r.cancelled and r.cancel_event.is_set() for r in queued)
+    assert all(r.cached_y_map == {} for r in queued)
+    assert emit_states == [(2, "b"), (1, "c"), (0, "")], "每个被取消请求各清一次"
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    assert pw.window().undo_stack.undo_depth() == 0
+
+
+# ---------------------------------------------------------------------------
+# R8F-P2-02：按实际成功发增量事件，量词按真实新增数
+# ---------------------------------------------------------------------------
+
+
+def test_partial_dedupe_new_success_emits_curves_changed_after_finalize(
+    coord_env, silent_dialogs
+):
+    """预占一条曲线，a gate 在途后批量 [a,b] 只新排 b：
+    旧码 len(req.var_names)==1 不进 emit 判据 → b 真入 curves 却零事件；
+    新码在 finish 之后 emit 一次，事件时刻快照已完整含 a/b。
+    """
+    gate = threading.Event()
+    loader = _AsyncFakeLoader(
+        [0.0, 0.1],
+        {
+            "dup": [9.0, 10.0],
+            "a": [1.0, 2.0],
+            "b": [3.0, 4.0],
+        },
+        gate=gate,
+    )
+    mw, pw, coordinator = coord_env(loader)
+    assert pw.plot_variable("dup") is True
+    assert list(pw.curves) == ["dup"]
+    loader.read_calls.clear()
+    events = []
+    pw.curves_changed.connect(
+        lambda: events.append((frozenset(pw.curves), pw._batch_adding))
+    )
+
+    r1 = _submit(coordinator, pw, ["a"])
+    assert r1.accepted is True
+    assert loader.read_started.wait(2.0)
+    r2 = _submit(coordinator, pw, ["a", "b"])
+    assert r2.accepted is True and r2.status == "accepted"
+    assert r2.var_names == ("b",), "a 已 pending，本次只新登记 b"
+    assert r2.pending_count == 2
+    assert events == [], "未释放 gate 前无成功事件"
+    assert "b" not in pw.curves and "a" not in pw.curves
+
+    gate.set()
+    assert wait_until(
+        lambda: "b" in pw.curves
+        and coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        5.0,
+    )
+    assert coordinator.wait_idle(3000)
+    assert set(pw.curves) == {"dup", "a", "b"}
+    assert loader.read_calls == ["a", "b"]
+    assert coordinator.pending_count() == 0
+    b_events = [(snap, adding) for snap, adding in events if "b" in snap]
+    assert len(b_events) == 1, (
+        "本次请求真实新增 b 必须恰伴随一次完整 curves_changed；"
+        f"实际 events={[sorted(s) for s, _ in events]}"
+    )
+    assert b_events[0][0] == frozenset({"dup", "a", "b"}), "事件快照应已含 a/b 与既有曲线"
+    assert b_events[0][1] is False, "emit 在 finish 之后、_batch_adding 已恢复"
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    assert mw.layout_manager.refresh_calls == 2
+
+
+def test_partial_dedupe_failed_or_duplicate_b_emits_no_new_success_event(
+    coord_env, silent_dialogs
+):
+    """b 为全 NaN 失败 / 已存在重复：不得为其新增成功 emit，也不得误判已添加。"""
+    gate = threading.Event()
+    loader = _AsyncFakeLoader(
+        [0.0, 0.1],
+        {
+            "dup": [9.0, 10.0],
+            "a": [1.0, 2.0],
+            "bad": [np.nan, np.nan],
+            "b": [3.0, 4.0],
+        },
+        gate=gate,
+    )
+    mw, pw, coordinator = coord_env(loader)
+    assert pw.plot_variable("dup") is True
+    events = []
+    pw.curves_changed.connect(lambda: events.append(frozenset(pw.curves)))
+    silent_dialogs["information"].clear()
+
+    # 场景 1：a 在途，批量 [a,bad] 只新排 bad（失败）；a 原请求成功
+    assert _submit(coordinator, pw, ["a"]).accepted is True
+    assert loader.read_started.wait(2.0)
+    r_bad = _submit(coordinator, pw, ["a", "bad"])
+    assert r_bad.accepted is True and r_bad.var_names == ("bad",)
+    gate.set()
+    assert wait_until(
+        lambda: "a" in pw.curves
+        and coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        5.0,
+    )
+    assert coordinator.wait_idle(3000)
+    assert set(pw.curves) == {"dup", "a"}
+    bad_events = [snap for snap in events if "bad" in snap or "b" in snap]
+    assert bad_events == [], "失败项不得触发新增成功事件"
+    assert all("a" in snap for snap in events if snap != frozenset({"dup"}))
+    assert silent_dialogs["info" + "rmation"] == [
+        ("提示", "以下变量没有有效数据:\nbad")
+    ]
+
+    # 场景 2：全新协调器/plot，重复项 dup + b? 用已完成 a 的图再批量 [b,dup]，
+    # dup 已存在 → 仅 b 成功，正常一次事件；反过来 [dup,bad] 无成功 → 零事件。
+    loader2 = _AsyncFakeLoader(
+        [0.0, 0.1],
+        {"dup": [9.0, 10.0], "bad": [np.nan, np.nan], "bad2": [np.nan, np.nan]},
+    )
+    mw2, pw2, coordinator2 = coord_env(loader2)
+    assert pw2.plot_variable("dup") is True
+    loader2.read_calls.clear()
+    events2 = []
+    pw2.curves_changed.connect(lambda: events2.append(frozenset(pw2.curves)))
+    silent_dialogs["information"].clear()
+    r = _submit(coordinator2, pw2, ["dup", "bad", "bad2"])
+    assert r.accepted is True
+    assert wait_until(
+        lambda: coordinator2.pending_count() == 0
+        and coordinator2._active_request is None
+        and not coordinator2._job_queue,
+        5.0,
+    )
+    assert coordinator2.wait_idle(3000)
+    assert set(pw2.curves) == {"dup"}
+    assert events2 == [], "全部失败/重复、零真实新增不得 emit"
+    assert len(silent_dialogs["information"]) == 1
+    title, text = silent_dialogs["information"][0]
+    assert title == "提示"
+    assert "以下变量没有有效数据:\nbad\nbad2" in text
+    assert "以下变量已在绘图中:\ndup" in text
+    assert loader2.read_calls == ["bad", "bad2"]
+    assert pw2.curves["dup"].curve is not None
+    assert pw2.window().undo_stack.undo_depth() == 0
+
+
+def test_multi_success_batch_emits_and_finalizes_once_at_last_chunk(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """预算拆两块全成功：只在末块一次 emit、一次 finalize，announce batch=True，
+    两个枚举通道用复数汇总文案；无 invalid/duplicate 不弹反馈、签名不变。
+    """
+    x = [0.0, 0.1, 0.2]
+    loader = _AsyncFakeLoader(
+        x,
+        {
+            "e1": np.array([0, 1, 0], dtype=np.uint8),
+            "e2": np.array([1, 0, 1], dtype=np.uint8),
+        },
+        enum_maps={"e1": {0: "关", 1: "开"}, "e2": {0: "关", 1: "开"}},
+        sample_counts={"e1": 10, "e2": 10},
+        groups={"e1": 0, "e2": 0},
+    )
+    assert loader.get_metadata("e1").is_enum is True
+    monkeypatch.setattr(config_module, "MAX_BATCH_PREPARED_BYTES", 250)
+    mw, pw, coordinator = coord_env(loader)
+    assert coordinator._split_batch_into_chunks(loader, ["e1", "e2"]) == [
+        ("e1",),
+        ("e2",),
+    ], "前提：预算 250 必须拆两块（同组成本 240→320）"
+    statuses = []
+    host = pw.window()
+    host._show_status_message = statuses.append
+    mcm = pw._multi_curve_manager
+    announce_calls = []
+    orig_announce = mcm._announce_auto_step
+
+    def announce_spy(var_names, *, batch=False):
+        announce_calls.append((list(var_names), batch))
+        return orig_announce(var_names, batch=batch)
+
+    mcm._announce_auto_step = announce_spy
+    feedback_calls = []
+    orig_feedback = mcm._show_batch_feedback
+    feedback_sig = inspect.signature(orig_feedback)
+    assert list(feedback_sig.parameters) == [
+        "invalid_vars",
+        "duplicate_vars",
+        "replacement",
+        "success_count",
+    ], "_show_batch_feedback 不得新增 batch 参数"
+
+    def feedback_spy(invalid_vars, duplicate_vars, *, replacement=False, success_count=0):
+        feedback_calls.append(
+            (list(invalid_vars), list(duplicate_vars), replacement, success_count)
+        )
+        return orig_feedback(
+            invalid_vars,
+            duplicate_vars,
+            replacement=replacement,
+            success_count=success_count,
+        )
+
+    mcm._show_batch_feedback = feedback_spy
+    finalize_calls = []
+    orig_finalize = mcm._finalize_batch_add
+
+    def finalize_spy(*args, **kwargs):
+        finalize_calls.append((len(pw.curves), args, kwargs))
+        return orig_finalize(*args, **kwargs)
+
+    mcm._finalize_batch_add = finalize_spy
+    finish_calls = []
+    orig_finish = mcm._finish_prepared_batch
+
+    def finish_spy(*args, **kwargs):
+        finish_calls.append((list(args[0]), list(args[1]), list(args[2]), dict(kwargs)))
+        return orig_finish(*args, **kwargs)
+
+    mcm._finish_prepared_batch = finish_spy
+    add_calls = []
+    orig_add = mcm._add_prepared_variables
+
+    def add_spy(items, invalid, dup, **kwargs):
+        out = orig_add(items, invalid, dup, **kwargs)
+        add_calls.append(
+            (
+                [i.var_name for i in items],
+                [i.var_name for i in items if i.var_name in pw.curves],
+                bool(out),
+                kwargs.get("finalize"),
+                len(events),
+            )
+        )
+        return out
+
+    mcm._add_prepared_variables = add_spy
+    events = []
+    pw.curves_changed.connect(
+        lambda: events.append((frozenset(pw.curves), pw._batch_adding))
+    )
+
+    out = _submit(coordinator, pw, ["e1", "e2"])
+    assert out.accepted is True and out.var_names == ("e1", "e2")
+    # loader 无 gate，两块按 pull/ack 依次完成，用事件泵等待
+    assert wait_until(
+        lambda: set(pw.curves) == {"e1", "e2"}
+        and coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        5.0,
+    )
+    assert coordinator.wait_idle(3000)
+    assert len(add_calls) == 2, f"应拆两块，实际 {add_calls}"
+    assert [c[0] for c in add_calls] == [["e1"], ["e2"]]
+    assert all(c[3] is False for c in add_calls), "分块提交 finalize=False"
+    assert [c[4] for c in add_calls] == [0, 0], "前块/末块 _add_prepared_variables 都不 emit"
+    assert len(events) == 1, f"多块全成功只允许末块后一次 emit: {events}"
+    assert events[0][0] == frozenset({"e1", "e2"})
+    assert events[0][1] is False
+    assert len(finalize_calls) == 1, f"只允许一次 finalize: {finalize_calls}"
+    assert finalize_calls[0][0] == 2, "finalize 在两条新曲线都已应用后执行"
+    assert len(finish_calls) == 1
+    assert finish_calls[0][0] == ["e1", "e2"]
+    assert finish_calls[0][1] == [] and finish_calls[0][2] == []
+    assert finish_calls[0][3] == {"batch": True}
+    assert announce_calls == [(["e1", "e2"], True)], "两条实际成功用批量汇总"
+    assert statuses == ["2 个枚举通道已用阶梯显示（枚举无中间态）"]
+    assert feedback_calls == [([], [], False, 2)], "无 invalid/duplicate 不弹反馈"
+    assert silent_dialogs["information"] == []
+    assert pw._batch_adding is False
+    assert loader.read_calls == ["e1", "e2"]
+    assert mw.layout_manager.refresh_calls == 1
+
+
+def test_single_actual_success_in_batch_announces_single_with_feedback(
+    coord_env, silent_dialogs
+):
+    """原始多项批（is_batch 路由保持）但实际仅 1 条成功（另 1 重复 + 1 无效）：
+    announce 用单条“通道 e1 为枚举量…”文案（batch=False）；反馈措辞/计数按
+    真实 invalid/duplicate/成功数；emit 一次且事件在 finish 后。
+    """
+    loader = _AsyncFakeLoader(
+        [0.0, 0.1],
+        {
+            "dup": np.array([1, 0], dtype=np.uint8),
+            "e1": np.array([0, 1], dtype=np.uint8),
+            "bad": [np.nan, np.nan],
+        },
+        enum_maps={"dup": {0: "关", 1: "开"}, "e1": {0: "关", 1: "开"}},
+    )
+    mw, pw, coordinator = coord_env(loader)
+    assert pw.plot_variable("dup") is True
+    assert pw.curves["dup"].draw_mode == "step-post"
+    host = pw.window()
+    statuses = []
+    host._show_status_message = statuses.append
+    mcm = pw._multi_curve_manager
+    announce_calls = []
+    orig_announce = mcm._announce_auto_step
+
+    def announce_spy(var_names, *, batch=False):
+        announce_calls.append((list(var_names), batch))
+        return orig_announce(var_names, batch=batch)
+
+    mcm._announce_auto_step = announce_spy
+    feedback_calls = []
+    orig_feedback = mcm._show_batch_feedback
+
+    def feedback_spy(invalid_vars, duplicate_vars, **kwargs):
+        assert set(kwargs) <= {"replacement", "success_count"}, kwargs
+        feedback_calls.append(
+            (
+                list(invalid_vars),
+                list(duplicate_vars),
+                kwargs.get("replacement", False),
+                kwargs.get("success_count"),
+            )
+        )
+        return orig_feedback(invalid_vars, duplicate_vars, **kwargs)
+
+    mcm._show_batch_feedback = feedback_spy
+    finish_calls = []
+    orig_finish = mcm._finish_prepared_batch
+
+    def finish_spy(*args, **kwargs):
+        finish_calls.append((list(args[0]), list(args[1]), list(args[2]), dict(kwargs)))
+        return orig_finish(*args, **kwargs)
+
+    mcm._finish_prepared_batch = finish_spy
+    events = []
+    pw.curves_changed.connect(
+        lambda: events.append((frozenset(pw.curves), pw._batch_adding))
+    )
+    statuses.clear()
+    silent_dialogs["information"].clear()
+
+    out = _submit(coordinator, pw, ["e1", "dup", "bad"])
+    assert out.accepted is True and out.var_names == ("e1", "dup", "bad")
+    assert wait_until(
+        lambda: coordinator.pending_count() == 0
+        and coordinator._active_request is None
+        and coordinator._inflight_job is None
+        and not coordinator._job_queue,
+        5.0,
+    )
+    assert coordinator.wait_idle(3000)
+    assert set(pw.curves) == {"dup", "e1"}
+    assert len(events) == 1
+    assert events[0][0] == frozenset({"dup", "e1"}) and events[0][1] is False
+    assert len(finish_calls) == 1
+    assert finish_calls[0][0] == ["e1"], "success_vars 仅真实新增，不含重复/无效"
+    assert finish_calls[0][1] == ["bad"] and finish_calls[0][2] == ["dup"]
+    assert finish_calls[0][3] == {"batch": False}, "仅 1 条实际成功应为单条量词"
+    assert announce_calls == [(["e1"], False)]
+    assert statuses == ["通道 e1 为枚举量，已用阶梯显示（枚举无中间态）"]
+    assert len(silent_dialogs["information"]) == 1
+    title, text = silent_dialogs["information"][0]
+    assert title == "提示"
+    assert text == (
+        "以下变量没有有效数据:\nbad\n\n以下变量已在绘图中:\ndup"
+    ), f"反馈措辞必须保留且不含成功公告文：{text!r}"
+    assert feedback_calls == [(["bad"], ["dup"], False, 1)]
+    assert silent_dialogs["warning"] == []
+    assert mw.layout_manager.refresh_calls == 1
+    assert pw.window().undo_stack.undo_depth() == 0

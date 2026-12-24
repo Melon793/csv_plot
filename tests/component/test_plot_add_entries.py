@@ -6,7 +6,7 @@ import threading
 import time
 import types
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import numpy as np
 import pandas as pd
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 
 from src.core import config as config_module
 from src.ui import variable_actions
-from src.ui.plot_add_coordinator import PlotAddCoordinator, SubmitResult
+from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker, SubmitResult
 from src.ui.plot_variable_editor import PlotVariableEditorDialog
 from src.ui.widgets.variable_search_bar import VariableSearchBar
 from tests.fixtures.waits import flush_deferred_deletes, wait_until
@@ -452,3 +452,77 @@ def test_editor_entry_async_stale_clears_pending_silently(
     assert "alpha" not in pw.curves
     assert silent_dialogs["warning"] == []
     assert pw.window().undo_stack.undo_depth() == 0
+
+
+# ---------------------------------------------------------------------------
+# R8F-P2-01：worker 起点失败时入口不 fallthrough 同步、不标 pending
+# ---------------------------------------------------------------------------
+
+
+def test_blank_plot_entry_rejected_worker_broadcasts_warns_once_no_sync(
+    async_env, monkeypatch, silent_dialogs
+):
+    from src.ui import plot_add_coordinator as coord_mod
+
+    loader = _Loader()
+    mw, pw, coordinator = async_env(loader)
+
+    class _SilentStartWorker(PlotAddWorker):
+        def start(self):
+            return None
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _SilentStartWorker)
+    sync_calls = []
+    orig_sync_add = pw.add_variables_to_plot
+    pw.add_variables_to_plot = lambda *a, **k: sync_calls.append((a, k))
+
+    assert variable_actions.add_variables_to_blank_plot(["alpha"], mw) is True
+    assert wait_until(lambda: len(mw.broadcast_calls) == 1, 2.0), (
+        "rejected_worker 必须经 _broadcast 告警一次"
+    )
+    assert mw.broadcast_calls == [(config_module.PLOT_ADD_WORKER_UNAVAILABLE_MESSAGE, "warn")]
+    assert sync_calls == [], "rejected_worker 不得 fallthrough 到同步 add_variables_to_plot"
+    assert coordinator.pending_count() == 0 and coordinator._worker is None
+    assert coordinator._job_queue == deque() and coordinator._active_request is None
+    assert coordinator._inflight_job is None
+    assert loader.read_calls == []
+    assert "alpha" not in pw.curves
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    # 回调只跑一次：不重复广播
+    assert wait_until(lambda: False, 0.15) is False
+    assert len(mw.broadcast_calls) == 1
+    pw.add_variables_to_plot = orig_sync_add
+
+
+def test_editor_entry_rejected_worker_drops_silently_without_pending(
+    editor_env, monkeypatch, silent_dialogs
+):
+    from src.ui import plot_add_coordinator as coord_mod
+
+    loader = _Loader()
+    mw, pw, coordinator, dlg = editor_env(loader)
+    bar = dlg.search_bar
+    bar.search_edit.setText("al")
+    bar._refresh_list()
+    item = bar.candidate_list.item(0)
+
+    class _SilentStartWorker(PlotAddWorker):
+        def start(self):
+            return None
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _SilentStartWorker)
+    sync_calls = []
+    pw.add_variable_to_plot = lambda *a, **k: sync_calls.append((a, k)) or True
+    undo_before = pw.window().undo_stack.undo_depth()
+
+    dlg._on_variable_selected("alpha")
+    assert bar.is_pending("alpha") is False, "未接受不得标本地 pending"
+    assert "读取中" not in item.text()
+    assert sync_calls == [], "rejected_worker 不得退回同步 add_variable_to_plot"
+    assert coordinator.pending_count() == 0 and coordinator._worker is None
+    assert coordinator._job_queue == deque() and coordinator._active_request is None
+    assert "alpha" not in pw.curves
+    assert loader.read_calls == []
+    assert pw.window().undo_stack.undo_depth() == undo_before
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
+    assert mw.broadcast_calls == [], "editor 拒绝保持静默，不新增 busy 提示"

@@ -187,6 +187,7 @@ PLOT_ADD_PENDING_STATUS_TEXT = "正在读取 {count} 个变量…"
 PLOT_ADD_PENDING_STATUS_LABEL_TEXT = "正在读取 {count} 个变量…（{label}）"
 PLOT_ADD_SEARCH_PENDING_SUFFIX = " (读取中…)"
 PLOT_ADD_BUSY_MESSAGE = "正在读取的变量较多，请稍后再试"
+PLOT_ADD_WORKER_UNAVAILABLE_MESSAGE = "读取线程未能启动，本次添加未执行，请稍后重试"
 # VALUE_CACHE_MAX_BYTES 本期未启用（保持 value_cache 128 条结构不变，Phase 2 后候选）
 # ---- Y 轴左边缘宽度自适应（列级实测 + 量化/死区，见 tmp/2026-12-02 方案 v2）----
 Y_AXIS_WIDTH_MIN_PX = 48        # 基础宽度：吸收实测 4~9% 视图的 48 档（"0.0001" 类）
