@@ -1,7 +1,9 @@
-"""模板管理器：详情区固定高度与滚动可达性。
+"""模板管理器：详情区可拖动、首选高度确定与滚动可达性。
 
-选中不同模板或搜索过滤时详情区高度必须恒定，不挤压表格；常规长文靠纵向滚动，
-无断点长 ASCII 文本靠横向滚动保证全文可达，切换模板后滚动条复位到顶部。
+选中不同模板或搜索过滤时详情区与表格高度必须稳定，不因内容变化跳动；
+常规长文靠纵向滚动，无断点长 ASCII 文本靠横向滚动保证全文可达，切换模板后
+滚动条复位到顶部。详情区与表格之间由垂直 QSplitter 分隔，用户可自由拖动，
+但受最小高度约束且窗口缩放/隐藏再显示不得重置用户设定。
 """
 
 from __future__ import annotations
@@ -9,7 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QSplitter
 
 from src.core.plot_config import (
     PlotConfig,
@@ -17,9 +21,11 @@ from src.core.plot_config import (
     PlotSessionConfig,
 )
 from src.core.template_manager import TemplateManager
+from src.ui import theme
 from src.ui.dialogs.template_manager_dialog import TemplateManagerDialog
 
 _TABLE_MIN_HEIGHT = 120
+_DETAILS_MIN_HEIGHT = 80
 
 
 class _TemplateStore:
@@ -85,7 +91,42 @@ def _select_named(dlg: TemplateManagerDialog, qapp, name: str):
     _settle(qapp)
 
 
-def test_details_panel_height_constant_across_selection_and_resize(
+def _usable_splitter_height(dlg: TemplateManagerDialog) -> int:
+    splitter = dlg._splitter
+    return (
+        splitter.height()
+        - splitter.handleWidth() * (splitter.count() - 1)
+    )
+
+
+def _assert_splitter_geometry(dlg: TemplateManagerDialog):
+    splitter = dlg._splitter
+    assert abs(
+        sum(splitter.sizes()) - _usable_splitter_height(dlg)
+    ) <= 1
+
+
+def _drag_details_handle(dlg: TemplateManagerDialog, qapp, dy: int):
+    handle = dlg._splitter.handle(1)
+    start = handle.rect().center()
+    end = start + QPoint(0, dy)
+    QTest.mousePress(
+        handle,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        start,
+    )
+    QTest.mouseMove(handle, end, delay=1)
+    QTest.mouseRelease(
+        handle,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        end,
+    )
+    _settle(qapp)
+
+
+def test_details_initial_height_matches_preferred_and_stable_on_selection(
     store, qapp
 ):
     store.save("one-page", page_count=1)
@@ -95,26 +136,80 @@ def test_details_panel_height_constant_across_selection_and_resize(
     try:
         dlg.show()
         _settle(qapp)
+        preferred = dlg._details_scroll.sizeHint().height()
+        usable = _usable_splitter_height(dlg)
+        assert preferred > 0
+        assert usable >= _TABLE_MIN_HEIGHT + _DETAILS_MIN_HEIGHT
+        expected = max(
+            _DETAILS_MIN_HEIGHT,
+            min(preferred, usable - _TABLE_MIN_HEIGHT),
+        )
         initial_detail = dlg._details_scroll.height()
         initial_table = dlg._table.height()
+        initial_hint = dlg._details_scroll.sizeHint()
+        assert abs(initial_detail - expected) <= 1
+        assert initial_detail >= _DETAILS_MIN_HEIGHT
+        assert initial_table >= _TABLE_MIN_HEIGHT
         assert dlg._details_label.text().startswith("选中: -")
-        assert initial_detail > 0
+        _assert_splitter_geometry(dlg)
 
         for name in ("one-page", "six-page", "seven-page"):
             _select_named(dlg, qapp, name)
             assert dlg._details_scroll.height() == initial_detail, name
             assert dlg._table.height() == initial_table, name
             assert name in dlg._details_label.text()
+            assert dlg._details_scroll.sizeHint() == initial_hint
+            _assert_splitter_geometry(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_initial_split_respects_constrained_height(store, qapp):
+    store.save("one-page", page_count=1)
+    dlg = store.open_dialog()
+    try:
+        dlg.resize(800, 420)
+        dlg.show()
+        _settle(qapp)
+        preferred = dlg._details_scroll.sizeHint().height()
+        usable = _usable_splitter_height(dlg)
+        assert usable >= _TABLE_MIN_HEIGHT + _DETAILS_MIN_HEIGHT
+        assert usable - _TABLE_MIN_HEIGHT < preferred, "前提：初始高度确实受限"
+        expected = max(
+            _DETAILS_MIN_HEIGHT,
+            min(preferred, usable - _TABLE_MIN_HEIGHT),
+        )
+        assert abs(dlg._details_scroll.height() - expected) <= 1
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        _assert_splitter_geometry(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_window_resize_grows_table_and_keeps_minimums(store, qapp):
+    store.save("one-page", page_count=1)
+    dlg = store.open_dialog()
+    try:
+        dlg.show()
+        _settle(qapp)
+        initial_detail = dlg._details_scroll.height()
+        initial_table = dlg._table.height()
+        _assert_splitter_geometry(dlg)
 
         dlg.resize(800, 900)
         _settle(qapp)
         assert dlg._details_scroll.height() == initial_detail
         assert dlg._table.height() > initial_table
+        _assert_splitter_geometry(dlg)
 
         dlg.resize(800, dlg.minimumHeight())
         _settle(qapp)
-        assert dlg._details_scroll.height() == initial_detail
         assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        _assert_splitter_geometry(dlg)
     finally:
         dlg.close()
         dlg.deleteLater()
@@ -131,6 +226,7 @@ def test_long_prose_description_scrolls_and_resets_scroll_on_selection(
         dlg.show()
         _settle(qapp)
         initial_detail = dlg._details_scroll.height()
+        initial_hint = dlg._details_scroll.sizeHint()
 
         _select_named(dlg, qapp, "long-prose")
         scroll = dlg._details_scroll
@@ -138,6 +234,7 @@ def test_long_prose_description_scrolls_and_resets_scroll_on_selection(
         viewport = scroll.viewport()
         vbar = scroll.verticalScrollBar()
         assert scroll.height() == initial_detail
+        assert scroll.sizeHint() == initial_hint
         assert long_desc in label.text()
         assert vbar.maximum() > 0
         assert label.height() > viewport.height()
@@ -158,6 +255,7 @@ def test_long_prose_description_scrolls_and_resets_scroll_on_selection(
         assert vbar.maximum() >= max_800
         if narrow_w < 800:
             assert vbar.maximum() > max_800
+        _assert_splitter_geometry(dlg)
 
         vbar.setValue(vbar.maximum())
         _settle(qapp)
@@ -167,6 +265,7 @@ def test_long_prose_description_scrolls_and_resets_scroll_on_selection(
         assert scroll.verticalScrollBar().value() == 0
         assert scroll.horizontalScrollBar().value() == 0
         assert scroll.height() == initial_detail
+        assert scroll.sizeHint() == initial_hint
         assert "short-prose" in label.text()
     finally:
         dlg.close()
@@ -189,6 +288,9 @@ def test_long_unbreakable_ascii_text_reachable_by_horizontal_scroll(
         dlg.show()
         _settle(qapp)
         initial_detail = dlg._details_scroll.height()
+        initial_hint = dlg._details_scroll.sizeHint()
+        initial_width = dlg.width()
+        initial_scroll_width = dlg._details_scroll.width()
         scroll = dlg._details_scroll
         label = dlg._details_label
 
@@ -197,6 +299,9 @@ def test_long_unbreakable_ascii_text_reachable_by_horizontal_scroll(
             viewport = scroll.viewport()
             hbar = scroll.horizontalScrollBar()
             assert scroll.height() == initial_detail, name
+            assert scroll.sizeHint() == initial_hint, name
+            assert dlg.width() == initial_width, name
+            assert scroll.width() == initial_scroll_width, name
             assert hbar.maximum() > 0, name
             assert (
                 label.width() > viewport.width()
@@ -209,11 +314,15 @@ def test_long_unbreakable_ascii_text_reachable_by_horizontal_scroll(
                 viewport, QPoint(label.width() - 1, 0)
             ).x()
             assert 0 <= right_x < viewport.width(), name
+            _assert_splitter_geometry(dlg)
 
         _select_named(dlg, qapp, "ordinary-template")
         assert scroll.horizontalScrollBar().value() == 0
         assert scroll.verticalScrollBar().value() == 0
         assert scroll.height() == initial_detail
+        assert scroll.sizeHint() == initial_hint
+        assert dlg.width() == initial_width
+        assert scroll.width() == initial_scroll_width
     finally:
         dlg.close()
         dlg.deleteLater()
@@ -221,14 +330,26 @@ def test_long_unbreakable_ascii_text_reachable_by_horizontal_scroll(
 
 def test_search_filter_clears_details_without_height_change(store, qapp):
     store.save("filter-target", page_count=2)
+    store.save("other-template", page_count=1)
     dlg = store.open_dialog()
     try:
         dlg.show()
         _settle(qapp)
         initial_detail = dlg._details_scroll.height()
+        initial_table = dlg._table.height()
         _select_named(dlg, qapp, "filter-target")
         selected_table = dlg._table.height()
+        assert selected_table == initial_table
+        assert dlg._details_scroll.height() == initial_detail
         assert "filter-target" in dlg._details_label.text()
+
+        # 选中模板仍匹配搜索词：列表重建后选中与详情保留，高度稳定
+        dlg._search_edit.setText("filter")
+        _settle(qapp)
+        assert dlg._table.rowCount() == 1
+        assert "filter-target" in dlg._details_label.text()
+        assert dlg._details_scroll.height() == initial_detail
+        assert dlg._table.height() == selected_table
 
         dlg._search_edit.setText("no-such-template")
         _settle(qapp)
@@ -236,11 +357,127 @@ def test_search_filter_clears_details_without_height_change(store, qapp):
         assert dlg._details_scroll.height() == initial_detail
         assert dlg._table.height() == selected_table
         assert not any(b.isEnabled() for b in dlg._selection_buttons())
+        _assert_splitter_geometry(dlg)
 
         dlg._search_edit.setText("")
         _settle(qapp)
         assert dlg._details_scroll.height() == initial_detail
         assert dlg._table.height() == selected_table
+        _assert_splitter_geometry(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_details_splitter_is_draggable_and_keeps_user_height(store, qapp):
+    store.save("one-page", page_count=1)
+    store.save("six-page", page_count=6)
+    dlg = store.open_dialog()
+    try:
+        dlg.show()
+        _settle(qapp)
+        splitter = dlg._splitter
+        assert isinstance(splitter, QSplitter)
+        assert splitter.orientation() == Qt.Orientation.Vertical
+        assert splitter.count() == 2
+        assert splitter.childrenCollapsible() is False
+        assert splitter.handleWidth() == 5
+        assert splitter.widget(0) is dlg._table
+        assert splitter.widget(1) is dlg._details_scroll
+        assert dlg._table.parentWidget() is splitter
+        assert dlg._details_scroll.parentWidget() is splitter
+        _assert_splitter_geometry(dlg)
+
+        initial_detail = dlg._details_scroll.height()
+        initial_table = dlg._table.height()
+        assert initial_table - _TABLE_MIN_HEIGHT >= 20
+        drag_up = max(
+            10, min(60, (initial_table - _TABLE_MIN_HEIGHT) // 2)
+        )
+        _drag_details_handle(dlg, qapp, -drag_up)
+        dragged_detail = dlg._details_scroll.height()
+        dragged_table = dlg._table.height()
+        assert abs((dragged_detail - initial_detail) - drag_up) <= 2
+        assert abs((initial_table - dragged_table) - drag_up) <= 2
+        assert abs(
+            (dragged_detail + dragged_table)
+            - (initial_detail + initial_table)
+        ) <= 1
+        _assert_splitter_geometry(dlg)
+
+        # 内容变化不重置用户拖动高度：切换模板、重建列表、过滤/清空搜索
+        _select_named(dlg, qapp, "six-page")
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() == dragged_table
+        dlg._refresh_template_list()
+        _settle(qapp)
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() == dragged_table
+
+        dlg._search_edit.setText("six")
+        _settle(qapp)
+        assert "six-page" in dlg._details_label.text()
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() == dragged_table
+        dlg._search_edit.setText("")
+        _settle(qapp)
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() == dragged_table
+
+        # 窗口放大仍由表格吸收新增高度，保持用户拖动高度
+        dlg.resize(800, 900)
+        _settle(qapp)
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() > dragged_table
+        table_after_grow = dlg._table.height()
+        _assert_splitter_geometry(dlg)
+
+        # 隐藏后再次显示不重复应用首显尺寸，保持用户高度
+        dlg.hide()
+        _settle(qapp)
+        dlg.show()
+        _settle(qapp)
+        assert dlg._details_scroll.height() == dragged_detail
+        assert dlg._table.height() == table_after_grow
+        _assert_splitter_geometry(dlg)
+
+        # 交互式越界拖动与极限 setSizes：两侧都不低于最小高度且不折叠
+        _drag_details_handle(dlg, qapp, -2000)
+        assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        assert dlg._details_scroll.height() > dragged_detail
+        _assert_splitter_geometry(dlg)
+
+        _drag_details_handle(dlg, qapp, 3000)
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        assert dlg._details_scroll.height() <= dragged_detail
+        _assert_splitter_geometry(dlg)
+
+        splitter.setSizes([1, 9999])
+        _settle(qapp)
+        assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        splitter.setSizes([9999, 1])
+        _settle(qapp)
+        assert dlg._details_scroll.height() >= _DETAILS_MIN_HEIGHT
+        assert dlg._table.height() >= _TABLE_MIN_HEIGHT
+        _assert_splitter_geometry(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_details_scroll_style_preserves_transparency(store, qapp):
+    store.save("one-page", page_count=1)
+    dlg = store.open_dialog()
+    try:
+        dlg.show()
+        _settle(qapp)
+        scroll = dlg._details_scroll
+        assert scroll.styleSheet() == theme.transparent_scroll_style()
+        assert scroll.viewport().autoFillBackground() is False
+        assert scroll.widget().autoFillBackground() is False
     finally:
         dlg.close()
         dlg.deleteLater()

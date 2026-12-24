@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QScrollArea,
+    QSplitter,
     QWidget,
 )
 from src.core.template_manager import TemplateManager
@@ -38,11 +39,25 @@ from src.ui.table_selection import select_table_row
 logger = get_logger(__name__)
 
 
-# 详情区按 9 行头部 + 最多 6 行页面摘要 + 1 行“共 N 页”预留高度
+# 详情区按 9 行头部 + 最多 6 行页面摘要 + 1 行“共 N 页”预留初始高度
 _TABLE_MIN_HEIGHT = 120
+_DETAILS_MIN_HEIGHT = 80
 _DETAILS_VISIBLE_LINES = 16
 _DETAILS_VERTICAL_PADDING = 8
 _DETAILS_HEIGHT_CAP_RATIO = 0.5
+
+
+class _DetailsScrollArea(QScrollArea):
+    """详情滚动区：sizeHint 固定为首选高度，内容变化不驱动 splitter 重排。"""
+
+    def __init__(self, preferred_height: int, parent=None):
+        super().__init__(parent)
+        self._preferred_height = preferred_height
+
+    def sizeHint(self) -> QSize:
+        # 宽度返回 0：横向由垂直 splitter/父布局拉伸，避免无断点长文本把窗口撑宽。
+        # 该控件只用于垂直 QSplitter；若未来放进水平布局需重新评估宽度语义。
+        return QSize(0, self._preferred_height)
 
 
 class _ProportionalTable(QTableWidget):
@@ -81,6 +96,7 @@ class TemplateManagerDialog(QDialog):
         super().__init__(parent)
         self._template_manager = template_manager
         self._selected_template_id: str | None = None
+        self._initial_split_sizes_applied = False
         self.setWindowTitle("📋 模板管理器")
         self.resize(800, 600)
         self._setup_ui()
@@ -118,10 +134,15 @@ class TemplateManagerDialog(QDialog):
         # 1px 强调色竖条（压在文字上），见 theme.TABLE_SELECTION_QSS
         self._table.setStyleSheet(theme.table_selection_qss())
         self._table.setMinimumHeight(_TABLE_MIN_HEIGHT)
-        layout.addWidget(self._table, 1)
 
-        # 详情面板：固定高度的滚动区，内容再长也不挤压表格
-        self._details_scroll = QScrollArea()
+        # 分割器：详情区可拖动调节高度，窗口多余高度归表格（stretch 1:0）
+        self._splitter = QSplitter(Qt.Orientation.Vertical)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setHandleWidth(5)
+        self._splitter.addWidget(self._table)
+
+        # 详情面板：内容无关的稳定 sizeHint + 滚动区，长文不挤压表格
+        self._details_scroll = _DetailsScrollArea(self._details_panel_height())
         self._details_scroll.setWidgetResizable(True)
         self._details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._details_scroll.setHorizontalScrollBarPolicy(
@@ -132,7 +153,7 @@ class TemplateManagerDialog(QDialog):
         )
         self._details_scroll.setStyleSheet(theme.transparent_scroll_style())
         self._details_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._details_scroll.setFixedHeight(self._details_panel_height())
+        self._details_scroll.setMinimumHeight(_DETAILS_MIN_HEIGHT)
 
         details_content = QWidget()
         details_layout = QVBoxLayout(details_content)
@@ -149,7 +170,10 @@ class TemplateManagerDialog(QDialog):
         # 会刷成窗口灰；和视口一起关掉，让透明样式表下的底色透出来。
         self._details_scroll.viewport().setAutoFillBackground(False)
         details_content.setAutoFillBackground(False)
-        layout.addWidget(self._details_scroll, 0)
+        self._splitter.addWidget(self._details_scroll)
+        self._splitter.setStretchFactor(0, 1)
+        self._splitter.setStretchFactor(1, 0)
+        layout.addWidget(self._splitter, 1)
 
         # 按钮栏
         button_layout = QHBoxLayout()
@@ -178,12 +202,44 @@ class TemplateManagerDialog(QDialog):
             button.setToolTip("先在列表中选中一个模板")
         self._refresh_selection_actions()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._initial_split_sizes_applied:
+            self._apply_initial_split_sizes()
+
+    def _apply_initial_split_sizes(self):
+        """首次显示时按实际可用高度设置详情区初始高度，只执行一次。"""
+        if self._initial_split_sizes_applied:
+            return
+        count = self._splitter.count()
+        usable = (
+            self._splitter.height()
+            - self._splitter.handleWidth() * (count - 1)
+        )
+        if usable <= 0:
+            # 极少数平台 showEvent 时布局几何尚未就绪：带 QObject 上下文的
+            # 单次定时器重试，对话框销毁后回调自动失效，不累积。
+            QTimer.singleShot(0, self, self._apply_initial_split_sizes)
+            return
+        minimum_total = _TABLE_MIN_HEIGHT + _DETAILS_MIN_HEIGHT
+        if usable < minimum_total:
+            # 受最小高度约束钳制，交给 QSplitter 自己的范围逻辑；
+            # 标记完成，避免无限重试。
+            self._initial_split_sizes_applied = True
+            return
+        preferred = self._details_scroll.sizeHint().height()
+        high = max(_DETAILS_MIN_HEIGHT, usable - _TABLE_MIN_HEIGHT)
+        details = max(_DETAILS_MIN_HEIGHT, min(preferred, high))
+        self._initial_split_sizes_applied = True
+        self._splitter.setSizes([usable - details, details])
+
     def _details_panel_height(self) -> int:
-        """详情区固定高度：按 16 行代表性中文样本在当前继承字体下估算。
+        """详情区初始/首选高度：按 16 行代表性中文样本在当前继承字体下估算。
 
         主字体的 lineSpacing 低于中文回退字体实际行高，必须用同字体探针量
-        样本高度，不能按字体度量直接相乘。高度只在构造时算一次，上限为
-        对话框当前高度的 50%，大字体/高 DPI 下余下由内部滚动条承担。
+        样本高度，不能按字体度量直接相乘。该值只在构造时计算一次，不随
+        对话框后续缩放或字体变化重算；上限为对话框当前高度的 50%。首显时
+        由 _apply_initial_split_sizes 使用，之后高度由 splitter 与用户拖动决定。
         """
         lines = [
             "选中: 模板名称",
