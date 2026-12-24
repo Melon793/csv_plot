@@ -57,6 +57,7 @@ from src.core.data_types import (
     DRAW_MODE_STEP_POST,
     LINE_PRESET_AUTO,
     SYMBOL_POLICY_AUTO,
+    resolve_line_pen,
     resolve_symbol_show,
 )
 from src.ui import theme
@@ -662,6 +663,32 @@ class LegendTextBrowser(QTextBrowser):
                 PlotConfigManager._apply_curve_settings(pw, {new_name: entry})
             if not ref.visible_preference:
                 pw._multi_curve_manager.apply_curve_visibility(new_name, False)
+            # P2-09：异名替换也携带占位的线型/符号策略。公开 apply 的 bool 只
+            # 作前置；随后按实际字段、真实 pen 与 marker opts 对照 resolve 核对。
+            # 只见样式 apply 的批窗口抑制中间 emit，finally 恢复原值。
+            preset = ref.line_preset or LINE_PRESET_AUTO
+            policy = ref.symbol_policy or SYMBOL_POLICY_AUTO
+            previous_batch = getattr(pw, "_batch_adding", False)
+            styles_ok = False
+            try:
+                pw._batch_adding = True
+                styles_ok = self._apply_invalid_replace_styles(
+                    pw, new_name, preset, policy
+                )
+            except Exception:
+                logger.warning("替换占位时应用样式异常: %s", new_name, exc_info=True)
+                styles_ok = False
+            finally:
+                pw._batch_adding = previous_batch
+            if styles_ok:
+                styles_ok = self._invalid_replace_style_effective(
+                    pw, new_name, preset, policy
+                )
+            if not styles_ok:
+                self._rollback_invalid_replace(
+                    pw, before, var_name, new_name, say
+                )
+                return
             del invalid[var_name]
         pw._update_header_for_curves()
         pw.curves_changed.emit()
@@ -674,6 +701,111 @@ class LegendTextBrowser(QTextBrowser):
         )
         # D13⑤：回执一条
         say(f"已替换占位 {var_name} → {new_name}")
+
+    @staticmethod
+    def _apply_invalid_replace_styles(
+        pw: Any, var_name: str, preset: str, policy: str
+    ) -> bool:
+        """只调用占位实际钉住的公开样式入口（None/AUTO 不调用）。"""
+        mcm = pw._multi_curve_manager
+        if preset != LINE_PRESET_AUTO and not mcm.apply_curve_line_preset(
+            var_name, preset
+        ):
+            return False
+        if policy != SYMBOL_POLICY_AUTO and not mcm.apply_curve_symbol_policy(
+            var_name, policy
+        ):
+            return False
+        return True
+
+    @staticmethod
+    def _invalid_replace_style_effective(
+        pw: Any, var_name: str, preset: str, policy: str
+    ) -> bool:
+        """实效核对：字段与真实 pen/marker 状态都要与 resolve 结果一致。
+
+        ``_apply_curve_style`` 会吞内部异常只留日志，公开 apply 仍可能返回
+        True；故不能以 bool 当真实绘制成功。高亮条件同 _apply_curve_style。
+        """
+        try:
+            ci = pw.curves.get(var_name)
+            if ci is None or ci.curve is None:
+                return False
+            if getattr(ci, "line_preset", None) != preset:
+                return False
+            if getattr(ci, "symbol_policy", None) != policy:
+                return False
+            x_min, x_max = pw.view_box.viewRange()[0]
+            show_symbols = resolve_symbol_show(ci, float(x_max) - float(x_min))
+            highlighted = bool(ci.visible) and var_name in (
+                getattr(pw, "_legend_selection", ()) or ()
+            )
+            width, style = resolve_line_pen(ci, show_symbols, highlighted)
+            curve = ci.curve
+            opts = curve.opts
+            expected_color = QColor(ci.color).name().lower()
+            pen_style = {
+                "solid": Qt.PenStyle.SolidLine,
+                "dash": Qt.PenStyle.DashLine,
+                "dot": Qt.PenStyle.DotLine,
+            }.get(style)
+            pen = opts.get("pen")
+            if pen is None or pen_style is None:
+                return False
+            if float(pen.widthF()) != float(width) or pen.style() != pen_style:
+                return False
+            if pen.color().name().lower() != expected_color:
+                return False
+            if show_symbols:
+                if getattr(curve, "_has_symbols", None) is not True:
+                    return False
+                if opts.get("symbol") != "s":
+                    return False
+                if float(opts.get("symbolSize", -1)) != float(width + 2):
+                    return False
+                symbol_pen = opts.get("symbolPen")
+                symbol_brush = opts.get("symbolBrush")
+                if symbol_pen is None or symbol_brush is None:
+                    return False
+                if symbol_pen.color().name().lower() != expected_color:
+                    return False
+                if symbol_brush.color().name().lower() != expected_color:
+                    return False
+            else:
+                if getattr(curve, "_has_symbols", None) is not False:
+                    return False
+                if opts.get("symbol") is not None:
+                    return False
+            return True
+        except Exception:
+            logger.warning("替换占位样式实效核对异常: %s", var_name, exc_info=True)
+            return False
+
+    @staticmethod
+    def _rollback_invalid_replace(
+        pw: Any, before: Any, var_name: str, new_name: str, say: Any
+    ) -> None:
+        """失败时整图资产回滚；局部开关不取消同 plot 无关 pending。"""
+        from src.ui.undo_commands import restore_plot_assets
+
+        try:
+            restored = bool(
+                restore_plot_assets(pw, before, cancel_pending=False)
+            )
+        except Exception:
+            logger.warning("替换占位失败后回滚异常", exc_info=True)
+            restored = False
+        if restored:
+            say(
+                f"替换失败：{new_name} 样式未能应用，已恢复占位 {var_name}",
+                level="warn",
+            )
+        else:
+            say(
+                f"替换失败：{new_name} 样式未能应用，回滚刷新未完成，"
+                "部分状态可能未恢复",
+                level="warn",
+            )
 
     def _exec_middle_delete(self, var_name: str) -> None:
         """中键单击条目：删除曲线（或失效占位），状态栏播报回执。

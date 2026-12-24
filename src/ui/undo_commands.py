@@ -274,6 +274,7 @@ def restore_plot_assets(
     *,
     x_lock_expect: bool | None = None,
     y_follow_expect: bool | None = None,
+    cancel_pending: bool = True,
 ) -> bool:
     """把子图资产恢复成快照状态，并跑完刷新链。
 
@@ -283,6 +284,10 @@ def restore_plot_assets(
     ``x_lock_expect`` 是「本命令执行后留下的锁态」：只有当前锁态仍等于它
     才写回锁态——用户自己在命令与撤销之间改过的锁态不得被回放改回去。
 
+    ``cancel_pending=False`` 仅供替换失败后的局部回滚：跳过取消同子图异步
+    添加与递增 ``_clear_epoch``，其余资产/场景/样式/刷新链仍完整恢复。
+    默认 ``True`` 保持撤销 / 重做的旧契约（取消 pending 并作废清空前排队）。
+
     Returns:
         True 表示恢复完成；False 表示刷新链中断（现场可能部分变更，
         按需求 FR1 的结构类分级处理：不入栈 + 播报）。
@@ -290,16 +295,17 @@ def restore_plot_assets(
     from src.core.data_types import resolve_symbol_show, step_mode_for
 
     try:
-        from src.ui.plot_add_coordinator import cancel_pending_for_plot
+        if cancel_pending:
+            from src.ui.plot_add_coordinator import cancel_pending_for_plot
 
-        # 资产快照回放 = 该子图内容作废：取消在途异步添加并作废清空前排队的延迟提交
-        cancel_pending_for_plot(
-            pw.window() if hasattr(pw, "window") else None, pw
-        )
-        try:
-            pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
-        except Exception:
-            pass
+            # 资产快照回放 = 该子图内容作废：取消在途异步添加并作废清空前排队的延迟提交
+            cancel_pending_for_plot(
+                pw.window() if hasattr(pw, "window") else None, pw
+            )
+            try:
+                pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
+            except Exception:
+                pass
         # 快照里没有的曲线：连同场景项一起清掉
         for name, ci in list(pw.curves.items()):
             if name in assets.curves:
