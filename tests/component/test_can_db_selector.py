@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 
 import pytest
 import shiboken6
@@ -2383,6 +2384,610 @@ def test_recommend_box_stays_hidden_when_no_text_to_show(
         assert dlg._prescan_state == "done"
         assert dlg._recommendation is not None
         assert dlg.recommend_box.isHidden() is True
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# P2-16：载入配置整份不可用时只换提示，不碰任何已选/已排/预扫状态
+# ---------------------------------------------------------------------------
+
+
+def _dialog_snapshot(dlg) -> dict:
+    cfg = dlg.get_result_config()
+    table = dlg.bind_table
+    return {
+        "pool": cfg.pool,
+        "by_channel": dict(cfg.by_channel),
+        "alias": dict(cfg.alias),
+        "rows": [r.path for r in dlg.rows],
+        "user_edited": dlg._user_edited,
+        "touched": set(dlg._bindings_touched),
+        "recommendation": dlg._recommendation,
+        "recommend_text": (
+            dlg.recommend_channel.text(),
+            dlg.recommend_pool.text(),
+            dlg.recommend_hint.text(),
+        ),
+        "bind_text": dlg.bind_recommend_btn.text(),
+        "bind_enabled": dlg.bind_recommend_btn.isEnabled(),
+        "channel_items": [
+            table.item(row, 0).text() if table.item(row, 0) else ""
+            for row in range(table.rowCount())
+        ],
+        "channel_bindings": [
+            table.cellWidget(row, 2).text()
+            if table.cellWidget(row, 2) else ""
+            for row in range(table.rowCount())
+        ],
+        "channel_aliases": [
+            table.cellWidget(row, 1).text()
+            if table.cellWidget(row, 1) else ""
+            for row in range(table.rowCount())
+        ],
+        "prescan_state": dlg._prescan_state,
+        "prescan_counts": dict(dlg._prescan_counts or {}),
+        "prescan_total": dlg._prescan_total,
+    }
+
+
+def _write_bad_config_for_selector(tmp_path, kind) -> pathlib.Path:
+    if kind == "missing":
+        return tmp_path / "gone.canview.yaml"
+    if kind == "bad-yaml":
+        p = tmp_path / "bad.canview.yaml"
+        p.write_text("::: [", encoding="utf-8")
+        return p
+    if kind == "future-schema":
+        p = tmp_path / "future.canview.yaml"
+        p.write_text(
+            "schema: canview/9\ndatabases: [a.dbc]\nchannels: {}\n",
+            encoding="utf-8",
+        )
+        return p
+    if kind == "non-utf8":
+        p = tmp_path / "gbk.canview.yaml"
+        p.write_bytes(
+            "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n"
+            "    alias: 动力\n".encode("gbk")
+        )
+        return p
+    if kind == "invalid-channel-key":
+        p = tmp_path / "key.canview.yaml"
+        p.write_text(
+            "schema: canview/1\ndatabases: []\nchannels:\n  '0': {}\n",
+            encoding="utf-8",
+        )
+        return p
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", [
+    "missing",
+    "bad-yaml",
+    "future-schema",
+    "non-utf8",
+    "invalid-channel-key",
+])
+def test_unusable_config_keeps_bindings_order_aliases_and_prescan_state(
+        can_dialog_factory, qapp, tmp_path, monkeypatch, kind):
+    """P2-16：整份读不了只换失败提示，绝不拿空 cfg 覆盖当前任何状态。"""
+    import src.ui.dialogs.can_db_selector as cds
+
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        assert dlg._prescan_is_exact()
+        # 真手动绑定 + 手动调序 + 别名：失败载入后这些都必须原样保留。
+        dlg._set_channel_binding(0, [str(dbc_extra)])
+        dlg._aliases[0] = "动力CAN"
+        dlg._on_alias_edited(0, "动力CAN")
+        dlg._move_row(2, 0)  # unused 置顶 → _user_edited=True，行序不同于推荐
+        dlg.set_notice("原有提示")
+        assert dlg._user_edited is True
+        assert dlg._bindings_touched == {0}
+        before = _dialog_snapshot(dlg)
+        assert before["recommendation"] is not None
+        bad = _write_bad_config_for_selector(tmp_path, kind)
+
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a_, **k_: (str(bad), "")),
+        )
+        dlg._on_load_config()
+
+        text = dlg.notice.text()
+        assert dlg.notice.isVisibleTo(dlg) is True
+        assert "载入配置失败，当前配置未变" in text
+        assert "已载入配置" not in text
+        assert "原有提示" not in text, "失败提示要替换旧提示，不能拼接成功文案"
+        assert _dialog_snapshot(dlg) == before, "失败载入不得改写任何用户/预扫状态"
+        # 仍可正常操作：按钮可用，点击后按原推荐绑定走
+        assert dlg.bind_recommend_btn.isEnabled()
+        dlg.bind_recommend_btn.click()
+        assert dlg._bindings.get(1) == (str(dbc_full), str(dbc_extra))
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_load_config_with_soft_issues_still_applies_and_labels_them(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """可应用的部分照常生效；提示开头是「已载入配置…以下问题被忽略/提示」。"""
+    import src.ui.dialogs.can_db_selector as cds
+
+    a = str(write_dbc(tmp_path / "a.dbc"))
+    b = str(write_dbc(tmp_path / "b.dbc"))
+    missing = str(tmp_path / "missing.dbc")
+    target = tmp_path / "soft.canview.yaml"
+    target.write_text(
+        "schema: canview/1\ndatabases:\n"
+        f"  - {a}\n  - {missing}\nchannels:\n  '2':\n    alias: 车身<CAN>\n",
+        encoding="utf-8",
+    )
+    dlg = can_dialog_factory(initial_paths=[b])
+    try:
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a_, **k_: (str(target), "")),
+        )
+        dlg._on_load_config()
+        text = dlg.notice.text()
+        assert "已载入配置" in text
+        assert "载入配置失败" not in text
+        assert "以下问题被忽略或提示" in text, "soft issue 要显式标注而非混成成功"
+        assert "数据库不存在" in text
+        cfg = dlg.get_result_config()
+        # YAML 里的缺失库保留为标红行（load_yaml 返回路径），旧行仍垫底。
+        assert [r.path for r in dlg.rows] == [a, missing, b], \
+            "新库按 YAML 顺序前置，旧行垫底；缺库行保留并标红"
+        assert dlg.rows[1].missing is True
+        # get_result_config 的池是「可用」行（按行序）：a 在 missing 前，b 垫底。
+        assert cfg.pool == (a, b)
+        assert cfg.alias == {1: "车身<CAN>"}, "alias-only 空绑定通道照常应用"
+        assert dlg._bindings_touched == set()
+        assert dlg._user_edited is True
+        # 通道表里的别名照常应用（重建不丢）；新测不把表内原样文本当转义断言
+        assert dlg.bind_table.cellWidget(0, 1).text() == "车身<CAN>"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_loading_a_valid_empty_pool_is_not_reported_as_failure(
+        can_dialog_factory, qapp, tmp_path, monkeypatch):
+    """合法空池（只有别名）可应用，无 issue 时没有「以下问题」尾巴。"""
+    import src.ui.dialogs.can_db_selector as cds
+
+    a = str(write_dbc(tmp_path / "a.dbc"))
+    target = tmp_path / "alias.canview.yaml"
+    target.write_text(
+        "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n"
+        "    databases: []\n    alias: 动力CAN\n",
+        encoding="utf-8",
+    )
+    dlg = can_dialog_factory(initial_paths=[a])
+    try:
+        dlg._set_channel_binding(0, [a])
+        assert dlg._bindings_touched == {0}
+        monkeypatch.setattr(
+            cds.QFileDialog, "getOpenFileName",
+            staticmethod(lambda *a_, **k_: (str(target), "")),
+        )
+        dlg._on_load_config()
+        text = dlg.notice.text()
+        assert "已载入配置" in text
+        assert "载入配置失败" not in text
+        assert "以下问题被忽略或提示" not in text
+        assert dlg._aliases == {0: "动力CAN"}
+        assert dlg._bindings == {}
+        assert dlg._bindings_touched == set()
+        assert [r.path for r in dlg.rows] == [a]
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+
+
+
+
+# ---------------------------------------------------------------------------
+# P2-15：推荐绑定按完整 lost/gained/winner 投影守门（含 I-3 计数级回执）
+# ---------------------------------------------------------------------------
+
+
+def _can_frames_spec(*specs):
+    """specs: (can_id, weight) → 单通道0 DBC 帧列表与对应 BLF 行。"""
+    t0 = 1_700_000_000.0
+    i = 0
+    frames = []
+    rows = []
+    for can_id, weight in specs:
+        frames.append(_frame(can_id=can_id, name=f"F{can_id:X}"))
+        for _ in range(weight):
+            rows.append({
+                "timestamp": t0 + i * 0.01, "channel": 0,
+                "can_id": can_id, "data": b"\x00" * 8,
+            })
+            i += 1
+    return frames, rows
+
+
+def _make_lost_guard_dialog(can_dialog_factory, tmp_path):
+    """自然推荐下旧代码会写入、丢掉已解 ID 的通道（非注入 rec）。
+
+    a{100} b{101,102} c{103} d{101,103}；CAN1 0x100×100,101×50,102×50,103×1。
+    初始池 [b,a,d,c]，CAN1 绑定 {c,a}（当前解 101 帧），CAN2 绑定 {a}（6 帧）。
+    全局推荐库为 a/b（各 150 帧）：置顶后池序 [a,b,d,c]；CAN1 的自然推荐
+    {b,a}（200 帧，> 当前 101 帧）却丢 0x103×1。CAN2 推荐 {a} == 现状，
+    不进入待改名单。注意全局推荐库集合不随池序变，但 per-channel 推荐库
+    顺序会从 (b,a) 变为 (a,b)——这正是置顶后必须重算推荐对象的真场景。
+    """
+    frames_a = _can_frames_spec((0x100, 0))[0]
+    frames_b = _can_frames_spec((0x101, 0), (0x102, 0))[0]
+    frames_c = _can_frames_spec((0x103, 0))[0]
+    frames_d = _can_frames_spec((0x101, 0), (0x103, 0))[0]
+    _, rows1 = _can_frames_spec(
+        (0x100, 100), (0x101, 50), (0x102, 50), (0x103, 1),
+    )
+    dbc_a = write_dbc(tmp_path / "a.dbc", frames_a)
+    dbc_b = write_dbc(tmp_path / "b.dbc", frames_b)
+    dbc_c = write_dbc(tmp_path / "c.dbc", frames_c)
+    dbc_d = write_dbc(tmp_path / "d.dbc", frames_d)
+    t0 = 1_700_000_000.0
+    rows2 = []
+    i = 0
+    for can_id, weight in [(0x100, 6)]:
+        for _ in range(weight):
+            rows2.append({
+                "timestamp": t0 + i * 0.01, "channel": 1,
+                "can_id": can_id, "data": b"\x00" * 8,
+            })
+            i += 1
+    blf = write_blf(tmp_path / "lost_guard.blf", rows1 + rows2)
+    cfg = CanBindings.from_paths(
+        [str(dbc_b), str(dbc_a), str(dbc_d), str(dbc_c)],
+        by_channel={
+            0: (str(dbc_c), str(dbc_a)),
+            1: (str(dbc_a),),
+        },
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=list(cfg.pool), initial_cfg=cfg,
+    )
+    _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+    assert dlg._prescan_is_exact()
+    names = {
+        str(dbc_a): "a", str(dbc_b): "b", str(dbc_c): "c", str(dbc_d): "d",
+    }
+    got_names = [names[p] for p in dlg._recommendation.libraries]
+    got_channels = {
+        ch: (cr.libraries and [names[p] for p in cr.libraries], cr.covered_frames)
+        for ch, cr in dlg._recommendation.per_channel.items()
+    }
+    assert got_names == ["a", "b"], (got_names, got_channels)
+    rollups = dlg._channel_rollups()
+    assert rollups[0][0] == 101
+    assert rollups[1][0] == 6
+    return dlg, {
+        "a": str(dbc_a), "b": str(dbc_b), "c": str(dbc_c), "d": str(dbc_d),
+    }
+
+
+def test_lost_guard_refuses_write_with_tooltip_and_notice_receipt(
+        can_dialog_factory, qapp, tmp_path):
+    """第一守门先于覆盖总计比较：会丢已解 ID 的通道不可写入，且要有回执。"""
+    dlg, libs = _make_lost_guard_dialog(can_dialog_factory, tmp_path)
+    try:
+        rec = dlg._recommendation
+        # 防假红：这份自然推荐的总覆盖确实 200 > 101，只是 lost 拦下。
+        from src.data.can_db_recommend import project_channel_binding
+        proj = project_channel_binding(
+            0, dlg._prescan_counts, dlg._id_index(),
+            {libs["c"], libs["a"]}, {libs["a"], libs["b"]},
+        )
+        assert proj.lost == frozenset({(0x103, False)})
+        assert proj.gained == frozenset({(0x101, False), (0x102, False)})
+        assert proj.winner_changed == frozenset()
+        assert proj.after_covered_frames == 200 > 101
+        assert 0 in rec.per_channel and 1 in rec.per_channel
+        assert 1 not in dlg._pending_bind_channels(), "CAN2 推荐与现状相同"
+        # 新码：没有可写通道，按钮置灰；tooltip 有计数级 + 点名回执
+        assert dlg._pending_bind_channels() == []
+        assert dlg.bind_recommend_btn.isEnabled() is False
+        assert dlg.bind_recommend_btn.text() == "按推荐绑定"
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "另有 1 个通道因会丢失已解 ID 而未改动" in tip
+        assert "CAN1" in tip, "被守门拦下的通道要在 tooltip 点名"
+        assert "会丢失已解 ID" in tip
+        assert "因你手动改过绑定而保持不动" not in tip
+        before = dlg._bindings[0]
+        dlg._on_bind_recommendation()
+        assert dlg._bindings[0] == before, "有 lost 的推荐不得写入（哪怕总数增加）"
+        assert "已按推荐更新" not in dlg.notice.text(), "没写入不得报已写"
+        assert "未改动" in dlg.notice.text(), "直调拒写也需计数级回执"
+        assert dlg._bindings_touched == set(), "推荐拒绝不是手动改绑"
+        assert "CAN1" in dlg.recommend_channel.text(), "推荐行文案保持原样"
+        dlg._on_apply_recommendation()
+        assert [r.path for r in dlg.rows][:3] == [
+            libs["a"], libs["b"], libs["d"],
+        ]
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_manual_exclusion_has_distinct_tooltip_sentence(
+        can_dialog_factory, qapp, tmp_path):
+    """手动改过的通道与系统 lost 守门用不同字段/文案，不能混为一谈。"""
+    blf, dbc_full, dbc_extra, dbc_unused = _three_library_pool(tmp_path)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_full), str(dbc_extra), str(dbc_unused)],
+    )
+    try:
+        _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+        dlg._set_channel_binding(0, [str(dbc_extra)])
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "另有 1 个通道因你手动改过绑定而保持不动" in tip
+        assert "CAN1" in tip
+        assert "会丢失已解 ID" not in tip, "手动排除不得写成系统因 lost 拦下"
+        assert dlg.bind_recommend_btn.isEnabled(), "其它通道仍可写"
+        dlg.bind_recommend_btn.click()
+        notice = dlg.notice.text()
+        assert "已按推荐更新 CAN2" in notice
+        assert "CAN1" not in notice, "notice 不列 manual 排除的通道"
+        assert "另有 1 个通道因你手动改过绑定" not in notice, \
+            "notice 只回执守卫拒写，不写 manual 计数"
+        assert "会丢失已解 ID" not in notice
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def _gained_only_dialog(can_dialog_factory, tmp_path):
+    """未绑定→? 不：初始已绑 a，推荐 {a,b} 仅获得 ID 新定义，无丢无换胜者。"""
+    frames_a, _ = _can_frames_spec((0x102, 0), (0x103, 0))
+    frames_b, _ = _can_frames_spec((0x100, 0), (0x101, 0))
+    dbc_a = write_dbc(tmp_path / "gain_a.dbc", frames_a)
+    dbc_b = write_dbc(tmp_path / "gain_b.dbc", frames_b)
+    t0 = 1_700_000_000.0
+    rows = []
+    i = 0
+    for can_id, weight in [(0x100, 2), (0x101, 2), (0x103, 5)]:
+        for _ in range(weight):
+            rows.append({
+                "timestamp": t0 + i * 0.01, "channel": 0,
+                "can_id": can_id, "data": b"\x00" * 8,
+            })
+            i += 1
+    blf = write_blf(tmp_path / "gained_only.blf", rows)
+    cfg = CanBindings.from_paths(
+        [str(dbc_a), str(dbc_b)], by_channel={0: (str(dbc_a),)},
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=list(cfg.pool), initial_cfg=cfg,
+    )
+    _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+    assert dlg._prescan_is_exact()
+    return dlg, str(dbc_a), str(dbc_b)
+
+
+def test_gained_only_binding_warns_new_definitions_not_winner_change(
+        can_dialog_factory, qapp, tmp_path):
+    """仅 gained 时用「未匹配 ID 获得新定义」告警，不称作同 ID 胜者换了。"""
+    dlg, dbc_a, dbc_b = _gained_only_dialog(can_dialog_factory, tmp_path)
+    try:
+        rec = dlg._recommendation
+        assert rec.per_channel[0].libraries == (dbc_a, dbc_b)
+        assert rec.per_channel[0].covered_frames == 9
+        assert dlg._pending_bind_channels() == [0]
+        assert dlg.bind_recommend_btn.isEnabled()
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "未匹配 ID 获得新定义，解码结果可能随之改变" in tip
+        assert "新增定义：CAN1" in tip
+        assert "生效定义已变更" not in tip
+        dlg._on_bind_recommendation()
+        assert 0 not in dlg._bindings, "全池等价于未绑定"
+        notice = dlg.notice.text()
+        assert "已按推荐更新 CAN1 的通道绑定" in notice
+        assert "未匹配 ID 获得新定义，解码结果可能随之改变" in notice
+        assert "生效定义已变更" not in notice, "gained 不得说成同 ID 胜者换了"
+        assert "因会丢失已解 ID" not in notice
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def _unbound_to_limited_dialog(can_dialog_factory, tmp_path):
+    """未绑定全局池 → 限定到推荐库 b；全部 ID 保留、仅 0x101 胜者 a→b。"""
+    dbc_a = write_dbc(
+        tmp_path / "limit_a.dbc",
+        _can_frames_spec((0x100, 0), (0x101, 0), (0x102, 0))[0],
+    )
+    dbc_b = write_dbc(
+        tmp_path / "limit_b.dbc",
+        _can_frames_spec((0x101, 0), (0x103, 0), (0x104, 0))[0],
+    )
+    dbc_c = write_dbc(
+        tmp_path / "limit_c.dbc",
+        _can_frames_spec((0x100, 0), (0x104, 0))[0],
+    )
+    t0 = 1_700_000_000.0
+    rows = []
+    i = 0
+    for can_id, weight in [(0x101, 20), (0x103, 10), (0x104, 20)]:
+        for _ in range(weight):
+            rows.append({
+                "timestamp": t0 + i * 0.01, "channel": 0,
+                "can_id": can_id, "data": b"\x00" * 8,
+            })
+            i += 1
+    blf = write_blf(tmp_path / "limit.blf", rows)
+    dlg = can_dialog_factory(
+        data_file=str(blf),
+        initial_paths=[str(dbc_a), str(dbc_b), str(dbc_c)],
+    )
+    _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+    assert dlg._prescan_is_exact()
+    return dlg, str(dbc_a), str(dbc_b), str(dbc_c)
+
+
+def test_unbound_to_limited_all_ids_retained_is_allowed_and_warns_winner(
+        can_dialog_factory, qapp, tmp_path):
+    """收窄到推荐库但不丢任何已解 ID：允许写，按 winner_changed 告警。"""
+    dlg, dbc_a, dbc_b, dbc_c = _unbound_to_limited_dialog(
+        can_dialog_factory, tmp_path,
+    )
+    try:
+        rec = dlg._recommendation
+        assert rec.libraries == (dbc_b,)
+        assert rec.per_channel[0].libraries == (dbc_b,)
+        assert rec.per_channel[0].covered_frames == 50
+        assert dlg._channel_rollups()[0][0] == 50
+        assert dlg._pending_bind_channels() == [0], \
+            "全部 IDs 保留且仅胜者变化，不得被 lost 守卫误拒"
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "生效定义将变：CAN1" in tip
+        assert "同 ID 多库下 CAN1 的生效定义已变更，解码结果可能随之改变" in tip
+        assert "未匹配 ID 获得新定义" not in tip
+        assert "因会丢失已解 ID" not in tip
+        dlg._on_bind_recommendation()
+        assert dlg._bindings[0] == (dbc_b,)
+        notice = dlg.notice.text()
+        assert "已按推荐更新 CAN1 的通道绑定" in notice
+        assert "同 ID 多库下 CAN1 的生效定义已变更，解码结果可能随之改变" in notice
+        assert "未匹配 ID 获得新定义" not in notice
+        assert "因会丢失已解 ID" not in notice, "无拒写时不追加该句"
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def _mixed_lost_dialog(can_dialog_factory, tmp_path):
+    """CAN1（绑定 {b,a}）推荐 {c} 会丢 0x101×1；CAN2/3 无绑定收窄 {a,c}
+    保留全部 ID 仅胜者变化。新计划只写 CAN2/3，notice 带守卫计数回执。"""
+    dbc_a = write_dbc(
+        tmp_path / "mix_a.dbc",
+        _can_frames_spec(
+            (0x100, 0), (0x101, 0), (0x103, 0),
+        )[0],
+    )
+    dbc_b = write_dbc(
+        tmp_path / "mix_b.dbc",
+        _can_frames_spec((0x101, 0), (0x103, 0))[0],
+    )
+    dbc_c = write_dbc(
+        tmp_path / "mix_c.dbc",
+        _can_frames_spec((0x102, 0), (0x103, 0))[0],
+    )
+    t0 = 1_700_000_000.0
+    rows = []
+    i = 0
+    per_channel = {
+        0: [(0x101, 1), (0x102, 50), (0x103, 100)],
+        1: [(0x100, 5), (0x101, 1), (0x102, 5)],
+        2: [(0x100, 10), (0x101, 20), (0x102, 2), (0x103, 50)],
+    }
+    for channel, specs in per_channel.items():
+        for can_id, weight in specs:
+            for _ in range(weight):
+                rows.append({
+                    "timestamp": t0 + i * 0.01, "channel": channel,
+                    "can_id": can_id, "data": b"\x00" * 8,
+                })
+                i += 1
+    blf = write_blf(tmp_path / "mixed.blf", rows)
+    cfg = CanBindings.from_paths(
+        [str(dbc_c), str(dbc_b), str(dbc_a)],
+        by_channel={0: (str(dbc_b), str(dbc_a))},
+    )
+    dlg = can_dialog_factory(
+        data_file=str(blf), initial_paths=list(cfg.pool), initial_cfg=cfg,
+    )
+    _pump_until(dlg, lambda: dlg._prescan_state in ("done", "failed"))
+    assert dlg._prescan_is_exact()
+    return dlg, str(dbc_a), str(dbc_b), str(dbc_c)
+
+
+def test_mixed_writable_channels_notice_has_guard_count_receipt(
+        can_dialog_factory, qapp, tmp_path):
+    """有可写通道时按钮启用；被 lost 拦下的通道不进 notice 改写名单，只给
+    计数级回执；实际改写的 winner 告警只列真正写了的通道。"""
+    dlg, dbc_a, dbc_b, dbc_c = _mixed_lost_dialog(
+        can_dialog_factory, tmp_path,
+    )
+    try:
+        rec = dlg._recommendation
+        assert rec.libraries == (dbc_c, dbc_a)
+        assert rec.per_channel[0].libraries == (dbc_c,)
+        assert rec.per_channel[1].libraries == (dbc_a, dbc_c)
+        assert rec.per_channel[2].libraries == (dbc_a, dbc_c)
+        assert dlg._pending_bind_channels() == [1, 2], \
+            "待改只含真正会写的 CAN2/CAN3"
+        assert dlg.bind_recommend_btn.isEnabled()
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "另有 1 个通道因会丢失已解 ID 而未改动" in tip
+        assert "CAN1" in tip
+        assert "会丢失已解 ID" in tip
+        assert "按推荐绑定（CAN2、CAN3）" == dlg.bind_recommend_btn.text()
+        dlg._on_bind_recommendation()
+        assert dlg._bindings[0] == (dbc_b, dbc_a), "lost 的 CAN1 保持原绑定"
+        # wanted 按真实池序（c,b,a）排成 (c,a)，与 setter 的 allowed 顺序一致。
+        assert dlg._bindings.get(1) == (dbc_c, dbc_a)
+        assert dlg._bindings.get(2) == (dbc_c, dbc_a)
+        notice = dlg.notice.text()
+        assert "已按推荐更新 CAN2、CAN3 的通道绑定" in notice
+        assert "同 ID 多库下 CAN2、CAN3 的生效定义已变更，解码结果可能随之改变" in notice
+        assert "另有 1 个通道因会丢失已解 ID 而未改动" in notice
+        assert "CAN1" not in notice, "被守门拒写的 CAN1 不得算入已写/风险名单"
+        assert "已按推荐更新 CAN1" not in notice
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_pin_refreshes_recommendation_before_bind_guard_uses_it(
+        can_dialog_factory, qapp, tmp_path):
+    """真实顺序「先置顶 → 再绑定」：新推荐对象按新池序重算后才守门。"""
+    dlg, libs = _make_lost_guard_dialog(can_dialog_factory, tmp_path)
+    try:
+        stale = dlg._recommendation
+        stale_version = stale.per_channel[0].libraries
+        assert stale_version == (libs["b"], libs["a"])
+        dlg._on_apply_recommendation()
+        fresh = dlg._recommendation
+        assert fresh is not None and fresh is not stale, \
+            "置顶后必须 _refresh_recommendation 重算，而非只刷按钮"
+        assert [r.path for r in dlg.rows] == [
+            libs["a"], libs["b"], libs["d"], libs["c"],
+        ]
+        # 池序翻转为 [a,b,d,c] 后，新对象 CAN1 的推荐库顺序真的变了:
+        # (b,a) → (a,b)（贪心平手时先遇到 a），所以 tooltip/notice 必须对
+        # 新对象守门，而不能拿旧对象充数。
+        assert fresh.per_channel[0].libraries == (libs["a"], libs["b"])
+        assert fresh.per_channel[0].libraries != stale_version
+        assert 0 not in dlg._pending_bind_channels()
+        assert dlg._pending_bind_channels() == []
+        assert dlg.bind_recommend_btn.isEnabled() is False
+        tip = dlg.bind_recommend_btn.toolTip()
+        assert "另有 1 个通道因会丢失已解 ID 而未改动" in tip
+        assert "CAN1" in tip
+        before = dlg._bindings[0]
+        dlg._on_bind_recommendation()
+        assert dlg._bindings[0] == before
+        assert "已按推荐更新" not in dlg.notice.text()
+        # 把陈旧 rec 对象塞回：bind 入口开头重新刷新，不按陈旧对象写入。
+        dlg._recommendation = stale
+        dlg._on_bind_recommendation()
+        assert dlg._recommendation is not stale, "bind 入口开头同样重算推荐"
+        assert dlg._bindings[0] == before
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()

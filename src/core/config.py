@@ -473,6 +473,26 @@ BLF_TEXT_BIND_RECOMMEND = "已按推荐更新 {channels} 的通道绑定"
 BLF_TEXT_BIND_RECOMMEND_WINNER = (
     "同 ID 多库下 {channels} 的生效定义已变更，解码结果可能随之改变"
 )
+#: 绑定变更只给未匹配 ID 增加定义（没有丢已解 ID、也不是同 ID 换胜者）时的
+#: 准确风险文案；不得说成「同 ID 胜者换了」。
+BLF_TEXT_BIND_RECOMMEND_GAINED = (
+    "{channels} 的未匹配 ID 获得新定义，解码结果可能随之改变"
+)
+#: 推荐按钮 tooltip 的风险小标题（只列本次实际会写的通道）。
+BLF_TEXT_BIND_RECOMMEND_TIP_WINNER = "生效定义将变：{channels}"
+BLF_TEXT_BIND_RECOMMEND_TIP_GAINED = (
+    "新增定义：{channels}（未匹配 ID 获得新定义，解码结果可能随之改变）"
+)
+#: I-3：被「会丢失已解 ID」守门拦下的通道要计数级回执；tooltip 再点名。
+BLF_TEXT_BIND_RECOMMEND_GUARD = "另有 {count} 个通道因会丢失已解 ID 而未改动"
+BLF_TEXT_BIND_RECOMMEND_GUARD_NAMED = (
+    "另有 {count} 个通道因会丢失已解 ID 而未改动：{channels}（会丢失已解 ID）"
+)
+#: 与系统守门分开：这些是用户本次会话手动改过绑定、按既有承诺跳过。
+BLF_TEXT_BIND_RECOMMEND_MANUAL = "另有 {count} 个通道因你手动改过绑定而保持不动"
+BLF_TEXT_BIND_RECOMMEND_MANUAL_NAMED = (
+    "另有 {count} 个通道因你手动改过绑定而保持不动：{channels}"
+)
 # 两个按钮作用对象不同，名字必须把差别说出来：「置顶」只改库池顺序、
 # 不写绑定；「按推荐绑定」才写通道绑定。
 BLF_TEXT_BTN_PIN_RECOMMEND = "推荐库置顶"

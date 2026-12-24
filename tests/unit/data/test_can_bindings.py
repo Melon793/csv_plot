@@ -360,3 +360,207 @@ def test_load_yaml_empty_string_db_entry_is_dropped(tmp_path):
         tmp_path, "schema: canview/1\ndatabases: ['']\nchannels: {}\n"
     ))
     assert cfg.pool == ()
+
+
+# ---------------------------------------------------------------------------
+# P2-16：显式分类「整份不可用」与「局部降级/提示」——旧双元 API 保持不变
+# ---------------------------------------------------------------------------
+
+
+def _fatal_yaml_case(tmp_path, kind):
+    """返回 (配置文件路径, blf_path)；每种输入都在旧 load_yaml 下不抛。"""
+    if kind == "missing":
+        return str(tmp_path / "gone.canview.yaml"), None
+    if kind == "directory":
+        return str(tmp_path), None
+    if kind == "bad-yaml":
+        return _write_yaml(tmp_path, "::: [", "bad-yaml.yaml"), None
+    if kind == "deep":
+        return _write_yaml(tmp_path, "[" * 3000 + "]" * 3000, "deep.yaml"), None
+    if kind == "future-schema":
+        return _write_yaml(
+            tmp_path,
+            "schema: canview/9\ndatabases: [a.dbc]\nchannels: {}\n",
+            "future.yaml",
+        ), None
+    if kind == "non-utf8":
+        path = tmp_path / "gbk.yaml"
+        path.write_bytes(
+            "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n    alias: 动力\n"
+            .encode("gbk")
+        )
+        return str(path), None
+    if kind == "top-level-scalar":
+        return _write_yaml(tmp_path, "- a\n- b\n", "list.yaml"), None
+    if kind == "invalid-timestamp":
+        return _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: 2020-99-99\nchannels: {}\n",
+            "timestamp.yaml",
+        ), None
+    if kind == "huge-int":
+        return _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: " + "9" * 5000 + "\nchannels: {}\n",
+            "huge.yaml",
+        ), None
+    if kind == "bad-channel-zero":
+        return _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: []\nchannels:\n  '0': {}\n",
+            "zero.yaml",
+        ), None
+    if kind == "bad-channel-name":
+        return _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: []\nchannels:\n  x: {}\n",
+            "name.yaml",
+        ), None
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("kind", [
+    "missing",
+    "directory",
+    "bad-yaml",
+    "deep",
+    "future-schema",
+    "non-utf8",
+    "top-level-scalar",
+    "invalid-timestamp",
+    "huge-int",
+    "bad-channel-zero",
+    "bad-channel-name",
+])
+def test_load_yaml_for_apply_marks_whole_file_failures_fatal(tmp_path, kind):
+    from src.data.can_bindings import YamlApplyResult, load_yaml_for_apply
+
+    path, blf_path = _fatal_yaml_case(tmp_path, kind)
+    result = load_yaml_for_apply(path, blf_path)
+
+    assert isinstance(result, YamlApplyResult)
+    assert result.fatal is True
+    assert result.cfg == CanBindings.empty()
+    assert result.issues
+    # 旧双元 API 的签名/行为不变：仍然不抛，返回同一份分类结果。
+    cfg, issues = load_yaml(path, blf_path)
+    assert cfg == result.cfg
+    assert issues == result.issues
+
+
+def test_load_yaml_for_apply_unicode_error_is_not_reported_as_bad_scalar(tmp_path):
+    from src.data.can_bindings import load_yaml_for_apply
+
+    path, _ = _fatal_yaml_case(tmp_path, "non-utf8")
+    result = load_yaml_for_apply(path)
+    assert result.fatal is True
+    joined = "；".join(result.issues)
+    assert "UTF-8" in joined
+    assert "非法标量" not in joined
+
+
+@pytest.mark.parametrize("kind", [
+    "no-schema",
+    "alias-only",
+    "scalar-databases",
+    "scalar-channels",
+    "scalar-entry",
+    "channel-databases-scalar",
+    "bool-alias",
+    "missing-library",
+    "duplicate-and-outside",
+])
+def test_load_yaml_for_apply_keeps_soft_degradation_and_warnings_nonfatal(
+    tmp_path, kind,
+):
+    from src.data.can_bindings import load_yaml_for_apply
+
+    blf = tmp_path / "log.blf"
+    if kind == "no-schema":
+        path = _write_yaml(tmp_path, "databases: []\nchannels: {}\n")
+    elif kind == "alias-only":
+        path = _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n"
+            "    databases: []\n    alias: 动力\n",
+        )
+    elif kind == "scalar-databases":
+        path = _write_yaml(
+            tmp_path, "schema: canview/1\ndatabases: p.dbc\nchannels: {}\n",
+        )
+    elif kind == "scalar-channels":
+        path = _write_yaml(
+            tmp_path, "schema: canview/1\ndatabases: []\nchannels: abc\n",
+        )
+    elif kind == "scalar-entry":
+        path = _write_yaml(
+            tmp_path, "schema: canview/1\ndatabases: []\nchannels:\n  '1': oops\n",
+        )
+    elif kind == "channel-databases-scalar":
+        path = _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n"
+            "    databases: 0\n",
+        )
+    elif kind == "bool-alias":
+        path = _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases: []\nchannels:\n  '1':\n"
+            "    alias: yes\n",
+        )
+    elif kind == "missing-library":
+        missing = str(tmp_path / "not-there.dbc")
+        path = _write_yaml(
+            tmp_path,
+            f"schema: canview/1\ndatabases: [{missing}]\nchannels: {{}}\n",
+        )
+    else:
+        good = str(tmp_path / "good.dbc")
+        other = str(tmp_path / "other.dbc")
+        path = _write_yaml(
+            tmp_path,
+            "schema: canview/1\ndatabases:\n"
+            f"  - {good}\n  - {good}\n"
+            "channels:\n  '1':\n    databases:\n"
+            f"      - {other}\n",
+        )
+
+    result = load_yaml_for_apply(path, str(blf))
+    assert result.fatal is False
+    if kind != "alias-only":
+        assert result.issues, "降级/提示不能静默"
+    if kind == "alias-only":
+        assert result.cfg.pool == ()
+        assert result.cfg.alias == {0: "动力"}
+        assert result.cfg.by_channel == {}
+        assert result.issues == [], "合法别名-only 空池无错误"
+    elif kind == "missing-library":
+        assert result.cfg.pool == (str(tmp_path / "not-there.dbc"),)
+        assert any("数据库不存在" in s for s in result.issues)
+    elif kind == "duplicate-and-outside":
+        assert result.cfg.pool == (str(tmp_path / "good.dbc"),) * 2
+        assert any("重复" in s for s in result.issues)
+        assert any("池外" in s for s in result.issues)
+    else:
+        assert result.cfg.pool == ()
+    cfg, issues = load_yaml(path, str(blf))
+    assert cfg == result.cfg
+    assert issues == result.issues
+
+
+def test_load_yaml_for_apply_valid_roundtrip_is_clean_nonfatal(tmp_path):
+    from src.data.can_bindings import load_yaml_for_apply
+
+    (tmp_path / "p.dbc").write_text("", encoding="utf-8")
+    cfg = CanBindings.from_paths(
+        ["p.dbc"], by_channel={0: ["p.dbc"]}, alias={0: "动力"}
+    )
+    path = tmp_path / "ok.canview.yaml"
+    assert save_yaml(cfg, str(path)) == []
+    result = load_yaml_for_apply(str(path))
+    assert result.fatal is False
+    assert result.issues == []
+    resolved = str((tmp_path / "p.dbc").resolve())
+    assert result.cfg.pool == (resolved,)
+    assert result.cfg.by_channel == {0: (resolved,)}
+    assert result.cfg.alias == {0: "动力"}

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import dataclass
 from html import escape
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
@@ -56,6 +57,12 @@ from src.core.config import (
     BLF_TEXT_APPLY_RECOMMEND,
     BLF_TEXT_APPLY_RECOMMEND_ORDER,
     BLF_TEXT_BIND_RECOMMEND,
+    BLF_TEXT_BIND_RECOMMEND_GAINED,
+    BLF_TEXT_BIND_RECOMMEND_GUARD,
+    BLF_TEXT_BIND_RECOMMEND_GUARD_NAMED,
+    BLF_TEXT_BIND_RECOMMEND_MANUAL_NAMED,
+    BLF_TEXT_BIND_RECOMMEND_TIP_GAINED,
+    BLF_TEXT_BIND_RECOMMEND_TIP_WINNER,
     BLF_TEXT_BIND_RECOMMEND_WINNER,
     BLF_TEXT_BTN_BIND_RECOMMEND,
     BLF_TEXT_BTN_BIND_RECOMMEND_PENDING,
@@ -78,12 +85,17 @@ from src.data.can_bindings import (
     CanBindings,
     format_bus_channel,
     is_dir_writable,
-    load_yaml,
+    load_yaml_for_apply,
     save_yaml,
     sidecar_config_path,
 )
 from src.data.can_database import SUPPORTED_DB_EXTS, CanDatabaseSet, import_type_for
-from src.data.can_db_recommend import PoolRecommendation, recommend_pool
+from src.data.can_db_recommend import (
+    BindingProjection,
+    PoolRecommendation,
+    project_channel_binding,
+    recommend_pool,
+)
 from src.data.blf_loader import prescan_blf_frames
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
@@ -108,6 +120,28 @@ _STATUS_OK = ("✔ 已加载", BLF_DB_COLOR_OK)
 _STATUS_NO_FRAME = ("⚠ 无 CAN 报文", BLF_DB_COLOR_WARN)
 _STATUS_ERROR = ("✖ 解析失败: {reason}", BLF_DB_COLOR_ERROR)
 _STATUS_MISSING = ("✖ 文件不存在", BLF_DB_COLOR_ERROR)
+
+
+@dataclass(frozen=True)
+class RecommendationStep:
+    """「按推荐绑定」计划中的一步（计算完成即冻结，写入循环不重算）。"""
+
+    channel: int
+    wanted: tuple[str, ...]
+    before_allowed: frozenset[str]
+    after_allowed: frozenset[str]
+    projection: BindingProjection
+
+
+@dataclass(frozen=True)
+class _BindingPlan:
+    """一次推荐绑定计划：可写步骤 + 两类不改动名单（原因分开）。"""
+
+    steps: tuple[RecommendationStep, ...] = ()
+    #: 会丢失已解 ID、被第一守门拦下的通道（系统守门，非用户意图）。
+    guarded: tuple[RecommendationStep, ...] = ()
+    #: 用户本次会话手动改过绑定、按既有承诺保持不动的通道。
+    manual: tuple[int, ...] = ()
 
 
 class _Row:
@@ -1529,53 +1563,102 @@ class CanDatabaseSelectorDialog(QDialog):
         before_allowed: set[str],
         after_allowed: set[str],
     ) -> bool:
-        """绑定变更前后，该通道是否存在任一报文 ID 的解码胜者发生翻转。"""
-        index = self._id_index()
-        for (ch, aid, ext), _n in (self._prescan_counts or {}).items():
-            if ch != channel:
-                continue
-            defined = index.get((aid, bool(ext)), ())
-            before_winner = next((p for p in defined if p in before_allowed), None)
-            after_winner = next((p for p in defined if p in after_allowed), None)
-            if (
-                before_winner is not None
-                and after_winner is not None
-                and before_winner != after_winner
-            ):
-                return True
-        return False
+        """兼容薄包装：胜者是否翻转只读 :func:`project_channel_binding` 的投影。"""
+        return bool(
+            project_channel_binding(
+                channel,
+                self._prescan_counts or {},
+                self._id_index(),
+                before_allowed,
+                after_allowed,
+            ).winner_changed
+        )
 
-    def _pending_bind_channels(self) -> list[int]:
-        """「按推荐绑定」会改动的通道（采样态禁用；排除手动改过或会降覆盖率的）。"""
-        rec = self._recommendation
+    def _recommended_binding_plan(
+        self, rec: PoolRecommendation | None = None,
+    ) -> _BindingPlan:
+        """「按推荐绑定」的唯一判定：可写步骤 + 系统守门拒写 + 手动排除。
+
+        每个有推荐的通道按真实池序算 ``wanted``，按 ``_set_channel_binding``
+        的语义算 ``after_allowed``（全池等价未绑定 = 全局池），再用完整的
+        lost/gained/winner 投影判断。第一守门 ``lost`` 非空先于覆盖帧数比较：
+        即使总可解帧数不降或更高，也不能拿丢掉已解 ID 的推荐覆盖现状；旧有
+        ``wanted_cov < cur_cov`` 仍保留作陈旧/注入推荐不一致时的兜底。
+
+        ``guarded``（lost 守门）与 ``manual``（用户手动改过）是两个不同字段，
+        供 tooltip/notice 给出不同原因的计数级回执。
+        """
+        rec = self._recommendation if rec is None else rec
         if rec is None or not self._prescan_is_exact():
-            return []
+            # 采样态/无推荐不提供一键绑定，也不把采样禁用说成 lost/手动。
+            return _BindingPlan()
         pool_ids = self._pool_ids()
-        pool = set(pool_ids)
+        ordered_pool = tuple(pool_ids)
+        pool = set(ordered_pool)
+        if not pool:
+            return _BindingPlan()
+        counts = self._prescan_counts or {}
+        index = self._id_index()
         rollups = self._channel_rollups()
-        pending: list[int] = []
+        steps: list[RecommendationStep] = []
+        guarded: list[RecommendationStep] = []
+        manual: list[int] = []
         for channel, chan_rec in sorted(rec.per_channel.items()):
             if channel in self._bindings_touched:
+                # 既有承诺：本次会话用户自己改过的绑定，推荐永远不覆盖。
+                manual.append(channel)
                 continue
-            wanted = set(chan_rec.libraries) & pool
-            if not wanted:
+            wanted_set = set(chan_rec.libraries) & pool
+            if not wanted_set:
                 continue
-            current = self._binding_allowed(channel, pool_ids)
-            if wanted == current:
+            wanted = tuple(p for p in ordered_pool if p in wanted_set)
+            current_allowed = self._binding_allowed(channel, pool_ids)
+            # setter 把「全池」归一为未绑定（= 全局池），有效允许集合仍为全池。
+            after_allowed = (
+                frozenset(pool) if wanted_set == pool else frozenset(wanted)
+            )
+            if after_allowed == current_allowed:
+                continue  # 推荐与现状等价（want == current 的既有跳过）
+            projection = project_channel_binding(
+                channel, counts, index, current_allowed, after_allowed,
+            )
+            step = RecommendationStep(
+                channel=channel,
+                wanted=wanted,
+                before_allowed=frozenset(current_allowed),
+                after_allowed=after_allowed,
+                projection=projection,
+            )
+            if projection.lost:
+                # 第一守门：会丢已解 ID 就绝不写（总可解帧数不降/更高也不行）。
+                guarded.append(step)
                 continue
             cur_cov = rollups.get(channel, (0, 0, set(), set()))[0]
             wanted_cov = (
                 chan_rec.covered_frames
-                if wanted == set(chan_rec.libraries)
-                else self._channel_covered_frames(channel, wanted)
+                if wanted_set == set(chan_rec.libraries)
+                else self._channel_covered_frames(channel, wanted_set)
             )
             if wanted_cov < cur_cov:
+                # 覆盖不回退的保守兜底（陈旧/注入推荐与真实计数不一致时）。
                 continue
-            pending.append(channel)
-        return pending
+            steps.append(step)
+        return _BindingPlan(
+            steps=tuple(steps),
+            guarded=tuple(guarded),
+            manual=tuple(manual),
+        )
+
+    def _pending_bind_channels(
+        self, rec: PoolRecommendation | None = None,
+    ) -> list[int]:
+        """「按推荐绑定」真正会写的通道（消费同一计划：按钮/文案/入口共用）。"""
+        return [
+            step.channel for step in self._recommended_binding_plan(rec).steps
+        ]
 
     def _refresh_recommend_buttons(self) -> None:
-        """两个按钮：无推荐时置灰；「按推荐绑定」要写明它将改哪些通道。"""
+        """两个按钮：无推荐时置灰；「按推荐绑定」写明将改/不会改的通道。"""
         rec = self._recommendation
         movable = False
         if rec is not None and rec.libraries:
@@ -1589,7 +1672,8 @@ class CanDatabaseSelectorDialog(QDialog):
             current = [r.path for r in self._rows]
             movable = head != current[:len(head)]
         self.apply_recommend_btn.setEnabled(movable)
-        pending = self._pending_bind_channels()
+        plan = self._recommended_binding_plan(rec)
+        pending = [step.channel for step in plan.steps]
         self.bind_recommend_btn.setEnabled(bool(pending))
         self.bind_recommend_btn.setText(
             BLF_TEXT_BTN_BIND_RECOMMEND_PENDING.format(
@@ -1597,9 +1681,51 @@ class CanDatabaseSelectorDialog(QDialog):
             ) if pending else BLF_TEXT_BTN_BIND_RECOMMEND
         )
         if rec is not None and not self._prescan_is_exact():
-            self.bind_recommend_btn.setToolTip(BLF_TEXT_TIP_BIND_RECOMMEND_SAMPLED)
+            tip = BLF_TEXT_TIP_BIND_RECOMMEND_SAMPLED
         else:
-            self.bind_recommend_btn.setToolTip(BLF_TEXT_TIP_BIND_RECOMMEND)
+            tip = BLF_TEXT_TIP_BIND_RECOMMEND
+            # 风险只对本次真会写的步骤投影，绝不对被守门/手动排除的空喊。
+            winners = [
+                step.channel for step in plan.steps
+                if step.projection.winner_changed
+            ]
+            gained_only = [
+                step.channel for step in plan.steps
+                if step.projection.gained and not step.projection.winner_changed
+            ]
+            if winners:
+                names = "、".join(format_bus_channel(c) for c in winners)
+                tip += "\n" + BLF_TEXT_BIND_RECOMMEND_TIP_WINNER.format(
+                    channels=names,
+                )
+                tip += "\n" + BLF_TEXT_BIND_RECOMMEND_WINNER.format(
+                    channels=names,
+                )
+            if gained_only:
+                names = "、".join(
+                    format_bus_channel(c) for c in gained_only
+                )
+                tip += "\n" + BLF_TEXT_BIND_RECOMMEND_TIP_GAINED.format(
+                    channels=names,
+                )
+            # r3 I-3：被 lost 守门拦下 / 被用户手动排除都要有计数级回执，
+            # 且理由与名单分开（系统守门 ≠ 用户意图）。
+            if plan.guarded:
+                tip += "\n" + BLF_TEXT_BIND_RECOMMEND_GUARD_NAMED.format(
+                    count=len(plan.guarded),
+                    channels="、".join(
+                        format_bus_channel(step.channel)
+                        for step in plan.guarded
+                    ),
+                )
+            if plan.manual:
+                tip += "\n" + BLF_TEXT_BIND_RECOMMEND_MANUAL_NAMED.format(
+                    count=len(plan.manual),
+                    channels="、".join(
+                        format_bus_channel(c) for c in plan.manual
+                    ),
+                )
+        self.bind_recommend_btn.setToolTip(tip)
 
     def _on_apply_recommendation(self) -> None:
         """把推荐涉及的库置顶。**只增不减**：不删库、不新增用户没加过的库、
@@ -1627,48 +1753,60 @@ class CanDatabaseSelectorDialog(QDialog):
         # 顺序现在是推荐给的，不再是用户手工排的：清掉标记，下一次置顶不该
         # 再提「会改写你手动调整过的顺序」。
         self._user_edited = False
-        self._refresh_recommend_buttons()
+        # 置顶改变了池顺序 → 按通道推荐（贪心平手顺序/胜者）必须按新池重算，
+        # 不能只刷按钮而把旧 rec 对象留成后续「按推荐绑定」的判断依据。
+        self._refresh_recommendation()
 
     def _on_bind_recommendation(self) -> None:
-        """把按通道推荐写进绑定。只写本次会话**没手动改过**的通道。"""
+        """把按通道推荐写进绑定：先重算推荐并冻结计划，再逐项写。"""
+        self._refresh_recommendation()
         rec = self._recommendation
-        if rec is None:
+        if rec is None or not self._prescan_is_exact():
             return
-        pool_ids = self._pool_ids()
-        pool = self._pool_paths()
+        # 冻结：每项的 wanted / before/after allowed / 完整 projection 已算好。
+        # setter 内部的 _refresh_recommendation 会更新展示对象，但不会改变
+        # 本列表已选中的步骤或风险归类；写入循环不重新调用计划函数选下一项。
+        plan = self._recommended_binding_plan(rec)
         changed: list[int] = []
         winner_changed: list[int] = []
-        for channel in self._pending_bind_channels():
-            chan_rec = rec.per_channel.get(channel)
-            if chan_rec is None:
-                continue
-            wanted = [p for p in pool if p in set(chan_rec.libraries)]
-            if not wanted:
-                continue
-            before_allowed = self._binding_allowed(channel, pool_ids)
+        gained_only: list[int] = []
+        for step in plan.steps:
+            channel = step.channel
             before = self._bindings.get(channel)
             # touched=False：这条绑定是推荐写的，不算「用户手动改过」，
             # 否则下一次「按推荐绑定」会把自己写的绑定当成用户的意图而跳过。
-            self._set_channel_binding(channel, wanted, rebuild=False,
+            self._set_channel_binding(channel, step.wanted, rebuild=False,
                                       touched=False)
             if self._bindings.get(channel) != before:
                 changed.append(channel)
-                after_allowed = self._binding_allowed(channel, pool_ids)
-                if self._binding_changes_winner(
-                    channel, before_allowed, after_allowed
-                ):
+                projection = step.projection
+                if projection.winner_changed:
                     winner_changed.append(channel)
+                elif projection.gained:
+                    gained_only.append(channel)
+        escaped = lambda channels: "、".join(  # noqa: E731
+            escape(format_bus_channel(c)) for c in channels
+        )
         if changed:
             notice = BLF_TEXT_BIND_RECOMMEND.format(
-                channels="、".join(format_bus_channel(c) for c in changed)
+                channels=escaped(changed)
             )
             if winner_changed:
                 notice += "；" + BLF_TEXT_BIND_RECOMMEND_WINNER.format(
-                    channels="、".join(format_bus_channel(c) for c in winner_changed)
+                    channels=escaped(winner_changed)
+                )
+            if gained_only:
+                notice += "；" + BLF_TEXT_BIND_RECOMMEND_GAINED.format(
+                    channels=escaped(gained_only)
                 )
             self._append_notice(notice)
+        # r3 I-3：守卫拒写要有计数级回执；不列名、绝不称作已写。
+        if plan.guarded:
+            self._append_notice(
+                BLF_TEXT_BIND_RECOMMEND_GUARD.format(count=len(plan.guarded))
+            )
         self._rebuild_channel_table()
-        # 绑定变了：小通道提示的 gap/risky 要按新绑定重算
+        # 绑定变了：推荐与按钮/tooltip 最终都要按写后的真实状态重算。
         self._refresh_recommendation()
 
     def _recommend_pool_text(self, rec: PoolRecommendation) -> str:
@@ -2116,7 +2254,15 @@ class CanDatabaseSelectorDialog(QDialog):
         )
         if not path:
             return
-        cfg, issues = load_yaml(path, self._data_file)
+        result = load_yaml_for_apply(path, self._data_file)
+        if result.fatal:
+            # 整份不可用：只换提示，不拿空/坏 cfg 覆盖当前绑定、别名、行序或预扫状态。
+            self.set_notice(
+                "载入配置失败，当前配置未变："
+                + "；".join(escape(i) for i in result.issues)
+            )
+            return
+        cfg, issues = result.cfg, result.issues
         if cfg.pool:
             self.add_paths(cfg.pool)
             # P1-3（第 5 轮）：YAML 有序池 = 分享者的优先级意图。add_paths 只
@@ -2149,7 +2295,10 @@ class CanDatabaseSelectorDialog(QDialog):
         self._refresh_recommendation()
         message = f"已载入配置：{escape(os.path.basename(path))}"
         if issues:
-            message += "<br>" + "；".join(escape(i) for i in issues)
+            message += (
+                "<br>以下问题被忽略或提示："
+                + "；".join(escape(i) for i in issues)
+            )
         self._append_notice(message)
 
     def get_result_config(self) -> CanBindings:
