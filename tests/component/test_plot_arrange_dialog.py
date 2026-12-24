@@ -7,10 +7,14 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QDialog
 
-from src.core.plot_arrange_model import can_commit, ordered_ids
+from src.core.plot_arrange_model import (
+    can_commit,
+    ordered_ids,
+    seat_visible,
+)
 from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
 from src.ui.widgets.plot_page import PlotPage
-from tests.fixtures.waits import flush_deferred_deletes
+from tests.fixtures.waits import flush_deferred_deletes, settle
 
 
 class _FakeButton:
@@ -1604,6 +1608,122 @@ def test_backfill_respects_show_hidden_and_keeps_receipt_text(qapp, app_settings
         # 重置回执不被覆盖
         dlg._on_reset()
         assert "已重置" in dlg._status.text()
+    finally:
+        dlg.deleteLater()
+        page.dispose()
+        flush_deferred_deletes()
+
+
+def _open_hidden_occupied_dialog():
+    """真页 2×3、可见 2×2：隐藏 seat2 有图、可见 seat1 有洞、托盘 2 图。
+
+    六条真曲线先全部落格，再由对话框自身的模型状态布置成要验证的
+    可见洞/隐藏已占/托盘待填组合（token 集不变，结构校验仍成立）。
+    """
+    page = PlotPage(
+        parent=None, title="页1", rows_max=2, cols_max=3,
+        rows_current=2, cols_current=2,
+    )
+    page.services = _FakeServices()
+    page.build_matrix(2, 3)
+    for index, name in enumerate(("a", "b", "c", "d", "e", "f")):
+        _set_curves(page.plot_widgets[index], [name])
+    dlg = PlotArrangeDialog([page], current_page=page)
+    state = dlg.result_state()
+    model_page = state.pages[0]
+    assert (model_page.rows, model_page.cols) == (2, 3)
+    assert (model_page.vis_rows, model_page.vis_cols) == (2, 2)
+    occupied = list(model_page.cells)
+    assert all(occupied) and len(occupied) == 6
+    # seat0/3/4 是可见图，seat2 是隐藏图；seat1(可见) 与 seat5(隐藏) 留空，
+    # 被移出的两张进托盘。隐藏 seat2 在收起时不应显示，但必须始终原样保留。
+    model_page.cells = [
+        occupied[0], None, occupied[2], occupied[3], occupied[4], None,
+    ]
+    state.tray = [occupied[1], occupied[5]]
+    dlg._refresh(animate=False)
+    return dlg, page, occupied
+
+
+def test_backfill_button_enabled_for_visible_hole_with_hidden_plots(
+    qapp, app_settings,
+):
+    """P2-14 红测：隐藏有图不占可见区的空位额度；按钮可回填、tooltip 不假满。"""
+    app_settings.set_arrange_show_hidden(False)
+    dlg, page, _tokens = _open_hidden_occupied_dialog()
+    try:
+        model_page = dlg.current_page_state()
+        assert dlg.show_hidden() is False
+        assert seat_visible(model_page, 2) is False
+        assert model_page.cells[2] is not None, "前置：隐藏区已有一张图"
+        assert model_page.cells[1] is None, "前置：可见区有真实空位"
+        assert dlg.result_state().tray
+        assert dlg._btn_backfill.isEnabled() is True
+        assert "已满" not in dlg._btn_backfill.toolTip()
+    finally:
+        dlg.deleteLater()
+        page.dispose()
+        flush_deferred_deletes()
+
+
+def test_backfill_fills_true_visible_hole_then_only_hidden_when_expanded(
+    qapp, app_settings,
+):
+    """P2-14 红测：收起只填可见洞；满后直调说已满且不动；展开才入隐藏洞。"""
+    app_settings.set_arrange_show_hidden(False)
+    dlg, page, occupied = _open_hidden_occupied_dialog()
+    try:
+        state = dlg.result_state()
+        model_page = dlg.current_page_state()
+        hidden_token = occupied[2]
+        tray_first, tray_second = state.tray
+        assert set(dlg._board.icons) == {occupied[0], occupied[3], occupied[4]}
+        assert set(dlg._tray_panel.chips) == {tray_first, tray_second}
+
+        # 真实按钮点击：仅填可见 seat1，不把隐藏图/其他图前移。
+        dlg._btn_backfill.click()
+        settle()
+        assert model_page.cells == [
+            occupied[0], tray_first, hidden_token,
+            occupied[3], occupied[4], None,
+        ]
+        assert state.tray == [tray_second]
+        assert "已回填 1 个" in dlg._status.text()
+        assert "到「页1」空位" in dlg._status.text()
+        assert set(dlg._board.icons) == {
+            occupied[0], tray_first, occupied[3], occupied[4],
+        }
+        assert hidden_token not in dlg._board.icons
+        assert set(dlg._tray_panel.chips) == {tray_second}
+
+        # 可见位已经填满、托盘还有图、隐藏 seat5 仍空：按钮禁用且提示真实。
+        assert dlg._btn_backfill.isEnabled() is False
+        assert "可见区已满" in dlg._btn_backfill.toolTip()
+        before = list(model_page.cells)
+        dlg._on_backfill()
+        assert model_page.cells == before
+        assert state.tray == [tray_second]
+        assert "可见区已满" in dlg._status.text()
+        assert "已回填" not in dlg._status.text()
+        assert model_page.cells[5] is None
+
+        # 展开隐藏区：剩余托盘只入隐藏 seat5，已有隐藏图留在 seat2。
+        dlg._show_hidden_box.setChecked(True)
+        assert dlg.show_hidden() is True
+        assert dlg._btn_backfill.isEnabled() is True
+        assert dlg._btn_backfill.toolTip() == ""
+        dlg._btn_backfill.click()
+        settle()
+        assert model_page.cells == [
+            occupied[0], tray_first, hidden_token,
+            occupied[3], occupied[4], tray_second,
+        ]
+        assert state.tray == []
+        assert "已回填 1 个" in dlg._status.text()
+        assert dlg._btn_backfill.isEnabled() is False
+        assert dlg._btn_backfill.toolTip() == ""
+        assert set(dlg._board.icons) == set(occupied)
+        assert dlg._tray_panel.chips == {}
     finally:
         dlg.deleteLater()
         page.dispose()

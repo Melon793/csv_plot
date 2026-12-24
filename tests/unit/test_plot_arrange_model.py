@@ -551,3 +551,167 @@ def test_target_seats_single_and_empty():
                           anchor="missing", bounds=(2, 2))
     assert result2["ok"] is False
     assert result2["target_seats"] == []
+
+
+# --------------------------------------------------------------------------
+# P2-14：回填只写入按可见区优先序找到的真实空位，不压缩/搬动已有图
+# --------------------------------------------------------------------------
+def test_visible_and_backfill_seats_return_true_holes_in_reading_order():
+    """短 cells 的缺失尾格视作空位；纯查询不改页面。"""
+    from src.core.plot_arrange_model import backfill_seats, visible_seats
+
+    page = PageState(
+        "页", rows=2, cols=3, vis_rows=2, vis_cols=2,
+        cells=["a", None, "h", "b", None],
+    )
+    before = list(page.cells)
+    assert order_of(page) == [0, 1, 3, 4, 2, 5]
+    assert visible_seats(page) == [0, 1, 3, 4]
+    assert backfill_seats(page, allow_hidden=False) == [1, 4]
+    assert backfill_seats(page, allow_hidden=True) == [1, 4, 5]
+    assert page.cells == before
+
+    # 短 cells 完全不越界：缺失的可见/隐藏格都算空，已占的 seat0/3 不算。
+    short = PageState("短页", rows=2, cols=3, vis_rows=2, vis_cols=2,
+                      cells=["a"])
+    assert visible_seats(short) == [0, 1, 3, 4]
+    assert backfill_seats(short, allow_hidden=False) == [1, 3, 4]
+    assert backfill_seats(short, allow_hidden=True) == [1, 3, 4, 2, 5]
+    assert short.cells == ["a"]
+
+    # 已建=可见的页也可以有非末尾空位；零列不可见。
+    plain = PageState("页", rows=2, cols=2, vis_rows=2, vis_cols=2,
+                      cells=["a", None, "b", None])
+    assert visible_seats(plain) == [0, 1, 2, 3]
+    assert backfill_seats(plain, allow_hidden=True) == [1, 3]
+    zero_cols = PageState("空列", rows=2, cols=0, vis_rows=2, vis_cols=0,
+                          cells=[])
+    assert visible_seats(zero_cols) == []
+    assert backfill_seats(zero_cols, allow_hidden=True) == []
+
+
+def test_backfill_fills_visible_hole_when_hidden_zone_already_holds_plots():
+    """P2-14 红测：隐藏有图、可见有洞时旧码按总数判满而不填且重排。"""
+    page = PageState(
+        "页", rows=2, cols=3, vis_rows=2, vis_cols=2,
+        cells=["a", None, "h", "b", "c", "d"],
+    )
+    state = ArrangeState([page], ["x", "y", "z"])
+    assert backfill(state, 0) == 1
+    assert page.cells == ["a", "x", "h", "b", "c", "d"]
+    assert state.tray == ["y", "z"]
+    assert can_commit(state) is False
+
+    # 第二次没有可见空位：返回 0，不改图位也不动托盘。
+    before = list(page.cells)
+    assert backfill(state, 0) == 0
+    assert page.cells == before
+    assert state.tray == ["y", "z"]
+
+
+def test_backfill_hidden_zone_only_when_revealed_and_only_true_holes():
+    """展开后先可见后隐藏；隐藏已占的 seat2 保留，只补 seat5。"""
+    page = PageState(
+        "页", rows=2, cols=3, vis_rows=2, vis_cols=2,
+        cells=["a", None, "h", "b", "c", None],
+    )
+    state = ArrangeState([page], ["x", "y", "z"])
+    assert backfill(state, 0) == 1
+    assert page.cells == ["a", "x", "h", "b", "c", None]
+    assert state.tray == ["y", "z"]
+    assert backfill(state, 0) == 0
+    assert page.cells == ["a", "x", "h", "b", "c", None]
+    assert state.tray == ["y", "z"]
+
+    assert backfill(state, 0, allow_hidden=True) == 1
+    assert page.cells == ["a", "x", "h", "b", "c", "y"]
+    assert state.tray == ["z"]
+    assert can_commit(state) is False
+
+
+def test_backfill_hidden_reading_order_and_multiple_visible_holes():
+    """3×3 可见 2×2：可见洞按 order 填完，再填隐藏 L 形；已有图原样。"""
+    page = PageState(
+        "页", rows=3, cols=3, vis_rows=2, vis_cols=2,
+        cells=["a", None, None, "b", None, None, None, None, None],
+    )
+    state = ArrangeState([page], [f"v{i}" for i in range(1, 7)])
+    assert backfill(state, 0) == 2
+    assert page.cells == ["a", "v1", None, "b", "v2", None, None, None, None]
+    assert state.tray == ["v3", "v4", "v5", "v6"]
+
+    assert backfill(state, 0, allow_hidden=True) == 4
+    assert page.cells == [
+        "a", "v1", "v3", "b", "v2", "v4", "v5", "v6", None,
+    ]
+    assert state.tray == []
+    assert can_commit(state) is True
+
+
+def test_backfill_does_not_pull_occupied_plots_forward_when_tray_is_scarce():
+    """不压缩回归：1 个托盘图只补阅读序第一个空位，已有图与其余空位不动。"""
+    page = PageState("页", rows=2, cols=2, vis_rows=2, vis_cols=2,
+                     cells=["a", None, "b", None])
+    state = ArrangeState([page], ["x"])
+    assert backfill(state, 0) == 1
+    assert page.cells == ["a", "x", "b", None]
+    assert state.tray == []
+    assert can_commit(state) is True
+
+    # 默认不填隐藏空格，即使托盘还有图也不压缩已有图。
+    page2 = PageState(
+        "页", rows=2, cols=3, vis_rows=1, vis_cols=2,
+        cells=["a", None, "h", "b", None, None],
+    )
+    state2 = ArrangeState([page2], ["x", "y"])
+    assert backfill(state2, 0) == 1
+    assert page2.cells == ["a", "x", "h", "b", None, None]
+    assert state2.tray == ["y"]
+    assert backfill(state2, 0, allow_hidden=True) == 1
+    # 隐藏区阅读序是 seat2/3/4/5；seat3 已有图不动，首个隐藏空位是 seat4。
+    assert page2.cells == ["a", "x", "h", "b", "y", None]
+    assert state2.tray == []
+
+
+def test_backfill_no_tray_or_no_holes_is_noop():
+    """托盘空时 0 且不压缩；托盘有图但无候选也不改任何格位。"""
+    sparse = PageState("页", rows=2, cols=2, vis_rows=2, vis_cols=2,
+                       cells=["a", None, "b", None])
+    state = ArrangeState([sparse], [])
+    before = list(sparse.cells)
+    assert backfill(state, 0) == 0
+    assert sparse.cells == before == ["a", None, "b", None]
+    assert state.tray == []
+    assert can_commit(state) is True
+
+    full = PageState("满页", rows=2, cols=2, vis_rows=2, vis_cols=2,
+                     cells=["a", None, "b", None])
+    state_full = ArrangeState([full], ["x", "y"])
+    assert backfill(state_full, 0, allow_hidden=True) == 2
+    assert full.cells == ["a", "x", "b", "y"]
+    assert state_full.tray == []
+    before_full = list(full.cells)
+    assert backfill(state_full, 0, allow_hidden=True) == 0
+    assert full.cells == before_full
+    assert state_full.tray == []
+    assert can_commit(state_full) is True
+
+
+def test_backfill_normalizes_short_and_overlong_cells_before_filling():
+    """入口正规化：短补 None 后按真实空位写；超长截到 total，非空不动。"""
+    short = PageState("短页", rows=2, cols=3, vis_rows=2, vis_cols=2,
+                      cells=["a"])
+    state = ArrangeState([short], ["x", "y", "z", "w", "v"])
+    assert backfill(state, 0) == 3
+    assert short.cells == ["a", "x", None, "y", "z", None]
+    assert state.tray == ["w", "v"]
+    assert backfill(state, 0, allow_hidden=True) == 2
+    assert short.cells == ["a", "x", "w", "y", "z", "v"]
+    assert state.tray == []
+
+    overlong = PageState("长页", rows=2, cols=2, vis_rows=2, vis_cols=2,
+                         cells=["a", None, "b", None, "stale1", "stale2"])
+    state2 = ArrangeState([overlong], ["x"])
+    assert backfill(state2, 0) == 1
+    assert overlong.cells == ["a", "x", "b", None]
+    assert state2.tray == []

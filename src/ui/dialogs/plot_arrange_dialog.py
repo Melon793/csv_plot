@@ -45,6 +45,7 @@ from src.core.plot_arrange_model import (
     PageState,
     ArrangeState,
     backfill,
+    backfill_seats,
     can_commit,
     clone_state,
     insert_from_tray,
@@ -1138,23 +1139,22 @@ class PlotArrangeDialog(QDialog):
                 f"等候区还有 {len(self._state.tray)} 个图未安置 —— 全部拖回格子后才能确定"
             )
         page = self.current_page_state()
-        total_slots = page.rows * page.cols
-        backfill_limit = (
-            total_slots
-            if self.show_hidden()
-            else min(max(0, page.vis_rows * page.vis_cols), total_slots)
+        allow_hidden = self.show_hidden()
+        has_visible_holes = bool(backfill_seats(page, allow_hidden=False))
+        has_any_holes = bool(backfill_seats(page, allow_hidden=True))
+        can_backfill = bool(self._state.tray) and bool(
+            backfill_seats(page, allow_hidden=allow_hidden)
         )
-        used = len(ordered_ids(page))
-        can_backfill = bool(self._state.tray) and used < backfill_limit
         self._btn_backfill.setEnabled(can_backfill)
         if (
             bool(self._state.tray)
             and not can_backfill
-            and used < total_slots
-            and not self.show_hidden()
+            and not allow_hidden
+            and not has_visible_holes
+            and has_any_holes
         ):
             self._btn_backfill.setToolTip(
-                "本页可见区已满；切换页面或勾选「显示隐藏区」后可回填到隐藏格"
+                "本页可见区已满；可切换页面或勾选「显示隐藏区」后回填到隐藏格"
             )
         else:
             self._btn_backfill.setToolTip("")
@@ -1608,13 +1608,18 @@ class PlotArrangeDialog(QDialog):
         placed = backfill(self._state, self._page_index, allow_hidden=allow_hidden)
         page = self.current_page_state()
         if placed:
-            msg = f"已回填 {placed} 个到「{page.title}」末尾空位"
+            msg = f"已回填 {placed} 个到「{page.title}」空位"
         elif (
             self._state.tray
             and not allow_hidden
-            and len(ordered_ids(page)) < page.rows * page.cols
+            and not backfill_seats(page, allow_hidden=False)
         ):
-            msg = "本页可见区已满；可切换页面或勾选「显示隐藏区」后回填"
+            if backfill_seats(page, allow_hidden=True):
+                msg = (
+                    "本页可见区已满；可切换页面或勾选「显示隐藏区」后回填到隐藏格"
+                )
+            else:
+                msg = "本页可见区已满且没有可回填的隐藏空位"
         else:
             msg = "本页没有空位或等候区为空"
         self._refresh(animate=True, status_text=msg)
