@@ -336,6 +336,7 @@ class PlotAddCoordinator(QObject):
         self._next_request_id = 1
         self._next_job_id = 1
         self._stopping = False
+        self._committing = False
         self._shutdown_complete = False
 
     # ------------------------------------------------------------------
@@ -449,6 +450,7 @@ class PlotAddCoordinator(QObject):
             return SubmitResult(False, "rejected_stale", pending_count=pending_count)
         if (
             getattr(self._mw, "_is_being_destroyed", False)
+            or getattr(self._mw, "_is_loading_new_data", False)
             or plot_widget is None
             or not widget_alive(plot_widget)
         ):
@@ -564,7 +566,8 @@ class PlotAddCoordinator(QObject):
         )
         # P2-01：登记任何 pending/queue 之前先确保有可提交任务的已启动 worker。
         # 启动失败时零残留返回 rejected_worker，不写 pending/不发信号/不派发。
-        if self._worker is None and self._ensure_worker() is None:
+        # B-6：每次 submit 都复查缓存 worker 活性，避免线程意外退出后继续入队。
+        if self._ensure_worker() is None:
             return SubmitResult(
                 False,
                 "rejected_worker",
@@ -610,6 +613,30 @@ class PlotAddCoordinator(QObject):
     # worker 管理与派发
     # ------------------------------------------------------------------
 
+    def _reap_dead_worker(self, worker: PlotAddWorker) -> None:
+        if self._worker is worker:
+            self._worker = None
+        if worker not in self._failed_workers:
+            self._failed_workers.append(worker)
+
+    def _on_worker_finished(self) -> None:
+        if self._stopping:
+            return
+        worker = self._worker
+        if worker is None:
+            return
+        sender = self.sender()
+        if sender is not None and sender is not worker:
+            return
+        try:
+            if worker.isRunning():
+                return
+        except RuntimeError:
+            pass
+        self._reap_dead_worker(worker)
+        logger.warning("绘图添加读取线程意外退出，正在清理未完成请求")
+        self._abort_unserved_requests()
+
     def _ensure_worker(self) -> PlotAddWorker | None:
         """惰性创建并启动唯一读取线程；返回真正已启动的 worker 或 None。
 
@@ -622,7 +649,18 @@ class PlotAddCoordinator(QObject):
         if self._stopping:
             return None
         if self._worker is not None:
-            return self._worker
+            try:
+                alive = bool(self._worker.isRunning())
+            except RuntimeError:
+                alive = False
+            if alive:
+                return self._worker
+            dead = self._worker
+            had_inflight = self._inflight_job is not None
+            self._reap_dead_worker(dead)
+            logger.warning("绘图添加读取线程已停止运行，重建新线程")
+            if had_inflight:
+                self._abort_unserved_requests()
         worker = None
         start_failed = False
         try:
@@ -632,6 +670,9 @@ class PlotAddCoordinator(QObject):
             )
             worker.loader_closed.connect(
                 self._on_loader_closed, Qt.ConnectionType.QueuedConnection
+            )
+            worker.finished.connect(
+                self._on_worker_finished, Qt.ConnectionType.QueuedConnection
             )
             worker.start()
         except Exception:
@@ -675,7 +716,7 @@ class PlotAddCoordinator(QObject):
             req.cached_y_map.clear()
 
     def _dispatch_next(self) -> None:
-        if self._stopping or self._inflight_job is not None:
+        if self._stopping or self._committing or self._inflight_job is not None:
             return
         if self._active_request is None:
             if not self._job_queue:
@@ -741,7 +782,10 @@ class PlotAddCoordinator(QObject):
     def _request_is_live(self, req: _AddRequest) -> bool:
         if req.cancelled or self._stopping:
             return False
-        if getattr(self._mw, "_is_being_destroyed", False):
+        if (
+            getattr(self._mw, "_is_being_destroyed", False)
+            or getattr(self._mw, "_is_loading_new_data", False)
+        ):
             return False
         plot = req.plot_ref()
         if plot is None or not widget_alive(plot):
@@ -807,29 +851,38 @@ class PlotAddCoordinator(QObject):
 
         plot = req.plot_ref()
         is_last = req.chunk_index >= len(req.chunks) - 1
+        self._committing = True
+        commit_failed = False
+        should_end = False
         try:
-            succeeded = self._commit_chunk(
-                req, plot, result, chunk_names, is_last
-            )
-        except Exception:
-            logger.warning("异步添加变量提交失败", exc_info=True)
-            req.cancelled = True
-            req.cancel_event.set()
-            self._remove_pending_for_request(req, req.var_names)
+            try:
+                succeeded = self._commit_chunk(
+                    req, plot, result, chunk_names, is_last
+                )
+            except Exception:
+                commit_failed = True
+                logger.warning("异步添加变量提交失败", exc_info=True)
+                req.cancelled = True
+                req.cancel_event.set()
+                self._remove_pending_for_request(req, req.var_names)
+                should_end = True
+            if not commit_failed:
+                for name in chunk_names:
+                    req.cached_y_map.pop(name, None)
+                # 仅本块真正成功的名字交给统一收口：原请求者 mark_added 至多一次，
+                # 其它同 plot 活编辑器只清 pending/刷样式；之前块已通知的不会重复标。
+                self._remove_pending_for_request(
+                    req, chunk_names, succeeded_names=succeeded
+                )
+                if req.cancelled or is_last:
+                    should_end = True
+                else:
+                    req.chunk_index += 1
+        finally:
+            self._committing = False
+        if should_end:
             self._end_active_request(req, dispatch=True)
-            return
-
-        for name in chunk_names:
-            req.cached_y_map.pop(name, None)
-        # 仅本块真正成功的名字交给统一收口：原请求者 mark_added 至多一次，
-        # 其它同 plot 活编辑器只清 pending/刷样式；之前块已通知的不会重复标。
-        self._remove_pending_for_request(
-            req, chunk_names, succeeded_names=succeeded
-        )
-        if is_last:
-            self._end_active_request(req, dispatch=True)
-        else:
-            req.chunk_index += 1
+        elif not self._stopping:
             self._dispatch_next()
 
     # ------------------------------------------------------------------
@@ -1188,9 +1241,21 @@ class PlotAddCoordinator(QObject):
             self._remove_pending_for_request(req, req.var_names)
             req.cached_y_map.clear()
         # 兜底清掉匹配 plot 但已无主请求的残留 pending（含编辑器标记）
-        if active is not None and active.cancelled and self._inflight_job is None and not self._stopping:
+        if (
+            active is not None
+            and active.cancelled
+            and self._inflight_job is None
+            and not self._committing
+            and not self._stopping
+        ):
             self._end_active_request(active, dispatch=True)
-        elif active is None and not self._stopping and self._job_queue and self._inflight_job is None:
+        elif (
+            active is None
+            and not self._stopping
+            and not self._committing
+            and self._job_queue
+            and self._inflight_job is None
+        ):
             self._dispatch_next()
 
     def cancel_pending(self, plot_widget=None, request_id: int | None = None) -> None:

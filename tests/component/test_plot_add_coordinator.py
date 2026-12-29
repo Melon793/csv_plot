@@ -1852,3 +1852,120 @@ def test_single_actual_success_in_batch_announces_single_with_feedback(
     assert silent_dialogs["warning"] == []
     assert mw.layout_manager.refresh_calls == 1
     assert pw.window().undo_stack.undo_depth() == 0
+
+
+# ---------------------------------------------------------------------------
+# 批次二异步管线加固：B-6（worker 运行期死亡）/ B-5（提交重入）/ R8F-P2-05（reload 闸门）
+# ---------------------------------------------------------------------------
+
+
+def test_worker_runtime_death_clears_pending_and_allows_recovery(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """B-6：worker 在执行 job 时不发射结果直接退出，pending/inflight 清空且可恢复。"""
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0], "b": [3.0, 4.0]})
+    mw, pw, coordinator = coord_env(loader)
+    real_worker_cls = coord_mod.PlotAddWorker
+
+    class _DyingWorker(real_worker_cls):
+        def _run_job(self, _job):
+            self.request_stop()
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", _DyingWorker)
+    out_a = _submit(coordinator, pw, ["a"])
+    assert out_a.accepted is True
+    assert wait_until(
+        lambda: coordinator._worker is None
+        and coordinator.pending_count() == 0
+        and coordinator._inflight_job is None
+        and coordinator._active_request is None,
+        3.0,
+    )
+    assert "a" not in pw.curves
+
+    monkeypatch.setattr(coord_mod, "PlotAddWorker", real_worker_cls)
+    out_b = _submit(coordinator, pw, ["b"])
+    assert out_b.accepted is True
+    assert coordinator.wait_idle(5000)
+    assert "b" in pw.curves
+    assert silent_dialogs["warning"] == []
+
+
+def test_dead_cached_worker_rebuilt_before_finished_signal_arrives(
+    coord_env, silent_dialogs
+):
+    """B-6：缓存 worker 已退出但 queued finished 尚未送达时，submit 立即重建新线程。"""
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]})
+    mw, pw, coordinator = coord_env(loader)
+    dead_worker = coordinator._ensure_worker()
+    assert dead_worker is not None and dead_worker.isRunning()
+    dead_worker.request_stop()
+    assert dead_worker.wait(2000)
+    assert not dead_worker.isRunning()
+    assert coordinator._worker is dead_worker
+
+    out = _submit(coordinator, pw, ["a"])
+    assert out.accepted is True
+    assert coordinator._worker is not None and coordinator._worker is not dead_worker
+    assert coordinator.wait_idle(5000)
+    assert "a" in pw.curves
+    assert silent_dialogs["warning"] == []
+
+
+def test_commit_reentrancy_does_not_redispatch_same_chunk(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """B-5：提交期间（如模态框嵌套事件循环）重入 submit 不得重复派发同一 chunk。"""
+    monkeypatch.setattr(config_module, "MAX_BATCH_PREPARED_BYTES", 1)
+    loader = _AsyncFakeLoader(
+        [0.0, 1.0],
+        {"a": [1.0, 2.0], "b": [3.0, 4.0], "c": [5.0, 6.0]},
+    )
+    mw, pw, coordinator = coord_env(loader)
+    orig_commit_chunk = coordinator._commit_chunk
+    reentered = False
+
+    def spy_commit_chunk(req, plot, result, chunk_names, is_last):
+        nonlocal reentered
+        if not reentered and chunk_names == ("a",):
+            reentered = True
+            assert coordinator._committing is True
+            re_out = _submit(coordinator, pw, ["c"])
+            assert re_out.accepted is True
+            assert coordinator._inflight_job is None, "提交重入期间不得立即派发新 job"
+        return orig_commit_chunk(req, plot, result, chunk_names, is_last)
+
+    monkeypatch.setattr(coordinator, "_commit_chunk", spy_commit_chunk)
+    out = _submit(coordinator, pw, ["a", "b"])
+    assert out.accepted is True
+    assert coordinator.wait_idle(5000)
+    assert reentered is True
+    assert loader.read_calls == ["a", "b", "c"], "不得重复读取 chunk 0"
+    assert set(pw.curves) == {"a", "b", "c"}
+    assert coordinator._committing is False
+
+
+def test_submit_and_commit_gated_while_loading_new_data(coord_env, silent_dialogs):
+    """R8F-P2-05：reload 期间 submit 拒绝且不回退同步；在途结果到期被视为过期丢弃。"""
+    gate = threading.Event()
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0], "b": [3.0, 4.0]}, gate=gate)
+    mw, pw, coordinator = coord_env(loader)
+
+    # 1. submit 闸门
+    mw._is_loading_new_data = True
+    rejected = _submit(coordinator, pw, ["a"])
+    assert rejected.accepted is False and rejected.status == "rejected_stale"
+    assert coordinator.pending_count() == 0
+    assert loader.read_calls == []
+
+    # 2. 在途结果到达时进入 reload：必须丢弃且清 pending
+    mw._is_loading_new_data = False
+    out = _submit(coordinator, pw, ["b"])
+    assert out.accepted is True
+    assert loader.read_started.wait(2.0)
+    mw._is_loading_new_data = True
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert "b" not in pw.curves
+    assert coordinator.pending_count() == 0
+    assert silent_dialogs["warning"] == []
