@@ -176,6 +176,9 @@ class LogViewer(QWidget):
         status_bar.addWidget(self._filtered_label)
         status_bar.addStretch()
         layout.addLayout(status_bar)
+        # 同步下拉框默认项（INFO+）到 _level_filter：必须在 _text_edit 与状态标签
+        # 就位后调用，因为 _on_level_filter_changed 会走 _rebuild_display。
+        self._on_level_filter_changed()
 
     def append_log(self, entry: LogEntry):
         self._buffer.append(entry)

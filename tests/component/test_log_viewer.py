@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 
-import pytest
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -130,10 +129,6 @@ def test_level_filter_rebuild_and_incremental_append(qtbot):
     assert "DEBUG-1" in viewer._text_edit.toPlainText()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="已知缺陷：log_viewer.py 在 connect(self._on_level_filter_changed) 之前调用 setCurrentText('INFO+')，初始 _level_filter 为空集未过滤 DEBUG",
-)
 def test_initial_info_plus_filter_actually_filters_debug(qtbot):
     viewer = LogViewer()
     qtbot.addWidget(viewer)
