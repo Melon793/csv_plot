@@ -29,6 +29,7 @@ from src.ui.identity_labels import (
     source_short_label,
 )
 from src.ui.tooltip_text import identity_tooltip
+from src.ui.validity_visual import ValiditySquareDelegate
 from src.ui.variable_actions import (
     add_variables_to_blank_plot,
     add_variables_to_data_table,
@@ -100,7 +101,7 @@ def selection_summary(
     return f"已选 {len(names)} 条 · {unit_text}", tooltip
 
 
-class NoHoverDelegate(QStyledItemDelegate):
+class NoHoverDelegate(ValiditySquareDelegate):
     """
     变量表自定义委托类
 
@@ -123,8 +124,7 @@ class NoHoverDelegate(QStyledItemDelegate):
         from PySide6.QtWidgets import QStyle
 
         # 移除悬停和焦点状态，避免出现白色块和焦点框
-        option.state &= ~QStyle.StateFlag.State_MouseOver
-        option.state &= ~QStyle.StateFlag.State_HasFocus
+        self._strip_hover_and_focus(option)
 
         # 绘制背景（选中状态用高亮色，未选中用基础色）
         self._draw_background(painter, option)
@@ -135,36 +135,6 @@ class NoHoverDelegate(QStyledItemDelegate):
         # 其他列（单位、序号）：仅绘制文本
         else:
             self._draw_text_column(painter, option, index)
-
-    def _draw_background(self, painter, option):
-        """绘制单元格背景"""
-        from PySide6.QtWidgets import QStyle
-
-        painter.save()
-        if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, option.palette.highlight())
-        else:
-            painter.fillRect(option.rect, option.palette.base())
-        painter.restore()
-
-    def _get_validity_color(self, valid):
-        """
-        根据有效性返回对应的颜色
-
-        Args:
-            valid: 有效性值（1=有效，0=常数，-1=无效）
-
-        Returns:
-            QColor或None
-        """
-
-        if valid == 1:
-            return QColor(0, 200, 0)  # 鲜艳绿色（有效）
-        elif valid == 0:
-            return QColor(255, 140, 0)  # 橙色（常数）
-        elif valid == -1:
-            return QColor(255, 0, 0)  # 红色（无效）
-        return None
 
     def _draw_variable_name_column(self, painter, option, index):
         """绘制变量名列（包含彩色方块标识符）"""
@@ -196,18 +166,9 @@ class NoHoverDelegate(QStyledItemDelegate):
         # 如果有效性标识，绘制彩色方块
         text_rect = option.rect
         if color:
-            # 计算方块位置和大小
-            square_size = min(option.rect.height() - 4, 12)
-            square_x = option.rect.left() + 3
-            square_y = option.rect.top() + (option.rect.height() - square_size) // 2
-
-            # 绘制方块
-            painter.save()
-            painter.setPen(QPen(color, 1))
-            painter.setBrush(color)
-            painter.drawRect(square_x, square_y, square_size, square_size)
-            painter.restore()
-
+            square_size = self._draw_validity_square(
+                painter, option.rect, color, left_margin=3
+            )
             # 调整文本区域，为方块留出空间
             text_rect = QRect(option.rect)
             text_rect.setLeft(option.rect.left() + square_size + 8)

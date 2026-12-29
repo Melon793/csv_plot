@@ -106,15 +106,7 @@ def _make_ref(obj):
         return lambda: obj
 
 
-def _validity_color(validity: int) -> QColor | None:
-    """与 ``NoHoverDelegate._get_validity_color`` 保持一致的绿/橙/红语义。"""
-    if validity == VALID:
-        return QColor(0, 200, 0)
-    if validity == CONST:
-        return QColor(255, 140, 0)
-    if validity == INVALID:
-        return QColor(255, 0, 0)
-    return None
+from src.ui.validity_visual import validity_color as _validity_color
 
 
 # ---------------------------------------------------------------------------

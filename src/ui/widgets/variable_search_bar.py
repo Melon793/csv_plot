@@ -31,6 +31,7 @@ from src.ui.identity_labels import (
     source_short_label,
 )
 from src.ui.tooltip_text import identity_tooltip
+from src.ui.validity_visual import ValiditySquareDelegate
 
 from src.core.logger import get_logger
 from PySide6.QtWidgets import (
@@ -52,10 +53,10 @@ _IS_MAC = sys.platform == "darwin"
 logger = get_logger("widget.search_bar")
 
 
-class _CandidateItemDelegate(QStyledItemDelegate):
+class _CandidateItemDelegate(ValiditySquareDelegate):
     """候选列表项委托：绘制有效性色块 + 变量名
 
-    与左侧变量列表 NoHoverDelegate 的色块样式保持一致：
+    与左侧变量列表 NoHoverDelegate 共用 ValiditySquareDelegate 色块样式：
     - 绿色方块 = 有效变量 (valid=1)
     - 橙色方块 = 常数变量 (valid=0)
     - 红色方块 = 无效变量 (valid=-1)
@@ -66,16 +67,10 @@ class _CandidateItemDelegate(QStyledItemDelegate):
         from PySide6.QtWidgets import QStyle
 
         # 移除悬停和焦点状态，避免视觉干扰
-        option.state &= ~QStyle.StateFlag.State_MouseOver
-        option.state &= ~QStyle.StateFlag.State_HasFocus
+        self._strip_hover_and_focus(option)
 
         # 绘制背景
-        painter.save()
-        if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, option.palette.highlight())
-        else:
-            painter.fillRect(option.rect, option.palette.base())
-        painter.restore()
+        self._draw_background(painter, option)
 
         # 取数据
         var_name = index.data(Qt.ItemDataRole.UserRole)
@@ -95,16 +90,9 @@ class _CandidateItemDelegate(QStyledItemDelegate):
         # 计算文本矩形
         text_rect = option.rect
         if color is not None:
-            square_size = min(option.rect.height() - 4, 12)
-            square_x = option.rect.left() + 8
-            square_y = option.rect.top() + (option.rect.height() - square_size) // 2
-
-            painter.save()
-            painter.setPen(QPen(color, 1))
-            painter.setBrush(color)
-            painter.drawRect(square_x, square_y, square_size, square_size)
-            painter.restore()
-
+            square_size = self._draw_validity_square(
+                painter, option.rect, color, left_margin=8
+            )
             text_rect = QRect(option.rect)
             text_rect.setLeft(option.rect.left() + square_size + 16)
         else:
@@ -133,17 +121,6 @@ class _CandidateItemDelegate(QStyledItemDelegate):
             elided_text,
         )
         painter.restore()
-
-    @staticmethod
-    def _get_validity_color(valid: int) -> QColor | None:
-        """根据有效性返回色块颜色（与 NoHoverDelegate._get_validity_color 一致）"""
-        if valid == 1:
-            return QColor(0, 200, 0)      # 绿色：有效
-        if valid == 0:
-            return QColor(255, 140, 0)    # 橙色：常数
-        if valid == -1:
-            return QColor(255, 0, 0)       # 红色：无效
-        return None
 
 
 class VariableSearchBar(QWidget):
