@@ -744,8 +744,8 @@ class MyTableWidget(QTableWidget):
 
         dlg = DataTableDialog.popup(var_name, series, parent=main_window)
 
-        # 滚动到新添加的列
-        QTimer.singleShot(100, lambda: dlg.scroll_to_column(var_name))
+        # 滚动到新添加的列（绑定 dlg 生命周期，避免 100ms 内关表后回调打到已销毁对象）
+        QTimer.singleShot(100, dlg, lambda: dlg.scroll_to_column(var_name))
 
         super().mouseDoubleClickEvent(event)
 
