@@ -232,14 +232,8 @@ class AppSettings:
     def set_legend_append_source_enabled(self, enabled: bool) -> None:
         self._settings.setValue(ConfigKey.LEGEND_APPEND_SOURCE, enabled)
 
-    def get_log_window_geometry(self) -> Any:
-        return self._settings.value(ConfigKey.LOG_WINDOW_GEOMETRY)
-
-    def set_log_window_geometry(self, geometry: Any) -> None:
-        self._settings.setValue(ConfigKey.LOG_WINDOW_GEOMETRY, geometry)
-
-    def get_plot_variable_editor_geometry(self) -> Any:
-        """读取编辑器窗口几何；无存档/空值/类型不符返回 None。
+    def _get_geometry(self, key: str) -> Any:
+        """读取窗口几何；无存档/空值/类型不符返回 None。
 
         类型防御：ini 里被写成纯字符串（非 @ByteArray 格式）时
         QSettings 返回 str，直接交给 restoreGeometry 会抛 TypeError，
@@ -247,13 +241,23 @@ class AppSettings:
         """
         from PySide6.QtCore import QByteArray
 
-        geometry = self._settings.value(ConfigKey.PLOT_VARIABLE_EDITOR_GEOMETRY)
+        geometry = self._settings.value(key)
         # 键不存在 → None；被清成空串 / 空 QByteArray 同样视为无存档
         if not geometry:
             return None
         if not isinstance(geometry, (QByteArray, bytes, bytearray)):
             return None
         return geometry
+
+    def get_log_window_geometry(self) -> Any:
+        return self._get_geometry(ConfigKey.LOG_WINDOW_GEOMETRY)
+
+    def set_log_window_geometry(self, geometry: Any) -> None:
+        self._settings.setValue(ConfigKey.LOG_WINDOW_GEOMETRY, geometry)
+
+    def get_plot_variable_editor_geometry(self) -> Any:
+        """读取编辑器窗口几何；无存档/空值/类型不符返回 None。"""
+        return self._get_geometry(ConfigKey.PLOT_VARIABLE_EDITOR_GEOMETRY)
 
     def set_plot_variable_editor_geometry(self, geometry: Any) -> None:
         self._settings.setValue(ConfigKey.PLOT_VARIABLE_EDITOR_GEOMETRY, geometry)
@@ -342,14 +346,7 @@ class AppSettings:
 
     def get_curve_shelf_geometry(self) -> Any:
         """读取暂存区浮窗几何；无存档/空值/类型不符返回 None（同编辑器口径）。"""
-        from PySide6.QtCore import QByteArray
-
-        geometry = self._settings.value(ConfigKey.CURVE_SHELF_GEOMETRY)
-        if not geometry:
-            return None
-        if not isinstance(geometry, (QByteArray, bytes, bytearray)):
-            return None
-        return geometry
+        return self._get_geometry(ConfigKey.CURVE_SHELF_GEOMETRY)
 
     def set_curve_shelf_geometry(self, geometry: Any) -> None:
         self._settings.setValue(ConfigKey.CURVE_SHELF_GEOMETRY, geometry)

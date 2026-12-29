@@ -170,6 +170,19 @@ class TestPlotVariableEditorGeometry:
         app_settings.set_value(ConfigKey.PLOT_VARIABLE_EDITOR_GEOMETRY, "")
         assert app_settings.get_plot_variable_editor_geometry() is None
 
+    def test_log_window_geometry_rejects_corrupt_string_and_empty(self, app_settings):
+        from PySide6.QtCore import QByteArray
+
+        app_settings.set_value(ConfigKey.LOG_WINDOW_GEOMETRY, "not-a-bytearray")
+        assert app_settings.get_log_window_geometry() is None
+
+        app_settings.set_value(ConfigKey.LOG_WINDOW_GEOMETRY, "")
+        assert app_settings.get_log_window_geometry() is None
+
+        valid = QByteArray(b"abc")
+        app_settings.set_log_window_geometry(valid)
+        assert bytes(app_settings.get_log_window_geometry()) == b"abc"
+
 
 class TestPlotVariableEditorWidthStore:
     """编辑器列宽/固定列存储（D12）：JSON 单字符串 + 旧格式容错 + 跨进程。"""
