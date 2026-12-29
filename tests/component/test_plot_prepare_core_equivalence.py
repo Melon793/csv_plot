@@ -327,8 +327,8 @@ def test_time_channels_info_formats_and_sentinel_core(plot_factory):
         _assert_arr_equal(prepared.y_array, y)
         _assert_arr_equal(prepared.x_array, x)
 
-    # 哨兵值：-1.7e38 替换 NaN，x 截断，最终重新评估 float32
-    x = np.array([0.0, 0.1, 0.2, 0.3, 0.4], dtype=np.float64)
+    # 哨兵值：-1.7e38 替换 NaN，最终重新评估 float32（等长 x/y）
+    x = np.array([0.0, 0.1, 0.2], dtype=np.float64)
     raw_y = np.array([-1.7e38, 1.0, 2.0], dtype=np.float64)
     loader = _XYFakeLoader(x, {"sig": raw_y})
     pw1 = plot_factory(pd.DataFrame({"sig": raw_y}))
@@ -341,6 +341,17 @@ def test_time_channels_info_formats_and_sentinel_core(plot_factory):
     _assert_arr_equal(prepared.y_array, sync_tuple[3])
     assert prepared.float32_safe == sync_tuple[5]
     assert prepared.n_points == 3
+
+    # 不等长 x/y：同步与异步等价拒绝，不再静默截断（B-4）
+    x_long = np.array([0.0, 0.1, 0.2, 0.3, 0.4], dtype=np.float64)
+    mismatch_loader = _XYFakeLoader(x_long, {"sig": raw_y})
+    pw2 = plot_factory(pd.DataFrame({"sig": raw_y}))
+    pw2.plot_context.loader = mismatch_loader
+    sync_mm = pw2._plot_data_manager._prepare_plot_data_ex("sig")
+    prep_mm = prepare_xy_core(mismatch_loader, "sig", time_channels_info={}, data_frame=None)
+    assert sync_mm[0] is False and prep_mm.ok is False
+    assert "长度不匹配" in prep_mm.error_msg
+    assert sync_mm[1] == prep_mm.error_msg
 
 
 def test_commit_paths_do_not_touch_loader_or_reevaluate(plot_factory, monkeypatch):
