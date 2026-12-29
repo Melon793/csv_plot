@@ -2991,3 +2991,88 @@ def test_pin_refreshes_recommendation_before_bind_guard_uses_it(
     finally:
         dlg._shutdown_prescan()
         dlg.deleteLater()
+
+
+def test_recommend_texts_escape_html_in_channel_alias(can_dialog_factory):
+    """V11 P2-09：推荐文案里的用户通道别名必须做 HTML 转义。"""
+    from src.data.can_db_recommend import (
+        ChannelHint,
+        ChannelRecommendation,
+        PoolRecommendation,
+    )
+
+    dlg = can_dialog_factory(initial_paths=[])
+    try:
+        dlg._aliases[0] = "<b&x>"
+        rec = PoolRecommendation(
+            libraries=("a.dbc",),
+            covered_frames=100,
+            total_frames=100,
+            per_library={"a.dbc": 1.0},
+            per_channel={
+                0: ChannelRecommendation(
+                    channel=0,
+                    libraries=("a.dbc",),
+                    covered_frames=100,
+                    total_frames=100,
+                )
+            },
+            hints={
+                0: ChannelHint(
+                    channel=0,
+                    library="a.dbc",
+                    total_frames=10,
+                    gap_frames=5,
+                    gain_frames=5,
+                    risky=False,
+                )
+            },
+        )
+        chan_text = dlg._recommend_channel_text(rec)
+        hint_text = dlg._recommend_hint_text(rec)
+        for text in (chan_text, hint_text):
+            assert "&lt;b&amp;x&gt;" in text
+            assert "<b&x>" not in text
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()
+
+
+def test_recommend_hint_gap_marks_approx_only_when_prescan_truncated(
+    can_dialog_factory,
+):
+    """V11 P2-11：截断采样时小通道提示帧数标注「≈」，精确预扫时不标。"""
+    from src.data.can_db_recommend import ChannelHint, PoolRecommendation
+
+    dlg = can_dialog_factory(initial_paths=[])
+    try:
+        rec = PoolRecommendation(
+            libraries=("a.dbc",),
+            covered_frames=1000,
+            total_frames=1000,
+            per_library={"a.dbc": 1.0},
+            per_channel={},
+            hints={
+                0: ChannelHint(
+                    channel=0,
+                    library="a.dbc",
+                    total_frames=200,
+                    gap_frames=120,
+                    gain_frames=80,
+                    risky=False,
+                )
+            },
+        )
+        dlg._prescan_state = "done"
+        dlg._prescan_truncation = {}
+        exact_text = dlg._recommend_hint_text(rec)
+        assert "≈" not in exact_text
+        assert "120" in exact_text and "80" in exact_text
+
+        dlg._prescan_truncation = {"reason": "max_frames", "sampled": 1000}
+        approx_text = dlg._recommend_hint_text(rec)
+        assert "≈120" in approx_text
+        assert "≈80" in approx_text
+    finally:
+        dlg._shutdown_prescan()
+        dlg.deleteLater()

@@ -69,6 +69,7 @@ from src.core.config import (
     BLF_TEXT_BTN_PIN_RECOMMEND,
     BLF_TEXT_PROBE_ESTIMATE,
     BLF_TEXT_HINT_GAP,
+    BLF_TEXT_HINT_GAP_APPROX,
     BLF_TEXT_HINT_RISKY,
     BLF_TEXT_PROBE_EXACT,
     BLF_TEXT_PROBE_LIMIT,
@@ -1827,7 +1828,7 @@ class CanDatabaseSelectorDialog(QDialog):
         """
         items: list[str] = []
         for channel, chan_rec in sorted(rec.per_channel.items()):
-            name = format_bus_channel(channel, self._aliases.get(channel))
+            name = escape(format_bus_channel(channel, self._aliases.get(channel)))
             libs = " + ".join(
                 escape(os.path.basename(p)) for p in chan_rec.libraries
             )
@@ -1848,7 +1849,7 @@ class CanDatabaseSelectorDialog(QDialog):
             return ""
         items: list[str] = []
         for channel, hint in sorted(rec.hints.items()):
-            name = format_bus_channel(channel, self._aliases.get(channel))
+            name = escape(format_bus_channel(channel, self._aliases.get(channel)))
             libs = " + ".join(
                 escape(os.path.basename(p))
                 for p in (hint.libraries or (hint.library,))
@@ -1856,7 +1857,12 @@ class CanDatabaseSelectorDialog(QDialog):
             if hint.risky:
                 reason = BLF_TEXT_HINT_RISKY
             else:
-                reason = BLF_TEXT_HINT_GAP.format(
+                template = (
+                    BLF_TEXT_HINT_GAP
+                    if self._prescan_is_exact()
+                    else BLF_TEXT_HINT_GAP_APPROX
+                )
+                reason = template.format(
                     frames=hint.gap_frames, gain=hint.gain_frames,
                 )
             items.append(f"{name} → {libs}（{reason}）")

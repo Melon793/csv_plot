@@ -466,6 +466,9 @@ BLF_TEXT_HINT_RISKY = "多个库定义了该通道的同一报文，按全局池
 BLF_TEXT_HINT_GAP = (
     "当前绑定解不出 {frames:,} 帧，加入推荐库可多解 {gain:,} 帧"
 )
+BLF_TEXT_HINT_GAP_APPROX = (
+    "当前绑定解不出 ≈{frames:,} 帧，加入推荐库可多解 ≈{gain:,} 帧"
+)
 BLF_TEXT_APPLY_RECOMMEND = (
     "已把推荐库置顶 —— 池顺序即同 ID 多库时的优先级，解码结果可能随之改变"
 )
