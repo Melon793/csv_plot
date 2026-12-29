@@ -16,7 +16,9 @@ from src.utils.paths import (
     STYLE_NATIVE,
     STYLE_POSIX,
     STYLE_WINDOWS,
+    SUPPORTED_DATA_EXTENSIONS,
     display_path,
+    extract_supported_extension,
     format_for_copy,
     needs_shell_quoting,
     normalize_input_path,
@@ -190,3 +192,36 @@ class TestShellQuoting:
         # 无特殊字符时 auto 不包引号（粘 Excel 干净）
         assert format_for_copy("D:/data/x.csv", STYLE_WINDOWS, QUOTE_AUTO) == r"D:\data\x.csv"
         assert STYLE_NATIVE == "native"
+
+
+# ---------------------------------------------------------------------------
+# 数据文件后缀识别
+# ---------------------------------------------------------------------------
+
+
+class TestExtractSupportedExtension:
+    @pytest.mark.parametrize("ext", SUPPORTED_DATA_EXTENSIONS)
+    def test_direct_extensions_lower_and_upper(self, ext):
+        assert extract_supported_extension(f"/dir/demo{ext}") == ext
+        assert extract_supported_extension(f"/dir/DEMO{ext.upper()}") == ext
+
+    @pytest.mark.parametrize(
+        "path,expected",
+        [
+            ("/dir/data.csv.0", ".csv"),
+            ("/dir/rec.txt.12", ".txt"),
+            ("/dir/DATA.MFILE.3", ".mfile"),
+            ("/dir/log.t01.2", ".t01"),
+            (r"C:\folder\trace.mf4.1", ".mf4"),
+        ],
+    )
+    def test_split_volume_extensions(self, path, expected):
+        assert extract_supported_extension(path) == expected
+
+    def test_blf_volume_rejected(self):
+        """BLF 不分卷：xxx.blf.2 不得被识别为 .blf。"""
+        assert extract_supported_extension("/dir/xxx.blf.2") is None
+
+    @pytest.mark.parametrize("path", ["/dir/demo.zip", "/dir/noext", "", "/dir/data.csv.bak"])
+    def test_unsupported_returns_none(self, path):
+        assert extract_supported_extension(path) is None

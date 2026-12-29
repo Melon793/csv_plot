@@ -287,7 +287,7 @@ class _CursorSync:
         self.events = events
         self.sync_calls = 0
 
-    def _realign_pinned_cursor_after_time_correction(self, *args):
+    def realign_pinned_cursor_after_time_correction(self, *args):
         pass
 
     def _sync_min_xrange(self):

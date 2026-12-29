@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import gc
 import os
-import re
 import sys
 import time
 import warnings
@@ -62,7 +61,11 @@ from src.data.can_bindings import (
     save_yaml,
     sidecar_config_path,
 )
-from src.utils.paths import normalize_input_path
+from src.utils.paths import (
+    SUPPORTED_DATA_EXTENSIONS,
+    extract_supported_extension,
+    normalize_input_path,
+)
 
 from src.ui.main_window_base_manager import MainWindowBaseManager
 from src.core.logger import get_logger
@@ -177,22 +180,8 @@ def _loader_class(name: str):
     return globals().get(name) or __getattr__(name)
 
 
-# 可加载的后缀白名单：分卷文件（data.csv.0）由 _extract_file_extension 的正则单独识别
-SUPPORTED_EXTENSIONS = (
-    ".csv",
-    ".mfile",
-    ".t00",
-    ".t01",
-    ".t10",
-    ".t11",
-    ".txt",
-    ".mf4",
-    ".mdf",
-    ".dat",
-    ".blf",
-    ".xlsx",
-    ".xlsm",
-)
+# 可加载的后缀白名单：单一真源在 src.utils.paths.SUPPORTED_DATA_EXTENSIONS
+SUPPORTED_EXTENSIONS = SUPPORTED_DATA_EXTENSIONS
 
 
 @dataclass
@@ -373,7 +362,8 @@ class FileLoaderManager(MainWindowBaseManager):
             QMessageBox.critical(self.mw, "文件访问错误", f"无法访问文件: {e}")
             return False
 
-    def _detach_vlines_from_scene(self, widget):
+    @staticmethod
+    def _detach_vlines_from_scene(widget):
         """将 vline/vline2 从 scene 中物理移除（v5.11）。
 
         reload 期间 macOS 异步 paint (sendSpontaneousEvent) 可能遍历 BSP 树，
@@ -399,7 +389,8 @@ class FileLoaderManager(MainWindowBaseManager):
             except Exception:
                 logger.debug("移除 %s 时异常", attr_name, exc_info=True)
 
-    def _reattach_vlines_to_scene(self, widget):
+    @staticmethod
+    def _reattach_vlines_to_scene(widget):
         """将 vline/vline2 重新添加到 scene 中（v5.11）。
 
         在 _restore_cursor_state_after_reload 中调用，与 _detach_vlines_from_scene 配对。
@@ -423,7 +414,8 @@ class FileLoaderManager(MainWindowBaseManager):
             except Exception:
                 logger.debug("添加 %s 时异常", attr_name, exc_info=True)
 
-    def _reconnect_vline_signals(self, widget):
+    @staticmethod
+    def _reconnect_vline_signals(widget):
         """幂等重连 vline/vline2 的 sigPositionChanged 信号。
 
         v5.x 修复：_begin_data_reload 断开了 vline 信号，但 _restore_cursor_state_after_reload
@@ -704,7 +696,8 @@ class FileLoaderManager(MainWindowBaseManager):
                 return index
         return 0
 
-    def _container_cell_index(self, container) -> int | None:
+    @staticmethod
+    def _container_cell_index(container) -> int | None:
         page = getattr(container, "page", None)
         widgets = list(getattr(page, "plot_widgets", None) or [])
         try:
@@ -830,7 +823,8 @@ class FileLoaderManager(MainWindowBaseManager):
             sum(len(asset.group_fingerprints) for asset in plots),
         )
 
-    def _invalid_ref_from_state(self, name: str, state: dict):
+    @staticmethod
+    def _invalid_ref_from_state(name: str, state: dict):
         from src.core.data_types import InvalidCurveRef
 
         return InvalidCurveRef(
@@ -1628,7 +1622,8 @@ class FileLoaderManager(MainWindowBaseManager):
         for var_name, curve in curves_to_check:
             safe_qt_op(lambda: self._safe_check_and_rebuild_curve(widget, var_name, curve))
 
-    def _refresh_selection_after_rebuild(self, widget):
+    @staticmethod
+    def _refresh_selection_after_rebuild(widget):
         """曲线重建后补刷「选中加粗」投影（静默，不播报）。
 
         为什么必须单独补一次：reload 期间 ``_is_updating_data`` /
@@ -1651,7 +1646,8 @@ class FileLoaderManager(MainWindowBaseManager):
         if callable(emphasis):
             emphasis()
 
-    def _safe_check_and_rebuild_curve(self, widget, var_name, curve):
+    @staticmethod
+    def _safe_check_and_rebuild_curve(widget, var_name, curve):
         """检查曲线状态并在失效时尝试重建"""
         curve_scene = curve.scene()
         dataset_none = getattr(curve, "_dataset", None) is None
@@ -1752,7 +1748,8 @@ class FileLoaderManager(MainWindowBaseManager):
         page = getattr(widget, "page", None)
         return page is None or page is current
 
-    def _mark_container_page_dirty(self, container) -> None:
+    @staticmethod
+    def _mark_container_page_dirty(container) -> None:
         widget = getattr(container, "plot_widget", None)
         page = getattr(widget, "page", None)
         if page is not None:
@@ -2266,7 +2263,8 @@ class FileLoaderManager(MainWindowBaseManager):
             self._reload_in_progress = False
             self.mw.reload_btn.setEnabled(True)
 
-    def _usable_db_paths(self, paths):
+    @staticmethod
+    def _usable_db_paths(paths):
         """把数据库路径预检后切成 ``(可用, 不可用)``。
 
         新导入一律弹窗（不允许静默导入），但预检仍有意义：记忆里已被移走 /
@@ -2550,7 +2548,8 @@ class FileLoaderManager(MainWindowBaseManager):
             dialog._shutdown_prescan()
             dialog.deleteLater()
 
-    def save_can_config(self, file_path: str, cfg: CanBindings,
+    @staticmethod
+    def save_can_config(file_path: str, cfg: CanBindings,
                         *, alongside: bool = False):
         """保存显式配置。返回 ``(实际路径, issues)``。
 
@@ -2568,11 +2567,13 @@ class FileLoaderManager(MainWindowBaseManager):
             target = AppSettings.blf_binding_store_path(file_path)
         return target, save_yaml(cfg, target)
 
-    def load_can_config(self, path: str, file_path: str = ""):
+    @staticmethod
+    def load_can_config(path: str, file_path: str = ""):
         """读取显式配置（坏文件不抛断导入）。"""
         return load_yaml(path, file_path or None)
 
-    def _remember_blf_config(self, loader) -> None:
+    @staticmethod
+    def _remember_blf_config(loader) -> None:
         """导入成功后写按文件记忆（best-effort，绝不打断导入）。"""
         try:
             from src.core.settings import AppSettings
@@ -2800,7 +2801,8 @@ class FileLoaderManager(MainWindowBaseManager):
         except Exception:
             logger.debug("取消 BLF 导入后恢复原曲线失败", exc_info=True)
 
-    def _discard_loader(self, loader) -> None:
+    @staticmethod
+    def _discard_loader(loader) -> None:
         if loader is None:
             return
         try:
@@ -3245,7 +3247,8 @@ class FileLoaderManager(MainWindowBaseManager):
             except Exception:
                 logger.debug("清空 value_cache/_enum_text_maps 失败", exc_info=True)
 
-    def _refresh_table_dialog(self, loader):
+    @staticmethod
+    def _refresh_table_dialog(loader):
         """变量数值表窗口开着时就地重建内容，并按重建结果决定 show / 关闭。
 
         单独成方法有两个理由：
@@ -3497,7 +3500,8 @@ class FileLoaderManager(MainWindowBaseManager):
             return self.mw._last_open_dir
         return self._default_system_directory()
 
-    def _default_system_directory(self) -> str:
+    @staticmethod
+    def _default_system_directory() -> str:
         """返回文件对话框的默认目录。
 
         注意：Windows 上不能使用 CLSID（如 "::{20D04FE0-...}"）作为
@@ -3526,29 +3530,13 @@ class FileLoaderManager(MainWindowBaseManager):
                 return path
         return ""
 
-    def _extract_file_extension(self, file_path: str) -> str | None:
-        base_ext = os.path.splitext(file_path)[1].lower()
-        if base_ext in SUPPORTED_EXTENSIONS:
-            return base_ext
+    @staticmethod
+    def _extract_file_extension(file_path: str) -> str | None:
+        return extract_supported_extension(file_path)
 
-        base_name = os.path.basename(file_path).lower()
-        # BLF 不分卷：把 .blf 排除出分卷后缀，避免 xxx.blf.2 这类不存在的
-        # 文件被认成 .blf 送进分钟级扫描（分卷只适用于文本型记录）
-        volume_exts = [ext for ext in SUPPORTED_EXTENSIONS if ext != ".blf"]
-        pattern = (
-            r"("
-            + "|".join(re.escape(ext) for ext in volume_exts)
-            + r")\.\d+$"
-        )
-        match = re.search(pattern, base_name)
-
-        if match:
-            return match.group(1)
-
-        return None
-
+    @staticmethod
     def _validate_load_parameters(
-        self, file_path: str, desc_rows, sep, has_unit
+        file_path: str, desc_rows, sep, has_unit
     ) -> tuple[bool, str]:
         if not isinstance(file_path, str) or not file_path.strip():
             return False, "文件路径无效"

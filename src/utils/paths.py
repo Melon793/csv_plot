@@ -4,6 +4,7 @@
 - 资源定位（``resource_path``）：打包环境下的 bundle 内相对资源。
 - 跨平台写法（``normalize_input_path`` / ``to_windows`` / ``to_posix``
   / ``format_for_copy``）：外部输入路径的规范化与展示/复制风格转换。
+- 支持的数据文件后缀识别（``SUPPORTED_DATA_EXTENSIONS`` / ``extract_supported_extension``）。
 """
 from __future__ import annotations
 
@@ -154,3 +155,48 @@ def quote_for_shell(path: str, mode: str = QUOTE_AUTO) -> str:
 def format_for_copy(path: str, style: str = STYLE_NATIVE, quote: str = QUOTE_AUTO) -> str:
     """剪贴板的唯一出口：先转写法风格，再按策略包引号。"""
     return quote_for_shell(display_path(path, style), quote)
+
+
+# ---------------------------------------------------------------------------
+# 支持的数据文件后缀识别（含文本型分卷后缀，不含 .blf 分卷）
+# ---------------------------------------------------------------------------
+
+#: 可加载的数据文件后缀白名单。
+SUPPORTED_DATA_EXTENSIONS: tuple[str, ...] = (
+    ".csv",
+    ".mfile",
+    ".t00",
+    ".t01",
+    ".t10",
+    ".t11",
+    ".txt",
+    ".mf4",
+    ".mdf",
+    ".dat",
+    ".blf",
+    ".xlsx",
+    ".xlsm",
+)
+
+# BLF 不分卷：把 .blf 排除出分卷后缀，避免 xxx.blf.2 这类不存在的
+# 文件被认成 .blf 送进分钟级扫描（分卷只适用于文本型记录）
+_VOLUME_EXTENSION_RE = re.compile(
+    r"("
+    + "|".join(re.escape(ext) for ext in SUPPORTED_DATA_EXTENSIONS if ext != ".blf")
+    + r")\.\d+$"
+)
+
+
+def extract_supported_extension(file_path: str) -> str | None:
+    """识别可加载的数据文件后缀（支持小写/大写与文本型分卷后缀）。"""
+    if not file_path:
+        return None
+    base_ext = os.path.splitext(file_path)[1].lower()
+    if base_ext in SUPPORTED_DATA_EXTENSIONS:
+        return base_ext
+
+    base_name = os.path.basename(file_path).lower()
+    match = _VOLUME_EXTENSION_RE.search(base_name)
+    if match:
+        return match.group(1)
+    return None

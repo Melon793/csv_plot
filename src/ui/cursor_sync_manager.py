@@ -386,7 +386,7 @@ class CursorSyncManager(MainWindowBaseManager):
             logger.debug("打开游标读取鼠标位置失败: %s", e)
         return None
 
-    def _realign_pinned_cursor_after_time_correction(
+    def realign_pinned_cursor_after_time_correction(
         self, old_factor, old_offset, new_factor, new_offset
     ):
         all_containers = self._iter_all_containers()
@@ -1299,3 +1299,6 @@ class CursorSyncManager(MainWindowBaseManager):
                 )
 
         return "restored" if had_assets else "empty"
+
+    # 兼容别名：跨 manager 调用已统一走公开方法名 realign_pinned_cursor_after_time_correction
+    _realign_pinned_cursor_after_time_correction = realign_pinned_cursor_after_time_correction

@@ -20,7 +20,7 @@ from src.core.config import (
     compute_global_x_limits,
     widget_alive as _widget_alive,
 )
-from src.utils.paths import normalize_input_path
+from src.utils.paths import extract_supported_extension, normalize_input_path
 from src.core.logger import get_logger
 from src.core.settings import AppSettings
 from src.ui.main_window_base_manager import MainWindowBaseManager
@@ -1258,7 +1258,7 @@ class LayoutManager(MainWindowBaseManager):
                 first_plot = self.mw.plot_widgets[0].plot_widget
                 first_plot.view_box.enableAutoRange(x=False)
                 first_plot.view_box.setXRange(new_min, new_max, padding=0)
-                self.mw.cursor_sync_manager._realign_pinned_cursor_after_time_correction(
+                self.mw.cursor_sync_manager.realign_pinned_cursor_after_time_correction(
                     old_factor, old_offset, new_factor, new_offset
                 )
 
@@ -1297,12 +1297,7 @@ class LayoutManager(MainWindowBaseManager):
             return False
         urls = mime_data.urls()
         return any(
-            normalize_input_path(u.toLocalFile()).lower().endswith(
-                (".csv", ".txt", ".mfile", ".t00", ".t01", ".t10", ".t11", ".xlsx", ".xlsm")
-            )
-            or self.mw.file_loader_manager._extract_file_extension(
-                normalize_input_path(u.toLocalFile())
-            )
+            extract_supported_extension(normalize_input_path(u.toLocalFile()))
             is not None
             for u in urls
         )
@@ -1361,12 +1356,7 @@ class LayoutManager(MainWindowBaseManager):
                     # 上把 UNC 产出成 "//host/share/x.csv"（正斜杠 + 主机名小写），
                     # 不规范化就会一路原样存进 loader.path 并被用户复制出去
                     path = normalize_input_path(u.toLocalFile())
-                    if (
-                        path.lower().endswith(
-                            (".csv", ".txt", ".mfile", ".t00", ".t01", ".t10", ".t11", ".xlsx", ".xlsm")
-                        )
-                        or self.mw.file_loader_manager._extract_file_extension(path) is not None
-                    ):
+                    if extract_supported_extension(path) is not None:
                         self.mw.file_loader_manager.load_csv_file(path)
                         event.accept()
                         return True
