@@ -481,3 +481,43 @@ def test_details_scroll_style_preserves_transparency(store, qapp):
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_initial_split_sizes_skips_retry_while_hidden(store, monkeypatch):
+    from src.ui.dialogs import template_manager_dialog as tmd
+
+    store.save("one-page", page_count=1)
+    dlg = store.open_dialog()
+    calls = []
+    monkeypatch.setattr(tmd.QTimer, "singleShot", lambda *a, **k: calls.append(a))
+    try:
+        assert dlg.isVisible() is False
+        dlg._apply_initial_split_sizes()
+        assert calls == []
+        assert dlg._initial_split_retry_count == 0
+        assert dlg._initial_split_sizes_applied is False
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_initial_split_sizes_retry_stops_at_cap(store, qapp, monkeypatch):
+    from src.ui.dialogs import template_manager_dialog as tmd
+
+    store.save("one-page", page_count=1)
+    dlg = store.open_dialog()
+    try:
+        dlg.show()
+        _settle(qapp)
+        monkeypatch.setattr(dlg._splitter, "height", lambda: 0)
+        dlg._initial_split_sizes_applied = False
+        dlg._initial_split_retry_count = 0
+
+        dlg._apply_initial_split_sizes()
+        _settle(qapp, rounds=10)
+
+        assert dlg._initial_split_retry_count == tmd._INITIAL_SPLIT_MAX_RETRIES
+        assert dlg._initial_split_sizes_applied is True
+    finally:
+        dlg.close()
+        dlg.deleteLater()

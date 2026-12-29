@@ -45,6 +45,7 @@ _DETAILS_MIN_HEIGHT = 80
 _DETAILS_VISIBLE_LINES = 16
 _DETAILS_VERTICAL_PADDING = 8
 _DETAILS_HEIGHT_CAP_RATIO = 0.5
+_INITIAL_SPLIT_MAX_RETRIES = 5
 
 
 class _DetailsScrollArea(QScrollArea):
@@ -97,6 +98,7 @@ class TemplateManagerDialog(QDialog):
         self._template_manager = template_manager
         self._selected_template_id: str | None = None
         self._initial_split_sizes_applied = False
+        self._initial_split_retry_count = 0
         self.setWindowTitle("📋 模板管理器")
         self.resize(800, 600)
         self._setup_ui()
@@ -211,14 +213,20 @@ class TemplateManagerDialog(QDialog):
         """首次显示时按实际可用高度设置详情区初始高度，只执行一次。"""
         if self._initial_split_sizes_applied:
             return
+        if not self.isVisible():
+            return
         count = self._splitter.count()
         usable = (
             self._splitter.height()
             - self._splitter.handleWidth() * (count - 1)
         )
         if usable <= 0:
+            if self._initial_split_retry_count >= _INITIAL_SPLIT_MAX_RETRIES:
+                self._initial_split_sizes_applied = True
+                return
+            self._initial_split_retry_count += 1
             # 极少数平台 showEvent 时布局几何尚未就绪：带 QObject 上下文的
-            # 单次定时器重试，对话框销毁后回调自动失效，不累积。
+            # 单次定时器有限重试，对话框销毁后回调自动失效，达上限即收口。
             QTimer.singleShot(0, self, self._apply_initial_split_sizes)
             return
         minimum_total = _TABLE_MIN_HEIGHT + _DETAILS_MIN_HEIGHT
