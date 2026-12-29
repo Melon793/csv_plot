@@ -19,7 +19,7 @@ def _configure_pyqtgraph() -> None:
     """Load pyqtgraph only after the animated splash is visible."""
     import pyqtgraph as pg
 
-    pg.setConfigOptions(antialias=False, crashWarning=False)
+    pg.setConfigOptions(antialias=False)
     _metrics.mark("pyqtgraph_ready")
 
 

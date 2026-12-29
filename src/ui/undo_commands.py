@@ -302,10 +302,7 @@ def restore_plot_assets(
         cancel_pending_for_plot(
             pw.window() if hasattr(pw, "window") else None, pw
         )
-        try:
-            pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
-        except Exception:
-            pass
+        pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
     # 快照里没有的曲线：连同场景项一起清掉
     for name, ci in list(pw.curves.items()):
         if name in assets.curves:

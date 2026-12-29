@@ -2242,10 +2242,7 @@ class PlotVariableEditorDialog(QDialog):
 
             # 清空全部变量是结构性作废：取消在途异步添加，并作废清空前排队的延迟提交
             cancel_pending_for_plot(getattr(self.plot_widget, "window", lambda: None)(), self.plot_widget)
-            try:
-                self.plot_widget._clear_epoch = getattr(self.plot_widget, "_clear_epoch", 0) + 1
-            except Exception:
-                pass
+            self.plot_widget._clear_epoch = getattr(self.plot_widget, "_clear_epoch", 0) + 1
             invalid = getattr(self.plot_widget, "invalid_curves", {}) or {}
             cleared_count = len(self.plot_widget.curves)
             logger.debug(
