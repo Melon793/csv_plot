@@ -289,87 +289,82 @@ def restore_plot_assets(
     默认 ``True`` 保持撤销 / 重做的旧契约（取消 pending 并作废清空前排队）。
 
     Returns:
-        True 表示恢复完成；False 表示刷新链中断（现场可能部分变更，
-        按需求 FR1 的结构类分级处理：不入栈 + 播报）。
+        True 表示恢复完成；恢复或刷新链中途抛异常时直接上抛（不再吞错返回
+        False），以便 ``UndoStack`` 弹出坏命令并播报失败，避免永久堵死撤销栈。
+        局部回滚调用方（``_rollback_invalid_replace``）在外层自行捕获异常。
     """
     from src.core.data_types import resolve_symbol_show, step_mode_for
 
-    try:
-        if cancel_pending:
-            from src.ui.plot_add_coordinator import cancel_pending_for_plot
+    if cancel_pending:
+        from src.ui.plot_add_coordinator import cancel_pending_for_plot
 
-            # 资产快照回放 = 该子图内容作废：取消在途异步添加并作废清空前排队的延迟提交
-            cancel_pending_for_plot(
-                pw.window() if hasattr(pw, "window") else None, pw
+        # 资产快照回放 = 该子图内容作废：取消在途异步添加并作废清空前排队的延迟提交
+        cancel_pending_for_plot(
+            pw.window() if hasattr(pw, "window") else None, pw
+        )
+        try:
+            pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
+        except Exception:
+            pass
+    # 快照里没有的曲线：连同场景项一起清掉
+    for name, ci in list(pw.curves.items()):
+        if name in assets.curves:
+            continue
+        curve = ci.curve
+        if curve is not None and curve.scene() is not None:
+            pw.plot_item.removeItem(curve)
+    # 保留的曲线先摘出场景，随后按快照顺序统一重新入场景
+    for ci in list(pw.curves.values()):
+        curve = ci.curve
+        if curve is not None and curve.scene() is not None:
+            pw.plot_item.removeItem(curve)
+    # 用快照覆盖两个字典（保留字典对象本身：持有旧引用的订阅者不能失效）
+    pw.curves.clear()
+    pw.curves.update(assets.curves)
+    invalid = getattr(pw, "invalid_curves", None)
+    if invalid is not None:
+        invalid.clear()
+        invalid.update(assets.invalid)
+    pw.current_color_index = assets.color_index
+    selection = getattr(pw, "_legend_selection", None)
+    if selection is not None:
+        selection.clear()
+        selection.update(assets.legend_selection)
+    pw._legend_sel_anchor = assets.legend_sel_anchor
+    # 逐条重新入场景
+    for ci in assets.curves.values():
+        curve = ci.curve
+        if curve is None:
+            continue
+        if getattr(ci, "x_data", None) is not None:
+            curve.setData(
+                ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
             )
-            try:
-                pw._clear_epoch = getattr(pw, "_clear_epoch", 0) + 1
-            except Exception:
-                pass
-        # 快照里没有的曲线：连同场景项一起清掉
-        for name, ci in list(pw.curves.items()):
-            if name in assets.curves:
-                continue
-            curve = ci.curve
-            if curve is not None and curve.scene() is not None:
+        if curve.scene() is None:
+            if curve in pw.plot_item.items:
                 pw.plot_item.removeItem(curve)
-        # 保留的曲线先摘出场景，随后按快照顺序统一重新入场景
-        for ci in list(pw.curves.values()):
-            curve = ci.curve
-            if curve is not None and curve.scene() is not None:
-                pw.plot_item.removeItem(curve)
-        # 用快照覆盖两个字典（保留字典对象本身：持有旧引用的订阅者不能失效）
-        pw.curves.clear()
-        pw.curves.update(assets.curves)
-        invalid = getattr(pw, "invalid_curves", None)
-        if invalid is not None:
-            invalid.clear()
-            invalid.update(assets.invalid)
-        pw.current_color_index = assets.color_index
-        selection = getattr(pw, "_legend_selection", None)
-        if selection is not None:
-            selection.clear()
-            selection.update(assets.legend_selection)
-        pw._legend_sel_anchor = assets.legend_sel_anchor
-        # 逐条重新入场景
-        for ci in assets.curves.values():
-            curve = ci.curve
-            if curve is None:
-                continue
-            if getattr(ci, "x_data", None) is not None:
-                curve.setData(
-                    ci.x_data, ci.y_data, stepMode=step_mode_for(ci.draw_mode)
-                )
-            if curve.scene() is None:
-                if curve in pw.plot_item.items:
-                    pw.plot_item.removeItem(curve)
-                curve.setParentItem(pw.plot_item.vb.childGroup)
-                pw.plot_item.addItem(curve)
-            curve.setVisible(ci.visible)
-    except Exception:
-        return False
+            curve.setParentItem(pw.plot_item.vb.childGroup)
+            pw.plot_item.addItem(curve)
+        curve.setVisible(ci.visible)
 
     # 刷新链：样式重放 → 图例 / 轴 / vline / 密度 / 最小 X 范围
+    x_width = _view_x_width(pw)
+    for name, ci in assets.curves.items():
+        pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
+    if not assets.curves:
+        # 子图被清空（撤销「新增」的最后一条）：与删除链同口径重置
+        # limits 与 vline bounds，否则 Y 视野残留上一条曲线的范围
+        pw._reset_plot_limits()
+        pw._update_vline_bounds_from_data()
+    previous_batch = getattr(pw, "_batch_adding", False)
+    pw._batch_adding = True
     try:
-        x_width = _view_x_width(pw)
-        for name, ci in assets.curves.items():
-            pw._apply_curve_style(name, resolve_symbol_show(ci, x_width))
-        if not assets.curves:
-            # 子图被清空（撤销「新增」的最后一条）：与删除链同口径重置
-            # limits 与 vline bounds，否则 Y 视野残留上一条曲线的范围
-            pw._reset_plot_limits()
-            pw._update_vline_bounds_from_data()
-        previous_batch = getattr(pw, "_batch_adding", False)
-        pw._batch_adding = True
-        try:
-            pw._finalize_batch_add(
-                scene=_is_current_page(pw),
-                allow_y_expand=False,
-            )
-        finally:
-            pw._batch_adding = previous_batch
-    except Exception:
-        return False
+        pw._finalize_batch_add(
+            scene=_is_current_page(pw),
+            allow_y_expand=False,
+        )
+    finally:
+        pw._batch_adding = previous_batch
 
     pw.curves_changed.emit()
     notify = getattr(pw, "notify_source_candidate", None)
@@ -612,31 +607,28 @@ def _apply_visibility_state(pw, states: dict) -> bool:
     from src.core.data_types import resolve_symbol_show
 
     changed: dict[str, bool] = {}
-    invalid_changed = False
-    alive = 0
+    invalid_changes: list[tuple[object, bool]] = []
+    invalid = getattr(pw, "invalid_curves", None) or {}
+    # 前置校验全部目标是否仍在：任一目标失效即零改动返回 False，
+    # 与批量样式命令（CurveStyleCommand._apply）同口径。
     for name, want in states.items():
         ci = pw.curves.get(name)
         if ci is not None:
-            alive += 1
             if ci.visible != want:
                 changed[name] = want
             continue
-        invalid = getattr(pw, "invalid_curves", None) or {}
         ref = invalid.get(name)
         if ref is not None:
-            alive += 1
             if ref.visible_preference != want:
-                ref.visible_preference = bool(want)
-                invalid_changed = True
-    if alive == 0:
-        # 一条都没生效（目标全被删）：那不是「成功」，而是命令已失效，
-        # 否则栈会播报「已撤销」而画面一行没变（静默空操作）——
-        # 与 _apply_color_state 同口径。
+                invalid_changes.append((ref, bool(want)))
+            continue
         return False
-    if not changed and not invalid_changed:
+    if not changed and not invalid_changes:
         # 目标还在、状态已吻合：无需重写，也不必刷 UI（保持原语义）。
         return True
 
+    for ref, want in invalid_changes:
+        ref.visible_preference = want
     for name, visible in changed.items():
         ci = pw.curves[name]
         ci.visible = visible
@@ -948,20 +940,17 @@ def _apply_color_state(pw, states: dict) -> bool:
     """
     if not states:
         return True
+    # 前置校验全部目标仍在：任一目标失效即零改动返回 False。
+    if any(name not in pw.curves for name in states):
+        return False
     mcm = pw._multi_curve_manager
     previous_batch = getattr(pw, "_batch_adding", False)
     pw._batch_adding = True
-    applied = 0
     try:
         for name, color in states.items():
-            if name not in pw.curves:
-                continue
             mcm.apply_curve_color(name, color)
-            applied += 1
     finally:
         pw._batch_adding = previous_batch
-    if applied == 0:
-        return False
     pw.curves_changed.emit()
     return True
 
@@ -1107,18 +1096,15 @@ def restore_page_layout(page, state: PageLayoutState) -> bool:
     """
     if page is None:
         return False
-    try:
-        factors = dict(state.row_height_factors or {})
-        page.row_height_factors.clear()
-        page.row_height_factors.update(factors)
-        # set_row_height 内部按整份 row_height_factors 重算各行 stretch：
-        # 调一次即可让所有行归位（它会把触发行补进 dict，之后再还原精确内容）
-        page.set_row_height(0, int(factors.get(0, 100)))
-        page.row_height_factors.clear()
-        page.row_height_factors.update(factors)
-        page.apply_visibility(int(state.rows_current), int(state.cols_current))
-    except Exception:
-        return False
+    factors = dict(state.row_height_factors or {})
+    page.row_height_factors.clear()
+    page.row_height_factors.update(factors)
+    # set_row_height 内部按整份 row_height_factors 重算各行 stretch：
+    # 调一次即可让所有行归位（它会把触发行补进 dict，之后再还原精确内容）
+    page.set_row_height(0, int(factors.get(0, 100)))
+    page.row_height_factors.clear()
+    page.row_height_factors.update(factors)
+    page.apply_visibility(int(state.rows_current), int(state.cols_current))
     _refresh_mark_stats_for_page(page)
     return True
 

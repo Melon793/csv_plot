@@ -368,3 +368,134 @@ def test_invalid_remove_command_guards_against_live_curve_collision(curve_env):
     assert cmd.undo() is False
     assert live in pw.curves
     assert live not in pw.invalid_curves
+
+
+def test_visibility_batch_partial_missing_leaves_zero_mutation(curve_env):
+    """B-2：批量显隐部分目标失效时必须前置拒绝，真曲线与占位均零改动。"""
+    from src.core.data_types import InvalidCurveRef
+    from src.ui.undo_commands import CurveVisibleBatchCommand
+
+    pw = curve_env
+    live = NAMES[0]
+    orig_visible = pw.curves[live].visible
+    ghost_name = "__invalid_placeholder__"
+    ref = InvalidCurveRef(var_name=ghost_name, color="#888888", visible_preference=True)
+    pw.invalid_curves[ghost_name] = ref
+
+    cmd = CurveVisibleBatchCommand(
+        "批量显隐",
+        pw,
+        {live: not orig_visible, ghost_name: False, "__deleted__": True},
+        {live: orig_visible, ghost_name: True, "__deleted__": False},
+    )
+    assert cmd.undo() is False
+    assert pw.curves[live].visible is orig_visible
+    assert ref.visible_preference is True
+
+
+def test_color_reset_partial_missing_leaves_zero_mutation(curve_env):
+    """B-2：批量重排颜色部分目标失效时必须前置拒绝，真曲线零改动。"""
+    from src.ui.undo_commands import CurveColorResetCommand
+
+    pw = curve_env
+    live = NAMES[0]
+    orig_color = pw.curves[live].color
+
+    cmd = CurveColorResetCommand(
+        "重排颜色",
+        pw,
+        {live: "#C62828", "__deleted__": "#1658DB"},
+        {live: orig_color, "__deleted__": "#1658DB"},
+    )
+    assert cmd.undo() is False
+    assert pw.curves[live].color == orig_color
+
+
+def test_asset_command_exception_is_discarded_and_does_not_wedge_stack(
+    curve_env, monkeypatch
+):
+    """B-3：restore_plot_assets 刷新链抛异常必须上抛，由栈弹出坏命令不堵栈。"""
+    from src.ui.undo_commands import (
+        CurveAddCommand,
+        CurveVisibleCommand,
+        push_asset_command,
+        push_undo_command,
+        snapshot_plot_assets,
+    )
+
+    pw = curve_env
+    host = pw.window()
+    target = NAMES[0]
+    orig_visible = pw.curves[target].visible
+    pw.curves[target].visible = not orig_visible
+    push_undo_command(
+        host,
+        CurveVisibleCommand("切换显隐", pw, target, orig_visible, not orig_visible),
+    )
+
+    before = snapshot_plot_assets(pw)
+    assert pw.add_variable_to_plot(EXTRA)
+    push_asset_command(host, pw, before, CurveAddCommand, f"新增曲线 {EXTRA}")
+    assert host.undo_stack.undo_depth() == 2
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("refresh boom")
+
+    monkeypatch.setattr(pw, "_finalize_batch_add", boom)
+
+    with pytest.raises(RuntimeError, match="refresh boom"):
+        host.undo_stack.undo()
+
+    assert host.undo_stack.undo_depth() == 1, "坏命令必须被弹出，不得堵死栈顶"
+    assert host.undo_stack.redo_depth() == 0, "坏命令不得进入 redo 栈"
+
+    assert host.undo_stack.undo() is not None
+    assert host.undo_stack.undo_depth() == 0
+    assert pw.curves[target].visible is orig_visible
+
+
+def test_page_visibility_command_exception_is_discarded_and_does_not_wedge_stack():
+    """B-3：restore_page_layout 抛异常必须上抛，由栈弹出坏命令不堵栈。"""
+    from src.core.undo_stack import UndoStack
+    from src.ui.undo_commands import PageLayoutState, PageVisibilityCommand
+
+    class _GoodCommand:
+        label = "正常命令"
+
+        def undo(self) -> bool:
+            return True
+
+        def redo(self) -> bool:
+            return True
+
+    class _BrokenPage:
+        def __init__(self):
+            self.row_height_factors = {0: 100}
+
+        def set_row_height(self, row, height):
+            self.row_height_factors[row] = height
+
+        def apply_visibility(self, rows, cols):
+            raise RuntimeError("layout boom")
+
+    stack = UndoStack()
+    good = _GoodCommand()
+    page = _BrokenPage()
+    stack.push(good)
+    stack.push(
+        PageVisibilityCommand(
+            "修改布局",
+            page,
+            PageLayoutState(rows_current=1, cols_current=1, row_height_factors={0: 100}),
+            PageLayoutState(rows_current=2, cols_current=2, row_height_factors={0: 100}),
+        )
+    )
+    assert stack.undo_depth() == 2
+
+    with pytest.raises(RuntimeError, match="layout boom"):
+        stack.undo()
+
+    assert stack.undo_depth() == 1
+    assert stack.redo_depth() == 0
+    assert stack.undo() is good
+    assert stack.undo_depth() == 0
