@@ -76,32 +76,59 @@ def _button(drawer, text):
 
 
 def test_axis_drawer_uses_its_own_narrower_width(loaded_window, qapp):
-    """x 轴抽屉用自己的宽度上限：共用文件抽屉那 600 会在右侧白留一块空。
+    """x 轴抽屉按关键行自然宽在 [STATUS_DRAWER_WIDTH_AXIS, STATUS_DRAWER_WIDTH] 内自适应。
 
-    440 是扫出来的：最紧的一行是页脚（提示文字 + 恢复默认 + 应用），实测宽度
-    420 时 Fusion 只剩 1 px（222/221），440 剩 21 px。这里同时钉住页脚与预览
-    行都不被裁 —— 收窄的唯一硬约束就是这两行。
+    440 是设计下限：窄字体（macOS）下保持紧凑不留白；更宽字体（Windows）下
+    自动扩宽到可容纳页脚/预览/锁定行，且不超过 STATUS_DRAWER_WIDTH。
     """
     from PySide6.QtWidgets import QLabel
 
-    from src.core.config import STATUS_DRAWER_WIDTH, STATUS_DRAWER_WIDTH_AXIS
+    from src.core.config import (
+        STATUS_DRAWER_EDGE_MARGIN,
+        STATUS_DRAWER_WIDTH,
+        STATUS_DRAWER_WIDTH_AXIS,
+    )
 
     mw = loaded_window
     drawer = _open(mw, qapp)
 
     assert STATUS_DRAWER_WIDTH_AXIS < STATUS_DRAWER_WIDTH
-    assert drawer.width() <= STATUS_DRAWER_WIDTH_AXIS, "x 轴抽屉比设计宽度更宽"
+    assert STATUS_DRAWER_WIDTH_AXIS <= drawer.width() <= STATUS_DRAWER_WIDTH
+    expected = min(
+        drawer._preferred_width(),
+        max(200, mw.statusBar().width() - 2 * STATUS_DRAWER_EDGE_MARGIN),
+    )
+    assert drawer.width() == expected
 
     hint = next(l for l in drawer.findChildren(QLabel) if "Esc" in l.text())
-    # 报错信息把四个数一起带出来：Windows 真机字体更宽时这里**本来就会红**，
-    # 需要的是实测读数（判「该加宽」还是「该放宽断言」），而不是再来一轮复现。
     assert hint.width() >= hint.sizeHint().width(), (
         f"页脚提示被裁：实际 {hint.width()} < 需要 {hint.sizeHint().width()}"
-        f"｜抽屉宽 {drawer.width()} 上限 {STATUS_DRAWER_WIDTH_AXIS}"
+        f"｜抽屉宽 {drawer.width()} 上限 {STATUS_DRAWER_WIDTH}"
     )
     assert drawer.preview.width() >= drawer.preview.sizeHint().width(), (
         f"预览行被裁：实际 {drawer.preview.width()} < 需要 "
         f"{drawer.preview.sizeHint().width()}｜抽屉宽 {drawer.width()}"
+    )
+
+
+def test_axis_drawer_widens_adaptively_for_wider_text(loaded_window, qapp):
+    """模拟 Windows 更宽字体：抽屉宽度按内容自然宽扩宽且不超过 STATUS_DRAWER_WIDTH。"""
+    from src.core.config import STATUS_DRAWER_WIDTH, STATUS_DRAWER_WIDTH_AXIS
+
+    mw = loaded_window
+    drawer = _open(mw, qapp)
+    drawer.preview.setText(
+        "x轴：时间基准预览文本加宽测试（比例系数:0.001234, 偏移量:123456.789）"
+    )
+    drawer.reposition()
+    qapp.processEvents()
+
+    margins = drawer._root.contentsMargins()
+    inner_cap = STATUS_DRAWER_WIDTH - margins.left() - margins.right() - 2 * drawer.frameWidth()
+    assert drawer.width() > STATUS_DRAWER_WIDTH_AXIS
+    assert drawer.width() <= STATUS_DRAWER_WIDTH
+    assert drawer.preview.width() >= min(
+        drawer.preview.sizeHint().width(), inner_cap
     )
 
 

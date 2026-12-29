@@ -161,6 +161,7 @@ class StatusDrawer(QFrame):
         self._root.setContentsMargins(12, 10, 12, 10)
         self._root.setSpacing(6)
         self._anchor_bar = None
+        self._footer_hint_label: QLabel | None = None
 
     def _footer(self, hint: str, actions: list | None = None) -> QWidget:
         """分隔线 + 一行次级提示（右侧可挂动作按钮），照网格选择器的页脚。
@@ -190,6 +191,7 @@ class StatusDrawer(QFrame):
         row.setSpacing(6)
         label = QLabel(hint)
         label.setStyleSheet(theme.muted_text())
+        self._footer_hint_label = label
         # Ignored：页脚文案是整行里最长的一句，不放开就会把抽屉顶得比窗口还宽
         label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
@@ -246,6 +248,10 @@ class StatusDrawer(QFrame):
 
     # -- 定位 ---------------------------------------------------------------
 
+    def _preferred_width(self) -> int:
+        """抽屉期望宽度；默认沿用 width_cap，子类可按内容自然宽自适应扩宽。"""
+        return self.width_cap
+
     def open_above(self, status_bar) -> bool:
         """顶到状态栏正上方并显示。返回 False 表示上方放不下。"""
         self._anchor_bar = status_bar
@@ -262,7 +268,7 @@ class StatusDrawer(QFrame):
             return False
 
         # 先定宽再量高：值列的省略与行数都按最终宽度算
-        width = min(self.width_cap, max(200, status_bar.width() - 2 * gap))
+        width = min(self._preferred_width(), max(200, status_bar.width() - 2 * gap))
         height = min(self.sizeHint().height(), room)
         self.setGeometry(
             bar_top_left.x() + gap, bar_top_left.y() - height - gap, width, height
@@ -612,6 +618,21 @@ class XAxisDrawer(StatusDrawer):
         self._build()
 
     # -- 打开 ---------------------------------------------------------------
+
+    def _preferred_width(self) -> int:
+        """按页脚/预览/锁定三行关键文案的自然宽自适应扩宽（封顶 STATUS_DRAWER_WIDTH）。"""
+        margins = self._root.contentsMargins()
+        extra = margins.left() + margins.right() + 2 * self.frameWidth()
+        footer_w = (
+            (self._footer_hint_label.sizeHint().width() if self._footer_hint_label is not None else 0)
+            + self.reset_btn.sizeHint().width()
+            + self.apply_btn.sizeHint().width()
+            + 2 * 6
+        )
+        preview_w = self.preview.sizeHint().width()
+        lock_w = self.lock_chip.sizeHint().width() + self.lock_hint.sizeHint().width() + 8
+        needed = max(footer_w, preview_w, lock_w) + extra
+        return min(STATUS_DRAWER_WIDTH, max(self.width_cap, needed))
 
     def open_for(self, mw) -> bool:
         """用当前的全局 factor/offset 起算并打开抽屉。"""
