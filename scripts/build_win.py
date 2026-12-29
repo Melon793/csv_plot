@@ -51,13 +51,13 @@ def discover_asammdf_deps():
         raw_requires = importlib.metadata.requires("asammdf")
     except importlib.metadata.PackageNotFoundError:
         print("[WARN] 无法读取 asammdf 元数据，跳过传递依赖扫描。")
-        return [], set()
+        return [], [], set()
 
     include_packages = []
     include_modules = []
     hidden_excludes = set()
 
-    for req_line in raw_requires:
+    for req_line in raw_requires or []:
         name = req_line.partition(";")[0].strip()
         pkg_name = name.partition(">=")[0].partition("<")[0].partition("==")[0].partition("~=")[0].strip()
         pkg_name = pkg_name.split("[")[0].strip()
