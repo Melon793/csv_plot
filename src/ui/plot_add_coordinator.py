@@ -862,6 +862,33 @@ class PlotAddCoordinator(QObject):
             except Exception:
                 commit_failed = True
                 logger.warning("异步添加变量提交失败", exc_info=True)
+                if req.is_batch and req.success_vars:
+                    mcm = getattr(plot, "_multi_curve_manager", None)
+                    if mcm is not None and hasattr(mcm, "_finish_prepared_batch"):
+                        try:
+                            finish_kwargs: dict[str, Any] = {
+                                "batch": len(req.success_vars) > 1
+                            }
+                            if not self._is_plot_on_active_page(req, plot):
+                                finish_kwargs["scene"] = False
+                            mcm._finish_prepared_batch(
+                                req.success_vars,
+                                req.invalid_vars,
+                                req.duplicate_vars,
+                                **finish_kwargs,
+                            )
+                            plot.curves_changed.emit()
+                        except Exception:
+                            logger.debug("批量提交异常后补收尾失败", exc_info=True)
+                    broadcast = getattr(self._mw, "_broadcast", None)
+                    if callable(broadcast):
+                        try:
+                            broadcast(
+                                "批量添加中途出错，已保留前面成功添加的曲线",
+                                level="warn",
+                            )
+                        except Exception:
+                            logger.debug("播报批量提交部分失败提示异常", exc_info=True)
                 req.cancelled = True
                 req.cancel_event.set()
                 self._remove_pending_for_request(req, req.var_names)
@@ -941,6 +968,19 @@ class PlotAddCoordinator(QObject):
                 else:
                     self._request_mark_stats_refresh()
 
+    def _is_plot_on_active_page(self, req: _AddRequest, plot) -> bool:
+        current_page = getattr(self._mw, "current_page", None)
+        if current_page is None:
+            return True
+        page = (
+            req.page_ref()
+            if req.page_ref is not None
+            else getattr(plot, "page", None)
+        )
+        if page is None:
+            return True
+        return page is current_page
+
     def _commit_variable_list_single(self, req: _AddRequest, plot, item) -> bool:
         if item is None:
             return False
@@ -958,7 +998,7 @@ class PlotAddCoordinator(QObject):
                 ),
                 preferred_color=None,
                 quiet=bool(req.options.get("quiet", False)),
-                scene=True,
+                scene=self._is_plot_on_active_page(req, plot),
             )
         )
 
@@ -1053,11 +1093,16 @@ class PlotAddCoordinator(QObject):
         req.invalid_vars.extend(chunk_invalid)
         req.duplicate_vars.extend(chunk_duplicate)
         if is_last:
+            finish_kwargs: dict[str, Any] = {
+                "batch": len(req.success_vars) > 1
+            }
+            if not self._is_plot_on_active_page(req, plot):
+                finish_kwargs["scene"] = False
             mcm._finish_prepared_batch(
                 req.success_vars,
                 req.invalid_vars,
                 req.duplicate_vars,
-                batch=len(req.success_vars) > 1,
+                **finish_kwargs,
             )
             # 仅本次请求真实新增成功且到了末块时收口发一次（finish 之后、
             # _batch_adding 已恢复）。失败/无效/重复/取消/过期不 emit。

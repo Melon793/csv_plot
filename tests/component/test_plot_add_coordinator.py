@@ -1969,3 +1969,153 @@ def test_submit_and_commit_gated_while_loading_new_data(coord_env, silent_dialog
     assert "b" not in pw.curves
     assert coordinator.pending_count() == 0
     assert silent_dialogs["warning"] == []
+
+
+# ---------------------------------------------------------------------------
+# 批次二异步管线加固：R8F-P2-10 / R8F-P2-03 / R8F-P2-04
+# ---------------------------------------------------------------------------
+
+
+def test_add_and_finish_prepared_batch_preserves_outer_batch_adding(
+    coord_env, monkeypatch
+):
+    """R8F-P2-10：嵌套调用 _add_prepared_variables / _finish_prepared_batch 保留外层 _batch_adding。"""
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]})
+    _mw, pw, _coordinator = coord_env(loader)
+    mcm = pw._multi_curve_manager
+
+    # 外层为 True：正常路径与异常路径均必须保留为 True
+    pw._batch_adding = True
+    mcm._add_prepared_variables([], [], [], finalize=False)
+    assert pw._batch_adding is True
+    mcm._finish_prepared_batch(["a"], [], [])
+    assert pw._batch_adding is True
+
+    def _boom(**_kwargs):
+        raise RuntimeError("finalize boom")
+
+    monkeypatch.setattr(mcm, "_finalize_batch_add", _boom)
+    with pytest.raises(RuntimeError, match="finalize boom"):
+        mcm._finish_prepared_batch(["a"], [], [])
+    assert pw._batch_adding is True
+
+    # 外层为 False：异常后仍恢复为 False
+    pw._batch_adding = False
+    with pytest.raises(RuntimeError, match="finalize boom"):
+        mcm._finish_prepared_batch(["a"], [], [])
+    assert pw._batch_adding is False
+
+
+def test_async_commit_passes_scene_false_when_page_switched_away(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """R8F-P2-03：提交时已切到其它页 → 单条与批量收尾均传 scene=False；同页传 True。"""
+    gate = threading.Event()
+    loader = _AsyncFakeLoader(
+        [0.0, 1.0],
+        {"a": [1.0, 2.0], "b": [3.0, 4.0], "c": [5.0, 6.0]},
+        gate=gate,
+    )
+    mw, pw, coordinator = coord_env(loader)
+
+    class _FakePage:
+        def __init__(self, plot_widgets):
+            self.widget = QWidget()
+            self.plot_widgets = plot_widgets
+            self.epoch = 0
+
+    page1 = _FakePage([SimpleNamespace(plot_widget=pw)])
+    page2 = _FakePage([])
+    mw.pages.extend([page1, page2])
+    mw.current_page = page1
+
+    single_scenes = []
+    orig_single = pw.plot_variable_prepared
+
+    def single_spy(prepared, **kwargs):
+        single_scenes.append(kwargs.get("scene"))
+        return orig_single(prepared, **kwargs)
+
+    monkeypatch.setattr(pw, "plot_variable_prepared", single_spy)
+
+    batch_scenes = []
+    orig_finalize = pw._multi_curve_manager._finalize_batch_add
+
+    def finalize_spy(**kwargs):
+        batch_scenes.append(kwargs.get("scene", True))
+        return orig_finalize(**kwargs)
+
+    monkeypatch.setattr(pw._multi_curve_manager, "_finalize_batch_add", finalize_spy)
+
+    # 1. 单条提交期间切页
+    assert _submit(coordinator, pw, ["a"], page=page1, epoch=0).accepted is True
+    assert loader.read_started.wait(2.0)
+    mw.current_page = page2
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert single_scenes == [False]
+
+    # 2. 批量提交期间仍在 page2（隐藏页）
+    gate.clear()
+    loader.read_started.clear()
+    assert _submit(coordinator, pw, ["b", "c"], page=page1, epoch=0).accepted is True
+    assert loader.read_started.wait(2.0)
+    gate.set()
+    assert coordinator.wait_idle(5000)
+    assert batch_scenes == [False]
+
+    # 3. 回到 active page：单条与批量均传 True
+    mw.current_page = page1
+    pw.curves.clear()
+    assert _submit(coordinator, pw, ["a"], page=page1, epoch=0).accepted is True
+    assert coordinator.wait_idle(5000)
+    assert single_scenes[-1] is True
+    assert _submit(coordinator, pw, ["b", "c"], page=page1, epoch=0).accepted is True
+    assert coordinator.wait_idle(5000)
+    assert batch_scenes[-1] is True
+    page1.widget.deleteLater()
+    page2.widget.deleteLater()
+
+
+def test_chunked_batch_mid_failure_finalizes_prior_chunks_and_broadcasts(
+    coord_env, monkeypatch, silent_dialogs
+):
+    """R8F-P2-04：分块批量中途异常时，已入图的前序块补收尾、发 curves_changed 并播报 warn。"""
+    monkeypatch.setattr(config_module, "MAX_BATCH_PREPARED_BYTES", 1)
+    loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0], "b": [3.0, 4.0]})
+    mw, pw, coordinator = coord_env(loader)
+    broadcasts = []
+    mw._broadcast = lambda msg, level="info": broadcasts.append((msg, level))
+    mcm = pw._multi_curve_manager
+
+    orig_add = mcm._add_prepared_variables
+    calls = {"n": 0}
+
+    def flaky_add(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("chunk 2 failure")
+        return orig_add(*args, **kwargs)
+
+    monkeypatch.setattr(mcm, "_add_prepared_variables", flaky_add)
+
+    finish_calls = []
+    orig_finish = mcm._finish_prepared_batch
+
+    def finish_spy(*args, **kwargs):
+        finish_calls.append(list(args[0]))
+        return orig_finish(*args, **kwargs)
+
+    monkeypatch.setattr(mcm, "_finish_prepared_batch", finish_spy)
+
+    emits = []
+    pw.curves_changed.connect(lambda: emits.append(1))
+
+    out = _submit(coordinator, pw, ["a", "b"])
+    assert out.accepted is True
+    assert coordinator.wait_idle(5000)
+    assert "a" in pw.curves and "b" not in pw.curves
+    assert finish_calls == [["a"]]
+    assert emits == [1]
+    assert len(broadcasts) == 1 and broadcasts[0][1] == "warn"
+    assert coordinator.pending_count() == 0

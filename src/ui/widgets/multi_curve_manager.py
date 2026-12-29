@@ -1634,22 +1634,24 @@ class MultiCurveManager:
         duplicate_vars,
         *,
         batch: bool = True,
+        scene: bool = True,
     ) -> None:
         """分块批量提交收尾：一次 finalize + 汇总播报 + 统一反馈（非替换）。
 
         与同步 _add_prepared_variables 的收尾动作一致；每块提交时只应用
-        曲线并保持 _batch_adding 仅在该同步回调内为 True。
+        曲线并保持 _batch_adding 仅在该同步回调内为 True（保留外层取值）。
         batch 仅决定 _announce_auto_step 的量词：来自多条原始批的请求若实际
         只新增 1 条成功，调用方传 False 使用单条“通道 … 为枚举量 …”文案；
-        _show_batch_feedback 的签名/行为不变。
+        _show_batch_feedback 的签名/行为不变；非活动页传入 scene=False。
         """
         pw = self.pw
         if success_vars:
+            previous_batch = getattr(pw, "_batch_adding", False)
             pw._batch_adding = True
             try:
-                self._finalize_batch_add()
+                self._finalize_batch_add(scene=scene)
             finally:
-                pw._batch_adding = False
+                pw._batch_adding = previous_batch
         self._announce_auto_step(success_vars, batch=batch)
         self._show_batch_feedback(
             invalid_vars,
@@ -1678,6 +1680,7 @@ class MultiCurveManager:
         """
         pw = self.pw
         success_vars = []
+        previous_batch = getattr(pw, "_batch_adding", False)
         pw._batch_adding = True
         try:
             if variables_data:
@@ -1783,10 +1786,10 @@ class MultiCurveManager:
             if success_vars and finalize:
                 self._finalize_batch_add()
         finally:
-            # try/finally 保证异常路径也复位 flag（对齐 cursor_sync_manager
+            # try/finally 保证异常路径也恢复外层 flag（对齐 cursor_sync_manager
             # 批量重建路径）：否则 flag 残留 True 会使后续单曲线添加/
-            # 显隐切换静默跳过 header/vline/密度等全部刷新
-            pw._batch_adding = False
+            # 显隐切换静默跳过 header/vline/密度等全部刷新，或冲掉外层批量态。
+            pw._batch_adding = previous_batch
 
         if finalize:
             # 批量拖入：枚举自动阶梯汇总播报（单条，不逐条刷屏；
