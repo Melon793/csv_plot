@@ -24,8 +24,10 @@ def _bare_loader() -> MDFLazyLoader:
     loader._state_lock = Lock()
     loader._signal_cache = OrderedDict()
     loader._time_cache = OrderedDict()
+    loader._channel_time_cache = OrderedDict()
     loader._signal_cache_bytes = 0
     loader._time_cache_bytes = 0
+    loader._channel_time_cache_bytes = 0
     return loader
 
 
@@ -120,19 +122,24 @@ class TestCacheReset:
         loader = _bare_loader()
         loader._cache_put("a", _arr(1))
         loader._cache_put_time(0, _arr(1))
+        loader._cache_put_channel_time("b", _arr(1))
 
         loader.release_memory()
 
         assert loader._signal_cache == {}
         assert loader._time_cache == {}
+        assert loader._channel_time_cache == {}
         assert loader._signal_cache_bytes == 0
         assert loader._time_cache_bytes == 0
+        assert loader._channel_time_cache_bytes == 0
 
     def test_clear_cache_zeroes_the_ledger(self, monkeypatch):
         monkeypatch.setattr(MDFLazyLoader, "MAX_CACHE_BYTES", 100 * MB)
         loader = _bare_loader()
         loader._cache_put("a", _arr(1))
+        loader._cache_put_channel_time("b", _arr(1))
 
         loader.clear_cache()
 
         assert loader._signal_cache_bytes == 0
+        assert loader._channel_time_cache_bytes == 0

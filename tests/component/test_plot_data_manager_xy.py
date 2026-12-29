@@ -474,12 +474,12 @@ def test_xy_loader_time_channels_info_format_preserved(plot_factory):
 
 
 # ---------------------------------------------------------------------------
-# sentinel / 全 NaN / x 截断 / value_cache 口径
+# sentinel / 全 NaN / value_cache 口径
 # ---------------------------------------------------------------------------
 
 
-def test_sentinel_filtering_and_x_truncation_preserve_cache_raw(plot_factory):
-    x = np.array([0.0, 0.1, 0.2, 0.3, 0.4], dtype=np.float64)
+def test_sentinel_filtering_preserves_cache_raw(plot_factory):
+    x = np.array([0.0, 0.1, 0.2], dtype=np.float64)
     raw_y = np.array([-1.7e38, 1.0, 2.0], dtype=np.float64)
     loader = FakeXYLoader(x, {"sig_a": raw_y})
     pw = _make_plot(plot_factory, loader, columns={"sig_a": raw_y})
@@ -488,7 +488,7 @@ def test_sentinel_filtering_and_x_truncation_preserve_cache_raw(plot_factory):
         pw._plot_data_manager._prepare_plot_data("sig_a")
     )
     assert success and y_format == "number"
-    _assert_bitwise_equal(x_array, x[:3])
+    _assert_bitwise_equal(x_array, x)
     assert y_array.dtype == np.float64
     assert np.isnan(y_array[0])
     np.testing.assert_allclose(y_array[1:], [1.0, 2.0])
@@ -628,3 +628,62 @@ def test_fallback_loader_first_draw_evaluates_safety_once(
     assert pw.plot_variable("sig_a") is True
     assert len(calls) == 1
     assert pw.curves["sig_a"].y_raw.dtype == np.float32
+
+
+def test_mdf4_invalidation_bits_aligned_on_cold_and_warm_value_cache(
+    plot_factory, tmp_path
+):
+    """MDF4 invalidation bits 通道在冷读与 value_cache 命中时都保持严格等长配对。"""
+    path = write_mdf_xy_variants(tmp_path / "syn_inv.dat", version="4.10", n=8)
+    loader = MDFLazyLoader(str(path))
+    try:
+        pw = _make_plot(plot_factory, loader, columns={"InvCh": [0.0]})
+        meta = loader.get_metadata("InvCh")
+        gi = meta.group_index
+        expected_x = np.array([0.0, 0.4, 0.6, 1.0, 1.2], dtype=np.float64)
+        expected_y = np.array([0, 2, 3, 5, 6], dtype=np.float32)
+
+        success, error, x_array, y_array, _fmt = (
+            pw._plot_data_manager._prepare_plot_data("InvCh")
+        )
+        assert success is True, error
+        assert len(x_array) == len(y_array) == 5
+        np.testing.assert_allclose(x_array, expected_x)
+        np.testing.assert_allclose(y_array, expected_y)
+        assert gi not in loader._time_cache
+        assert "InvCh" in loader._channel_time_cache
+
+        # 模拟通道级时间缓存被逐出、而组级全长 _time_cache[gi]（8 点）已预热：
+        # value_cache 命中路径仍须返回 5 点配对时间轴，不得拿 8 点 master 截断错配。
+        loader._channel_time_cache.clear()
+        loader._channel_time_cache_bytes = 0
+        group_x = loader.get_group_time_array(gi)
+        assert len(group_x) == 8
+
+        success2, error2, x2, y2, _fmt2 = (
+            pw._plot_data_manager._prepare_plot_data("InvCh")
+        )
+        assert success2 is True, error2
+        assert len(x2) == len(y2) == 5
+        np.testing.assert_allclose(x2, expected_x)
+        np.testing.assert_allclose(y2, expected_y)
+        assert loader._time_cache[gi] is group_x
+        assert len(loader._time_cache[gi]) == 8
+    finally:
+        loader.close()
+
+
+def test_mismatched_xy_length_rejected_instead_of_silent_truncation(plot_factory):
+    """loader 返回不等长 x/y 时必须显式失败告警，不得静默头部截断。"""
+    x_long = np.arange(8, dtype=np.float64) * 0.1
+    y_short = np.arange(5, dtype=np.float64)
+    loader = FakeXYLoader(x_long, {"mismatch": y_short})
+    pw = _make_plot(plot_factory, loader, columns={"mismatch": [0.0]})
+
+    success, error, x_array, y_array, _fmt = (
+        pw._plot_data_manager._prepare_plot_data("mismatch")
+    )
+    assert success is False
+    assert "长度不匹配" in error
+    assert x_array is None
+    assert y_array is None

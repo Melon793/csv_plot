@@ -95,12 +95,11 @@ def _reference(env, name):
     gi = meta.group_index
     ci = meta.channel_index
     master_ci = env.loader._group_master_ci.get(gi, 0)
-    old_y = env.raw.get(
+    sig = env.raw.get(
         name=None, group=gi, index=ci, raw=meta.is_enum
-    ).samples
-    old_x = env.raw.get(
-        name=None, group=gi, index=master_ci
-    ).timestamps.astype(np.float64)
+    )
+    old_y = sig.samples
+    old_x = sig.timestamps.astype(np.float64)
     return meta, gi, ci, master_ci, old_x, old_y
 
 
@@ -323,10 +322,11 @@ class TestCacheStateMatrix:
         loader = env.loader
         for name in loader.var_names:
             loader.clear_cache()
-            meta, gi, _ci, master_ci, old_x, old_y = _reference(env, name)
+            meta, gi, ci, master_ci, old_x, old_y = _reference(env, name)
             series = loader.get_series(name)
             _assert_bitwise_equal(series.to_numpy(), old_y)
             assert not loader._time_cache
+            assert not loader._channel_time_cache
 
             proxy = _GetProxy(loader._mdf)
             loader._mdf = proxy
@@ -337,7 +337,19 @@ class TestCacheStateMatrix:
 
             assert len(proxy.calls) == 1
             _args, kwargs = proxy.calls[0]
-            assert kwargs == {"name": None, "group": gi, "index": master_ci}
+            if env.version.startswith("4") and name == "InvCh":
+                assert kwargs == {
+                    "name": None,
+                    "group": gi,
+                    "index": ci,
+                    "raw": meta.is_enum,
+                }
+                assert x is loader._channel_time_cache[name]
+                assert gi not in loader._time_cache
+            else:
+                assert kwargs == {"name": None, "group": gi, "index": master_ci}
+                assert x is loader._time_cache[gi]
+                assert name not in loader._channel_time_cache
             _assert_bitwise_equal(x, old_x)
             _assert_bitwise_equal(y, old_y)
             assert unit == meta.unit
@@ -432,11 +444,11 @@ class TestCacheStateMatrix:
         assert list(loader._time_cache) == [other_gi]
         assert loader._time_cache_bytes == loader._time_cache[other_gi].nbytes
 
-    def test_invalidation_bits_compat_fallback(self, env):
+    def test_invalidation_bits_keeps_aligned_xy_without_polluting_group_time_cache(self, env):
         loader = env.loader
         loader.clear_cache()
         name = "InvCh"
-        _meta, gi, ci, master_ci, old_x, old_y = _reference(env, name)
+        _meta, gi, ci, _master_ci, expected_x, expected_y = _reference(env, name)
         proxy = _GetProxy(loader._mdf)
         loader._mdf = proxy
         try:
@@ -444,28 +456,29 @@ class TestCacheStateMatrix:
         finally:
             loader._mdf = proxy._target
 
-        if env.version.startswith("4"):
-            # 合并读取的 timestamps 被 invalidation bits 过滤后短于 cycles_nr，
-            # 兼容分支回退旧 master 读取，保留旧 x（完整时间轴）语义。
-            assert len(proxy.calls) == 2
-            assert proxy.calls[0][1] == {
-                "name": None,
-                "group": gi,
-                "index": ci,
-                "raw": False,
-            }
-            assert proxy.calls[1][1] == {
-                "name": None,
-                "group": gi,
-                "index": master_ci,
-            }
-            assert len(old_x) == 8 and len(old_y) == 5
-        else:
-            assert len(proxy.calls) == 1
-        _assert_bitwise_equal(x, old_x)
-        _assert_bitwise_equal(y, old_y)
+        assert len(proxy.calls) == 1
+        assert proxy.calls[0][1] == {
+            "name": None,
+            "group": gi,
+            "index": ci,
+            "raw": False,
+        }
+        assert len(x) == len(y)
+        _assert_bitwise_equal(x, expected_x)
+        _assert_bitwise_equal(y, expected_y)
 
-        # 第二次两缓存均命中：不再调用 asammdf
+        if env.version.startswith("4"):
+            # invalidation bits 过滤后：5 点配对时间轴只写入通道级缓存，
+            # 不得污染组级全长 _time_cache[gi]。
+            assert len(x) == len(y) == 5
+            assert x is loader._channel_time_cache[name]
+            assert gi not in loader._time_cache
+        else:
+            assert len(x) == len(y) == 8
+            assert x is loader._time_cache[gi]
+            assert name not in loader._channel_time_cache
+
+        # 第二次双命中：不再调用 asammdf，返回同一缓存对象
         proxy2 = _GetProxy(loader._mdf)
         loader._mdf = proxy2
         try:
@@ -474,6 +487,24 @@ class TestCacheStateMatrix:
             loader._mdf = proxy2._target
         assert proxy2.calls == []
         assert x2 is x and y2 is y
+
+        if env.version.startswith("4"):
+            # 预热组级全长 _time_cache[gi]（8 点）后 x hit / y miss 读 InvCh：
+            # 仍返回 5 点配对 x/y，且组级缓存保持 8 点全长不被污染。
+            loader.clear_cache()
+            group_x = loader.get_group_time_array(gi)
+            assert len(group_x) == 8
+            x3, y3, _unit, _enum = loader.get_xy_arrays(name)
+            assert len(x3) == len(y3) == 5
+            _assert_bitwise_equal(x3, expected_x)
+            _assert_bitwise_equal(y3, expected_y)
+            assert x3 is loader._channel_time_cache[name]
+            assert loader._time_cache[gi] is group_x
+            assert len(loader._time_cache[gi]) == 8
+
+            loader.clear_cache()
+            assert loader._channel_time_cache == OrderedDict()
+            assert loader._channel_time_cache_bytes == 0
 
 
 # ---------------------------------------------------------------------------

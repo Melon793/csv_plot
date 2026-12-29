@@ -98,9 +98,11 @@ class MDFLazyLoader:
         # AttributeError（在 GC 路径上表现为 "Exception ignored in __del__"）。
         self._signal_cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._time_cache: OrderedDict[int, np.ndarray] = OrderedDict()
-        # 两份缓存各自的 nbytes 总量，与容器同步维护（插入累加、逐出递减、清空归零）
+        self._channel_time_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        # 三份缓存各自的 nbytes 总量，与容器同步维护（插入累加、逐出递减、清空归零）
         self._signal_cache_bytes = 0
         self._time_cache_bytes = 0
+        self._channel_time_cache_bytes = 0
         self._enum_cache: dict[str, dict[int, str]] = {}
         self._metadata: list[VarMetadata] = []
         self._var_to_meta: dict[str, VarMetadata] = {}
@@ -672,6 +674,27 @@ class MDFLazyLoader:
         )
         return timestamps
 
+    def _cache_put_channel_time(
+        self, display_name: str, timestamps: np.ndarray
+    ) -> np.ndarray:
+        """写入通道级时间轴 LRU 缓存（调用方必须已持有 _state_lock）。
+
+        仅用于因 invalidation bits 过滤导致时间轴短于组 cycles_nr 的通道，
+        避免污染同组其他全长通道共享的 _time_cache[group_index]。
+        """
+        if display_name in self._channel_time_cache:
+            self._channel_time_cache.move_to_end(display_name)
+            return self._channel_time_cache[display_name]
+        self._channel_time_cache[display_name] = timestamps
+        self._channel_time_cache_bytes += timestamps.nbytes
+        self._channel_time_cache_bytes = self._enforce_cache_budget(
+            self._channel_time_cache,
+            self._channel_time_cache_bytes,
+            max_entries=self.MAX_TIME_CACHE_SIZE,
+            max_bytes=self.MAX_TIME_CACHE_BYTES,
+        )
+        return timestamps
+
     def _ensure_open(self):
         """校验数据源仍打开（不要求持锁：只读 _closed/_mdf 两个属性）。
 
@@ -684,11 +707,13 @@ class MDFLazyLoader:
             raise KeyError("MDF 数据源已关闭")
 
     def _clear_lru_caches(self):
-        """清空两份 LRU 缓存并归零字节账（调用方必须已持有 _state_lock）"""
+        """清空全部 LRU 缓存并归零字节账（调用方必须已持有 _state_lock）"""
         self._signal_cache.clear()
         self._time_cache.clear()
+        self._channel_time_cache.clear()
         self._signal_cache_bytes = 0
         self._time_cache_bytes = 0
+        self._channel_time_cache_bytes = 0
 
     def clear_cache(self):
         with self._state_lock:
@@ -734,8 +759,10 @@ class MDFLazyLoader:
                 # 容器未建的中间态），赋值新容器不会触发 AttributeError。
                 self._signal_cache = OrderedDict()
                 self._time_cache = OrderedDict()
+                self._channel_time_cache = OrderedDict()
                 self._signal_cache_bytes = 0
                 self._time_cache_bytes = 0
+                self._channel_time_cache_bytes = 0
                 self._enum_cache = {}
                 self._metadata = []
                 self._var_to_meta = {}
@@ -779,6 +806,58 @@ class MDFLazyLoader:
             raise TypeError("MDF.get(samples_only=True) 返回了无法识别的结果")
         return samples
 
+    def _group_cycles_nr(self, group_index: int) -> Optional[int]:
+        """安全读取指定通道组的 cycles_nr（缺失或越界返回 None）。"""
+        groups = getattr(self._mdf, "groups", None)
+        if not groups or group_index < 0 or group_index >= len(groups):
+            return None
+        channel_group = getattr(groups[group_index], "channel_group", None)
+        return getattr(channel_group, "cycles_nr", None)
+
+    def _read_paired_xy_locked(
+        self, display_name: str, meta: VarMetadata
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """在 _io_lock 内按默认语义合并读取配对的 (timestamps, samples)。"""
+        signal = self._mdf.get(
+            name=None,
+            group=meta.group_index,
+            index=meta.channel_index,
+            raw=meta.is_enum,
+        )
+        new_y = signal.samples
+        new_x = signal.timestamps.astype(np.float64)
+        if len(new_x) != len(new_y):
+            raise ValueError(
+                f"变量 '{display_name}' 时间轴长度({len(new_x)})"
+                f"与样本长度({len(new_y)})不匹配"
+            )
+        return new_x, new_y
+
+    def _lookup_xy_cache_locked(
+        self, display_name: str, group_index: int
+    ) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """在 _state_lock 内查询 x/y 缓存，不把全长组时间轴错配给短样本通道。"""
+        ch_x = self._channel_time_cache.get(display_name)
+        if ch_x is not None:
+            self._channel_time_cache.move_to_end(display_name)
+        else:
+            group_x = self._time_cache.get(group_index)
+            if group_x is not None:
+                self._time_cache.move_to_end(group_index)
+        y = self._signal_cache.get(display_name)
+        if y is not None:
+            self._signal_cache.move_to_end(display_name)
+
+        if ch_x is not None:
+            x = ch_x
+        else:
+            group_x = self._time_cache.get(group_index)
+            if group_x is not None and (y is None or len(group_x) == len(y)):
+                x = group_x
+            else:
+                x = None
+        return x, y
+
     def get_series(self, display_name: str) -> pd.Series:
         """读取单通道 samples（缓存命中只取 _state_lock；未命中才进 _io_lock）。"""
         if self._closed:
@@ -818,9 +897,13 @@ class MDFLazyLoader:
         - 两者均未命中：调用一次 ``MDF.get(samples_only=False)``，同时
           取 ``signal.samples`` 与 ``signal.timestamps.astype(float64)``；
           若合并读取的 timestamps 因 MDF4 invalidation bits 被过滤（长度与
-          组 cycles_nr 不符），回退旧 master 读取以保持既有 x 语义；
-        - 仅 y 未命中：``samples_only=True`` 只取通道 samples，不读 master；
-        - 仅 x 未命中：读取 master 时间轴（不使用 ``get_master``）；
+          组 cycles_nr 不符），保留合并读取的配对过滤时间轴并写入通道级
+          ``_channel_time_cache``（不污染组级 ``_time_cache``），不再回退
+          全长 master 造成 x/y 错位；
+        - 仅 y 未命中：``samples_only=True`` 只取通道 samples，若长度与缓存
+          x 不一致则重新合并读取配对 x/y 并写入通道级时间缓存；
+        - 仅 x 未命中：常规通道读取 master 时间轴，过滤短通道改走合并读取
+          并写入通道级时间缓存；
         - 两者均命中：不调用 asammdf。
 
         Raises:
@@ -839,45 +922,55 @@ class MDFLazyLoader:
         with self._state_lock:
             if self._closed:
                 raise KeyError("MDF 数据源已关闭")
-            x = self._time_cache.get(gi)
-            y = self._signal_cache.get(display_name)
-            if x is not None:
-                self._time_cache.move_to_end(gi)
-            if y is not None:
-                self._signal_cache.move_to_end(display_name)
+            x, y = self._lookup_xy_cache_locked(display_name, gi)
 
         if x is None or y is None:
             with self._io_lock:
                 self._ensure_open()
                 with self._state_lock:
-                    x = self._time_cache.get(gi)
-                    y = self._signal_cache.get(display_name)
-                    if x is not None:
-                        self._time_cache.move_to_end(gi)
-                    if y is not None:
-                        self._signal_cache.move_to_end(display_name)
+                    x, y = self._lookup_xy_cache_locked(display_name, gi)
 
                 if x is None and y is None:
-                    # 一次默认读取同时拿到 samples 与 master timestamps，避免
+                    # 一次默认读取同时拿到配对的 samples 与 timestamps，避免
                     # get_series + get_value_from_name 对同一组读两遍。
-                    signal = self._mdf.get(
-                        name=None,
-                        group=gi,
-                        index=meta.channel_index,
-                        raw=meta.is_enum,
-                    )
-                    new_y = signal.samples
-                    new_x = signal.timestamps.astype(np.float64)
-                    # 兼容分支：MDF4 invalidation bits 会让合并读取的
-                    # signal.timestamps 随无效样本一起被过滤，而旧
-                    # get_value_from_name 单独读 master 得到完整时间轴。检测到
-                    # 时间轴长度短于组 cycles_nr 时回退旧 master 读取，不静默
-                    # 改变既有 x 语义（仅此类异常组多一次 MDF.get）。
-                    channel_group = getattr(
-                        self._mdf.groups[gi], "channel_group", None
-                    )
-                    cycles_nr = getattr(channel_group, "cycles_nr", None)
-                    if cycles_nr is not None and len(new_x) != cycles_nr:
+                    new_x, new_y = self._read_paired_xy_locked(display_name, meta)
+                    cycles_nr = self._group_cycles_nr(gi)
+                    is_filtered = cycles_nr is not None and len(new_x) != cycles_nr
+                    with self._state_lock:
+                        self._cache_put(display_name, new_y)
+                        y = new_y
+                        if is_filtered:
+                            # invalidation bits 过滤通道：时间轴存通道级缓存，
+                            # 保持组级 _time_cache 不被污染。
+                            x = self._cache_put_channel_time(display_name, new_x)
+                        else:
+                            x = self._cache_put_time(gi, new_x)
+                elif y is None:
+                    new_y = self._read_samples_only_locked(meta)
+                    if len(new_y) != len(x):
+                        # x 来自组级全长缓存而本通道被 invalidation bits 过滤，
+                        # 必须重新合并读取配对的 (timestamps, samples)。
+                        new_x, new_y = self._read_paired_xy_locked(display_name, meta)
+                        with self._state_lock:
+                            self._cache_put(display_name, new_y)
+                            x = self._cache_put_channel_time(display_name, new_x)
+                            y = new_y
+                    else:
+                        with self._state_lock:
+                            self._cache_put(display_name, new_y)
+                            y = new_y
+                elif x is None:
+                    cycles_nr = self._group_cycles_nr(gi)
+                    if cycles_nr is not None and len(y) != cycles_nr:
+                        new_x, _ = self._read_paired_xy_locked(display_name, meta)
+                        if len(new_x) != len(y):
+                            raise ValueError(
+                                f"变量 '{display_name}' 时间轴长度({len(new_x)})"
+                                f"与样本长度({len(y)})不匹配"
+                            )
+                        with self._state_lock:
+                            x = self._cache_put_channel_time(display_name, new_x)
+                    else:
                         master_ci = self._group_master_ci.get(gi, 0)
                         master_signal = self._mdf.get(
                             name=None,
@@ -885,25 +978,18 @@ class MDFLazyLoader:
                             index=master_ci,
                         )
                         new_x = master_signal.timestamps.astype(np.float64)
-                    with self._state_lock:
-                        self._cache_put(display_name, new_y)
-                        y = new_y
-                        x = self._cache_put_time(gi, new_x)
-                elif y is None:
-                    new_y = self._read_samples_only_locked(meta)
-                    with self._state_lock:
-                        self._cache_put(display_name, new_y)
-                        y = new_y
-                elif x is None:
-                    master_ci = self._group_master_ci.get(gi, 0)
-                    master_signal = self._mdf.get(
-                        name=None,
-                        group=gi,
-                        index=master_ci,
-                    )
-                    new_x = master_signal.timestamps.astype(np.float64)
-                    with self._state_lock:
-                        x = self._cache_put_time(gi, new_x)
+                        if len(new_x) != len(y):
+                            new_x, _ = self._read_paired_xy_locked(display_name, meta)
+                            if len(new_x) != len(y):
+                                raise ValueError(
+                                    f"变量 '{display_name}' 时间轴长度({len(new_x)})"
+                                    f"与样本长度({len(y)})不匹配"
+                                )
+                            with self._state_lock:
+                                x = self._cache_put_channel_time(display_name, new_x)
+                        else:
+                            with self._state_lock:
+                                x = self._cache_put_time(gi, new_x)
 
         enum_map = None
         if meta.is_enum:
@@ -952,6 +1038,73 @@ class MDFLazyLoader:
         if meta is None:
             raise KeyError(f"变量 '{display_name}' 不存在")
         return meta.group_index
+
+    def get_var_time_array(
+        self, display_name: str, expected_len: Optional[int] = None
+    ) -> np.ndarray:
+        """返回与指定变量严格配对的时间戳数组。
+
+        优先命中通道级 ``_channel_time_cache``（invalidation bits 过滤通道）；
+        其次复用组级 ``_time_cache``（仅在未指定 ``expected_len`` 或长度匹配时）。
+        未命中或长度不符时按配对合并读取补齐，避免将组级全长 master 错配给短样本。
+        """
+        if self._closed:
+            raise KeyError("MDF 数据源已关闭")
+        meta = self._var_to_meta.get(display_name)
+        if meta is None:
+            raise KeyError(f"变量 '{display_name}' 不存在")
+        gi = meta.group_index
+        with self._state_lock:
+            if self._closed:
+                raise KeyError("MDF 数据源已关闭")
+            ch_x = self._channel_time_cache.get(display_name)
+            if ch_x is not None:
+                self._channel_time_cache.move_to_end(display_name)
+                return ch_x
+            group_x = self._time_cache.get(gi)
+            if group_x is not None and (
+                expected_len is None or len(group_x) == expected_len
+            ):
+                self._time_cache.move_to_end(gi)
+                return group_x
+
+        with self._io_lock:
+            self._ensure_open()
+            with self._state_lock:
+                ch_x = self._channel_time_cache.get(display_name)
+                if ch_x is not None:
+                    self._channel_time_cache.move_to_end(display_name)
+                    return ch_x
+                group_x = self._time_cache.get(gi)
+                if group_x is not None and (
+                    expected_len is None or len(group_x) == expected_len
+                ):
+                    self._time_cache.move_to_end(gi)
+                    return group_x
+
+            cycles_nr = self._group_cycles_nr(gi)
+            if (
+                expected_len is not None
+                and cycles_nr is not None
+                and expected_len != cycles_nr
+            ):
+                new_x, _ = self._read_paired_xy_locked(display_name, meta)
+                with self._state_lock:
+                    return self._cache_put_channel_time(display_name, new_x)
+
+            master_ci = self._group_master_ci.get(gi, 0)
+            master_signal = self._mdf.get(
+                name=None,
+                group=gi,
+                index=master_ci,
+            )
+            new_x = master_signal.timestamps.astype(np.float64)
+            if expected_len is not None and len(new_x) != expected_len:
+                new_x, _ = self._read_paired_xy_locked(display_name, meta)
+                with self._state_lock:
+                    return self._cache_put_channel_time(display_name, new_x)
+            with self._state_lock:
+                return self._cache_put_time(gi, new_x)
 
     def get_group_time_array(self, group_index: int) -> np.ndarray:
         """返回指定 group 的 master 时间戳数组。

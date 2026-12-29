@@ -92,7 +92,7 @@ class PreparedVariableData:
     y_format: str = ""
     # 最终 plot 用 y（dtype 转换/哨兵替换/全 NaN 检查之后）
     y_array: np.ndarray | None = None
-    # loader 返回的时间轴，已截断到 len(y_array)
+    # loader 返回的时间轴，长度与 y_array 严格一致
     x_array: np.ndarray | None = None
     # 枚举文本映射（UI 提交写 _enum_text_maps）
     text_map: dict | None = None
@@ -210,8 +210,13 @@ def _get_x_data_for_variable(y_len: int) -> np.ndarray:
     return np.arange(1, y_len + 1, dtype=np.float32)
 
 
-def _get_x_for_xy_loader_pure(loader, var_name: str):
+def _get_x_for_xy_loader_pure(
+    loader, var_name: str, expected_len: int | None = None
+):
     """value_cache 命中时只为 x 取数（与 PlotDataManager._get_x_for_xy_loader 同口径）。"""
+    get_var_time = getattr(loader, "get_var_time_array", None)
+    if callable(get_var_time):
+        return get_var_time(var_name, expected_len=expected_len)
     get_gi = getattr(loader, "get_var_group_index", None)
     get_time = getattr(loader, "get_group_time_array", None)
     if callable(get_gi) and callable(get_time):
@@ -382,7 +387,9 @@ def prepare_xy_core(
             x_array = x_from_xy
         elif callable(getattr(loader, "get_xy_arrays", None)):
             try:
-                x_array = _get_x_for_xy_loader_pure(loader, var_name)
+                x_array = _get_x_for_xy_loader_pure(
+                    loader, var_name, expected_len=len(y_array)
+                )
             except KeyError:
                 x_array = _get_x_data_for_variable(len(y_array))
         elif (
@@ -395,7 +402,16 @@ def prepare_xy_core(
                 x_array = _get_x_data_for_variable(len(y_array))
         else:
             x_array = _get_x_data_for_variable(len(y_array))
-        x_array = x_array[: len(y_array)]
+        if len(x_array) != len(y_array):
+            logger.warning(
+                "变量 %s 的时间轴长度(%d)与样本长度(%d)不匹配，已跳过绘制以避免时间错位",
+                var_name,
+                len(x_array),
+                len(y_array),
+            )
+            return _invalid(
+                f"变量 {var_name} 的时间轴与数据长度不匹配（x={len(x_array)}, y={len(y_array)}）"
+            )
 
         if sentinel_replaced or conversion_fallback:
             float32_safe_plot, abs_max_plot = _evaluate_float32_safety(y_array)
