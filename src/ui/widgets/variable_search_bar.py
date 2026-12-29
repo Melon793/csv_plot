@@ -459,6 +459,10 @@ class VariableSearchBar(QWidget):
         Args:
             select_first: True 时选中第一个未添加项（方便连续 Enter 添加）
         """
+        # 同步刷新已接管本次查询渲染：若 100ms 防抖定时器仍在倒计时，立即停止，
+        # 避免后续超时再次全量重建并将 currentRow 重置到下一个未添加项。
+        if self._debounce_timer.isActive():
+            self._debounce_timer.stop()
         query = self.search_edit.text()
         # 空查询时不填充候选列表：避免折叠后隐藏项仍被 currentItem() 选中
         # 导致输入框为空时按 Enter 误添加第一个变量

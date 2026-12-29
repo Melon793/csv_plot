@@ -430,3 +430,20 @@ def test_clear_pending_contract_for_non_pending_name_early_returns(bar, monkeypa
     search_bar.clear_pending("engine_rpm_1")
     assert calls == [1, 1]
     assert search_bar.candidate_list.currentRow() == current, "clear_pending 也不导航"
+
+
+def test_refresh_list_stops_active_debounce_timer(bar, qtbot):
+    """直接调用 _refresh_list() 时必须停止活跃防抖定时器，防止延迟二次刷新跳行。"""
+    search_bar, pw = bar
+    search_bar.search_edit.setText("rpm")
+    assert search_bar._debounce_timer.isActive() is True
+    search_bar._refresh_list()
+    assert search_bar._debounce_timer.isActive() is False
+    assert search_bar.candidate_list.currentRow() == 0
+
+    # 模拟后台添加在 100ms 窗口内完成：仅更新标记、不得因旧定时器触发而跳到第 1 行
+    pw.curves["engine_rpm_0"] = object()
+    search_bar.refresh_marks()
+    assert search_bar.candidate_list.currentRow() == 0
+    qtbot.wait(160)
+    assert search_bar.candidate_list.currentRow() == 0
