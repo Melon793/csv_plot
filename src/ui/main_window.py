@@ -468,6 +468,8 @@ class MainWindow(QMainWindow):
         "loading": "正在加载数据，请稍候",
         "no_data": "没有数据",
         "no_visible_plot": "当前页没有可导出的可见子图",
+        "x_locked": "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）",
+        "unknown_action": "不支持的操作",
     }
     # 加载期间右区文案的秒表步进，只用于"还在干活吗"，不表示百分比
     LOAD_ELAPSED_TICK_MS = 1000
@@ -1376,7 +1378,7 @@ class MainWindow(QMainWindow):
         auto_range_btn = getattr(self, "auto_range_btn", None)
         if auto_range_btn is not None:
             auto_range_btn.setToolTip(
-                "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
+                self._ACTION_BLOCK_REASON_TEXT["x_locked"]
                 if self._x_axis_locked
                 else "全览：按全部可见曲线适配 XY 轴 (Ctrl+Shift+Y)"
             )
@@ -3946,16 +3948,16 @@ class MainWindow(QMainWindow):
         redo_label = stack.peek_redo_label()
         undo_btn.setEnabled(bool(undo_label) and not loading)
         redo_btn.setEnabled(bool(redo_label) and not loading)
+        loading_text = self._ACTION_BLOCK_REASON_TEXT["loading"]
         if loading:
-            undo_btn.setToolTip("正在加载数据，请稍候")
-            redo_btn.setToolTip("正在加载数据，请稍候")
-        elif undo_label:
+            undo_btn.setToolTip(loading_text)
+            redo_btn.setToolTip(loading_text)
+            return
+        if undo_label:
             undo_btn.setToolTip(f"撤销：{undo_label}（{self._undo_shortcut_text()}）")
         else:
             undo_btn.setToolTip("没有可撤销的操作")
-        if loading:
-            redo_btn.setToolTip("正在加载数据，请稍候")
-        elif redo_label:
+        if redo_label:
             redo_btn.setToolTip(f"重做：{redo_label}（{self._redo_shortcut_text()}）")
         else:
             redo_btn.setToolTip("没有可重做的操作")
@@ -4159,7 +4161,7 @@ class MainWindow(QMainWindow):
         if not self.can_execute("auto_range"):
             if self._action_block_reason("auto_range") == "x_locked":
                 self._show_status_message(
-                    "X 轴已锁定，无法全览（按 Ctrl+Shift+X 解锁）"
+                    self._ACTION_BLOCK_REASON_TEXT["x_locked"]
                 )
             return
         self.cursor_sync_manager.auto_range_all_plots()
