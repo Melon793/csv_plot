@@ -31,10 +31,10 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from src.core import config as config_module
+from src.core import variable_data as vd_module
 from src.ui import plot_add_coordinator as coord_mod
 from src.ui import undo_commands
 from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker
-from src.ui.widgets import plot_data_manager as pdm_module
 from tests.fixtures.waits import wait_until
 
 
@@ -295,13 +295,13 @@ def test_dedup_same_plot_var_single_job_single_get_single_safety(
     loader = _AsyncFakeLoader([0.0, 1.0], {"a": [1.0, 2.0]}, gate=gate)
     mw, pw, coordinator = coord_env(loader)
     safety_calls = []
-    original = pdm_module._evaluate_float32_safety
+    original = vd_module._evaluate_float32_safety
 
     def spy(values):
         safety_calls.append(1)
         return original(values)
 
-    monkeypatch.setattr(pdm_module, "_evaluate_float32_safety", spy)
+    monkeypatch.setattr(vd_module, "_evaluate_float32_safety", spy)
     results = [_submit(coordinator, pw, ["a"]) for _ in range(3)]
     assert results[0].accepted is True
     assert results[1].accepted is False and results[1].status == "already_pending"

@@ -20,12 +20,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.data.mdf_lazy_loader import MDFLazyLoader
-from src.ui.widgets import plot_data_manager as pdm_module
-from src.ui.widgets.plot_data_manager import (
+from src.core import variable_data as vd_module
+from src.core.variable_data import (
     PreparedVariableData,
     prepare_xy_core,
 )
+from src.data.mdf_lazy_loader import MDFLazyLoader
 from tests.fixtures.data_factory import write_mdf_xy_variants
 
 
@@ -361,6 +361,8 @@ def test_commit_paths_do_not_touch_loader_or_reevaluate(plot_factory, monkeypatc
     loader = _XYFakeLoader(x, {"sig": y})
     prepared = prepare_xy_core(loader, "sig", time_channels_info={}, data_frame=None)
     assert prepared.ok and prepared.draw_mode in ("auto", "step-post")
+    second = prepare_xy_core(loader, "sig", time_channels_info={}, data_frame=None)
+    assert second.ok
 
     pw = plot_factory(pd.DataFrame({"sig": y}))
     pw.plot_context.loader = _NoCallLoader()
@@ -368,7 +370,7 @@ def test_commit_paths_do_not_touch_loader_or_reevaluate(plot_factory, monkeypatc
     def _forbidden(*_a, **_k):
         raise AssertionError("提交阶段不得重跑安全评估/绘制方式判定")
 
-    monkeypatch.setattr(pdm_module, "_evaluate_float32_safety", _forbidden)
+    monkeypatch.setattr(vd_module, "_evaluate_float32_safety", _forbidden)
     monkeypatch.setattr(
         pw._plot_data_manager, "decide_initial_draw_mode", _forbidden
     )
@@ -381,7 +383,6 @@ def test_commit_paths_do_not_touch_loader_or_reevaluate(plot_factory, monkeypatc
     assert len(pw.curves["sig"].x_data) == 4
 
     # 已有曲线追加：initial_mode 传入后同样不重跑 decide_initial_draw_mode
-    second = prepare_xy_core(loader, "sig", time_channels_info={}, data_frame=None)
     pw.curves.clear()
     assert pw.add_variable_to_plot(
         "sig",

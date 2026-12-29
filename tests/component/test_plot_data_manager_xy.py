@@ -11,10 +11,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.core import variable_data as vd_module
 from src.core.config import _evaluate_float32_safety
 from src.data.loader import FastDataLoader
 from src.data.mdf_lazy_loader import MDFLazyLoader
-from src.ui.widgets import plot_data_manager as pdm_module
 from tests.fixtures.data_factory import write_csv, write_mdf_xy_variants
 
 
@@ -573,7 +573,7 @@ def test_empty_plot_first_draw_evaluates_safety_once(plot_factory, monkeypatch):
         calls.append(values)
         return _evaluate_float32_safety(values)
 
-    monkeypatch.setattr(pdm_module, "_evaluate_float32_safety", counting)
+    monkeypatch.setattr(vd_module, "_evaluate_float32_safety", counting)
 
     assert pw.plot_variable("sig_a") is True
     assert len(calls) == 1
@@ -602,7 +602,7 @@ def test_empty_plot_first_draw_keeps_float64_for_large_values(
         calls.append(values)
         return _evaluate_float32_safety(values)
 
-    monkeypatch.setattr(pdm_module, "_evaluate_float32_safety", counting)
+    monkeypatch.setattr(vd_module, "_evaluate_float32_safety", counting)
     assert pw.plot_variable("large") is True
     assert len(calls) == 1
     assert pw.curves["large"].y_raw.dtype == np.float64
@@ -624,7 +624,7 @@ def test_fallback_loader_first_draw_evaluates_safety_once(
         calls.append(values)
         return _evaluate_float32_safety(values)
 
-    monkeypatch.setattr(pdm_module, "_evaluate_float32_safety", counting)
+    monkeypatch.setattr(vd_module, "_evaluate_float32_safety", counting)
     assert pw.plot_variable("sig_a") is True
     assert len(calls) == 1
     assert pw.curves["sig_a"].y_raw.dtype == np.float32

@@ -1,7 +1,7 @@
 """MF4 超大数据异步添加管线（Phase 2 2B-2 / P0-2 方案 A）。
 
 结构：
-- PreparedVariableData / prepare_xy_core：见 plot_data_manager（2B-1）；
+- PreparedVariableData / prepare_xy_core：见 src.core.variable_data（2B-1 / R-14）；
 - PlotAddWorker(QThread)：单 worker、只持纯数据与 loader 弱引用、每个 job 包
   no_autogc 窗口；完成一个 job 后发出纯数据结果并等待协调器下一次派发
   （pull/ack；最多 1 个在途读盘 + 1 个待处理结果，队列不堆积 payload）；
@@ -34,7 +34,7 @@ from src.core import config as config_module
 from src.core.config import safe_qt_op, widget_alive
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
-from src.ui.widgets.plot_data_manager import (
+from src.core.variable_data import (
     PreparedVariableData,
     prepare_xy_core,
 )
