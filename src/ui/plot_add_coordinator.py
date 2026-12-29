@@ -1232,18 +1232,25 @@ class PlotAddCoordinator(QObject):
 
         self._cancel_requests(_match)
         # 防御性清理该 plot 的任何残留 pending（不会命中其他请求的新条目）
+        self._purge_stale_pending({plot_id})
+
+    def _purge_stale_pending(self, plot_ids: set[int]) -> None:
+        """防御性清理目标 plot_ids 残留 pending 并按分组广播与更新计数。"""
+        if not plot_ids:
+            return
         stale_keys = [
-            key for key in list(self._pending_items) if key[0] == plot_id
+            key for key in list(self._pending_items) if key[0] in plot_ids
         ]
-        if stale_keys:
-            removed = []
-            for key in stale_keys:
-                entry = self._pending_items.pop(key, None)
-                if entry is not None:
-                    removed.append((key[0], entry.var_name, entry.editor_ref))
-            if removed:
-                self._finish_stale_pending(removed)
-                self._emit_pending_changed()
+        if not stale_keys:
+            return
+        removed = []
+        for key in stale_keys:
+            entry = self._pending_items.pop(key, None)
+            if entry is not None:
+                removed.append((key[0], entry.var_name, entry.editor_ref))
+        if removed:
+            self._finish_stale_pending(removed)
+            self._emit_pending_changed()
 
     def _finish_stale_pending(self, removed) -> None:
         """按被移除 stale entries 的 plot_id 分组广播（无成功/不标记已添加）。
@@ -1282,18 +1289,7 @@ class PlotAddCoordinator(QObject):
             return False
 
         self._cancel_requests(_match)
-        stale_keys = [
-            key for key in list(self._pending_items) if key[0] in pids
-        ]
-        if stale_keys:
-            removed = []
-            for key in stale_keys:
-                entry = self._pending_items.pop(key, None)
-                if entry is not None:
-                    removed.append((key[0], entry.var_name, entry.editor_ref))
-            if removed:
-                self._finish_stale_pending(removed)
-                self._emit_pending_changed()
+        self._purge_stale_pending(pids)
 
     # ------------------------------------------------------------------
     # retire_loader（后台关闭旧 loader，不阻塞 UI）
