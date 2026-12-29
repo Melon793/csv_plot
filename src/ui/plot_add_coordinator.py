@@ -1117,27 +1117,6 @@ class PlotAddCoordinator(QObject):
                     except RuntimeError:
                         pass
 
-    def _cleanup_editor_ref(self, editor_ref, names) -> None:
-        """兼容保留：仅为旧调用点清理单个引用的编辑器；正常内部走
-        ``_finish_pending_editors``（按 plot 广播给所有活编辑器）。
-        """
-        if editor_ref is None:
-            return
-        editor = editor_ref() if callable(editor_ref) else None
-        if editor is None:
-            return
-        try:
-            bar = getattr(editor, "search_bar", None)
-        except RuntimeError:
-            return
-        if bar is None:
-            return
-        for name in names:
-            try:
-                safe_qt_op(bar.clear_pending, name)
-            except Exception:
-                pass
-
     def _remove_pending_for_request(
         self, req: _AddRequest, names, *, succeeded_names=()
     ) -> None:

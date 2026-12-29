@@ -2211,10 +2211,6 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         if success and not getattr(self, "_batch_adding", False):
             self.curves_changed.emit()
         return success
-    
-    def update_multi_curve_mode(self):
-        """更新 header 显示 → 委托到 MultiCurveManager"""
-        self._multi_curve_manager._update_header_for_curves()
 
     def _update_header_for_curves(self):
         """统一的 header 更新 → 委托到 MultiCurveManager"""

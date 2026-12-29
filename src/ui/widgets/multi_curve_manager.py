@@ -344,10 +344,6 @@ class MultiCurveManager:
         else:
             pw.update_legend_label("channel name")
 
-    def update_multi_curve_mode(self):
-        """兼容别名：委托到 _update_header_for_curves"""
-        self._update_header_for_curves()
-
     def _legend_identity_context(self) -> tuple[object, dict[str, str]]:
         """图例身份上下文：``(loader, 同名来源标签)``。
 

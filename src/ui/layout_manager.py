@@ -1428,19 +1428,3 @@ class LayoutManager(MainWindowBaseManager):
             row_set, col_set, target.rows_max, target.cols_max,
         )
         target.apply_visibility(row_set, col_set)
-
-    def _apply_visibility(self, row_set, col_set, m=None, n=None):
-        """兼容旧签名：可见性 + 同步 + stretch 统一由页处理。"""
-        page = getattr(self.mw, "current_page", None)
-        if page is not None:
-            page.apply_visibility(row_set, col_set)
-
-    def _sync_xlink_after_visibility_change(self, row_set, col_set):
-        page = getattr(self.mw, "current_page", None)
-        if page is not None:
-            page.sync_xlink_after_visibility_change(row_set, col_set)
-
-    def _adjust_stretch_and_range(self, row_set, col_set):
-        page = getattr(self.mw, "current_page", None)
-        if page is not None:
-            page.adjust_stretch_and_range(row_set, col_set)

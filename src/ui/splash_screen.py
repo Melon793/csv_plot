@@ -213,11 +213,6 @@ class SplashScreen(QWidget):
         painter.drawEllipse(QPointF(0, 0), ICON_SIZE // 2 + 8, ICON_SIZE // 2 + 8)
         painter.restore()
 
-    def draw_icon(self, painter: QPainter):
-        """Compatibility helper for tests/callers that draw the complete icon."""
-        self.draw_icon_base(painter)
-        self.draw_breathe_ring(painter)
-
     def draw_text(self, painter: QPainter):
         painter.setFont(self._title_font)
         painter.setPen(QColor(26, 26, 26))

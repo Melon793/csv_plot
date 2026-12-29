@@ -43,7 +43,6 @@ from PySide6.QtGui import QColor
 # 混白浅底发灰，与设计稿和 mac 不一致（2026-11-23 作者拍板 2A-iii 退休跟随）。
 # 解析链（_read_windows_accent / clamp_luminance）保留不接线，备个性化将来恢复。
 BRAND_BLUE = "#2F6FB4"        # 全平台视觉锚点（原 CHIP_SEL_BD）
-WINDOWS_FALLBACK = "#0078D4"  # 历史：Windows 读不到 AccentColor 时的系统默认蓝（已不接线）
 _MAX_ACCENT_LUM = 0.45        # 亮度上限：浅黄/浅粉等强调色压暗到线框可读
 
 
