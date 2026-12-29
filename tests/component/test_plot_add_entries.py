@@ -501,6 +501,8 @@ def test_editor_entry_rejected_worker_drops_silently_without_pending(
 
     loader = _Loader()
     mw, pw, coordinator, dlg = editor_env(loader)
+    # editor_env 中 pw.window() 为 FakeHost，挂接同一 _broadcast 以验证生产路径
+    pw.window()._broadcast = mw._broadcast
     bar = dlg.search_bar
     bar.search_edit.setText("al")
     bar._refresh_list()
@@ -526,3 +528,32 @@ def test_editor_entry_rejected_worker_drops_silently_without_pending(
     assert pw.window().undo_stack.undo_depth() == undo_before
     assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []
     assert mw.broadcast_calls == [], "editor 拒绝保持静默，不新增 busy 提示"
+
+
+def test_editor_entry_rejected_busy_broadcasts_warn_without_pending(
+    editor_env, monkeypatch, silent_dialogs
+):
+    """R8F-P2-08：编辑器搜索命中 rejected_busy 时播报忙提示，不标 pending、不回退同步。"""
+    loader = _Loader()
+    mw, pw, coordinator, dlg = editor_env(loader)
+    # editor_env 中 pw.window() 为 FakeHost，挂接同一 _broadcast 以验证生产路径
+    pw.window()._broadcast = mw._broadcast
+    bar = dlg.search_bar
+    bar.search_edit.setText("al")
+    bar._refresh_list()
+    item = bar.candidate_list.item(0)
+
+    monkeypatch.setattr(
+        coordinator,
+        "submit",
+        lambda *a, **k: SubmitResult(False, "rejected_busy", pending_count=16),
+    )
+    sync_calls = []
+    pw.add_variable_to_plot = lambda *a, **k: sync_calls.append((a, k)) or True
+
+    dlg._on_variable_selected("alpha")
+    assert mw.broadcast_calls == [(config_module.PLOT_ADD_BUSY_MESSAGE, "warn")]
+    assert bar.is_pending("alpha") is False
+    assert "读取中" not in item.text()
+    assert sync_calls == []
+    assert silent_dialogs["warning"] == [] and silent_dialogs["information"] == []

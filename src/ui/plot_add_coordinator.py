@@ -506,8 +506,6 @@ class PlotAddCoordinator(QObject):
 
         opts = dict(options or {})
         editor_ref = opts.get("editor_ref")
-        if editor_ref is None and source == "editor_search":
-            editor_ref = None
         page_ref = None
         page_epoch = epoch
         if page is not None:

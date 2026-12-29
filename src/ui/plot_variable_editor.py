@@ -852,8 +852,16 @@ class PlotVariableEditorDialog(QDialog):
                 if self.search_bar is not None:
                     self.search_bar.mark_pending(var_name)
                 return
+            if result.status == "rejected_busy":
+                # 队列满时给状态栏提示（与 variable_actions 口径一致），不标 pending、不回退同步。
+                broadcast = getattr(main_window, "_broadcast", None)
+                if callable(broadcast):
+                    from src.core import config as config_module
+
+                    broadcast(config_module.PLOT_ADD_BUSY_MESSAGE, level="warn")
+                return
             if result.status != "unsupported":
-                # rejected_stale / rejected_empty / rejected_busy / rejected_worker：
+                # rejected_stale / rejected_empty / rejected_worker：
                 # 不标本地 pending、不重复排 job，也不阻塞到同步读盘（保持入口立即返回）。
                 return
 
