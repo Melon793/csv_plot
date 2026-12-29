@@ -30,19 +30,6 @@ class FakeCommand:
         return True
 
 
-@pytest.fixture()
-def main_window(qapp, app_settings, monkeypatch, qtbot):
-    """真实 MainWindow（离屏）：顶栏按钮与快捷键都在 MainWindow 里建。"""
-
-    from tests.e2e.conftest import _build_main_window, _teardown_main_window
-
-    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component"])
-    mw.resize(1440, 900)
-    qapp.processEvents()
-    yield mw
-    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
-
-
 def test_buttons_start_disabled_with_empty_stack_tooltip(main_window):
     """栈空：两枚按钮禁用但可见，tooltip 直说没有可撤销 / 重做的操作。"""
 

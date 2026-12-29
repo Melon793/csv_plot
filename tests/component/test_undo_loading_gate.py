@@ -32,19 +32,6 @@ class FakeCommand:
         return True
 
 
-@pytest.fixture()
-def main_window(qapp, app_settings, monkeypatch, qtbot):
-    """真实 MainWindow（离屏）：顶栏按钮与快捷键都在 MainWindow 里建。"""
-
-    from tests.e2e.conftest import _build_main_window, _teardown_main_window
-
-    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component"])
-    mw.resize(1440, 900)
-    qapp.processEvents()
-    yield mw
-    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
-
-
 def test_undo_shortcut_is_blocked_while_loading(main_window):
     """加载反馈期：顶栏按钮已禁用，⌘Z 也不得回放。"""
     command = FakeCommand()

@@ -474,7 +474,7 @@ class TestRailHygiene:
         概念，改断言高度＝28（与 rail 芯片同高）。颜色随态契约不变。
         """
         from src.ui import theme
-        from src.ui.widgets.ribbon_button import SoftBarButton
+        from src.ui.widgets.ribbon_button import BAR_BUTTON_HEIGHT, SoftBarButton
 
         mw, _ = rail_env
         btn = mw.var_collapse_btn
@@ -483,7 +483,7 @@ class TestRailHygiene:
         assert not mw._var_pane_collapsed
         assert btn._glyph_color().name().upper() == theme.TEXT_PRIMARY.upper()
         assert btn.height() == mw.var_pane_rail.expand_btn.height()
-        assert btn.height() == 28  # 与右侧顶栏按钮同高
+        assert btn.height() == BAR_BUTTON_HEIGHT  # 与右侧顶栏按钮同高
         # 折叠态才用品牌蓝（与 rail » 同族）
         mw.layout_manager.set_var_pane_collapsed(True, reason="test")
         assert btn._glyph_color().name().upper() == theme.ACCENT.upper()
@@ -516,7 +516,7 @@ class TestAffordance:
         平台原生壳的 mac 尺寸档断言随之作废。品牌蓝只作内容的契约不变。
         """
         from src.ui import theme
-        from src.ui.widgets.ribbon_button import SoftBarButton
+        from src.ui.widgets.ribbon_button import BAR_BUTTON_HEIGHT, SoftBarButton
 
         mw, _ = rail_env
         chip = mw.var_pane_rail.expand_btn
@@ -524,8 +524,8 @@ class TestAffordance:
         assert not chip.styleSheet()
         assert chip._glyph_color().name().upper() == theme.ACCENT.upper()
         # 芯片定 28×28 ＝ rail 同宽，且与标题 « 同高
-        assert chip.width() == 28
-        assert chip.height() == 28
+        assert chip.width() == VAR_PANE_RAIL_WIDTH
+        assert chip.height() == BAR_BUTTON_HEIGHT
         assert chip.height() == mw.var_collapse_btn.height()
 
     def test_handle_is_grip_handle(self, rail_env):

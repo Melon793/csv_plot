@@ -6,38 +6,30 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from src.ui.widgets.ribbon_button import COMPACT_WIDTH, RibbonButton
+from src.ui.widgets.ribbon_button import BAR_BUTTON_HEIGHT, COMPACT_WIDTH, RibbonButton
 
 
 @pytest.fixture()
-def main_window(qapp, app_settings, monkeypatch, qtbot):
-    """真实 MainWindow（离屏）：顶部条在 MainWindow 里建，须真窗口才量得到。"""
-
-    from tests.e2e.conftest import _build_main_window, _teardown_main_window
-
-    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component"])
-    mw.resize(1440, 900)
-    qapp.processEvents()
-    yield mw
-    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
-
-
-@pytest.fixture()
-def shelf_false_window(qapp, app_settings, monkeypatch, qtbot):
+def shelf_false_window(qapp, app_settings, dialog_stubs, monkeypatch, qtbot):
     """关闭页签栏胶囊入口，验证旧「暂存区」按钮进入视图组末尾。"""
 
     import src.ui.main_window as main_window_module
     import src.ui.widgets.plot_tabs as plot_tabs_module
 
-    from tests.e2e.conftest import _build_main_window, _teardown_main_window
+    from tests.fixtures.main_window_fixture import (
+        build_main_window,
+        patch_small_plot_matrix,
+        teardown_main_window,
+    )
 
     monkeypatch.setattr(main_window_module, "_SHELF_CAPSULE_ENTRY", False)
     monkeypatch.setattr(plot_tabs_module, "_SHELF_CAPSULE_ENTRY", False)
-    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_component_shelf_false"])
-    mw.resize(1440, 900)
-    qapp.processEvents()
+    patch_small_plot_matrix(monkeypatch)
+    mw = build_main_window(
+        monkeypatch, qtbot, ["csv_plot_component_shelf_false"], size=(1440, 900)
+    )
     yield mw
-    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
+    teardown_main_window(mw, qapp, qtbot, monkeypatch)
 
 
 def _buttons(main_window) -> list:
@@ -150,17 +142,20 @@ def test_top_bar_document_zone_precedes_view_zone(main_window):
     assert len(_separators(mw)) == 2
 
 
-def test_compact_mode_keeps_document_and_view_group_order(main_window):
+def test_compact_mode_keeps_document_and_view_group_order(main_window, qtbot):
     """真实窄窗下仍保持文档区 → stretch → 视图区，且无几何重叠。"""
 
     mw = main_window
     mw.resize(900, 800)
     QApplication.processEvents()
     mw._sync_top_bar_compact()
-    QApplication.processEvents()
+    qtbot.waitUntil(
+        lambda: all(button.is_compact() for button in _buttons(mw))
+        and len(_separators(mw)) == 2,
+        timeout=2000,
+    )
 
     assert mw.plot_widget.width() < mw._top_bar_expanded_width()
-    assert all(button.is_compact() for button in _buttons(mw))
 
     layout = mw._top_bar_layout
     assert _layout_index(layout, mw.export_btn) < _layout_index(layout, mw.cursor_btn)
@@ -307,19 +302,24 @@ def test_no_plain_text_button_remains_in_top_bar(main_window):
             assert widget.width() <= 2, f"顶栏出现未知控件：{widget}"
 
 
-def test_narrow_window_folds_labels_to_icons(main_window):
+def test_narrow_window_folds_labels_to_icons(main_window, qtbot):
     """绘图区不够宽时标签收起为图标态，宽度恢复后文字态回来。"""
 
     buttons = _buttons(main_window)
     main_window.plot_widget.resize(1400, 800)
     main_window._sync_top_bar_compact()
+    qtbot.waitUntil(
+        lambda: all(not b.is_compact() and b.width() > COMPACT_WIDTH for b in buttons),
+        timeout=2000,
+    )
     expanded = [b.width() for b in buttons]
-    assert all(w > COMPACT_WIDTH for w in expanded), "宽窗应为文字态"
 
     main_window.plot_widget.resize(360, 800)
     main_window._sync_top_bar_compact()
-    assert all(b.is_compact() for b in buttons)
-    assert all(b.width() == COMPACT_WIDTH for b in buttons)
+    qtbot.waitUntil(
+        lambda: all(b.is_compact() and b.width() == COMPACT_WIDTH for b in buttons),
+        timeout=2000,
+    )
     # 折叠只收标签，tooltip 与无障碍名保持不变
     for button in buttons:
         assert button.toolTip()
@@ -327,8 +327,11 @@ def test_narrow_window_folds_labels_to_icons(main_window):
 
     main_window.plot_widget.resize(1400, 800)
     main_window._sync_top_bar_compact()
-    assert not any(b.is_compact() for b in buttons)
-    assert [b.width() for b in buttons] == expanded
+    qtbot.waitUntil(
+        lambda: not any(b.is_compact() for b in buttons)
+        and [b.width() for b in buttons] == expanded,
+        timeout=2000,
+    )
 
 
 def test_top_bar_keeps_32px_row_with_clearance(main_window):
@@ -341,9 +344,9 @@ def test_top_bar_keeps_32px_row_with_clearance(main_window):
     layout = main_window._top_bar_layout
     margins = layout.contentsMargins()
     assert margins.top() == 2 and margins.bottom() == 2, "顶栏上下应各留 2px"
-    assert all(b.height() == 28 for b in _buttons(main_window))
-    assert main_window._undo_btn.height() == 28, "撤销按钮会顶高顶栏行"
-    assert main_window._redo_btn.height() == 28, "重做按钮会顶高顶栏行"
+    assert all(b.height() == BAR_BUTTON_HEIGHT for b in _buttons(main_window))
+    assert main_window._undo_btn.height() == BAR_BUTTON_HEIGHT, "撤销按钮会顶高顶栏行"
+    assert main_window._redo_btn.height() == BAR_BUTTON_HEIGHT, "重做按钮会顶高顶栏行"
     assert layout.sizeHint().height() == 32, "顶栏行高必须仍是 32px"
 
 

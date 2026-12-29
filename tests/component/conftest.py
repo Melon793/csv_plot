@@ -363,3 +363,31 @@ def blf_flow(qapp):
 
     with blf_flow_host(qapp) as trio:
         yield trio
+
+
+# --------------------------------------------------------------------------
+# 真实 MainWindow 共享夹具（T-P1-2：默认组合 dialog_stubs + 1×1 矩阵替身）
+# --------------------------------------------------------------------------
+@pytest.fixture()
+def dialog_stubs(monkeypatch):
+    """模态对话框统一替身：防止 offscreen 构造链路弹窗挂死。"""
+    from tests.fixtures.main_window_fixture import install_dialog_stubs
+
+    return install_dialog_stubs(monkeypatch)
+
+
+@pytest.fixture()
+def main_window(qapp, app_settings, dialog_stubs, monkeypatch, qtbot):
+    """真实 MainWindow（离屏）：默认带 dialog_stubs、argv 隔离与 1×1 矩阵。"""
+    from tests.fixtures.main_window_fixture import (
+        build_main_window,
+        patch_small_plot_matrix,
+        teardown_main_window,
+    )
+
+    patch_small_plot_matrix(monkeypatch)
+    mw = build_main_window(
+        monkeypatch, qtbot, ["csv_plot_component"], size=(1440, 900)
+    )
+    yield mw
+    teardown_main_window(mw, qapp, qtbot, monkeypatch)

@@ -183,8 +183,8 @@ class TestCollapsedRail:
         mw.layout_manager.set_var_pane_collapsed(True, reason="test")
         QApplication.processEvents()
         chip = mw.var_pane_rail.expand_btn
-        assert chip.width() == 28
-        assert chip.height() == 28
+        assert chip.width() == VAR_PANE_RAIL_WIDTH
+        assert chip.height() == BAR_BUTTON_HEIGHT
         assert _top_y(chip, mw) == _top_y(mw.grid_layout_btn, mw)
 
     def test_n7_vertical_label_is_expand_hint(self, header_env):

@@ -11,14 +11,16 @@ MainWindow 上跑通，断言保持冒烟级（深断言下沉 component 层）�
 3. 配置/日志路径由顶层 conftest 的环境变量注入隔离。
 """
 
-import sys
-import traceback
-
 import pytest
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from tests.fixtures.main_window_fixture import (
+    build_main_window,
+    install_dialog_stubs,
+    patch_small_plot_matrix,
+    teardown_main_window,
+)
 from tests.fixtures.waits import settle
 
 
@@ -44,37 +46,6 @@ def two_plots(loaded_window, qtbot, qapp):
     settle()
     return mw, page, left, right
 
-# 已知的清理期竞态异常（非功能缺陷）：加载链路会调度
-# QTimer.singleShot 延迟回调（如 _post_reload_ui_refresh），窗口关闭/
-# 销毁后这些定时器仍可能触发，src 内部已自行容错，但 PySide6 会把
-# 槽函数异常交给 sys.excepthook → pytest-qt 记入异常池并错误归因给
-# 其他用例（随机失败）。在 main_window 夹具内对 pytest-qt 的钩子
-# 包一层过滤（本夹具 teardown 早于 qtbot，钩子此时仍在生效）。
-_KNOWN_TEARDOWN_RACE_MARKERS = (
-    "_post_reload_ui_refresh",
-    "_deferred_cursor_refresh_all",
-    "_safety_force_unlock",
-    "_restore_cursor_state_after_reload",
-)
-
-
-def _install_race_filter():
-    """包装当前 sys.excepthook（pytest-qt 捕获钩子）：
-    已知清理竞态异常直接吞掉，其余照常交给原钩子。"""
-    wrapped = sys.excepthook
-
-    def filtered(exc_type, exc_value, exc_tb):
-        tb_text = "".join(
-            traceback.format_exception(exc_type, exc_value, exc_tb)
-        )
-        if any(m in tb_text for m in _KNOWN_TEARDOWN_RACE_MARKERS):
-            return  # 已知清理竞态：src 已自行处理，静默即可
-        wrapped(exc_type, exc_value, exc_tb)
-
-    sys.excepthook = filtered
-    return wrapped
-
-
 @pytest.fixture()
 def dialog_stubs(monkeypatch):
     """模态对话框统一替身：记录调用 + 返回安全默认值。
@@ -82,35 +53,7 @@ def dialog_stubs(monkeypatch):
     返回 dict：{"file": (path, filter), "warning": [...], ...}，
     用例可断言特定路径未触发错误弹窗。
     """
-    records = {
-        "open_file": ("", ""),          # 默认取消选择
-        "warning": [],
-        "critical": [],
-        "information": [],
-        "question": [],
-    }
-
-    def fake_get_open_file_name(parent=None, caption="", directory="", filter="", *args, **kwargs):
-        return records["open_file"]
-
-    def make_recorder(kind, ret):
-        def fake(parent, title, text, *args, **kwargs):
-            records[kind].append((title, text))
-            return ret
-        return fake
-
-    monkeypatch.setattr(
-        QFileDialog, "getOpenFileName", staticmethod(fake_get_open_file_name)
-    )
-    monkeypatch.setattr(QMessageBox, "warning", staticmethod(
-        make_recorder("warning", QMessageBox.StandardButton.Ok)))
-    monkeypatch.setattr(QMessageBox, "critical", staticmethod(
-        make_recorder("critical", QMessageBox.StandardButton.Ok)))
-    monkeypatch.setattr(QMessageBox, "information", staticmethod(
-        make_recorder("information", QMessageBox.StandardButton.Ok)))
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(
-        make_recorder("question", QMessageBox.StandardButton.No)))
-    return records
+    return install_dialog_stubs(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -132,15 +75,7 @@ def _small_plot_matrix(request, monkeypatch):
     if request.node.get_closest_marker("full_matrix"):
         return  # 该用例要验真实默认矩阵，不打替身
 
-    import src.ui.main_window as main_window_mod
-
-    for name in (
-        "PLOT_ROW_MAX_DEFAULT",
-        "PLOT_COL_MAX_DEFAULT",
-        "PLOT_ROW_CURRENT_DEFAULT",
-        "PLOT_COL_CURRENT_DEFAULT",
-    ):
-        monkeypatch.setattr(main_window_mod, name, 1)
+    patch_small_plot_matrix(monkeypatch)
 
 
 @pytest.fixture()
@@ -176,38 +111,8 @@ def cli_window(qapp, app_settings, dialog_stubs, monkeypatch, qtbot, tmp_path):
     _teardown_main_window(mw, qapp, qtbot, monkeypatch)
 
 
-def _build_main_window(monkeypatch, qtbot, argv):
-    monkeypatch.setattr("sys.argv", argv)
-
-    from src.ui.main_window import MainWindow
-
-    mw = MainWindow()
-    qtbot.addWidget(mw)
-    mw.show()
-    QApplication.processEvents()
-    return mw
-
-
-def _teardown_main_window(mw, qapp, qtbot, monkeypatch):
-    # 收尾窗口才安装竞态过滤器（仅覆盖清理期，测试体内的真实异常照常上报）：
-    # 先向 monkeypatch 注册还原点（恢复原钩子，不泄漏到后续用例），再包装。
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    _install_race_filter()
-    # 先让 pending 定时器尽量跑完再 close，减少清理期竞态窗口：这些延迟回调
-    # （_post_reload_ui_refresh / _safety_force_unlock 等，见上方标记表）只在
-    # **加载链路**上被调度，没加载过数据的用例等这 80ms 是纯白等，故条件化。
-    try:
-        _loaded = mw.loader is not None
-    except RuntimeError:
-        _loaded = False  # WA_DeleteOnClose：用例体内已自行关闭
-    if _loaded:
-        qtbot.wait(80)
-    qapp.processEvents()
-    try:
-        mw.close()
-    except RuntimeError:
-        pass  # WA_DeleteOnClose：可能已被销毁
-    qapp.processEvents()
+_build_main_window = build_main_window
+_teardown_main_window = teardown_main_window
 
 
 @pytest.fixture()

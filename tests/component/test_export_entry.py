@@ -7,24 +7,21 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from src.ui.widgets.ribbon_button import COMPACT_WIDTH, RibbonButton
+from src.ui.widgets.ribbon_button import BAR_BUTTON_HEIGHT, COMPACT_WIDTH, RibbonButton
 
 
 @pytest.fixture()
-def entry_window(qapp, app_settings, monkeypatch, qtbot):
+def entry_window(main_window, qapp):
     """真实 MainWindow（离屏）：顶栏导出入口需要真窗口才量得到。"""
 
-    from tests.e2e.conftest import _build_main_window, _teardown_main_window
-
-    mw = _build_main_window(monkeypatch, qtbot, ["csv_plot_export_entry"])
+    mw = main_window
     mw.resize(1200, 800)
     qapp.processEvents()
     # 无数据时启动页不建矩阵；入口测试显式建 1×1，模拟已有绘图区。
     mw.current_page.ensure_matrix(1, 1)
     mw.sync_action_buttons()
     QApplication.processEvents()
-    yield mw
-    _teardown_main_window(mw, qapp, qtbot, monkeypatch)
+    return mw
 
 
 def _enable(mw):
@@ -39,7 +36,7 @@ def test_export_button_is_ribbon_button_with_label(entry_window):
     assert mw.export_btn.text() == "导出"
 
 
-def test_export_button_ends_document_zone_before_stretch(entry_window):
+def test_export_button_ends_document_zone_before_stretch(entry_window, qtbot):
     """导出是文档区最后一项：前有发丝线，后有 stretch，视图组在其右侧。"""
 
     mw = entry_window
@@ -48,7 +45,8 @@ def test_export_button_ends_document_zone_before_stretch(entry_window):
     assert export_index >= 0
 
     separator = layout.itemAt(export_index - 1).widget()
-    assert separator is not None and separator.width() == 1, "导出前应是 1px 发丝线"
+    assert separator is not None
+    qtbot.waitUntil(lambda: separator.width() == 1, timeout=2000)
 
     spacer = layout.itemAt(export_index + 1).spacerItem()
     assert spacer is not None, "导出后应是弹性 spacer"
@@ -159,36 +157,44 @@ def test_export_open_without_visible_source_reports_status(entry_window, monkeyp
     assert "没有可导出的可见子图" in messages[0]
 
 
-def test_export_button_participates_in_compact_fold(entry_window):
+def test_export_button_participates_in_compact_fold(entry_window, qtbot):
     """窄窗折叠：导出与另 7 枚同口径收成 30px 图标态。"""
 
     mw = entry_window
     _enable(mw)
     mw.plot_widget.resize(1400, 800)
     mw._sync_top_bar_compact()
-    assert not mw.export_btn.is_compact()
+    qtbot.waitUntil(
+        lambda: not mw.export_btn.is_compact() and mw.export_btn.width() > COMPACT_WIDTH,
+        timeout=2000,
+    )
     expanded = mw.export_btn.width()
-    assert expanded > COMPACT_WIDTH
 
     mw.plot_widget.resize(360, 800)
     mw._sync_top_bar_compact()
-    assert mw.export_btn.is_compact()
-    assert mw.export_btn.width() == COMPACT_WIDTH
+    qtbot.waitUntil(
+        lambda: mw.export_btn.is_compact() and mw.export_btn.width() == COMPACT_WIDTH,
+        timeout=2000,
+    )
     # 折叠只收标签：tooltip 仍完整
     assert "打开导出工作台" in mw.export_btn.toolTip()
 
     mw.plot_widget.resize(1400, 800)
     mw._sync_top_bar_compact()
-    assert not mw.export_btn.is_compact()
-    assert mw.export_btn.width() == expanded
+    qtbot.waitUntil(
+        lambda: not mw.export_btn.is_compact() and mw.export_btn.width() == expanded,
+        timeout=2000,
+    )
 
 
-def test_export_button_matches_neighbor_height(entry_window):
+def test_export_button_matches_neighbor_height(entry_window, qtbot):
     """导出与顶栏按钮同高；直接邻居是发丝线与 stretch，不是按钮。"""
 
     mw = entry_window
-    QApplication.processEvents()
-    assert mw.export_btn.height() == mw.auto_range_btn.height() == 28
+    qtbot.waitUntil(
+        lambda: mw.export_btn.height() == mw.auto_range_btn.height() == BAR_BUTTON_HEIGHT,
+        timeout=2000,
+    )
 
 
 def test_export_fold_threshold_includes_export_width(entry_window):
