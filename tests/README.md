@@ -6,21 +6,23 @@
 
 技术栈：**pytest + pytest-qt + pytest-cov + pytest-xdist + pytest-timeout**，`QT_QPA_PLATFORM=offscreen` 无头运行，三层金字塔组织（unit / component / e2e）。
 
-| 层 | 用例数 | 实测耗时（串行） | 状态 |
+| 层 | 文件数 | 测试函数定义数 | 状态 |
 |---|---|---|---|
-| unit（纯逻辑，无 Qt） | 1188 | ~11.9s | 稳定运行 |
-| component（offscreen 控件级） | 1483 | ~47.6s | 稳定运行 |
-| e2e（主窗口冒烟） | 253 | ~74.0s | 稳定运行 |
-| **全量** | **2924** | **~135s**（默认并行 `-n auto --dist loadfile` **~33s**） | `2924 passed` |
+| unit（纯逻辑，无 Qt） | 85 | 1699 | 稳定运行 |
+| component（offscreen 控件级） | 200 | 2884 | 稳定运行 |
+| e2e（主窗口冒烟） | 46 | 413 | 稳定运行 |
+| perf（性能护栏，默认 skip） | 1 | 2 | 按需 `RUN_PERF=1` |
+| **合计 / 全量（含 parametrize 展开）** | **332** | **4998 定义** | **`6091 passed, 5 skipped, 2 xfailed`（~133s，默认并行 `-n auto` 封顶 6 worker）** |
 
-> 上表数字为 **2026-11-22 在 macOS arm64（10 核）/ offscreen / Python 3.14.8 实测**（`-q` 口径，串行）。
-> 相对 2026-10-30 的 1748 例，用例数 **+1176**；单例均值 unit 10.0ms / component 32.1ms /
-> e2e 292ms。**改数字时请重跑，别顺手上调。**
-> 更早的沿革仅作记录：2026-09-22 是 1126 例 / 25.7s（多标签页、统计窗口重构、失效曲线
-> 占位、数据层容错与 BLF 解码等模块落地）；再往前 2026-09-22 之前是 1127 例 / 73.5s
-> （差异来自固化等待改造与并行化，只改等待不删断言）；214 例 / ~4.2s 是 Phase 1 快照。
+> 上表为 **2026-12-30 基线实测（`main @ 786d53c`，macOS arm64 / offscreen / Python 3.14.8，`-n auto --dist loadfile`）**；
+> 文件数与 `test_` 函数定义数按 AST 统计（不含 parametrize 展开），全量结果为 `CSV_PLOT_TEST_LOCK_WAIT=60 uv run pytest -q` 实测 **6091 passed, 5 skipped, 2 xfailed / 132.63s**。
+> **改数字时请重跑，别顺手上调。**
+> 历史里程碑：2026-12-10 为 `5159 passed / ~98s`；2026-11-22 为 `2924 passed`（串行 ~135s / 并行 ~33s）；
+> 2026-10-30 为 1748 例；2026-09-22 为 1126 例；Phase 1 快照为 214 例。
 
-覆盖率现状（`--cov=src`，2026-10-30 实测）：
+覆盖率现状（历史快照：`--cov=src`，**2026-10-30 实测，待重跑刷新**）：
+
+> 注：下表百分比为 2026-10-30 快照；此后 `core/scheduler.py`、`ui/widgets/log_viewer.py`、`ui/plot_variable_editor.py`、`core/variable_data.py` 等模块均已补充直接测试，最新覆盖率需重跑 `--cov=src` 后更新。
 
 - 总体 **79%**（20905 语句 / 4355 未覆盖），较 2026-09-22 的 71%（15910/4671）提升；
 - 本版新模块：`plot_tabs` **98%**、`status_drawer` **96%**、`plot_page` **81%**、
@@ -49,13 +51,14 @@ uv sync --group dev
 
 | 命令 | 用途 | 实测结果 |
 |---|---|---|
-| `uv run pytest -m unit` | 日常开发高频回归（秒级） | 1188 passed / ~8.4s（`-n 0` 串行 11.9s） |
-| `uv run pytest -m "unit or component"` | 提交前自检 | 2671 passed / ~15.8s（串行合计 ~59.5s） |
-| `uv run pytest` | 全量（默认并行，封顶 6 worker） | 5159 passed / ~98s（2026-12-10 实测；`-n 0` 串行未重测） |
-| `uv run pytest -m e2e` | e2e 冒烟（含真实主窗口） | 253 passed / ~19.1s（`-n 0` 串行 74.0s） |
-| `uv run pytest --cov=src --cov-report=term-missing` | 覆盖率（含未覆盖行号） | 总体 79%（2026-10-30 口径） |
-| `uv run pytest -m component -k legend -n 0` | 精准过滤（marker + 关键字；小筛选并行反而慢） | 153 passed / ~3.4s |
-| `uv run pytest -n 0` | 串行全量（定位/需要确定性顺序） | 2924 passed / ~135s |
+| `uv run pytest -m unit` | 日常开发高频回归（秒级） | 85 文件 / 1699 定义（2026-12-30） |
+| `uv run pytest -m "unit or component"` | 提交前自检 | 285 文件 / 4583 定义（2026-12-30） |
+| `uv run pytest` | 全量（默认并行，封顶 6 worker） | 6091 passed, 5 skipped, 2 xfailed / ~133s（2026-12-30 实测） |
+| `uv run pytest -m "not slow_timing"` | 跳过刻意等待超时线的时序用例 | 更快反馈（仅跳过标有 `@pytest.mark.slow_timing` 的用例） |
+| `uv run pytest -m e2e` | e2e 冒烟（含真实主窗口） | 46 文件 / 413 定义（2026-12-30） |
+| `uv run pytest --cov=src --cov-report=term-missing` | 覆盖率（含未覆盖行号） | 总体 79%（2026-10-30 历史快照） |
+| `uv run pytest -m component -k legend -n 0` | 精准过滤（marker + 关键字；小筛选并行反而慢） | 153 passed / ~3.4s（2026-11 实测） |
+| `uv run pytest -n 0` | 串行全量（定位/需要确定性顺序） | 历史参考：2924 passed / ~135s（2026-11-22） |
 
 > 注：本机 `uv` 不在 PATH 时使用绝对路径 `~/.local/bin/uv`，或先将其加入 shell 配置。
 
@@ -84,7 +87,8 @@ unit 11.9s → 8.4s）。选型结论：
 - **Windows 基线（2026-11-22，Windows 10 验证机 2 vCPU / Python 3.12.16 / PySide6 6.12.0 /
   pandas 3.1.1，`-n auto` = 2 worker）**：`2921 passed / 4 failed / 1 skipped / 127.2s`。
   4 个失败均为既有平台差异、非 3.12 切换引入：字体更宽导致轴抽屉 485>440、预览行
-  459<540；用例硬编码 POSIX 路径（`/Volumes/...` 被归一成 `C:\Volumes\...`）；
+  459<540（**已于 2026-12-30 通过 `XAxisDrawer._preferred_width()` 自适应宽度修复，待 Windows 复验**）；
+  用例硬编码 POSIX 路径（`/Volumes/...` 被归一成 `C:\Volumes\...`，**该用例已从当前代码移除**）；
   `test_new_tab_aligns_anchor_on_creation` 单跑也失败（首可见行 0.0 vs 锚点 0.4，
   疑为切页时视图未完成布局，待查）。skip 1 条为「仅 POSIX：反斜杠是合法文件名字符」。
 - **Windows 固定 Python 3.12（mingw64 打包基线）**：仓库 `.python-version` 仍为 3.14，
@@ -140,24 +144,25 @@ tests/
 ├── conftest.py                  # 全局环境：offscreen、路径隔离、marker 自动分层、>1s 耗时护栏
 ├── fixtures/
 │   ├── data_factory.py          # 合成数据工厂（make_timeseries / write_csv / write_xlsx / write_mdf）
+│   ├── main_window_fixture.py   # 共享 MainWindow 夹具（dialog_stubs + argv 隔离 + 1×1 矩阵替身）
 │   ├── waits.py                 # 等待工具：wait_until / settle / flush_deferred_deletes / pump
 │   ├── bus_data_access.py       # 公开 BLF / DBC / ARXML 样本的定位与完整性校验
 │   └── bus_data/                # 公开总线样本 + manifest + licenses（非合成夹具的唯一例外）
-├── unit/                        # unit 层：无 Qt 依赖的纯逻辑测试（27 个用例文件）
+├── unit/                        # unit 层：无 Qt 依赖的纯逻辑测试（85 个用例文件）
 │   ├── core/                    #   config / plot_config / settings / storage / template_* /
-│   │                            #   auto_save / crash_handler / font_family_memo
+│   │                            #   auto_save / crash_handler / font_family_memo / variable_data
 │   ├── data/                    #   loader / excel / mdf / blf / can_* / var_info / file_info …
 │   │   ├── conftest.py          #   var_info 共用的合成 loader 夹具（mdf4/mdf3/attr4/attr3/csv）
 │   │   └── test_var_info_{mdf,stats,blf}.py  # var_info 用例按数据源分文件
-│   ├── ui/                      #   status_drawer_reveal / plot_style_threshold
+│   ├── ui/                      #   status_drawer_reveal / plot_style_threshold / action_block_reasons
 │   └── utils/                   #   paths
-├── component/                   # component 层：offscreen + pytest-qt 控件级测试（70 个用例文件）
-│   ├── conftest.py              #   plot_factory + legend/表格/变量信息弹窗的共享夹具
+├── component/                   # component 层：offscreen + pytest-qt 控件级测试（200 个用例文件）
+│   ├── conftest.py              #   plot_factory + legend/表格/变量信息弹窗/main_window 共享夹具
 │   ├── _vid_shared.py           #   变量信息弹窗的替身主窗口与等待 helper（非用例文件）
 │   ├── _tab_mode_shared.py      #   数值表 tab 模式的 loader 替身（非用例文件）
 │   ├── blf_flow_doubles.py      #   BLF 导入流的后台线程 / 对话框替身（非用例文件）
 │   └── test_*.py                #   legend / viewbox / 表格 / 游标 / 抽屉 / 多页 / 生命周期
-└── e2e/                         # e2e 层：真实 MainWindow 冒烟（17 个用例文件）
+└── e2e/                         # e2e 层：真实 MainWindow 冒烟（46 个用例文件）
     ├── conftest.py              #   dialog_stubs / main_window / loaded_window 夹具 + 清理竞态过滤
     └── test_*.py                #   启动 / 加载绘图 / 状态栏 / 抽屉 / 多页 / 模板恢复 / 窗口几何
 ```
@@ -267,7 +272,7 @@ fixture 用 monkeypatch 替换 QMessageBox 静态方法）。
 合成夹具是默认路径：测试数据一律来自 `tests/fixtures/data_factory.py`，**禁止**从 `data/`
 目录抄真实文件名当夹具（`data/` 本身已被 gitignore，泄漏通道是源码字面量）。
 
-检查方式：提交前跑 `python3 .qoder/privacy/check_private_terms.py --staged`（字面量清单 +
+检查方式：提交前跑 `python3 .opencode/privacy/check_private_terms.py --staged`（字面量清单 +
 结构型模式双路；清单缺失时会报错退出而非放行）；改写历史或推送远端前跑 `--all`。
 
 > **盲区（会给出假的"干净"）**：检查器各模式底层都是 `git grep`，**未跟踪文件对它不可见**。
