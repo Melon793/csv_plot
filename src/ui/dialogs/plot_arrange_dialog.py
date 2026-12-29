@@ -24,6 +24,7 @@ from PySide6.QtCore import (
     Qt,
 )
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from src.ui.widgets.token_animations import TokenAnimations
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -292,7 +293,9 @@ class _IconBoard(QWidget):
         super().__init__(dialog)
         self._dialog = dialog
         self.icons: dict[str, _PlotIcon] = {}
-        self._anims: dict[str, QPropertyAnimation] = {}
+        self._token_anims = TokenAnimations(self)
+        # 保留 _anims 字典别名，兼容既有测试直接检查 board._anims
+        self._anims = self._token_anims._anims
         self._highlight: int | None = None
         self._highlight_reject = False
         #: 多选块的目标格集合（含 anchor）；单格时退化为 {_highlight}
@@ -570,31 +573,10 @@ class _IconBoard(QWidget):
 
     def _run_anim(self, token: str, widget: QWidget, start: QPoint,
                   end: QPoint, duration: int) -> None:
-        anim = QPropertyAnimation(widget, b"pos", self)
-        anim.setDuration(duration)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.setStartValue(start)
-        anim.setEndValue(end)
-        anim.setProperty("token", token)
-        anim.finished.connect(self._on_anim_finished)
-        anim.start()
-        self._anims[token] = anim
-
-    def _on_anim_finished(self) -> None:
-        anim = self.sender()
-        if anim is None:
-            return
-        token = anim.property("token")
-        if self._anims.get(token) is not anim:
-            return
-        self._anims.pop(token, None)
-        anim.deleteLater()
+        self._token_anims.run(token, widget, start, end, duration)
 
     def _drop_anim(self, token: str) -> None:
-        anim = self._anims.pop(token, None)
-        if anim is not None:
-            anim.stop()
-            anim.deleteLater()
+        self._token_anims.drop(token)
 
     def set_highlight(self, seat: int | None, reject: bool = False,
                       seats: tuple[int, ...] | set[int] | None = None) -> None:
@@ -682,7 +664,9 @@ class _TrayPanel(QWidget):
         super().__init__(dialog)
         self._dialog = dialog
         self.chips: dict[str, _TrayChip] = {}
-        self._anims: dict[str, QPropertyAnimation] = {}
+        self._token_anims = TokenAnimations(self)
+        # 保留 _anims 字典别名，兼容既有测试直接检查 tray._anims
+        self._anims = self._token_anims._anims
         self._frozen = False
         self.setMinimumHeight(CHIP_H + 2 * TRAY_PAD + 18)
 
@@ -693,32 +677,11 @@ class _TrayPanel(QWidget):
             self._arrange(True)
 
     def _drop_anim(self, token: str) -> None:
-        anim = self._anims.pop(token, None)
-        if anim is not None:
-            anim.stop()
-            anim.deleteLater()
-
-    def _on_anim_finished(self) -> None:
-        anim = self.sender()
-        if anim is None:
-            return
-        token = anim.property("token")
-        if self._anims.get(token) is not anim:
-            return
-        self._anims.pop(token, None)
-        anim.deleteLater()
+        self._token_anims.drop(token)
 
     def _run_anim(self, token: str, widget: QWidget, start: QPoint,
                   end: QPoint, duration: int) -> None:
-        anim = QPropertyAnimation(widget, b"pos", self)
-        anim.setDuration(duration)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.setStartValue(start)
-        anim.setEndValue(end)
-        anim.setProperty("token", token)
-        anim.finished.connect(self._on_anim_finished)
-        anim.start()
-        self._anims[token] = anim
+        self._token_anims.run(token, widget, start, end, duration)
 
     def _chip_target(self, index: int) -> QPoint:
         """第 index 个 chip 的槽位 topLeft（按当前宽度换行）。"""
