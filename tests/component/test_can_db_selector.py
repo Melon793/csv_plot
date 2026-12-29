@@ -67,7 +67,7 @@ from tests.fixtures.data_factory import (
     write_blf_pair,
     write_dbc,
 )
-from tests.fixtures.waits import flush_deferred_deletes
+from tests.fixtures.waits import flush_deferred_deletes, wait_until
 
 # 保活容器：offscreen 下手工构造的 QMimeData 不受 Qt 事件系统接管，局部变量
 # 被 GC 后事件里访问 mimeData 会 SIGSEGV（tests/README.md 陷阱 #2）
@@ -720,16 +720,8 @@ def test_notes_follow_the_row_when_reordering(can_dialog_factory, app_settings, 
 # ---------------------------------------------------------------------------
 
 def _pump_until(dialog, cond, timeout_ms: int = 5000) -> None:
-    from PySide6.QtCore import QCoreApplication
-    import time
-
-    end = time.monotonic() + timeout_ms / 1000.0
-    while time.monotonic() < end:
-        QCoreApplication.processEvents()
-        if cond():
-            return
-        time.sleep(0.005)
-    pytest.fail("预扫没有在超时时间内完成")
+    if not wait_until(cond, timeout_s=timeout_ms / 1000.0, interval_s=0.005):
+        pytest.fail("预扫没有在超时时间内完成")
 
 
 def test_prescan_fills_the_hit_column_without_reordering_preset(

@@ -36,17 +36,7 @@ from src.data.can_bindings import CanBindings, save_yaml, sidecar_config_path
 from src.data.loader import DataLoadThread
 from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 from tests.fixtures.data_factory import CAN_FRAMES, write_blf_pair, write_dbc
-from tests.fixtures.waits import flush_deferred_deletes
-
-
-def _pump(ms: int = 60) -> None:
-    from PySide6.QtCore import QCoreApplication
-    import time
-
-    end = time.monotonic() + ms / 1000.0
-    while time.monotonic() < end:
-        QCoreApplication.processEvents()
-        time.sleep(0.002)
+from tests.fixtures.waits import flush_deferred_deletes, pump as _pump
 
 
 @pytest.fixture()

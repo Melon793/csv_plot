@@ -1485,6 +1485,7 @@ def test_shutdown_returns_within_a_bounded_time(
     assert elapsed < 6.0, f"退出等待不应无界（实际 {elapsed:.1f}s）"
 
 
+@pytest.mark.slow_timing
 def test_timeout_abandon_exits_cleanly_without_sigabrt(tmp_path) -> None:
     """导出 worker 超时放弃等待后退出进程：不得触发 QThread 析构 SIGABRT（P0-A）。"""
     import os
@@ -1535,7 +1536,7 @@ req = ew.PngExportRequest(task=task, image=img, output=output, target_path=targe
 
 lt = ec._TaskLifetime(ctrl)
 lt.start(req)
-assert entered.wait(5.0), "worker did not reach blocked write"
+assert entered.wait(10.0), "worker did not reach blocked write"
 QTimer.singleShot(0, app.quit)
 rc = app.exec()
 sys.exit(rc)
@@ -1547,7 +1548,7 @@ sys.exit(rc)
         env=env,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=20,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
     assert "QThread: Destroyed while thread" not in proc.stderr

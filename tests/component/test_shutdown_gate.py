@@ -148,6 +148,7 @@ def test_var_info_worker_shutdown_fast_paths_and_idempotent(qapp):
     worker.deleteLater()
 
 
+@pytest.mark.slow_timing
 def test_var_info_worker_slow_read_3_5s_warns_and_waits_to_real_stop(
     qapp, env, monkeypatch, caplog
 ):

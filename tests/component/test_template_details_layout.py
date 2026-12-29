@@ -23,6 +23,7 @@ from src.core.plot_config import (
 from src.core.template_manager import TemplateManager
 from src.ui import theme
 from src.ui.dialogs.template_manager_dialog import TemplateManagerDialog
+from tests.fixtures.waits import settle
 
 _TABLE_MIN_HEIGHT = 120
 _DETAILS_MIN_HEIGHT = 80
@@ -65,8 +66,7 @@ def store(qapp, tmp_path):
 
 def _settle(qapp, rounds: int = 3):
     """多轮处理事件，让布局与滚动区域尺寸收敛。"""
-    for _ in range(rounds):
-        qapp.processEvents()
+    settle(rounds)
 
 
 def _page(title: str, rows: int = 1, cols: int = 1) -> PlotPageConfig:

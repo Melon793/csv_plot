@@ -27,14 +27,6 @@ from tests.fixtures.data_factory import write_csv, write_mdf
 
 
 @pytest.fixture
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
-
-
-@pytest.fixture
 def attr4_loader(qapp, tmp_path):
     """带归属信息的合成 MDF4（component 层 conftest 无此夹具，自建）。"""
     path = write_mdf(

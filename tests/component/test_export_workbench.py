@@ -1281,6 +1281,7 @@ def test_export_progress_cancel_cleans_worker_and_restores_controls(
     assert not list(tmp_path.glob(".cancelled.*.tmp"))
 
 
+@pytest.mark.slow_timing
 def test_slow_render_shows_real_timer_progress_and_can_cancel_before_worker(
     qapp, qtbot, tmp_path, monkeypatch, capture_spy
 ) -> None:
