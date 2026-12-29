@@ -3690,16 +3690,21 @@ class FileLoaderManager(MainWindowBaseManager):
         logger.error("后台加载失败: %s", msg)
         # R4（§7）：失败路径清理身份快照
         self._clear_identity_snapshot()
-        self._close_load_progress()
-        self.mw.end_load_feedback(f"加载失败：{msg}", level="error")
-        QMessageBox.critical(self.mw, "读取失败", msg)
-        self._end_data_reload()
-        self.mw.load_btn.setEnabled(True)
-        # 加载期被闸门禁用的按钮要还原，否则失败一次就永久灰掉
-        self.set_button_status(self._has_valid_data)
-        # v5.12: 异步 reload 失败，也要释放互斥锁
-        self._reload_in_progress = False
-        self.mw.reload_btn.setEnabled(True)
+        # P1-C（对齐 _on_blf_error / _on_load_done）：收口段自身抛异常
+        # （控件已销毁、弹窗失败等）也不得跳过解锁，否则 _is_loading_new_data /
+        # _reload_in_progress 永久卡死，只能重启应用。
+        try:
+            self._close_load_progress()
+            self.mw.end_load_feedback(f"加载失败：{msg}", level="error")
+            QMessageBox.critical(self.mw, "读取失败", msg)
+        finally:
+            self._end_data_reload()
+            self.mw.load_btn.setEnabled(True)
+            # 加载期被闸门禁用的按钮要还原，否则失败一次就永久灰掉
+            self.set_button_status(self._has_valid_data)
+            # v5.12: 异步 reload 失败，也要释放互斥锁
+            self._reload_in_progress = False
+            self.mw.reload_btn.setEnabled(True)
 
     def _swap_loader(self, new_loader, is_reload: bool = False):
         """释放旧数据并应用新 loader（同步/异步路径共用）

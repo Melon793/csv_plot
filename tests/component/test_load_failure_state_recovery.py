@@ -517,6 +517,85 @@ class TestBlfHandlersUnlockOnFailure:
         assert mw.reload_btn.isEnabled() is True
 
 
+class TestLoadErrorUnlocksOnTeardownFailure:
+    """B-1（R-10 步骤①）：普通后台加载 _on_load_error 与 _on_blf_error 同口径。"""
+
+    def test_on_load_error_unlocks_even_when_close_progress_raises(
+        self, host, dialogs, monkeypatch
+    ):
+        """进度框关闭抛异常（如控件已销毁）：finally 仍须放锁并恢复按钮。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+
+        def boom():
+            raise RuntimeError("进度框已销毁")
+
+        monkeypatch.setattr(mgr, "_close_load_progress", boom)
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        _disable_buttons(mw)
+        mgr._reload_identity_snapshot = object()
+
+        with pytest.raises(RuntimeError):
+            mgr._on_load_error("后台读取失败")
+
+        assert mgr._reload_identity_snapshot is None
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version, (
+            "finally 里的 _end_data_reload 必须已执行"
+        )
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)
+
+    def test_on_load_error_unlocks_even_when_critical_dialog_raises(
+        self, host, monkeypatch
+    ):
+        """错误弹窗本身抛异常：finally 仍须放锁并恢复按钮。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("弹窗失败")
+
+        monkeypatch.setattr(QMessageBox, "critical", staticmethod(boom))
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        _disable_buttons(mw)
+
+        with pytest.raises(RuntimeError):
+            mgr._on_load_error("后台读取失败")
+
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version, (
+            "finally 里的 _end_data_reload 必须已执行"
+        )
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)
+
+    def test_on_load_error_normal_path_unchanged(self, host, dialogs):
+        """正向对照：正常错误路径的弹窗、反馈、解锁与按钮恢复行为不变。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        _disable_buttons(mw)
+
+        mgr._on_load_error("磁盘读取失败")
+
+        assert dialogs["critical"] == [("读取失败", "磁盘读取失败")]
+        assert ("end", "加载失败：磁盘读取失败", "error") in mw.feedback_calls
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)
+
+
 class TestReloadAsyncFlagAndBeginRollback:
     """P1-3 & N-P1-09：陈旧线程不得锁死同步重载；准备阶段异常须即时回滚。"""
 
