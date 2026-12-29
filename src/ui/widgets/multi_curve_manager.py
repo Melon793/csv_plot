@@ -1103,6 +1103,51 @@ class MultiCurveManager:
             pw.curves_changed.emit()
         return True
 
+    def _refresh_curve_style_now(self, var_name: str, ci) -> None:
+        """按当前可见 X 范围立即重刷单曲线样式（不走交互防抖守卫）。"""
+        pw = self.pw
+        x_min, x_max = pw.view_box.viewRange()[0]
+        show = resolve_symbol_show(ci, x_max - x_min)
+        pw._apply_curve_style(var_name, show)
+
+    def _apply_curve_style_field(
+        self,
+        var_name: str,
+        *,
+        field: str,
+        value: str,
+        allowed,
+        log_tag: str,
+        error_msg: str,
+        apply_fn,
+        extra_updates: dict | None = None,
+    ) -> bool:
+        """单曲线样式字段统一应用入口：校验 → 备份旧值 → 尝试应用 → 失败回滚 → emit。"""
+        pw = self.pw
+        if value not in allowed:
+            logger.warning("[%s] 非法取值: %s", log_tag, value)
+            return False
+        ci = pw.curves.get(var_name)
+        if ci is None or ci.curve is None:
+            return False
+        updates = {field: value, **(extra_updates or {})}
+        old_values = {k: getattr(ci, k) for k in updates}
+        for k, v in updates.items():
+            setattr(ci, k, v)
+        try:
+            apply_fn(ci)
+        except Exception:
+            # 异常回滚全部已写字段：防先写后试残留钉住值，避免重试被同值守卫吞掉
+            for k, old_v in old_values.items():
+                setattr(ci, k, old_v)
+            logger.error(error_msg, var_name, value, exc_info=True)
+            return False
+        # 曲线集合不变，但已打开的变量编辑器下拉需要就地回填新值；
+        # 批量搬运窗口内抑制逐条 emit，由批量收尾统一发一次。
+        if not getattr(pw, "_batch_adding", False):
+            pw.curves_changed.emit()
+        return True
+
     def apply_curve_draw_mode(self, var_name: str, draw_mode: str) -> bool:
         """切换单曲线绘制方式：直线 / 阶梯后（step-post）/ 阶梯前（step-pre）。
 
@@ -1112,32 +1157,24 @@ class MultiCurveManager:
 
         与线色同口径：会话内存活；reload 经 saved_state 恢复用户钉住值
         （source=='user'），'auto' 来源按新数据元数据重新判定。
+        应用失败时同时回滚 ``draw_mode`` 与 ``draw_mode_source``。
 
         Returns:
             是否实际应用。变量不存在或 draw_mode 非法时返回 False。
         """
-        pw = self.pw
-        if draw_mode not in DRAW_MODES:
-            logger.warning("[DRAW_MODE] 非法取值: %s", draw_mode)
-            return False
-        ci = pw.curves.get(var_name)
-        if ci is None or ci.curve is None:
-            return False
-        ci.draw_mode = draw_mode
-        # 用户显式选择：来源钉住为 'user'，本会话内不被枚举自动判定覆盖
-        ci.draw_mode_source = DRAW_MODE_SOURCE_USER
-        try:
-            ci.curve.setData(ci.x_data, ci.y_data, stepMode=step_mode_for(draw_mode))
-        except Exception:
-            logger.error("切换绘制方式失败: var=%s, mode=%s", var_name, draw_mode, exc_info=True)
-            return False
-        # 曲线集合不变，但已打开的变量编辑器下拉需要就地回填新值
-        # （curves_changed 增量刷新场景 1），与改色路径同口径。
-        # 批量搬运窗口内抑制：整批由 _transfer_curves 收尾统一 emit，
-        # 避免 N 条曲线 ≈3N 次 legend/编辑器重建（Blocking 2）。
-        if not getattr(pw, "_batch_adding", False):
-            pw.curves_changed.emit()
-        return True
+        return self._apply_curve_style_field(
+            var_name,
+            field="draw_mode",
+            value=draw_mode,
+            allowed=DRAW_MODES,
+            log_tag="DRAW_MODE",
+            error_msg="切换绘制方式失败: var=%s, mode=%s",
+            apply_fn=lambda ci: ci.curve.setData(
+                ci.x_data, ci.y_data, stepMode=step_mode_for(draw_mode)
+            ),
+            # 用户显式选择：来源钉住为 'user'，本会话内不被枚举自动判定覆盖
+            extra_updates={"draw_mode_source": DRAW_MODE_SOURCE_USER},
+        )
 
     def apply_curve_symbol_policy(self, var_name: str, policy: str) -> bool:
         """切换单曲线 symbol 策略：自动 / 始终显示 / 始终隐藏。
@@ -1147,29 +1184,20 @@ class MultiCurveManager:
         update_plot_style 的交互/重载守卫——编辑器/菜单操作时防抖
         残留的 ``_is_interacting`` 不应吞掉即时反馈）。后续缩放/滚动
         仍由 update_plot_style 热路径按同口径自动重判。
+        应用失败时回滚 ``symbol_policy``。
 
         Returns:
             是否实际应用。变量不存在或 policy 非法时返回 False。
         """
-        pw = self.pw
-        if policy not in SYMBOL_POLICIES:
-            logger.warning("[SYMBOL_POLICY] 非法取值: %s", policy)
-            return False
-        ci = pw.curves.get(var_name)
-        if ci is None or ci.curve is None:
-            return False
-        ci.symbol_policy = policy
-        try:
-            x_min, x_max = pw.view_box.viewRange()[0]
-            show = resolve_symbol_show(ci, x_max - x_min)
-            pw._apply_curve_style(var_name, show)
-        except Exception:
-            logger.error("应用 symbol 策略失败: var=%s", var_name, exc_info=True)
-            return False
-        # 同 apply_curve_draw_mode：批量窗口内抑制逐条 emit
-        if not getattr(pw, "_batch_adding", False):
-            pw.curves_changed.emit()
-        return True
+        return self._apply_curve_style_field(
+            var_name,
+            field="symbol_policy",
+            value=policy,
+            allowed=SYMBOL_POLICIES,
+            log_tag="SYMBOL_POLICY",
+            error_msg="应用 symbol 策略失败: var=%s, policy=%s",
+            apply_fn=lambda ci: self._refresh_curve_style_now(var_name, ci),
+        )
 
     def apply_curve_line_preset(self, var_name: str, preset: str) -> bool:
         """切换单曲线样式预设：默认 / 粗实线 / 虚线 / 点线。
@@ -1177,33 +1205,20 @@ class MultiCurveManager:
         只写 ``ci.line_preset`` 并按当前可见区间立即应用一次
         （与 apply_curve_symbol_policy 同口径：显式用户动作不走交互守卫）。
         后续缩放/滚动由 update_plot_style 热路径经 resolve_line_pen 保持。
+        应用失败时回滚 ``line_preset``。
 
         Returns:
             是否实际应用。变量不存在或 preset 非法时返回 False。
         """
-        pw = self.pw
-        if preset not in LINE_PRESETS:
-            logger.warning("[LINE_PRESET] 非法取值: %s", preset)
-            return False
-        ci = pw.curves.get(var_name)
-        if ci is None or ci.curve is None:
-            return False
-        # 第 6 轮 C-3：异常回滚字段——先写后试时若应用失败，残留的钉住值
-        # 会让调用方同值 no-op 守卫把重试当「已应用」跳过（pen 未刷却静默）
-        old_preset = ci.line_preset
-        ci.line_preset = preset
-        try:
-            x_min, x_max = pw.view_box.viewRange()[0]
-            show = resolve_symbol_show(ci, x_max - x_min)
-            pw._apply_curve_style(var_name, show)
-        except Exception:
-            ci.line_preset = old_preset
-            logger.error("应用样式预设失败: var=%s", var_name, exc_info=True)
-            return False
-        # 批量窗口内抑制逐条 emit（与 draw_mode/symbol_policy 同口径）
-        if not getattr(pw, "_batch_adding", False):
-            pw.curves_changed.emit()
-        return True
+        return self._apply_curve_style_field(
+            var_name,
+            field="line_preset",
+            value=preset,
+            allowed=LINE_PRESETS,
+            log_tag="LINE_PRESET",
+            error_msg="应用样式预设失败: var=%s, preset=%s",
+            apply_fn=lambda ci: self._refresh_curve_style_now(var_name, ci),
+        )
 
     def apply_curve_display_name(self, var_name: str, display_name: str) -> bool:
         """设置单曲线自定义 Legend 显示名（编辑器/右键重置共用入口，D2）。

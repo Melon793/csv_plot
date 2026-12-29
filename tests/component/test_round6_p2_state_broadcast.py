@@ -159,3 +159,39 @@ def test_preset_apply_failure_rolls_back_field(three_curves, monkeypatch):
     monkeypatch.undo()
     assert pw._multi_curve_manager.apply_curve_line_preset("a", "bold") is True
     assert ci.line_preset == "bold"
+
+
+def test_draw_mode_apply_failure_rolls_back_mode_and_source(three_curves, monkeypatch):
+    pw = three_curves
+    ci = pw.curves["a"]
+    orig_mode = ci.draw_mode
+    orig_source = ci.draw_mode_source
+
+    def boom(*a, **k):
+        raise RuntimeError("setData failed")
+
+    monkeypatch.setattr(ci.curve, "setData", boom)
+    assert pw._multi_curve_manager.apply_curve_draw_mode("a", "step-post") is False
+    assert ci.draw_mode == orig_mode
+    assert ci.draw_mode_source == orig_source
+
+    monkeypatch.undo()
+    assert pw._multi_curve_manager.apply_curve_draw_mode("a", "step-post") is True
+    assert ci.draw_mode == "step-post"
+
+
+def test_symbol_policy_apply_failure_rolls_back_field(three_curves, monkeypatch):
+    pw = three_curves
+    ci = pw.curves["a"]
+    orig_policy = ci.symbol_policy
+
+    def boom(*a, **k):
+        raise RuntimeError("style failed")
+
+    monkeypatch.setattr(pw, "_apply_curve_style", boom)
+    assert pw._multi_curve_manager.apply_curve_symbol_policy("a", "on") is False
+    assert ci.symbol_policy == orig_policy
+
+    monkeypatch.undo()
+    assert pw._multi_curve_manager.apply_curve_symbol_policy("a", "on") is True
+    assert ci.symbol_policy == "on"
