@@ -80,8 +80,6 @@ jobs:
     needs: [lint-and-privacy, test-unit-component]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    # 观察期：确认三平台云端 runner 无偶发时序抖动后再移除 continue-on-error 转为强门禁。
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
