@@ -39,6 +39,7 @@ from src.ui.widgets.plot_tabs import (  # noqa: E402
 )
 from src.ui.widgets.status_drawer import CanDbDrawer  # noqa: E402
 from src.ui.widgets.var_pane_rail import RailSplitter, VarPaneRail  # noqa: E402
+from src.ui.widgets.elided_label import ElidedLabel  # noqa: E402
 from src.ui.widgets.ribbon_button import RibbonButton, SoftBarButton  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
@@ -250,39 +251,6 @@ class _FunnelChip(QToolButton):
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().leaveEvent(event)
         self.update()
-
-
-class _ElidedLabel(QLabel):
-    """单行省略标签：完整文本只进 tooltip，不把宽度反馈给左栏布局。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._full_text = ""
-        self.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
-        )
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-
-    @property
-    def full_text(self) -> str:
-        return self._full_text
-
-    def set_full_text(self, text: str) -> None:
-        self._full_text = text or ""
-        self._apply_elide()
-        self.setToolTip(self._full_text if len(self._full_text) > 36 else "")
-
-    def resizeEvent(self, event):  # noqa: N802 - Qt 命名
-        super().resizeEvent(event)
-        self._apply_elide()
-
-    def _apply_elide(self) -> None:
-        available = max(0, self.width() - 4)
-        super().setText(
-            self.fontMetrics().elidedText(
-                self._full_text, Qt.TextElideMode.ElideRight, available
-            )
-        )
 
 
 class _StatusSegment(QLabel):
@@ -1987,7 +1955,13 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.list_widget)
 
         # R5 信息条：单选显示来源，多选显示条数与单位一致性
-        self.var_info_label = _ElidedLabel(left_widget)
+        self.var_info_label = ElidedLabel("", left_widget, min_width=0)
+        self.var_info_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.var_info_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.NoTextInteraction
+        )
         self.var_info_label.setStyleSheet(
             f"color: {theme.TEXT_SECONDARY}; font-size: 11px; padding: 0 2px;"
         )
@@ -4102,14 +4076,14 @@ class MainWindow(QMainWindow):
                 or self._source_filter_active()
             )
             if filtering and visible == 0:
-                info_label.set_full_text("无匹配变量（筛选条件过严）")
+                info_label.setText("无匹配变量（筛选条件过严）")
             elif self._source_filter_active():
-                info_label.set_full_text(
+                info_label.setText(
                     f"共 {self.list_widget.rowCount()} 个变量 · "
                     f"已筛选 {visible}"
                 )
             else:
-                info_label.set_full_text("")
+                info_label.setText("")
             return
         line, tooltip = selection_summary(
             getattr(self, "loader", None),
@@ -4118,7 +4092,7 @@ class MainWindow(QMainWindow):
             self.list_widget.source_index,
             self.list_widget.name_index,
         )
-        info_label.set_full_text(line)
+        info_label.setText(line)
         info_label.setToolTip(tooltip)
 
     def eventFilter(self, obj, event):

@@ -31,7 +31,6 @@ from PySide6.QtCore import (
     QPoint,
     QRectF,
     QSignalBlocker,
-    QSize,
     Qt,
     Signal,
 )
@@ -52,6 +51,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui import theme
+from src.ui.widgets.elided_label import ElidedLabel
 
 DIMENSIONS = (
     ("device", "测量设备 / 通道"),
@@ -353,49 +353,6 @@ class _Switch(QAbstractButton):
         painter.end()
 
 
-class _ElidedLabel(QLabel):
-    """单行省略标签：空间不足时以省略号收尾，全文放进 tooltip。
-
-    组头的摘要（「未启用 · 保留 14 / 14（14 项待排除）」）在浮层最小宽度
-    下可能比可用空间长。原生 QLabel 不会省略，只会把后面的组级动作按钮
-    挤出浮层右缘（按钮不可见 = 功能不可达）。这里自绘省略文本：摘要
-    让位，按钮恒可见，全文可悬停查看。
-    """
-
-    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
-        self._full_text = text
-        self.setToolTip(text)
-        super().setText(text)
-
-    def fullText(self) -> str:  # noqa: N802 - Qt 命名
-        return getattr(self, "_full_text", super().text())
-
-    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        """不因文本宽度撑大：横向压缩交给省略处理。"""
-        hint = super().minimumSizeHint()
-        return QSize(0, hint.height())
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        painter = QPainter(self)
-        try:
-            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-            painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
-            painter.setFont(self.font())
-            metrics = painter.fontMetrics()
-            elided = metrics.elidedText(
-                self.fullText(),
-                Qt.TextElideMode.ElideRight,
-                max(0, self.contentsRect().width()),
-            )
-            painter.drawText(
-                self.contentsRect(),
-                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
-                elided,
-            )
-        finally:
-            painter.end()
-
-
 class _ClickableLabel(QLabel):
     """可点击标签：组名点击等价于切换启用开关（与原 QCheckBox 标签一致）。"""
 
@@ -549,7 +506,7 @@ class _Section(QWidget):
         self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.title_label.setToolTip("启用 / 暂停该维度的来源筛选")
         header.addWidget(self.title_label)
-        self.summary = _ElidedLabel("未启用", self)
+        self.summary = ElidedLabel("未启用", self, min_width=0)
         self.summary.setStyleSheet(f"color: {theme.TEXT_SECONDARY}; font-size: 11px;")
         self.summary.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter

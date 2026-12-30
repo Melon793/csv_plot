@@ -1016,7 +1016,7 @@ def test_group_action_buttons_stay_visible_with_long_summary(popup):
         assert "待排除" in section.summary.text()
         # 摘要文本比可用空间长：标签宽度必须小于全文宽度（真的走了省略），
         # 且不能靠撑宽把按钮挤出浮层
-        full = section.summary.fullText()
+        full = section.summary.full_text
         needed = section.summary.fontMetrics().horizontalAdvance(full)
         assert section.summary.width() < needed, (
             "摘要未走省略：标签宽 %d >= 全文宽 %d" % (section.summary.width(), needed)
