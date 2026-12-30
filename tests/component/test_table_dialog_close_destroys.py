@@ -48,6 +48,47 @@ def test_repeated_open_close_leaves_no_orphan_dialog(qapp, clean_singleton, app_
         assert not isValid(dlg)
 
 
+def test_dead_singleton_pointer_is_rebuilt(qapp, clean_singleton, app_settings, monkeypatch):
+    """R-17 ③：_acquire 遇到已销毁的 C++ 实例必须重建，不能抛 RuntimeError。"""
+    owner = QWidget()
+    series = pd.Series([1.0, 2.0, 3.0], name="a")
+    dlg = DataTableDialog.popup("a", series, parent=owner)
+
+    # 绕过 closeEvent 直接销毁：类级 _instance 仍指向死对象
+    dlg.deleteLater()
+    flush_deferred_deletes()
+    assert DataTableDialog._instance is not None
+    assert not isValid(DataTableDialog._instance)
+
+    dropped: list[list[str]] = []
+    monkeypatch.setattr(
+        DataTableDialog,
+        "_handle_dropped_variables",
+        lambda self, names: dropped.append(list(names)),
+    )
+
+    try:
+        rebuilt = DataTableDialog.popup("a", series, parent=owner)
+        assert isValid(rebuilt)
+        assert DataTableDialog._instance is rebuilt
+
+        rebuilt.deleteLater()
+        flush_deferred_deletes()
+        assert not isValid(DataTableDialog._instance)
+
+        # 批量入口同样必须自愈（不抛 RuntimeError）
+        DataTableDialog.add_variables(["a"], parent=owner)
+        assert isValid(DataTableDialog._instance)
+        assert dropped == [["a"]]
+    finally:
+        dlg2 = DataTableDialog._instance
+        DataTableDialog._instance = None
+        if dlg2 is not None and isValid(dlg2):
+            dlg2.set_skip_close_confirmation(True)
+            dlg2.close()
+        flush_deferred_deletes()
+
+
 def test_inflight_callbacks_after_close_are_skipped(qapp, clean_singleton, app_settings, qt_errors):
     """关闭时 100ms 的闪烁回调仍在途：销毁后必须静默跳过而不是打异常"""
     owner = QWidget()

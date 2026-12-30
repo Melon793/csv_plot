@@ -828,3 +828,98 @@ def test_tab_row_header_widens_for_six_digit_rows(tab_dialog, mdf_loader, monkey
     assert vh.maximumWidth() >= QFontMetrics(state.view.font()).horizontalAdvance(
         str(n)
     ) + 2
+
+
+# ---------- R-17 ①：单表双视图 _analyze_selection 接线（纯函数判定见 unit） ----------
+
+def _single_table_dialog_with_frozen_columns():
+    dlg = DataTableDialog()
+    for name, values in (
+        ("a", [1.0, 2.0, 3.0]),
+        ("b", [10.0, 20.0, 30.0]),
+        ("c", [100.0, 200.0, 300.0]),
+    ):
+        dlg._add_variable_to_table(
+            name, pd.Series(values, name=name, dtype="float64")
+        )
+    cols = list(dlg._df.columns)
+    dlg.freeze_column(cols.index("b"))
+    dlg.freeze_column(cols.index("c"))
+    dlg.resize(900, 500)
+    dlg.show()
+    settle()
+    return dlg
+
+
+def _select_cells(view, model, col, rows):
+    sm = view.selectionModel()
+    for row in rows:
+        sm.select(model.index(row, col), QItemSelectionModel.SelectionFlag.Select)
+
+
+def test_single_table_analyze_selection_puts_frozen_before_main(qapp, app_settings):
+    dlg = _single_table_dialog_with_frozen_columns()
+    try:
+        cols = list(dlg._df.columns)
+        frozen_header = dlg.frozen_view.horizontalHeader()
+        # 冻结区表头重排：c 排到 b 之前
+        frozen_header.moveSection(
+            frozen_header.visualIndex(cols.index("c")),
+            frozen_header.visualIndex(cols.index("b")),
+        )
+        settle()
+        frozen_visible = [
+            dlg._df.columns[frozen_header.logicalIndex(v)]
+            for v in range(frozen_header.count())
+            if not dlg.frozen_view.isColumnHidden(frozen_header.logicalIndex(v))
+        ]
+        assert frozen_visible == ["c", "b"], f"冻结区视觉序未按预期重排: {frozen_visible}"
+
+        # 三列同行对齐：冻结列按冻结区视觉序在前，主区列在后
+        _select_cells(dlg.frozen_view, dlg.model, cols.index("b"), [0, 1])
+        _select_cells(dlg.frozen_view, dlg.model, cols.index("c"), [0, 1])
+        _select_cells(dlg.main_view, dlg.model, cols.index("a"), [0, 1])
+        analysis = dlg._analyze_selection(dlg.main_view)
+        assert analysis is not None
+        assert "df" not in analysis and "model" not in analysis
+        assert analysis["can_copy"] is True
+        assert analysis["ordered_cols"] == [
+            cols.index("c"),
+            cols.index("b"),
+            cols.index("a"),
+        ]
+        assert analysis["rows_order"] == [0, 1]
+        assert analysis["plot_enabled"] is False
+
+        # 两列（冻结 + 主区）：x 取冻结列，y 取主区列
+        dlg.frozen_view.selectionModel().clearSelection()
+        dlg.main_view.selectionModel().clearSelection()
+        _select_cells(dlg.frozen_view, dlg.model, cols.index("c"), [0, 1])
+        _select_cells(dlg.main_view, dlg.model, cols.index("a"), [0, 1])
+        analysis = dlg._analyze_selection(dlg.main_view)
+        assert analysis["ordered_cols"] == [cols.index("c"), cols.index("a")]
+        assert (analysis["x_col"], analysis["y_col"]) == (
+            cols.index("c"),
+            cols.index("a"),
+        )
+        assert analysis["plot_enabled"] is True
+        assert analysis["plot_rows"] == [0, 1]
+    finally:
+        dlg.hide()
+        dlg.deleteLater()
+        flush_deferred_deletes()
+
+
+def test_analyze_selection_none_when_clicked_view_has_no_selection(qapp, app_settings):
+    dlg = _single_table_dialog_with_frozen_columns()
+    try:
+        cols = list(dlg._df.columns)
+        _select_cells(dlg.frozen_view, dlg.model, cols.index("b"), [0, 1])
+        assert dlg.frozen_view.selectionModel().selectedIndexes()
+        assert not dlg.main_view.selectionModel().selectedIndexes()
+        # 严守原口径：当前点击视图无选区 → None，即使另一视图有选区
+        assert dlg._analyze_selection(dlg.main_view) is None
+    finally:
+        dlg.hide()
+        dlg.deleteLater()
+        flush_deferred_deletes()

@@ -143,6 +143,8 @@ a = Analysis(
         "src.ui.variable_list",
         "src.ui.mark_stats",
         "src.ui.table_dialog",
+        "src.ui.table_selection_analysis",
+        "src.ui.drop_overlay",
         "src.ui.plot_variable_editor",
         "src.ui.plot_config_manager",
         "src.app",

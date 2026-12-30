@@ -100,6 +100,13 @@ def _no_activation(overlay: _SpyOverlay, mw: _SpyHostWindow):
     assert "activate" not in mw.calls, f"宿主窗口请求了激活: {mw.calls}"
 
 
+def test_table_dialog_reexports_shared_drop_overlay():
+    """R-17 ②：table_dialog 里的 DropOverlay 必须是共享实现本身，不得再有副本。"""
+    from src.ui import drop_overlay, table_dialog
+
+    assert table_dialog.DropOverlay is drop_overlay.DropOverlay
+
+
 def test_supported_file_drag_enter_shows_overlay_without_activation(qapp):
     lm, host, overlay, mw = _build(qapp)
 

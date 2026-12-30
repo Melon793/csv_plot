@@ -81,6 +81,13 @@ def test_core_config_submodules_in_hiddenimports():
         assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
 
 
+def test_r17_extracted_modules_in_hiddenimports():
+    """R-17：抽出的纯函数模块与合并后的 DropOverlay 模块必须点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    for name in ("src.ui.table_selection_analysis", "src.ui.drop_overlay"):
+        assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
+
+
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in spec_excludes(SPEC)

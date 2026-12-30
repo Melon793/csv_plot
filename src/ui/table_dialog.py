@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QAbstractItemView,
-    QLabel,
     QTableView,
     QStyledItemDelegate,
     QMessageBox,
@@ -49,6 +48,8 @@ from src.core.config import (
 from src.core.data_types import name_with_unit
 from src.ui import theme, window_placement
 from src.ui.drag_drop import parse_var_names_from_mimedata
+from src.ui.drop_overlay import DropOverlay as DropOverlay
+from src.ui.table_selection_analysis import analyze_selection
 from src.ui.identity_labels import (
     bare_name,
     copy_bare_names,
@@ -119,61 +120,6 @@ def _state_time_array(state: _GroupTabState) -> np.ndarray:
         # float64 列的 to_numpy() 是视图而非拷贝（实测 1e7 点×5 次 0.0ms）
         return state.df["time"].to_numpy()
     return _EMPTY_TIME
-
-
-class DropOverlay(QWidget):
-    """
-    拖拽覆盖层类
-    在文件拖拽到应用程序时显示半透明的覆盖层，提供视觉反馈
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-        self.setWindowFlags(Qt.WindowType.Widget)
-        self.setStyleSheet("""
-            background:rgba(255,255,255,200);   
-            border:none;
-        """)
-
-        self.label = QLabel("请丢入数据", self)
-        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.label.setStyleSheet("""
-            background-color: rgba(168, 168, 168, 255);
-            color:#333;
-            font-size:36px;
-            border-radius:12px;
-            padding:20px 40px;
-            color: rgba(128, 128, 128, 200);
-        """)
-        self.hide()
-
-    def adjust_text(self, file_type_supported=True):
-        if file_type_supported:
-            self.label.setText("请丢入数据")
-        else:
-            self.label.setText("数据格式不支持")
-
-    def adjust_font(self):
-        # 根据 label 当前尺寸动态字号
-        side = min(self.label.width(), self.label.height())
-        font_size = max(12, min(int(side * 0.3), 128))
-        font = self.label.font()  # QFont()
-        font.setPixelSize(font_size)
-        font.setBold(True)
-        self.label.setFont(font)
-
-    def resizeEvent(self, event):
-        # self.label.adjustSize()
-        w_half = self.width()
-        h_half = self.height()
-        self.label.setFixedSize(w_half, h_half)
-        self.adjust_font()
-
-        self.label.move(
-            (self.width() - self.label.width()) // 2,
-            (self.height() - self.label.height()) // 2,
-        )
 
 
 class PandasTableModel(QAbstractTableModel):
@@ -437,8 +383,11 @@ class DataTableDialog(QMainWindow):
     _saved_scroll_pos = None
 
     @classmethod
-    def popup(cls, var_name: str, data, parent=None):
-        if cls._instance is None:
+    def _acquire(cls, parent=None) -> DataTableDialog:
+        """获取或创建单例窗口，同步归属主窗口、数据源一致性与当前几何。"""
+        if not widget_alive(cls._instance):
+            # 先清死指针再构造：防止 __init__ 抛异常时残留已销毁的实例
+            cls._instance = None
             cls._instance = cls(parent)
         else:
             cls._instance._update_owner_from_widget(parent)
@@ -447,6 +396,24 @@ class DataTableDialog(QMainWindow):
         dlg._ensure_loader_consistent()
         if dlg.isVisible():
             dlg.save_geom()
+        return dlg
+
+    def _present(self) -> None:
+        """按统一顺序恢复几何、解除最小化并置前激活。"""
+        if not self.isVisible() and not self.isMinimized():
+            self.load_geom()
+        # 最小化窗口 show() 不会恢复（Qt 语义），必须 showNormal。否则入口
+        # 再点只会把已最小化的窗口再 show 一次，用户找不到窗口。
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    @classmethod
+    def popup(cls, var_name: str, data, parent=None):
+        dlg = cls._acquire(parent)
         if dlg.has_column(var_name):
             # 变量已存在：在 tab 模式下切换到对应 tab
             if dlg._tab_mode:
@@ -462,16 +429,7 @@ class DataTableDialog(QMainWindow):
             )
             dlg._add_variable_to_table(var_name, data)  # 使用内部函数
 
-        if not dlg.isVisible() and not dlg.isMinimized():
-            dlg.load_geom()
-        # 最小化窗口 show() 不会恢复（Qt 语义），必须 showNormal。否则入口
-        # 再点只会把已最小化的窗口再 show 一次，用户找不到窗口。
-        if dlg.isMinimized():
-            dlg.showNormal()
-        else:
-            dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        dlg._present()
 
         # 闪烁
         dlg._later(100, lambda: dlg._blink_column(var_name, pulse=BLINK_PULSE))
@@ -497,21 +455,9 @@ class DataTableDialog(QMainWindow):
         if not normalized:
             return
 
-        if cls._instance is None:
-            cls._instance = cls(parent)
-        else:
-            cls._instance._update_owner_from_widget(parent)
-
-        dlg = cls._instance
-        dlg._ensure_loader_consistent()
-        if dlg.isVisible():
-            dlg.save_geom()
-        dlg.load_geom()
-        dlg.show()
-        if dlg.isMinimized():
-            dlg.showNormal()
-        dlg.raise_()
-        dlg.activateWindow()
+        dlg = cls._acquire(parent)
+        # 先显示再处理拖入：内部提示框以可见窗口为父
+        dlg._present()
         dlg._handle_dropped_variables(normalized)
 
     def _update_owner_from_widget(self, widget):
@@ -1873,153 +1819,48 @@ class DataTableDialog(QMainWindow):
         if self._tab_mode or self._group_tabs:
             state = self._group_state_by_view(view)
             if state is not None:
-                return self._analyze_tab_selection(state, view)
+                sm = view.selectionModel()
+                if sm is None:
+                    return None
+                selected = sm.selectedIndexes()
+                if not selected:
+                    return None
+                header = view.horizontalHeader()
+                result = analyze_selection(
+                    ((idx.row(), idx.column()) for idx in selected),
+                    main_visual_index=header.visualIndex,
+                )
+                if result is None:
+                    return None
+                return result.to_dict(df=state.df, model=state.model)
 
         sm = view.selectionModel()
         if sm is None:
             return None
         selected_indexes = sm.selectedIndexes()
         if not selected_indexes:
+            # 严守原口径：当前点击的视图无选区时，即使另一视图有选区也返回 None
             return None
 
-        frozen_cols = set(self._df.columns.get_loc(col) for col in self.frozen_columns)
-        if view == self.main_view:
-            other_view = self.frozen_view
-        else:
-            other_view = self.main_view
-
+        frozen_cols = {
+            int(self._df.columns.get_loc(col))
+            for col in self.frozen_columns
+            if col in self._df.columns
+        }
+        other_view = self.frozen_view if view == self.main_view else self.main_view
         other_sm = other_view.selectionModel()
         other_selected = other_sm.selectedIndexes() if other_sm else []
         all_selected = list(selected_indexes) + list(other_selected)
 
-        # 构建每列的选中行集合（基于两侧合并选择）
-        rows_per_col_all: dict[int, set[int]] = {}
-        for idx in all_selected:
-            rows_per_col_all.setdefault(idx.column(), set()).add(idx.row())
-
-        total_cols = set(rows_per_col_all.keys())
-
-        # 计算复制可行性与顺序
-        can_copy = False
-        ordered_cols: list[int] = []
-        rows_order: list[int] = []
-
-        if len(total_cols) == 1:
-            only_col = next(iter(total_cols))
-            ordered_cols = [only_col]
-            rows_order = sorted(rows_per_col_all[only_col])
-            can_copy = len(rows_order) > 0
-        elif len(total_cols) >= 2:
-            cols_list = list(total_cols)
-            base_rows = rows_per_col_all[cols_list[0]] if cols_list else set()
-            if base_rows and all(
-                rows_per_col_all[c] == base_rows for c in cols_list[1:]
-            ):
-                frozen_header = self.frozen_view.horizontalHeader()
-                main_header = self.main_view.horizontalHeader()
-                frozen_selected_cols = [c for c in total_cols if c in frozen_cols]
-                main_selected_cols = [c for c in total_cols if c not in frozen_cols]
-                frozen_selected_cols.sort(key=lambda c: frozen_header.visualIndex(c))
-                main_selected_cols.sort(key=lambda c: main_header.visualIndex(c))
-                ordered_cols = frozen_selected_cols + main_selected_cols
-                rows_order = sorted(base_rows)
-                can_copy = True
-
-        # 计算绘图可行性
-        plot_enabled = False
-        x_col = y_col = None
-        plot_rows: list[int] = []
-
-        all_rows = set()
-        for rows in rows_per_col_all.values():
-            all_rows.update(rows)
-
-        if len(total_cols) == 2 and len(all_rows) >= 2:
-            cols_list = list(total_cols)
-            frozen_sel = [c for c in cols_list if c in frozen_cols]
-            main_sel = [c for c in cols_list if c not in frozen_cols]
-
-            if len(frozen_sel) == 2:
-                header = self.frozen_view.horizontalHeader()
-                frozen_sel.sort(key=lambda c: header.visualIndex(c))
-                x_col, y_col = frozen_sel[0], frozen_sel[1]
-            elif len(main_sel) == 2:
-                header = self.main_view.horizontalHeader()
-                main_sel.sort(key=lambda c: header.visualIndex(c))
-                x_col, y_col = main_sel[0], main_sel[1]
-            elif len(frozen_sel) == 1 and len(main_sel) == 1:
-                x_col, y_col = frozen_sel[0], main_sel[0]
-
-            if x_col is not None and y_col is not None:
-                plot_rows = sorted(all_rows)
-                plot_enabled = True
-
-        return {
-            "total_cols": total_cols,
-            "can_copy": can_copy,
-            "ordered_cols": ordered_cols,
-            "rows_order": rows_order,
-            "plot_enabled": plot_enabled,
-            "x_col": x_col,
-            "y_col": y_col,
-            "plot_rows": plot_rows,
-        }
-
-    def _analyze_tab_selection(self, state: _GroupTabState, view):
-        """tab 视图的选中分析：单视图、无冻结区，结果附带 df/model 供消费方透传。"""
-        sm = view.selectionModel()
-        if sm is None:
+        result = analyze_selection(
+            ((idx.row(), idx.column()) for idx in all_selected),
+            frozen_cols=frozen_cols,
+            frozen_visual_index=self.frozen_view.horizontalHeader().visualIndex,
+            main_visual_index=self.main_view.horizontalHeader().visualIndex,
+        )
+        if result is None:
             return None
-        selected = sm.selectedIndexes()
-        if not selected:
-            return None
-
-        rows_per_col: dict[int, set[int]] = {}
-        for idx in selected:
-            rows_per_col.setdefault(idx.column(), set()).add(idx.row())
-        total_cols = set(rows_per_col.keys())
-        header = view.horizontalHeader()
-
-        can_copy = False
-        ordered_cols: list[int] = []
-        rows_order: list[int] = []
-        if len(total_cols) == 1:
-            only = next(iter(total_cols))
-            ordered_cols = [only]
-            rows_order = sorted(rows_per_col[only])
-            can_copy = bool(rows_order)
-        elif len(total_cols) >= 2:
-            cols_list = list(total_cols)
-            base = rows_per_col[cols_list[0]]
-            if base and all(rows_per_col[c] == base for c in cols_list[1:]):
-                ordered_cols = sorted(cols_list, key=lambda c: header.visualIndex(c))
-                rows_order = sorted(base)
-                can_copy = True
-
-        plot_enabled = False
-        x_col = y_col = None
-        plot_rows: list[int] = []
-        all_rows: set[int] = set()
-        for rows in rows_per_col.values():
-            all_rows.update(rows)
-        if len(total_cols) == 2 and len(all_rows) >= 2:
-            ordered2 = sorted(total_cols, key=lambda c: header.visualIndex(c))
-            x_col, y_col = ordered2[0], ordered2[1]
-            plot_rows = sorted(all_rows)
-            plot_enabled = True
-
-        return {
-            "total_cols": total_cols,
-            "can_copy": can_copy,
-            "ordered_cols": ordered_cols,
-            "rows_order": rows_order,
-            "plot_enabled": plot_enabled,
-            "x_col": x_col,
-            "y_col": y_col,
-            "plot_rows": plot_rows,
-            "df": state.df,
-            "model": state.model,
-        }
+        return result.to_dict()
 
     def _build_plot_menu(self, menu, analysis):
         """构建绘图子菜单。返回是否已添加可用的散点图动作。"""
