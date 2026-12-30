@@ -589,6 +589,81 @@ class TestLoadErrorUnlocksOnTeardownFailure:
 
         assert dialogs["critical"] == [("读取失败", "磁盘读取失败")]
         assert ("end", "加载失败：磁盘读取失败", "error") in mw.feedback_calls
+        assert [c for c in mw.feedback_calls if c[0] == "end"] == [
+            ("end", "加载失败：磁盘读取失败", "error")
+        ]
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+        assert _status_buttons_enabled(mw) == [True] * len(_STATUS_BUTTONS)
+
+    def test_on_load_error_unlocks_when_set_button_status_raises(
+        self, host, dialogs, monkeypatch
+    ):
+        """R-10 步骤②：finally 内 set_button_status 抛错不得跳过放锁与恢复按钮。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("按钮状态刷新失败")
+
+        monkeypatch.setattr(mgr, "set_button_status", boom)
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        mw.load_btn.setEnabled(False)
+
+        mgr._on_load_error("磁盘读取失败")
+
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+
+    def test_on_blf_error_unlocks_when_set_button_status_raises(
+        self, host, dialogs, monkeypatch
+    ):
+        """R-10 步骤②：BLF 错误收尾 set_button_status 抛错不得跳过放锁与恢复按钮。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("按钮状态刷新失败")
+
+        monkeypatch.setattr(mgr, "set_button_status", boom)
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        mw.load_btn.setEnabled(False)
+
+        mgr._on_blf_error("扫描失败")
+
+        assert mgr._reload_in_progress is False
+        assert mgr._safety_unlock_version == mw._data_version
+        assert mw.load_btn.isEnabled() is True
+        assert mw.reload_btn.isEnabled() is True
+
+    def test_on_blf_cancel_unlocks_even_when_restore_raises(
+        self, host, monkeypatch
+    ):
+        """R-10 步骤②：BLF 取消恢复曲线抛错时仍须执行 _end_data_reload 并放锁。"""
+        mw, mgr = host
+        mw.loader = _FakeLoader()
+
+        def boom():
+            raise RuntimeError("恢复曲线失败")
+
+        monkeypatch.setattr(mgr, "_restore_curves_after_abort", boom)
+        mgr._begin_data_reload()
+        mgr._reload_in_progress = True
+        mw.reload_btn.setEnabled(False)
+        mw.load_btn.setEnabled(False)
+        _disable_buttons(mw)
+
+        with pytest.raises(RuntimeError):
+            mgr._on_blf_cancel("demo.blf", load_version=mgr._blf_load_version)
+
         assert mgr._reload_in_progress is False
         assert mgr._safety_unlock_version == mw._data_version
         assert mw.load_btn.isEnabled() is True

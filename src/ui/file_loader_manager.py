@@ -2600,12 +2600,88 @@ class FileLoaderManager(MainWindowBaseManager):
         except Exception:
             logger.debug("写入 BLF 文件配置记忆失败", exc_info=True)
 
-    def _close_load_progress(self) -> None:
-        """普通后台加载进度框的统一收口：隐藏、延迟销毁、清引用。"""
-        dialog = getattr(self.mw, "_progress", None)
-        self.mw._progress = None
+    def _settle_load(
+        self,
+        *,
+        is_reload: bool = False,
+        applied: bool | None = None,
+        has_data: bool | None = None,
+        clear_snapshot: bool = False,
+        end_failure_feedback: bool = False,
+    ) -> None:
+        """统一收口后台加载的 5 个终态出口（R-10 步骤②）。
+
+        每一步各自兜底，确保任一 UI 操作/回调抛错或窗口已销毁时，仍能
+        完成 ``_end_data_reload()`` 与 ``_reload_in_progress`` 复位，避免
+        界面永久锁死。已自行调用过 ``end_load_feedback`` 的路径须传
+        ``end_failure_feedback=False``，防止二次结束反馈。
+        """
+        if clear_snapshot:
+            try:
+                self._clear_identity_snapshot()
+            except Exception:
+                logger.debug("加载收尾清理身份快照失败", exc_info=True)
+        try:
+            self._end_data_reload()
+        except Exception:
+            logger.debug("加载收尾调用 _end_data_reload 失败", exc_info=True)
+        mw = self._live_mw()
+        # 无论宿主是否存活，都必须无条件复位 reload 互斥锁。
+        self._reload_in_progress = False
+        if mw is None:
+            return
+        if applied is True:
+            try:
+                effective_has_data = (
+                    self._has_valid_data if has_data is None else bool(has_data)
+                )
+            except Exception:
+                effective_has_data = False
+            try:
+                self.set_button_status(effective_has_data, asset_actions=True)
+            except Exception:
+                logger.debug("加载成功收尾恢复分析按钮失败", exc_info=True)
+        elif applied is False and end_failure_feedback:
+            try:
+                self._finish_load_failure(is_reload=is_reload)
+            except Exception:
+                logger.debug("加载失败收尾 _finish_load_failure 失败", exc_info=True)
+        else:
+            try:
+                effective_has_data = (
+                    self._has_valid_data if has_data is None else bool(has_data)
+                )
+            except Exception:
+                effective_has_data = False
+            try:
+                self.set_button_status(effective_has_data)
+            except Exception:
+                logger.debug("加载收尾恢复分析按钮失败", exc_info=True)
+        safe_qt_op(mw.load_btn.setEnabled, True)
+        self._reload_in_progress = False
+        safe_qt_op(mw.reload_btn.setEnabled, True)
+
+    def _close_progress_attr(
+        self,
+        owner,
+        attr_name: str,
+        *,
+        disconnect_canceled: bool = False,
+    ) -> None:
+        """进度框统一收口（R-10 步骤③）：可选断开 canceled、关闭、下一轮销毁。"""
+        dialog = getattr(owner, attr_name, None)
+        setattr(owner, attr_name, None)
         if dialog is None:
             return
+        if disconnect_canceled:
+            try:
+                # 实测 Qt 的 ``QProgressDialog.close()`` **也会** emit ``canceled()``
+                # （不只用户点取消才发）。先收线再关闭，否则正常扫完的 BLF 会在这
+                # 一步被 ``_on_blf_cancel`` 打上取消标记，紧接着 ``_on_blf_done``
+                # 把刚扫好的 loader 当过期结果丢弃 —— 表现是「导入完但变量列表空」。
+                dialog.canceled.disconnect()
+            except (AttributeError, RuntimeError, TypeError):
+                pass
         try:
             dialog.close()
             # 不能用 DeferredDelete 直接收尾：进度回调仍可能站在 setValue 内部，
@@ -2615,25 +2691,13 @@ class FileLoaderManager(MainWindowBaseManager):
         except (AttributeError, RuntimeError, TypeError):
             pass
 
+    def _close_load_progress(self) -> None:
+        """普通后台加载进度框的统一收口：隐藏、延迟销毁、清引用。"""
+        self._close_progress_attr(self.mw, "_progress")
+
     def _close_blf_progress(self) -> None:
-        dialog = getattr(self, "_blf_progress", None)
-        self._blf_progress = None
-        if dialog is None:
-            return
-        try:
-            # 实测 Qt 的 ``QProgressDialog.close()`` **也会** emit ``canceled()``
-            # （不只用户点取消才发）。先收线再关闭，否则正常扫完的 BLF 会在这
-            # 一步被 ``_on_blf_cancel`` 打上取消标记，紧接着 ``_on_blf_done``
-            # 把刚扫好的 loader 当过期结果丢弃 —— 表现是「导入完但变量列表空」。
-            dialog.canceled.disconnect()
-        except (RuntimeError, TypeError):  # 本就没接线 / 已被 Qt 销毁
-            pass
-        try:
-            dialog.close()
-            # 与普通进度框同口径：等当前进度回调栈退出后再销毁。
-            _delete_dialog_next_turn(dialog)
-        except RuntimeError:  #已被 Qt 销毁
-            pass
+        """BLF 后台扫描进度框的统一收口：先断 canceled 再关闭销毁。"""
+        self._close_progress_attr(self, "_blf_progress", disconnect_canceled=True)
 
     def _start_blf_load(self, file_path: str, cfg: CanBindings,
                         is_reload: bool = False):
@@ -2774,20 +2838,21 @@ class FileLoaderManager(MainWindowBaseManager):
         thread = getattr(self.mw, "_thread", None)
         if thread is not None and hasattr(thread, "request_cancel"):
             thread.request_cancel()
-        self._close_blf_progress()
-        # 「恢复原数据」必须含曲线：_begin_data_reload 已经把 item 从 scene 摘了，
-        # 而取消路径不调 _release_old_data —— 旧 loader 还在、widget.curves 里的
-        # 名字/颜色/可见性也还在，所以能原地重建。不重建的话，用户点一下取消
-        # 就白白丢掉整张画布，只能重新拖变量。
-        self._restore_curves_after_abort()
-        self._end_data_reload()
-        # 加载期被闸门禁用的分析按钮要还原（与 _on_load_error 同口径），
-        # 否则取消一次 BLF 导入就让 6 个按钮永久灰掉。
-        self.set_button_status(self._has_valid_data)
-        self.mw.end_load_feedback("已取消导入")
-        self.mw.load_btn.setEnabled(True)
-        self._reload_in_progress = False
-        self.mw.reload_btn.setEnabled(True)
+        try:
+            self._close_blf_progress()
+            # 「恢复原数据」必须含曲线：_begin_data_reload 已经把 item 从 scene 摘了，
+            # 而取消路径不调 _release_old_data —— 旧 loader 还在、widget.curves 里的
+            # 名字/颜色/可见性也还在，所以能原地重建。不重建的话，用户点一下取消
+            # 就白白丢掉整张画布，只能重新拖变量。
+            self._restore_curves_after_abort()
+            self.mw.end_load_feedback("已取消导入")
+        finally:
+            self._settle_load(
+                is_reload=False,
+                applied=False,
+                clear_snapshot=True,
+                end_failure_feedback=False,
+            )
 
     def _on_blf_cancelled(self, file_path: str, is_reload: bool = False,
                           load_version: int = -1) -> None:
@@ -2831,7 +2896,16 @@ class FileLoaderManager(MainWindowBaseManager):
             self._discard_loader(new_loader)
             return
         # 代次/取消检查之后再收线：迟到的 done 不允许关掉新一轮的进度框。
-        self._close_blf_progress()
+        try:
+            self._close_blf_progress()
+        except Exception:
+            self._settle_load(
+                is_reload=is_reload,
+                applied=False,
+                clear_snapshot=True,
+                end_failure_feedback=False,
+            )
+            raise
 
         if not new_loader.var_names:
             # F 路径：库与报文完全不通 → warning 后重开对话框，不进空数据态。
@@ -2847,15 +2921,16 @@ class FileLoaderManager(MainWindowBaseManager):
             # 都把整个文件重扫一遍（实测 655 万帧 9.16 s/轮 vs 重绑 3.7 ms）。
             self._blf_pending_loader = new_loader
             # 与 G 路径同理：这轮导入根本没成立，没理由把用户原有的画布留空
-            # R4（§7）：导入未成立，身份快照一并清理
-            self._clear_identity_snapshot()
-            self._restore_curves_after_abort()
-            self._end_data_reload()
-            self.set_button_status(self._has_valid_data)
-            self.mw.end_load_feedback()
-            self.mw.load_btn.setEnabled(True)
-            self._reload_in_progress = False
-            self.mw.reload_btn.setEnabled(True)
+            try:
+                self._restore_curves_after_abort()
+                self.mw.end_load_feedback()
+            finally:
+                self._settle_load(
+                    is_reload=is_reload,
+                    applied=False,
+                    clear_snapshot=True,
+                    end_failure_feedback=False,
+                )
             QMessageBox.warning(
                 self.mw, "未生成任何信号",
                 self._no_signal_text(getattr(new_loader, "zero_reason", None)),
@@ -2887,18 +2962,14 @@ class FileLoaderManager(MainWindowBaseManager):
             logger.error("应用 BLF 加载结果失败: %s", e, exc_info=True)
             QMessageBox.critical(self.mw, "读取失败", f"应用数据时发生错误: {str(e)}")
         finally:
-            self._end_data_reload()
-            if applied:
-                self.set_button_status(
-                    getattr(new_loader, "datalength", 0) > 0,
-                    asset_actions=True,
-                )
-            else:
-                # 应用失败按「当前是否还有有效数据」恢复，并收掉忙等光标/秒表
-                self._finish_load_failure(is_reload=is_reload)
-            self.mw.load_btn.setEnabled(True)
-            self._reload_in_progress = False
-            self.mw.reload_btn.setEnabled(True)
+            self._settle_load(
+                is_reload=is_reload,
+                applied=applied,
+                has_data=(
+                    getattr(new_loader, "datalength", 0) > 0 if applied else None
+                ),
+                end_failure_feedback=(not applied),
+            )
         if not applied:
             return
         self._remember_blf_config(new_loader)
@@ -2935,11 +3006,12 @@ class FileLoaderManager(MainWindowBaseManager):
             # 旧 loader（host.loader 仍是导入前那份），必须显式重绘回来（评审 A6）。
             self._restore_curves_after_abort()
         finally:
-            self._end_data_reload()
-            self.mw.load_btn.setEnabled(True)
-            self.set_button_status(self._has_valid_data)
-            self._reload_in_progress = False
-            self.mw.reload_btn.setEnabled(True)
+            self._settle_load(
+                is_reload=is_reload,
+                applied=False,
+                clear_snapshot=True,
+                end_failure_feedback=False,
+            )
 
     def _restart_blf_import(self, file_path: str, attempt: int = 0) -> None:
         """F 路径重开导入：等上一轮 reload 生命周期完全收尾后再走。
@@ -3643,7 +3715,6 @@ class FileLoaderManager(MainWindowBaseManager):
                 new_loader.release_memory()
             return
         logger.info("后台加载完成: %s", file_path)
-        self._close_load_progress()
 
         # P0-3: _swap_loader → _apply_loader → replots_after_loading 链上任一异常
         # 都不得跳过解锁，否则 _is_loading_new_data / _reload_in_progress 永久卡死
@@ -3651,6 +3722,7 @@ class FileLoaderManager(MainWindowBaseManager):
         # 与同步路径（_load_file 的 finally: _end_data_reload()）保持一致。
         applied = True
         try:
+            self._close_load_progress()
             # —— 释放旧数据 → 应用新 loader
             self._swap_loader(new_loader, is_reload=is_reload)
         except Exception as e:
@@ -3658,19 +3730,11 @@ class FileLoaderManager(MainWindowBaseManager):
             logger.error("应用后台加载结果失败: %s", e, exc_info=True)
             QMessageBox.critical(self.mw, "读取失败", f"应用数据时发生错误: {str(e)}")
         finally:
-            self._end_data_reload()
-            if applied:
-                self.set_button_status(
-                    self._has_valid_data, asset_actions=True
-                )
-            else:
-                # 应用失败时按「当前是否还有有效数据」恢复，并收掉忙等光标/秒表；
-                # 无条件 set_button_status(True) 会在没有数据时点亮必然再报错的入口
-                self._finish_load_failure(is_reload=is_reload)
-            self.mw.load_btn.setEnabled(True)
-            # v5.12: 异步 reload 完成，释放互斥锁
-            self._reload_in_progress = False
-            self.mw.reload_btn.setEnabled(True)
+            self._settle_load(
+                is_reload=is_reload,
+                applied=applied,
+                end_failure_feedback=(not applied),
+            )
         if not applied:
             return
         # 延迟到下一个事件循环，确保 paint 事件先处理，避免 UI 半成品白屏
@@ -3690,13 +3754,12 @@ class FileLoaderManager(MainWindowBaseManager):
             self.mw.end_load_feedback(f"加载失败：{msg}", level="error")
             QMessageBox.critical(self.mw, "读取失败", msg)
         finally:
-            self._end_data_reload()
-            self.mw.load_btn.setEnabled(True)
-            # 加载期被闸门禁用的按钮要还原，否则失败一次就永久灰掉
-            self.set_button_status(self._has_valid_data)
-            # v5.12: 异步 reload 失败，也要释放互斥锁
-            self._reload_in_progress = False
-            self.mw.reload_btn.setEnabled(True)
+            self._settle_load(
+                is_reload=False,
+                applied=False,
+                clear_snapshot=True,
+                end_failure_feedback=False,
+            )
 
     def _swap_loader(self, new_loader, is_reload: bool = False):
         """释放旧数据并应用新 loader（同步/异步路径共用）
