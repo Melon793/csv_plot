@@ -548,6 +548,12 @@ class DataTableDialog(QMainWindow):
         self.frozen_columns = []
         self._owner_window_ref = None
         self._geometry_initialized = False
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_host_attr(
+            self.parent,
+            "data_table_geometry",
+            require_attr=True,
+            keep_maximized=True,
+        )
         self._update_owner_from_widget(parent)
 
         # 创建中央部件
@@ -2299,14 +2305,7 @@ class DataTableDialog(QMainWindow):
         if self._geometry_initialized:
             return
         parent = self.parent()
-        geom = (
-            getattr(parent, "data_table_geometry", None)
-            if parent is not None
-            else None
-        )
-        if geom is not None and window_placement.restore_geometry_on_screen(
-            self, geom, allow_maximized=True
-        ):
+        if self._geometry_memory.restore(self):
             self._geometry_initialized = True
             return
         self.resize(600, 400)
@@ -2320,12 +2319,9 @@ class DataTableDialog(QMainWindow):
         将当前窗口的位置和大小保存到父窗口的几何信息中
         用于下次打开时恢复窗口状态
         """
-        if self.parent() and hasattr(self.parent(), "data_table_geometry"):
-            # 最小化时 saveGeometry 会把 WindowMinimized 一并存盘，下次打开
-            # 直接以最小化出现（等于丢窗）；最大化属于用户偏好，不排除。
-            if self.isMinimized():
-                return
-            self.parent().data_table_geometry = self.saveGeometry()
+        # 最小化时 saveGeometry 会把 WindowMinimized 一并存盘，下次打开
+        # 直接以最小化出现（等于丢窗）；最大化属于用户偏好，不排除。
+        self._geometry_memory.save(self)
 
     def load_geom(self):
         """

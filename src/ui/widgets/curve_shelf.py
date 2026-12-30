@@ -1023,6 +1023,11 @@ class CurveShelfDialog(QDialog):
         btn_row.addWidget(self.close_btn)
         layout.addLayout(btn_row)
 
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_settings(
+            "get_curve_shelf_geometry",
+            "set_curve_shelf_geometry",
+            keep_maximized=False,
+        )
         self.shelf.entries_changed.connect(self._on_entries_changed)
         self.shelf.itemSelectionChanged.connect(self._on_selection_changed)
         self._update_return_btn()
@@ -1091,13 +1096,7 @@ class CurveShelfDialog(QDialog):
     # 几何记忆（统一走 window_placement 多屏守卫）
     # ------------------------------------------------------------------
     def _restore_geometry(self) -> None:
-        from src.core.settings import AppSettings
-
-        settings = AppSettings()
-        geometry = settings.get_curve_shelf_geometry()
-        if window_placement.restore_geometry_on_screen(
-            self, geometry, allow_maximized=False
-        ):
+        if self._geometry_memory.restore(self):
             return
         self.resize(300, 260)
         # 默认落点：页签栏右端胶囊下方 6px、右对齐。getattr 兜底是硬要求：
@@ -1132,8 +1131,4 @@ class CurveShelfDialog(QDialog):
     def _save_geometry(self) -> None:
         # 最小化/最大化时 saveGeometry 会把窗口状态一并存盘，下次启动会
         # 直接以最小化出现（等于丢窗）；与 mark_stats.save_geom 同口径跳过。
-        if self.isMinimized() or self.isMaximized():
-            return
-        from src.core.settings import AppSettings
-
-        AppSettings().set_curve_shelf_geometry(self.saveGeometry())
+        self._geometry_memory.save(self)

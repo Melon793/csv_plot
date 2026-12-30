@@ -60,26 +60,22 @@ class LogWindow(QDialog):
         log_manager = LogManager.get_instance()
         log_manager.ui_handler.new_log.connect(self._log_viewer.add_log_entry)
 
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_settings(
+            "get_log_window_geometry",
+            "set_log_window_geometry",
+            keep_maximized=True,
+        )
         self.resize(800, 300)
         self._restore_geometry()
 
     def _restore_geometry(self):
-        from src.core.settings import AppSettings
-        settings = AppSettings()
-        geometry = settings.get_log_window_geometry()
-        if window_placement.restore_geometry_on_screen(
-            self, geometry, allow_maximized=True
-        ):
+        if self._geometry_memory.restore(self):
             return
         self.resize(800, 300)
         window_placement.center_window_on_parent(self, self.parentWidget())
 
     def _save_geometry(self):
-        if self.isMinimized():
-            return
-        from src.core.settings import AppSettings
-        settings = AppSettings()
-        settings.set_log_window_geometry(self.saveGeometry())
+        self._geometry_memory.save(self)
 
     def showEvent(self, event):
         super().showEvent(event)

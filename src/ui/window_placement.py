@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Sequence
 
 from PySide6.QtCore import QByteArray, QPoint, QRect, QSize, Qt
@@ -596,3 +597,123 @@ def ensure_window_on_screen(
         clamp_window_to_available(window, target, allow_resize=True)
     else:
         center_window_on_parent(window, parent, available_rects=available_rects)
+
+
+# ---------------------------------------------------------------------------
+# 几何记忆读写
+# ---------------------------------------------------------------------------
+
+
+class WindowGeometryMemory:
+    """二级窗口几何保存与恢复的统一策略封装。"""
+
+    def __init__(
+        self,
+        *,
+        getter: Callable[[], Any],
+        setter: Callable[[Any], None],
+        keep_maximized: bool = True,
+        clear_on_maximized: bool = False,
+    ) -> None:
+        self._getter = getter
+        self._setter = setter
+        self.keep_maximized = keep_maximized
+        self.clear_on_maximized = clear_on_maximized
+
+    @classmethod
+    def for_host_attr(
+        cls,
+        host_getter: Callable[[], Any],
+        attr_name: str,
+        *,
+        require_attr: bool = False,
+        keep_maximized: bool = True,
+        clear_on_maximized: bool = False,
+    ) -> WindowGeometryMemory:
+        """从宿主对象属性读写几何数据。"""
+
+        def getter() -> Any:
+            host = host_getter()
+            if host is None:
+                return None
+            return getattr(host, attr_name, None)
+
+        def setter(value: Any) -> None:
+            host = host_getter()
+            if host is None:
+                return
+            if require_attr and not hasattr(host, attr_name):
+                return
+            setattr(host, attr_name, value)
+
+        return cls(
+            getter=getter,
+            setter=setter,
+            keep_maximized=keep_maximized,
+            clear_on_maximized=clear_on_maximized,
+        )
+
+    @classmethod
+    def for_settings(
+        cls,
+        getter_name: str,
+        setter_name: str,
+        *,
+        keep_maximized: bool = True,
+        clear_on_maximized: bool = False,
+    ) -> WindowGeometryMemory:
+        """通过 AppSettings 读写几何数据（每次延迟构造以兼容测试重置）。"""
+
+        def getter() -> Any:
+            from src.core.settings import AppSettings
+
+            settings = AppSettings()
+            return getattr(settings, getter_name)()
+
+        def setter(value: Any) -> None:
+            from src.core.settings import AppSettings
+
+            settings = AppSettings()
+            getattr(settings, setter_name)(value)
+
+        return cls(
+            getter=getter,
+            setter=setter,
+            keep_maximized=keep_maximized,
+            clear_on_maximized=clear_on_maximized,
+        )
+
+    def save(self, window: QWidget) -> bool:
+        """按策略保存窗口几何，返回是否执行了写入。"""
+        if window.isMinimized():
+            if self.clear_on_maximized:
+                self._setter(None)
+                return True
+            return False
+        if window.isMaximized() and not self.keep_maximized:
+            if self.clear_on_maximized:
+                self._setter(None)
+                return True
+            return False
+        self._setter(window.saveGeometry())
+        return True
+
+    def restore(
+        self,
+        window: QWidget,
+        *,
+        allow_maximized: bool | None = None,
+        available_rects: Sequence[QRect] | None = None,
+    ) -> bool:
+        """读取几何并委托 restore_geometry_on_screen。"""
+        geom = self._getter()
+        if geom is None:
+            return False
+        return restore_geometry_on_screen(
+            window,
+            geom,
+            available_rects=available_rects,
+            allow_maximized=(
+                self.keep_maximized if allow_maximized is None else allow_maximized
+            ),
+        )

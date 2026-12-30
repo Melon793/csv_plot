@@ -448,6 +448,11 @@ class PlotVariableEditorDialog(QDialog):
         # 高DPI支持 - PySide6中不需要WA_UseHighDpiPixmaps
         # PySide6默认支持高DPI，通过样式表控制字体大小
 
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_settings(
+            "get_plot_variable_editor_geometry",
+            "set_plot_variable_editor_geometry",
+            keep_maximized=False,
+        )
         self.setup_ui()
         self._refresh_identity()
         self.load_current_curves()
@@ -1327,14 +1332,8 @@ class PlotVariableEditorDialog(QDialog):
         （macOS Tool 窗标题栏高度不同，只自适应宽度更稳）。首次打开
         居中于主窗口所在屏幕（统一工具负责外框 clamp 与失效屏回退）。
         """
-        from src.core.settings import AppSettings
-
         self.setMinimumSize(560, 400)
-        settings = AppSettings()
-        geometry = settings.get_plot_variable_editor_geometry()
-        if window_placement.restore_geometry_on_screen(
-            self, geometry, allow_maximized=False
-        ):
+        if self._geometry_memory.restore(self):
             return
 
         # 自适应初始宽：定宽列实际宽 + 双弹性列默认宽 + 表格边框与
@@ -1356,11 +1355,7 @@ class PlotVariableEditorDialog(QDialog):
         # 下次开窗直接以最小化出现（等于丢窗）；同 curve_shelf / mark_stats
         # 口径跳过（table_dialog 只 guard 最小化、最大化属用户偏好，编辑器
         # 是 Tool 窗，跟随多数派）。
-        if self.isMinimized() or self.isMaximized():
-            return
-        from src.core.settings import AppSettings
-
-        AppSettings().set_plot_variable_editor_geometry(self.saveGeometry())
+        self._geometry_memory.save(self)
 
     def _on_curves_changed_incremental(self):
         """curves_changed 增量表格更新（性能优化方案 A）

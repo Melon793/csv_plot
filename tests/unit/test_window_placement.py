@@ -371,3 +371,201 @@ class TestCenterClampEnsure:
             normal.height() + top + bottom,
         )
         assert avail.contains(outer)
+
+
+class _FakeWindow:
+    def __init__(self, *, minimized: bool = False, maximized: bool = False):
+        self.minimized = minimized
+        self.maximized = maximized
+        self.saved_geometry = QByteArray(b"geom")
+
+    def isMinimized(self) -> bool:
+        return self.minimized
+
+    def isMaximized(self) -> bool:
+        return self.maximized
+
+    def saveGeometry(self) -> QByteArray:
+        return self.saved_geometry
+
+
+class TestWindowGeometryMemoryFactory:
+    def test_for_host_attr_read_write_and_none_host(self):
+        class Host:
+            pass
+
+        host = Host()
+        host.geom = "seed"
+        memory = wp.WindowGeometryMemory.for_host_attr(lambda: host, "geom")
+        assert memory._getter() == "seed"
+        memory._setter("updated")
+        assert host.geom == "updated"
+
+        no_host = wp.WindowGeometryMemory.for_host_attr(lambda: None, "geom")
+        assert no_host._getter() is None
+        no_host._setter("ignored")
+
+    def test_for_host_attr_missing_attr_and_require_attr(self):
+        class Host:
+            pass
+
+        host = Host()
+        optional = wp.WindowGeometryMemory.for_host_attr(lambda: host, "geom")
+        assert optional._getter() is None
+        optional._setter("created")
+        assert host.geom == "created"
+
+        class BareHost:
+            pass
+
+        bare = BareHost()
+        strict = wp.WindowGeometryMemory.for_host_attr(
+            lambda: bare, "geom", require_attr=True
+        )
+        strict._setter("ignored")
+        assert not hasattr(bare, "geom")
+        assert strict._getter() is None
+
+    def test_for_settings_lazily_constructs_appsettings_per_access(self, monkeypatch):
+        import src.core.settings as settings_module
+
+        created: list[object] = []
+        store = {"geom": None}
+
+        class FakeSettings:
+            def __init__(self):
+                created.append(self)
+
+            def get_geo(self):
+                return store["geom"]
+
+            def set_geo(self, value):
+                store["geom"] = value
+
+        monkeypatch.setattr(settings_module, "AppSettings", FakeSettings)
+        memory = wp.WindowGeometryMemory.for_settings("get_geo", "set_geo")
+
+        store["geom"] = "from-settings"
+        assert memory._getter() == "from-settings"
+        assert len(created) == 1
+
+        memory._setter("to-settings")
+        assert store["geom"] == "to-settings"
+        assert len(created) == 2
+
+
+class TestWindowGeometryMemorySave:
+    def test_save_minimized_skips_by_default(self):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=True,
+            clear_on_maximized=False,
+        )
+        window = _FakeWindow(minimized=True)
+        assert memory.save(window) is False  # type: ignore[arg-type]
+        assert written == []
+
+    def test_save_minimized_clears_when_configured(self):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=True,
+            clear_on_maximized=True,
+        )
+        window = _FakeWindow(minimized=True)
+        assert memory.save(window) is True  # type: ignore[arg-type]
+        assert written == [None]
+
+    def test_save_maximized_skips_when_keep_maximized_false(self):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=False,
+            clear_on_maximized=False,
+        )
+        window = _FakeWindow(maximized=True)
+        assert memory.save(window) is False  # type: ignore[arg-type]
+        assert written == []
+
+    def test_save_maximized_clears_when_configured(self):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=False,
+            clear_on_maximized=True,
+        )
+        window = _FakeWindow(maximized=True)
+        assert memory.save(window) is True  # type: ignore[arg-type]
+        assert written == [None]
+
+    def test_save_maximized_when_keep_maximized_true(self):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=True,
+            clear_on_maximized=False,
+        )
+        window = _FakeWindow(maximized=True)
+        assert memory.save(window) is True  # type: ignore[arg-type]
+        assert written == [window.saved_geometry]
+
+    def test_save_normal_writes_save_geometry(self, cleanup_widgets):
+        written: list[object] = []
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: None,
+            setter=written.append,
+            keep_maximized=True,
+        )
+        window = _make_widget(cleanup_widgets, size=QSize(320, 240))
+        assert memory.save(window) is True
+        assert len(written) == 1
+        blob = written[0]
+        assert isinstance(blob, QByteArray)
+        assert not blob.isEmpty()
+
+
+class TestWindowGeometryMemoryRestore:
+    def test_restore_none_returns_false_without_delegating(self, monkeypatch):
+        calls: list[tuple] = []
+
+        def fake_restore(*args, **kwargs):
+            calls.append((args, kwargs))
+            return True
+
+        monkeypatch.setattr(wp, "restore_geometry_on_screen", fake_restore)
+        memory = wp.WindowGeometryMemory(getter=lambda: None, setter=lambda _v: None)
+        assert memory.restore(object()) is False  # type: ignore[arg-type]
+        assert calls == []
+
+    def test_restore_delegates_with_default_and_override(self, monkeypatch):
+        calls: list[tuple] = []
+
+        def fake_restore(window, geometry, *, available_rects=None, allow_maximized=True):
+            calls.append((window, geometry, available_rects, allow_maximized))
+            return True
+
+        monkeypatch.setattr(wp, "restore_geometry_on_screen", fake_restore)
+        window = object()
+        geom = QByteArray(b"valid")
+        rects = [PRIMARY]
+
+        memory = wp.WindowGeometryMemory(
+            getter=lambda: geom,
+            setter=lambda _v: None,
+            keep_maximized=False,
+        )
+        assert memory.restore(window) is True  # type: ignore[arg-type]
+        assert calls[-1] == (window, geom, None, False)
+
+        assert memory.restore(
+            window,  # type: ignore[arg-type]
+            allow_maximized=True,
+            available_rects=rects,
+        ) is True
+        assert calls[-1] == (window, geom, rects, True)

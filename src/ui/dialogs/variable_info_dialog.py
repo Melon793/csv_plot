@@ -1098,6 +1098,12 @@ class VariableInfoDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_host_attr(
+            self._get_main_window,
+            "var_info_geometry",
+            require_attr=True,
+            keep_maximized=True,
+        )
         self.setWindowTitle("变量信息")
         self.setModal(False)
         # 独立窗口按钮（关闭语义见 closeEvent：清空所有标签页）
@@ -1257,13 +1263,9 @@ class VariableInfoDialog(QDialog):
     # -- 几何信息 -----------------------------------------------------------
 
     def save_geom(self) -> None:
-        mw = self._get_main_window()
-        if mw is not None and hasattr(mw, "var_info_geometry"):
-            # 最小化时 saveGeometry 会把 WindowMinimized 一并存盘，下次打开
-            # 直接以最小化出现（等于丢窗）；与 DataTableDialog.save_geom 同口径。
-            if self.isMinimized():
-                return
-            mw.var_info_geometry = self.saveGeometry()
+        # 最小化时 saveGeometry 会把 WindowMinimized 一并存盘，下次打开
+        # 直接以最小化出现（等于丢窗）；与 DataTableDialog.save_geom 同口径。
+        self._geometry_memory.save(self)
 
     def load_geom(self) -> None:
         # 仅对不可见窗口生效：restoreGeometry 对已显示窗口非幂等（会把
@@ -1276,10 +1278,7 @@ class VariableInfoDialog(QDialog):
         mw = self._get_main_window()
         if mw is None:
             return
-        geom = getattr(mw, "var_info_geometry", None)
-        if geom is not None and window_placement.restore_geometry_on_screen(
-            self, geom, allow_maximized=True
-        ):
+        if self._geometry_memory.restore(self):
             return
         window_placement.center_window_on_parent(self, mw)
 

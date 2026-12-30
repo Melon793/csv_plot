@@ -23,6 +23,11 @@ class TimeCorrectionDialog(QDialog):
 
     def __init__(self, cur_factor=1.0, cur_offset=0.0, parent=None):
         super().__init__(parent)
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_host_attr(
+            self.parent,
+            "time_correction_geometry",
+            keep_maximized=True,
+        )
         self.setWindowTitle("时间修正")
 
         form = QFormLayout(self)
@@ -58,14 +63,8 @@ class TimeCorrectionDialog(QDialog):
             layout.activate()
         self.adjustSize()
         parent = self.parent()
-        geom = (
-            getattr(parent, "time_correction_geometry", None)
-            if parent is not None
-            else None
-        )
-        if geom is not None and window_placement.restore_geometry_on_screen(
-            self, geom, allow_maximized=False
-        ):
+        # 保存时最大化仍落盘（keep_maximized=True），但恢复不保留最大化态。
+        if self._geometry_memory.restore(self, allow_maximized=False):
             return
         # 离屏快照经 restoreGeometry 失败后可能残留异常尺寸，居中前重新按布局定尺。
         self.adjustSize()
@@ -75,11 +74,7 @@ class TimeCorrectionDialog(QDialog):
         return self.factor_spin.value(), self.offset_spin.value()
 
     def _save_geometry(self) -> None:
-        if self.isMinimized():
-            return
-        parent = self.parent()
-        if parent is not None:
-            parent.time_correction_geometry = self.saveGeometry()
+        self._geometry_memory.save(self)
 
     def done(self, result):
         # 确定/取消/Esc 走 done() → hide()，不触发 closeEvent。

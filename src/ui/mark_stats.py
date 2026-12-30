@@ -508,6 +508,12 @@ class MarkStatsWindow(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._geometry_memory = window_placement.WindowGeometryMemory.for_host_attr(
+            self.parent,
+            "mark_stats_geometry",
+            keep_maximized=False,
+            clear_on_maximized=True,
+        )
         self.setWindowTitle("区间统计")
 
         # 窗口标志：Tool窗口 + 仅标题栏和关闭按钮
@@ -1072,24 +1078,12 @@ class MarkStatsWindow(QDialog):
     # ------------------------------------------------------------------
 
     def save_geom(self):
-        parent = self.parent()
-        if parent is None:
-            return
-        if self.isMinimized() or self.isMaximized():
-            parent.mark_stats_geometry = None  # 不保存，强制下次使用默认
-        else:
-            parent.mark_stats_geometry = self.saveGeometry()
+        # 最小化/最大化清档，强制下次使用默认（由几何记忆策略统一处理）。
+        self._geometry_memory.save(self)
 
     def load_geom(self):
         parent = self.parent()
-        geom = (
-            getattr(parent, "mark_stats_geometry", None)
-            if parent is not None
-            else None
-        )
-        if geom is not None and window_placement.restore_geometry_on_screen(
-            self, geom, allow_maximized=False
-        ):
+        if self._geometry_memory.restore(self):
             # 既有语义：区间统计不保留 max/min，恢复后确保普通态
             if self.isMinimized() or self.isMaximized():
                 self.setWindowState(Qt.WindowState.WindowNoState)
