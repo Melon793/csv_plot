@@ -14,6 +14,7 @@ import pytest
 from PySide6.QtCore import QObject
 
 from src.ui.layout_manager import LayoutManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _FakeMark(QObject):
@@ -32,7 +33,7 @@ class _FakeMark(QObject):
         self._region = tuple(region)
 
 
-class _FakeMW:
+class _FakeMW(MainWindowStateMixin):
     """可弱引用的主窗口替身（manager 基类以 weakref 持有宿主）"""
 
     def __init__(self, plot_widgets):

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
 from shiboken6 import isValid
 
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.data_factory import make_simple_rows, write_csv
 from tests.fixtures.waits import flush_deferred_deletes
 
@@ -68,7 +69,7 @@ class _RecordingCursorSync:
         self.reset_calls += 1
 
 
-class _FakeHost(QWidget):
+class _FakeHost(QWidget, MainWindowStateMixin):
     def __init__(self):
         super().__init__()
         self.load_btn = QPushButton(self)

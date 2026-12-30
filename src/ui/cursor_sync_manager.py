@@ -102,7 +102,7 @@ class CursorSyncManager(MainWindowBaseManager):
             # 先清会被这段回灌复活成对新数据无意义的死值
             self.mw.saved_mark_range = None
 
-            self.mw._enum_text_maps = {}
+            self.mw.load_state.enum_text_maps = {}
 
         finally:
             for container in containers:
@@ -510,7 +510,7 @@ class CursorSyncManager(MainWindowBaseManager):
             return
         if getattr(self.mw, "cursor_mode", "1 free cursor") != "1 free cursor":
             return
-        if getattr(self.mw, "_is_loading_new_data", False):
+        if self.mw.load_state.is_loading_new_data:
             return
         if self.mw._is_syncing_crosshair:
             return
@@ -553,7 +553,7 @@ class CursorSyncManager(MainWindowBaseManager):
             self.mw._is_syncing_crosshair = False
 
     def _flush_crosshair_updates(self):
-        if self.mw._is_loading_new_data:
+        if self.mw.load_state.is_loading_new_data:
             self.mw._pending_crosshair_x = None
             return
 
@@ -690,7 +690,7 @@ class CursorSyncManager(MainWindowBaseManager):
             if self._defers_scene_write(widget):
                 self._mark_dirty(widget)
         self.mw.value_cache = OrderedDict()
-        self.mw._enum_text_maps = {}
+        self.mw.load_state.enum_text_maps = {}
         self.mw.saved_mark_range = None
         self.mw.layout_manager.request_mark_stats_refresh(immediate=True)
         # 全局清空是结构性动作（需求 D3 / FR8）：不入栈，但旧命令一律作废。
@@ -943,7 +943,7 @@ class CursorSyncManager(MainWindowBaseManager):
                 # 与 value_cache 成对失效：两者在 plot_data_manager 中是
                 # 同一处代码成对写入的（枚举通道同时写文本表与值缓存），
                 # 只清一个会让 cursor 读到旧数据的枚举文本标签。
-                self.mw._enum_text_maps = {}
+                self.mw.load_state.enum_text_maps = {}
 
                 var_names_set = set(self.mw.loader.var_names)
 

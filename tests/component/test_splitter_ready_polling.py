@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QPushButton, QSplitter, QWidget
 
 from src.ui import layout_manager as lm_mod
 from src.ui.layout_manager import LayoutManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 @pytest.fixture()
@@ -25,7 +26,10 @@ def env(qapp, monkeypatch):
         staticmethod(lambda delay, cb: scheduled.append(delay)),
     )
 
-    mw = QWidget()
+    class _SplitterHost(QWidget, MainWindowStateMixin):
+        pass
+
+    mw = _SplitterHost()
     mw.main_splitter = QSplitter(mw)
     left, right = QWidget(mw.main_splitter), QWidget(mw.main_splitter)
     mw.main_splitter.addWidget(left)

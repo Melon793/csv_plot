@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow, QPushButton
 
 from src.ui.file_loader_manager import FileLoaderManager
 from src.ui.widgets.status_drawer import CanDbDrawer
+from src.ui.main_window_state import MainWindowStateMixin
 
 #: 左栏按钮行里 ``set_button_status()`` 会逐个 setEnabled 的按钮
 _STATUS_BUTTONS = (
@@ -61,7 +62,7 @@ class RecordingCursorSync:
         self.replots.append({"skip_pin_reset": skip_pin_reset})
 
 
-class BlfFlowHost(QMainWindow):
+class BlfFlowHost(QMainWindow, MainWindowStateMixin):
     """``FileLoaderManager`` BLF 路径需要的最小宿主窗口。"""
 
     def __init__(self):

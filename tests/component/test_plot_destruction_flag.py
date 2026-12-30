@@ -9,6 +9,7 @@ import pandas as pd
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QWidget
 
+from src.ui.main_window_state import MainWindowStateMixin
 from src.ui.widgets.plot_container import PlotContainerWidget
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
 
@@ -73,7 +74,10 @@ def test_layout_close_marks_contained_plots(qapp):
     """`_handle_close` 遍历的是 plot_widgets 里的容器，标记要透传到容器内 plot"""
     from src.ui.layout_manager import LayoutManager
 
-    mw = QWidget()
+    class _MwHost(QWidget, MainWindowStateMixin):
+        pass
+
+    mw = _MwHost()
     container = PlotContainerWidget(_make_plot())
     mw.plot_widgets = [container]
     mw._drop_event_filter_registered = False

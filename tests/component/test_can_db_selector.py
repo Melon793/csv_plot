@@ -59,6 +59,7 @@ from src.data.can_database import CanDatabaseSet
 from src.ui import theme
 from src.ui.dialogs.can_db_selector import CanDatabaseSelectorDialog
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.data_factory import (
     CAN_FRAMES,
     make_blf_messages,
@@ -584,7 +585,10 @@ def flow_host(qapp):
     该方法的实际依赖只有 ``mw``（当对话框 parent）与 AppSettings，其余
     加载机械一概不碰 —— 完整链路在 ``test_blf_import_flow.py`` 里覆盖。
     """
-    mw = QMainWindow()
+    class _Host(QMainWindow, MainWindowStateMixin):
+        pass
+
+    mw = _Host()
     mgr = FileLoaderManager(mw)
     # 基类持的是弱引用：测试里 mw 没有其它拥有者，不留一手会在用例
     # 跑一半时被 GC 抽走，报「MainWindow has been garbage collected」

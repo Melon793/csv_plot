@@ -14,6 +14,7 @@ from src.data.loader import FastDataLoader
 from src.data.mdf_lazy_loader import MDFLazyLoader
 from src.ui.dialogs.variable_info_dialog import VariableInfoDialog
 from src.ui.table_dialog import DataTableDialog
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.component._vid_shared import FakeMainWindow, _wait_stats
 from tests.fixtures.data_factory import write_csv, write_mdf
 from tests.fixtures.waits import flush_deferred_deletes, settle
@@ -77,7 +78,7 @@ class FakeLayoutManager:
         return None
 
 
-class FakeHost(QWidget):
+class FakeHost(QWidget, MainWindowStateMixin):
     """伪宿主窗口：提供 layout_manager 替身。
 
     plot_widget.dropEvent 末尾会调 self.window().layout_manager.

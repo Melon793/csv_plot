@@ -449,8 +449,8 @@ class PlotAddCoordinator(QObject):
         if self._stopping:
             return SubmitResult(False, "rejected_stale", pending_count=pending_count)
         if (
-            getattr(self._mw, "_is_being_destroyed", False)
-            or getattr(self._mw, "_is_loading_new_data", False)
+            self._mw.load_state.is_being_destroyed
+            or self._mw.load_state.is_loading_new_data
             or plot_widget is None
             or not widget_alive(plot_widget)
         ):
@@ -543,7 +543,7 @@ class PlotAddCoordinator(QObject):
         chunks = self._split_batch_into_chunks(loader, filtered)
         request_id = self._next_request_id
         self._next_request_id += 1
-        data_version = getattr(self._mw, "_data_version", 0)
+        data_version = self._mw.load_state.data_version
         req = _AddRequest(
             request_id=request_id,
             var_names=tuple(filtered),
@@ -781,8 +781,8 @@ class PlotAddCoordinator(QObject):
         if req.cancelled or self._stopping:
             return False
         if (
-            getattr(self._mw, "_is_being_destroyed", False)
-            or getattr(self._mw, "_is_loading_new_data", False)
+            self._mw.load_state.is_being_destroyed
+            or self._mw.load_state.is_loading_new_data
         ):
             return False
         plot = req.plot_ref()
@@ -808,7 +808,7 @@ class PlotAddCoordinator(QObject):
             return False
         if getattr(loader, "_closed", False):
             return False
-        if getattr(self._mw, "_data_version", 0) != req.data_version:
+        if self._mw.load_state.data_version != req.data_version:
             return False
         return True
 
@@ -1561,10 +1561,10 @@ def resolve_async_coordinator(main_window, plot_widget):
         return None
     if not getattr(config_module, "PLOT_ADD_ASYNC_ENABLED", True):
         return None
-    if getattr(main_window, "_is_being_destroyed", False):
-        return None
     coordinator = getattr(main_window, "plot_add_coordinator", None)
     if coordinator is None:
+        return None
+    if main_window.load_state.is_being_destroyed:
         return None
     plot_context = getattr(plot_widget, "plot_context", None)
     loader = (

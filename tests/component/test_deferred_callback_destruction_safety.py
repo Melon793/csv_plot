@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QPushButton, QWidget
 
 import src.ui.file_loader_manager as flm_mod
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _Recorder:
@@ -53,7 +54,7 @@ class _Recorder:
         object.__setattr__(self, name, value)
 
 
-class _FakeMainWindow(QWidget):
+class _FakeMainWindow(QWidget, MainWindowStateMixin):
     """只覆盖被测方法用到的成员（真实 MainWindow 见 tests/e2e）。"""
 
     def __init__(self):

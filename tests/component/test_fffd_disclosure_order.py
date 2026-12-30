@@ -9,9 +9,10 @@ from __future__ import annotations
 import types
 
 import pytest
+from src.ui.main_window_state import MainWindowStateMixin
 
 
-class _MW:
+class _MW(MainWindowStateMixin):
     """可弱引用的主窗口替身：只记录播报顺序。"""
 
     def __init__(self):

@@ -19,6 +19,7 @@ from src.ui import variable_actions
 from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker, SubmitResult
 from src.ui.plot_variable_editor import PlotVariableEditorDialog
 from src.ui.widgets.variable_search_bar import VariableSearchBar
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes, wait_until
 
 
@@ -96,7 +97,7 @@ class _Page:
         return True
 
 
-class _MainWindow:
+class _MainWindow(MainWindowStateMixin):
     def __init__(self, loader, pw):
         self.loader = loader
         self._data_version = 0

@@ -27,6 +27,7 @@ from src.ui.plot_variable_editor import (
     _OPEN_EDITORS,
     open_editors,
 )
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes, wait_until
 
 _SETTINGS_KEYS = (
@@ -129,7 +130,7 @@ class _Page:
         return True
 
 
-class _MainWindow:
+class _MainWindow(MainWindowStateMixin):
     def __init__(self, loader, page):
         self.loader = loader
         self._data_version = 0

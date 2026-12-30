@@ -21,9 +21,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMainWindow, QPushButton
 
 from src.ui.file_loader_manager import FileLoaderManager, _qt_alive
+from src.ui.main_window_state import MainWindowStateMixin
 
 
-class _Host(QMainWindow):
+class _Host(QMainWindow, MainWindowStateMixin):
     """带收尾路径会用到的那几个真控件的最小宿主（必须是真 QWidget 家族）。"""
 
     def __init__(self):

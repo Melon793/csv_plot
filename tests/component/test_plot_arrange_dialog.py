@@ -14,6 +14,7 @@ from src.core.plot_arrange_model import (
 )
 from src.ui.dialogs.plot_arrange_dialog import PlotArrangeDialog
 from src.ui.widgets.plot_page import PlotPage
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes, settle
 
 
@@ -498,7 +499,7 @@ def test_main_window_entry_guards_and_apply(qapp, monkeypatch):
             self.plot_widgets = []
             self.services = None
 
-    class FakeMW(QWidget):
+    class FakeMW(QWidget, MainWindowStateMixin):
         def __init__(self):
             super().__init__()
             self.messages = []

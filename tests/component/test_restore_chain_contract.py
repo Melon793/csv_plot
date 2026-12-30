@@ -13,6 +13,7 @@ from src.core.auto_save_manager import AutoSaveManager
 from src.core.plot_config import PlotConfig, PlotPageConfig, PlotSessionConfig
 from src.ui.file_loader_manager import FileLoaderManager
 from src.ui.plot_config_manager import PlotConfigManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _Button:
@@ -47,7 +48,7 @@ class _AutoSaveStub:
         return self.config
 
 
-class _PostLoadHost:
+class _PostLoadHost(MainWindowStateMixin):
     def __init__(self):
         self.loaded_path = None
         self.var_names = ["a"]

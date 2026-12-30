@@ -19,6 +19,7 @@ from src.core.config import (  # noqa: E402
 from src.core.settings import AppSettings  # noqa: E402
 from src.core.undo_stack import DEFAULT_UNDO_LIMIT, UndoStack  # noqa: E402
 from src.ui import theme  # noqa: E402
+from src.ui.main_window_state import MainWindowStateMixin  # noqa: E402
 from src.ui.drop_overlay import DropOverlay  # noqa: E402
 from src.ui.undo_commands import focus_in_text_editor  # noqa: E402
 from src.ui.variable_list import MyTableWidget  # noqa: E402
@@ -408,7 +409,7 @@ def _plots_for_proposals(config, proposals):
     return out
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, MainWindowStateMixin):
     """
     主窗口类
     应用程序的主界面，集成数据加载、图表显示、表格查看等功能
@@ -443,6 +444,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, *, startup_yield=None):
         super().__init__()
+        self._init_window_state()
         from src.core.startup_metrics import get_metrics
 
         metrics = get_metrics()
@@ -741,13 +743,13 @@ class MainWindow(QMainWindow):
         """切页时停掉 mw 级单例定时器（交叉线/标记统计/待激活）。"""
         for timer in (
             getattr(self, "_crosshair_update_timer", None),
-            getattr(self, "_mark_stats_timer", None),
+            self.mark_stats_state.timer,
             getattr(self, "_page_activation_timer", None),
         ):
             if timer is not None and timer.isActive():
                 timer.stop()
         self._pending_crosshair_x = None
-        self._mark_stats_dirty = False
+        self.mark_stats_state.dirty = False
         pending = self._pending_activation
         self._pending_activation = None
         if pending is not None:
@@ -1760,25 +1762,25 @@ class MainWindow(QMainWindow):
 
     def _init_data_state(self):
         self.loaded_path = ""
-        self._last_open_dir: str | None = None
+        self.load_state.last_open_dir: str | None = None
         self.loader = None
         self.var_names = None
         self.units = None
         self.time_channels_infos = None
         self.data = None
         self.data_validity = None
-        self._is_loading_new_data = False
+        self.load_state.is_loading_new_data = False
         #: 动作闸门的输入由 FileLoaderManager.set_button_status 提交。
         self._analysis_actions_available = False
         self._asset_actions_available = False
         # file_loader_manager._restore_cursor_state_after_reload 等延迟回调靠它
         # 判断主窗口是否已在退出：缺这行时 getattr(..., False) 恒假，守卫空转
-        self._is_being_destroyed = False
+        self.load_state.is_being_destroyed = False
         # P1-J：模板/auto-save 的标记区恢复标志（PlotConfigManager.apply_config
         # 置位，_post_activation 在视图对齐后消费开启标记区）
         self._pending_mark_region_restore = False
 
-        self._data_version = 0
+        self.load_state.data_version = 0
         self._source_filter_state = SourceFilterState()
         self._source_filter_popup = None
         self._pending_crosshair_x = None
@@ -1792,16 +1794,16 @@ class MainWindow(QMainWindow):
         self.mark_stats_geometry = None
         self.time_correction_geometry = None
         self.var_info_geometry = None
-        self._mark_stats_dirty = False
-        self._mark_stats_timer = QTimer(self)
-        self._mark_stats_timer.setSingleShot(True)
+        self.mark_stats_state.dirty = False
+        self.mark_stats_state.timer = QTimer(self)
+        self.mark_stats_state.timer.setSingleShot(True)
         self._is_syncing_crosshair = False
-        self._is_syncing_mark_region = False
+        self.mark_stats_state.is_syncing_mark_region = False
         self._last_template_name = ""
         self._last_template_desc = ""
 
         self.value_cache: OrderedDict = OrderedDict()
-        self._enum_text_maps: dict = {}
+        self.load_state.enum_text_maps: dict = {}
         # 变量信息窗口的统计结果缓存（min/max/mean/std 及 NaN/Inf/有效样本计数）。
         # 只缓存统计不缓存元数据：实测元数据六组全属性仅 98.9 μs（纯内存零 I/O），
         # 而统计需 18.8 ms（776 MB .mf4 的 428k 点通道），相差 190 倍。
@@ -1981,13 +1983,13 @@ class MainWindow(QMainWindow):
         left_stack.addWidget(self.var_pane_rail)
         left_stack.setCurrentIndex(0)
         self.left_widget = left_widget
-        self._var_pane_stack = left_stack
-        self._var_pane_collapsed = False
+        self.var_pane_state.stack = left_stack
+        self.var_pane_state.collapsed = False
         # 折叠时的宽度记忆：折叠瞬间取当前 sizes[0]，用户拖过 splitter 的
         # 宽度自然优先（拖动会实时改 sizes）
-        self._var_pane_saved_width = self.var_table_default_width
+        self.var_pane_state.saved_width = self.var_table_default_width
         # 首次折叠播报带副作用提示（会话内一次），之后的折叠只报常规文案
-        self._var_pane_collapse_announced = False
+        self.var_pane_state.collapse_announced = False
 
         self._plot_area_visible = True
         self._saved_geometry = None
@@ -2068,7 +2070,7 @@ class MainWindow(QMainWindow):
         clone = getattr(self, "clone_btn", None)
         if clone is None or not widget_alive(clone):
             return
-        if getattr(self, "_var_pane_collapsed", False):
+        if self.var_pane_state.collapsed:
             return
         pane = getattr(self, "left_widget", None)
         if pane is None or not widget_alive(pane):
@@ -2746,7 +2748,7 @@ class MainWindow(QMainWindow):
         刻意不用 _is_loading_new_data：那是 UI 刷新链的锁，在新数据已就位、
         曲线已画完之后仍会短暂持有，用它挡交互会误伤正常的拖拽与点击。
         """
-        thread = getattr(self, "_thread", None)
+        thread = self.load_state.thread
         return thread is not None and thread.isRunning()
 
     def reject_when_loading(self, action: str) -> bool:
@@ -2790,7 +2792,7 @@ class MainWindow(QMainWindow):
             return
         # _is_loading_new_data 在曲线画完前仍持锁：此时打开对话框，加载后的
         # 刷新回调会在 exec() 的嵌套事件循环里继续跑
-        if getattr(self, "_is_loading_new_data", False):
+        if self.load_state.is_loading_new_data:
             self._broadcast("正在加载数据，请稍候再重排子图", level="warn")
             return
         page = getattr(plot_widget, "page", None)
@@ -3152,7 +3154,7 @@ class MainWindow(QMainWindow):
         self.mark_region_btn.clicked.connect(self.layout_manager.toggle_mark_region)
         self._crosshair_update_timer.timeout.connect(self.cursor_sync_manager._flush_crosshair_updates)
         self._filter_debounce_timer.timeout.connect(self.cursor_sync_manager.filter_variables)
-        self._mark_stats_timer.timeout.connect(self.layout_manager._flush_mark_stats_refresh)
+        self.mark_stats_state.timer.timeout.connect(self.layout_manager._flush_mark_stats_refresh)
 
         from src._version import get_version
         self._logger.info(
@@ -3180,13 +3182,13 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # 关窗等待会放行 posted close event；第二次进入必须忽略，避免递归
         # 重复保存、关 worker 和等待线程，干扰首次清理现场。
-        if getattr(self, "_is_being_destroyed", False):
+        if self.load_state.is_being_destroyed:
             event.ignore()
             return
         self._logger.info("CSV Plot 应用程序退出")
         # 必须先置位再收尾：下面的清理会开嵌套事件循环（等线程退出、存盘），
         # 期间排着的 singleShot/防抖回调还会打到正在退出的窗口
-        self._is_being_destroyed = True
+        self.load_state.is_being_destroyed = True
         # R4（§7）：窗口销毁必须清理换数据身份快照，不得跨加载残留
         try:
             loader_manager = getattr(self, "file_loader_manager", None)
@@ -3258,7 +3260,7 @@ class MainWindow(QMainWindow):
     def _shutdown_data_load_thread(self):
         """退出前收尾后台数据加载线程（与 _shutdown_var_info_worker 同一理由）。
 
-        ``self._thread`` 是运行中 DataLoadThread 的唯一强引用，窗口销毁会连同
+        ``self.load_state.thread`` 是运行中 DataLoadThread 的唯一强引用，窗口销毁会连同
         它一起解引用 —— 线程还在跑时 Python 包装器归零即析构 C++ 对象，Qt 直接
         std::terminate（实测 SIGABRT）。BLF 扫描可取消且取消后刻意不 wait，
         所以「点取消 → 立即关窗口」是会踩到的路径。
@@ -3268,7 +3270,7 @@ class MainWindow(QMainWindow):
         等待前先收掉两类加载进度框，结束后释放 F 路径暂存的 loader
         （可能占几百 MB）。
         """
-        threads = [getattr(self, "_thread", None)]
+        threads = [self.load_state.thread]
         flm = getattr(self, "file_loader_manager", None)
         threads.extend(getattr(flm, "_blf_thread_refs", None) or [])
         if flm is not None:
@@ -4154,7 +4156,7 @@ class MainWindow(QMainWindow):
 
     def _on_var_search_shortcut(self):
         """Ctrl+F：聚焦变量名搜索框；折叠态先自动展开（D4）。"""
-        if self._var_pane_collapsed:
+        if self.var_pane_state.collapsed:
             self.layout_manager.set_var_pane_collapsed(False, reason="search_focus")
         self.filter_input.setFocus()
 

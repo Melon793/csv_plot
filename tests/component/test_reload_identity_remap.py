@@ -22,6 +22,7 @@ import pytest
 from src.core.curve_proposal import STATUS_REMAPPED
 from src.core.group_fingerprint import build_group_fingerprint
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _Meta:
@@ -133,7 +134,7 @@ class FakeCursorSync:
         return "restored"
 
 
-class FakeMW:
+class FakeMW(MainWindowStateMixin):
     def __init__(self, loader=None):
         self.loader = loader
         self._data_version = 2

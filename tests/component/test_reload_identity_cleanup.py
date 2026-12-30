@@ -13,6 +13,7 @@ import pytest
 
 from src.core.group_fingerprint import build_group_fingerprint
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _Meta:
@@ -75,7 +76,7 @@ class _Button:
         self.enabled = bool(value)
 
 
-class _MW:
+class _MW(MainWindowStateMixin):
     def __init__(self, loader):
         self.loader = loader
         self._data_version = 3

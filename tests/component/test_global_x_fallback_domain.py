@@ -34,6 +34,7 @@ from src.core.config import compute_global_x_limits
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.table_dialog import DataTableDialog
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes
 
 N = 100
@@ -116,7 +117,7 @@ class FakeLayoutManager:
         pass
 
 
-class FakeMainWindow(QWidget):
+class FakeMainWindow(QWidget, MainWindowStateMixin):
     """replots_after_loading / collect_global_x_range 走到的宿主成员。"""
 
     def __init__(self):

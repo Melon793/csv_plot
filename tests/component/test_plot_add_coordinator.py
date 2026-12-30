@@ -35,6 +35,7 @@ from src.core import variable_data as vd_module
 from src.ui import plot_add_coordinator as coord_mod
 from src.ui import undo_commands
 from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import wait_until
 
 
@@ -46,7 +47,7 @@ class _FakeLayoutManager:
         self.refresh_calls += 1
 
 
-class _FakeMainWindow:
+class _FakeMainWindow(MainWindowStateMixin):
     def __init__(self, loader=None):
         self.loader = loader
         self._data_version = 0

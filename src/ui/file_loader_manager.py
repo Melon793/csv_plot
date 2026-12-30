@@ -100,7 +100,8 @@ class _LoaderSignalRelay(QObject):
         self.deleteLater()
 
     def _is_shutting_down(self) -> bool:
-        return bool(getattr(self.parent(), "_is_being_destroyed", False))
+        parent = self.parent()
+        return False if parent is None else bool(parent.load_state.is_being_destroyed)
 
     @Slot(object)
     def finished(self, loader) -> None:
@@ -312,7 +313,7 @@ class FileLoaderManager(MainWindowBaseManager):
         return None
 
     def load_btn_click(self):
-        if getattr(self.mw, "_is_loading_new_data", False):
+        if self.mw.load_state.is_loading_new_data:
             return
 
         self.mw.load_btn.setEnabled(False)
@@ -471,7 +472,7 @@ class FileLoaderManager(MainWindowBaseManager):
 
     def _rollback_begin_data_reload(self) -> None:
         """_begin_data_reload 或加载启动前配置抛错时的即时回滚。"""
-        version = getattr(self.mw, "_data_version", -1)
+        version = self.mw.load_state.data_version
         try:
             self._clear_identity_snapshot(version)
         except Exception:
@@ -494,21 +495,21 @@ class FileLoaderManager(MainWindowBaseManager):
                 self._reattach_vlines_to_scene(widget)
             except Exception:
                 logger.debug("回滚重挂 vline 失败", exc_info=True)
-        self.mw._is_loading_new_data = False
+        self.mw.load_state.is_loading_new_data = False
 
     def _begin_data_reload(self):
-        if self.mw._is_loading_new_data:
+        if self.mw.load_state.is_loading_new_data:
             return
-        self.mw._is_loading_new_data = True
+        self.mw.load_state.is_loading_new_data = True
         try:
-            self.mw._data_version += 1
+            self.mw.load_state.data_version += 1
             # Phase 2 2B-3：数据版本递增后立刻让异步添加请求失效（清普通队列
             # + 撤 pending 状态/搜索栏标记 + 标记在途 job 取消；不等待 worker）。
             # 必须在身份快照采集之前，保证新版本 token 先失效。
             coordinator = getattr(self.mw, "plot_add_coordinator", None)
             if coordinator is not None:
                 try:
-                    coordinator.invalidate_for_version(self.mw._data_version)
+                    coordinator.invalidate_for_version(self.mw.load_state.data_version)
                 except Exception:
                     logger.debug("重载使异步添加请求失效失败", exc_info=True)
             # R4（§7）：旧 loader 尚未替换，此刻采集曲线身份 / 样式快照。
@@ -528,8 +529,8 @@ class FileLoaderManager(MainWindowBaseManager):
             # 保存 pinned cursor 状态以便重载后恢复
             pinned_x_values = list(getattr(self.mw, "pinned_x_values", []))
             cursor_mode = getattr(self.mw, "cursor_mode", "1 free cursor")
-            self.mw._saved_pinned_x_values = pinned_x_values
-            self.mw._saved_cursor_mode = cursor_mode
+            self.mw.load_state.saved_pinned_x_values = pinned_x_values
+            self.mw.load_state.saved_cursor_mode = cursor_mode
 
             try:
                 self.mw.cursor_sync_manager.reset_all_pin_states()
@@ -641,7 +642,7 @@ class FileLoaderManager(MainWindowBaseManager):
             raise
 
     def _end_data_reload(self):
-        if not self.mw._is_loading_new_data:
+        if not self.mw.load_state.is_loading_new_data:
             return
 
         # 不在此时清除任何锁（_is_updating_data / _is_loading_new_data）
@@ -650,7 +651,7 @@ class FileLoaderManager(MainWindowBaseManager):
 
         # 安全性兜底：如果 _restore_cursor_state_after_reload 因极端情况未执行，
         # 3 秒后强制解锁。使用版本号防止跨 reload 污染。
-        self._safety_unlock_version = self.mw._data_version
+        self._safety_unlock_version = self.mw.load_state.data_version
         self._safety_timer = QTimer(self.mw)
         self._safety_timer.setSingleShot(True)
         self._safety_timer.timeout.connect(self._safety_force_unlock)
@@ -798,7 +799,7 @@ class FileLoaderManager(MainWindowBaseManager):
         if not plots:
             return
         self._reload_identity_snapshot = _ReloadIdentitySnapshot(
-            version=self.mw._data_version,
+            version=self.mw.load_state.data_version,
             loader_type="mdf",
             plots=plots,
         )
@@ -828,7 +829,7 @@ class FileLoaderManager(MainWindowBaseManager):
             return
         if (
             not IDENTITY_RELOAD_REMAP_ENABLED
-            or snapshot.version != getattr(self.mw, "_data_version", -1)
+            or snapshot.version != self.mw.load_state.data_version
         ):
             self._clear_identity_snapshot(snapshot.version)
             return
@@ -1100,8 +1101,8 @@ class FileLoaderManager(MainWindowBaseManager):
         mw = self._live_mw()
         if (
             mw is None
-            or getattr(mw, "_is_being_destroyed", False)
-            or snapshot.version != getattr(mw, "_data_version", -1)
+            or mw.load_state.is_being_destroyed
+            or snapshot.version != mw.load_state.data_version
         ):
             self._clear_identity_snapshot(snapshot.version)
             return
@@ -1234,13 +1235,13 @@ class FileLoaderManager(MainWindowBaseManager):
 
     def _restore_cursor_state_after_reload(self):
         """延迟恢复 cursor 状态（在 UI 稳定后调用）"""
-        if getattr(self.mw, "_is_being_destroyed", False):
+        if self.mw.load_state.is_being_destroyed:
             self._clear_identity_snapshot()
             self._force_unlock_all()
             return
 
-        saved_cursor_mode = getattr(self.mw, "_saved_cursor_mode", None)
-        saved_pinned_x_values = getattr(self.mw, "_saved_pinned_x_values", [])
+        saved_cursor_mode = self.mw.load_state.saved_cursor_mode
+        saved_pinned_x_values = self.mw.load_state.saved_pinned_x_values
 
         is_free_cursor = (
             not saved_cursor_mode
@@ -1388,7 +1389,7 @@ class FileLoaderManager(MainWindowBaseManager):
             # 在 setUpdatesEnabled(True) 和场景刷新完成后再清除，
             # 消除锁清除与 setUpdatesEnabled 之间约 50ms 的危险窗口。
             # 在此期间 paintEvent 由 _is_loading_new_data 和 _is_updating_data 双锁拦截。
-            self._post_reload_pending_version = self.mw._data_version
+            self._post_reload_pending_version = self.mw.load_state.data_version
             # 窗口销毁即取消（定时器 parent 归 mw），语义等价于三参重载的 context
             # 保活；同时避开三参重载在打包形态下抛 TypeError 的老问题
             self._schedule_delayed(50, self._post_reload_ui_refresh)
@@ -1416,11 +1417,11 @@ class FileLoaderManager(MainWindowBaseManager):
         ``RuntimeError("MainWindow has been garbage collected")``。
         """
         mw = self._live_mw()
-        return mw is None or bool(getattr(mw, "_is_being_destroyed", False))
+        return mw is None or bool(mw.load_state.is_being_destroyed)
 
     def _safety_force_unlock(self):
         """版本感知的安全解锁：仅当版本匹配时才执行解锁，防止跨 reload 污染"""
-        current_version = getattr(self.mw, "_data_version", 0)
+        current_version = self.mw.load_state.data_version
         safety_version = getattr(self, "_safety_unlock_version", -1)
         if safety_version != current_version:
             return
@@ -1446,13 +1447,13 @@ class FileLoaderManager(MainWindowBaseManager):
         logger.warning(
             "紧急解锁触发：强制解锁 + 修复失效曲线 "
             "(data_version=%d, safety_unlock_version=%d)",
-            getattr(self.mw, "_data_version", -1),
+            self.mw.load_state.data_version,
             getattr(self, "_safety_unlock_version", -1),
         )
         # v5.12: 紧急解锁时也要释放 reload 互斥锁
         self._reload_in_progress = False
         self.mw.reload_btn.setEnabled(True)
-        self.mw._is_loading_new_data = False
+        self.mw.load_state.is_loading_new_data = False
         self._safety_unlock_version = -1
         self._stop_safety_timer()
         for container in self._iter_all_containers():
@@ -1463,7 +1464,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 # v5.11: 紧急解锁时也要把 vline 加回 scene，否则后续 paint 不会绘制光标
                 self._reattach_vlines_to_scene(widget)
                 widget._is_updating_data = False
-                widget._cached_data_version = self.mw._data_version
+                widget._cached_data_version = self.mw.load_state.data_version
                 widget.setUpdatesEnabled(True)
                 # 只重建失效曲线，正常曲线原样保留
                 try:
@@ -1501,10 +1502,10 @@ class FileLoaderManager(MainWindowBaseManager):
             return
 
         pending_version = getattr(self, "_post_reload_pending_version", -1)
-        if pending_version != getattr(self.mw, "_data_version", 0):
+        if pending_version != self.mw.load_state.data_version:
             logger.debug(
                 "_post_reload_ui_refresh 跳过：版本不匹配 pending=%d current=%d",
-                pending_version, self.mw._data_version,
+                pending_version, self.mw.load_state.data_version,
             )
             return
         try:
@@ -1520,12 +1521,12 @@ class FileLoaderManager(MainWindowBaseManager):
                     # 入口守卫直接吃掉（表现是按钮点不动）。
                     continue
                 widget._is_updating_data = False
-                widget._cached_data_version = self.mw._data_version
+                widget._cached_data_version = self.mw.load_state.data_version
                 widget.setUpdatesEnabled(True)
                 if hasattr(widget, "_queue_ui_refresh"):
                     widgets_to_refresh.append(widget)
 
-            self.mw._is_loading_new_data = False
+            self.mw.load_state.is_loading_new_data = False
             self._safety_unlock_version = -1
             self._stop_safety_timer()
 
@@ -1550,7 +1551,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 widget for widget in widgets_to_refresh
                 if self._widget_scene_allowed(widget)
             ]
-            current_version = self.mw._data_version
+            current_version = self.mw.load_state.data_version
             self._schedule_delayed(
                 0,
                 lambda: self._deferred_cursor_refresh_all(scene_widgets, current_version)
@@ -1567,7 +1568,7 @@ class FileLoaderManager(MainWindowBaseManager):
             mw = self._live_mw()
             if mw is None:
                 return
-            mw._is_loading_new_data = False
+            mw.load_state.is_loading_new_data = False
             # v5.12: 异常路径也要恢复 reload 按钮
             safe_qt_op(mw.reload_btn.setEnabled, True)
 
@@ -1664,9 +1665,9 @@ class FileLoaderManager(MainWindowBaseManager):
         """
         if self._window_going_away():
             return
-        if getattr(self.mw, "_data_version", 0) != ver:
+        if self.mw.load_state.data_version != ver:
             return
-        if getattr(self.mw, "_is_loading_new_data", False):
+        if self.mw.load_state.is_loading_new_data:
             return
         if getattr(self, "_post_reload_cursor_refreshing", False):
             return
@@ -1674,7 +1675,7 @@ class FileLoaderManager(MainWindowBaseManager):
         self._post_reload_cursor_refreshing = True
         try:
             for w in widgets:
-                if getattr(self.mw, "_data_version", 0) != ver:
+                if self.mw.load_state.data_version != ver:
                     return
                 if hasattr(w, "_last_cursor_update_time"):
                     w._last_cursor_update_time = 0
@@ -1743,7 +1744,7 @@ class FileLoaderManager(MainWindowBaseManager):
         file_path = normalize_input_path(file_path)
         logger.info("开始加载文件: %s", file_path)
 
-        if getattr(self.mw, "_is_loading_new_data", False):
+        if self.mw.load_state.is_loading_new_data:
             self.mw.load_btn.setEnabled(True)
             # P1-10（第 5 轮）：F 回环重开走本入口，任何早退都必须收口残留
             # 标志/暂存 loader（_restart_blf_import docstring 自述的契约）
@@ -1886,7 +1887,7 @@ class FileLoaderManager(MainWindowBaseManager):
             logger.debug("Reload 正在进行中，忽略本次请求")
             return
 
-        if getattr(self.mw, "_is_loading_new_data", False):
+        if self.mw.load_state.is_loading_new_data:
             return
 
         if not self._has_valid_loader:
@@ -1916,7 +1917,7 @@ class FileLoaderManager(MainWindowBaseManager):
         try:
             logger.info("重新加载数据: %s", self.mw.loader.path)
             # 由 _load_file 显式返回本次是否启动了异步线程，避免误把
-            # 此前已取消但仍在退出的陈旧 mw._thread 当作本次异步重载。
+            # 此前已取消但仍在退出的陈旧 mw.load_state.thread 当作本次异步重载。
             is_async = bool(
                 self._load_file(
                     self.mw.loader.path,
@@ -1937,7 +1938,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 # 按钮恢复延迟到 _post_reload_ui_refresh，与 _is_loading_new_data 同步；
                 # 但如果加载失败（_post_reload_ui_refresh 不会被调用），必须在此处恢复按钮。
                 self._reload_in_progress = False
-                if not getattr(self.mw, "_is_loading_new_data", False):
+                if not self.mw.load_state.is_loading_new_data:
                     # 加载失败路径：_end_data_reload 已清除 _is_loading_new_data，
                     # _post_reload_ui_refresh 不会运行，必须在此恢复按钮
                     self.mw.reload_btn.setEnabled(True)
@@ -2138,35 +2139,35 @@ class FileLoaderManager(MainWindowBaseManager):
             sheet_name=sheet_name,
         )
         # P0-1（第 5 轮）：取消 BLF 后立刻导入大 CSV/MDF/Excel 时，
-        # 被取消的 BLF 线程可能还在跑，mw._thread 是它唯一强引用，
+        # 被取消的 BLF 线程可能还在跑，mw.load_state.thread 是它唯一强引用，
         # 覆盖前必须收编（与 BLF→BLF 分支同口径）。
         self._keep_alive_old_thread(thread)
-        self.mw._thread = thread
+        self.mw.load_state.thread = thread
 
         # ≥2MB 才弹：小文件同步读，弹一次模态反而比加载本身慢
-        self.mw._progress = QProgressDialog(
+        self.mw.load_state.progress = QProgressDialog(
             f"正在加载数据... [{os.path.basename(file_path)}]",
             None,
             0, 0,  # min == max → 自动切换为 indeterminate（来回摆动）
             self.mw
         )
-        self.mw._progress.setCancelButton(None)
-        self.mw._progress.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.mw._progress.setAutoClose(True)
-        self.mw._progress.show()
+        self.mw.load_state.progress.setCancelButton(None)
+        self.mw.load_state.progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.mw.load_state.progress.setAutoClose(True)
+        self.mw.load_state.progress.show()
 
-        _load_version = self.mw._data_version
+        _load_version = self.mw.load_state.data_version
         relay = _LoaderSignalRelay(
             self.mw, self, file_path, _load_version, is_reload, blf=False
         )
-        self.mw._thread.finished.connect(relay.finished)
-        self.mw._thread.error.connect(relay.error)
+        self.mw.load_state.thread.finished.connect(relay.finished)
+        self.mw.load_state.thread.error.connect(relay.error)
         # 跨线程 GC 死锁防护：worker 内一旦发生全量 GC（显式调用或自动分代
         # 收集），会把主线程的 QObject 包装器拿到 worker 析构，与主线程
         # 锁序倒置。起跑前先在本线程排空引用环垃圾，使 worker 侧无对象可错。
         gc.collect()
         try:
-            self.mw._thread.start()
+            self.mw.load_state.thread.start()
         except Exception:
             # start 失败不会发 terminal 信号，relay 与进度框必须在这里收口，
             # 不能等一个永远不会到的 finished/error。
@@ -2277,7 +2278,7 @@ class FileLoaderManager(MainWindowBaseManager):
         except Exception:
             if not started_async:
                 if not setup_done:
-                    if getattr(self.mw, "_is_loading_new_data", False):
+                    if self.mw.load_state.is_loading_new_data:
                         self._rollback_begin_data_reload()
                 else:
                     self._end_data_reload()
@@ -2725,7 +2726,7 @@ class FileLoaderManager(MainWindowBaseManager):
 
     def _close_load_progress(self) -> None:
         """普通后台加载进度框的统一收口：隐藏、延迟销毁、清引用。"""
-        self._close_progress_attr(self.mw, "_progress")
+        self._close_progress_attr(self.mw.load_state, "progress")
 
     def _close_blf_progress(self) -> None:
         """BLF 后台扫描进度框的统一收口：先断 canceled 再关闭销毁。"""
@@ -2761,7 +2762,7 @@ class FileLoaderManager(MainWindowBaseManager):
                     # 递增过版本，下面的取消/过期两道守卫照旧有效。传 -1 反而危险 ——
                     # 它正是 _blf_cancelled_version 在「不带版本号的直接调用」下会
                     # 取到的值，撞上就是结果被静默丢弃 + _is_loading_new_data 永久残留。
-                    self._on_blf_done(pending, file_path, self.mw._data_version,
+                    self._on_blf_done(pending, file_path, self.mw.load_state.data_version,
                                       is_reload)
                     return
             self._discard_loader(pending)
@@ -2773,9 +2774,9 @@ class FileLoaderManager(MainWindowBaseManager):
             bindings=cfg.normalized_loader_bindings(),
             aliases=cfg.alias_map(),
         )
-        # 覆盖 mw._thread 前先保住还在跑的旧线程（见 _keep_alive_old_thread）
+        # 覆盖 mw.load_state.thread 前先保住还在跑的旧线程（见 _keep_alive_old_thread）
         self._keep_alive_old_thread(thread)
-        self.mw._thread = thread
+        self.mw.load_state.thread = thread
 
         dialog = QProgressDialog(f"正在扫描 BLF 报文… [{name}]", "取消", 0, 100, self.mw)
         dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -2788,7 +2789,7 @@ class FileLoaderManager(MainWindowBaseManager):
         dialog.show()
 
         self._blf_progress = dialog
-        load_version = self.mw._data_version
+        load_version = self.mw.load_state.data_version
         self._blf_load_version = load_version
         self._blf_cancelled_version = None
 
@@ -2811,13 +2812,13 @@ class FileLoaderManager(MainWindowBaseManager):
             raise
 
     def _keep_alive_old_thread(self, new_thread) -> None:
-        """覆盖 ``mw._thread`` 前把还在跑的旧线程收编进保活列表。
+        """覆盖 ``mw.load_state.thread`` 前把还在跑的旧线程收编进保活列表。
 
         QThread 的 Python 包装器一丢最后一条强引用就当场析构 C++ 对象，Qt 直接
         std::terminate（实测：丢掉运行中线程的唯一引用后继续跑事件循环 →
         ``QThread: Destroyed while thread is still running`` + SIGABRT）。
         取消路径刻意不 wait()（不能让 UI 等一个可能还在写大块内存的线程），
-        而 ``mw._thread`` 是旧线程的唯一强引用 —— 用户在取消后点「重载」（无
+        而 ``mw.load_state.thread`` 是旧线程的唯一强引用 —— 用户在取消后点「重载」（无
         对话框、按钮已被恢复）就会在赋值行覆盖它。BLF 与非 BLF 后台分支覆盖前
         都必须走本收编（第 5 轮审查 P0-1：此前只护 BLF→BLF，取消 BLF 后立刻
         导入 CSV/MDF/Excel 同样会崩）。与 MainWindow._shutdown_var_info_worker
@@ -2827,7 +2828,7 @@ class FileLoaderManager(MainWindowBaseManager):
         if refs is None:
             refs = self._blf_thread_refs = []
         refs[:] = [t for t in refs if t.isRunning()]
-        old = getattr(self.mw, "_thread", None)
+        old = self.mw.load_state.thread
         if old is not None and old is not new_thread and old.isRunning():
             refs.append(old)
 
@@ -2842,7 +2843,7 @@ class FileLoaderManager(MainWindowBaseManager):
         value = max(0, min(100, int(value)))
         try:
             if value < 90:
-                stats = getattr(self.mw._thread, "scan_stats", None) or {}
+                stats = getattr(self.mw.load_state.thread, "scan_stats", None) or {}
                 read = int(stats.get("messages", 0))
                 dialog.setLabelText(f"正在扫描 BLF 报文… {value}%（已读 {read:,} 帧）")
             else:
@@ -2867,7 +2868,7 @@ class FileLoaderManager(MainWindowBaseManager):
         # R4（§7）：取消路径清理快照（加载未成立，不做身份重映射）
         self._clear_identity_snapshot()
         logger.info(BLF_TEXT_CANCELLED.format(path=file_path))
-        thread = getattr(self.mw, "_thread", None)
+        thread = self.mw.load_state.thread
         if thread is not None and hasattr(thread, "request_cancel"):
             thread.request_cancel()
         try:
@@ -2920,10 +2921,10 @@ class FileLoaderManager(MainWindowBaseManager):
             # 属于新一轮导入了（迟到 done 关掉新框会让用户失去取消入口）。
             self._discard_loader(new_loader)
             return
-        if load_version >= 0 and load_version != self.mw._data_version:
+        if load_version >= 0 and load_version != self.mw.load_state.data_version:
             logger.warning(
                 "数据版本不匹配，丢弃过期 BLF 加载结果 (expected=%d, got=%d)",
-                self.mw._data_version, load_version,
+                self.mw.load_state.data_version, load_version,
             )
             self._discard_loader(new_loader)
             return
@@ -3063,7 +3064,7 @@ class FileLoaderManager(MainWindowBaseManager):
             self._give_up_blf_restart()
             logger.info("BLF 重开导入已中止：主窗口正在销毁")
             return
-        if not bool(getattr(mw, "_is_loading_new_data", False)):
+        if not bool(mw.load_state.is_loading_new_data):
             self.load_csv_file(file_path)
             return
         if attempt < 50:
@@ -3351,7 +3352,7 @@ class FileLoaderManager(MainWindowBaseManager):
             # 陈旧的枚举文本标签或数值。
             try:
                 self.mw.value_cache = OrderedDict()
-                self.mw._enum_text_maps = {}
+                self.mw.load_state.enum_text_maps = {}
             except Exception:
                 logger.debug("清空 value_cache/_enum_text_maps 失败", exc_info=True)
 
@@ -3391,7 +3392,7 @@ class FileLoaderManager(MainWindowBaseManager):
         # 同步 status=True / 异步 applied=True 分支被排程，失败链不到这里。
         # 收尾钩子按版本消费：失败/初载/早退残留都不会误解锁
         if is_reload:
-            self._x_lock_reload_success_version = self.mw._data_version
+            self._x_lock_reload_success_version = self.mw.load_state.data_version
         self.mw.loaded_path = file_path
         self._remember_last_open_dir(file_path)
 
@@ -3599,13 +3600,13 @@ class FileLoaderManager(MainWindowBaseManager):
     def _remember_last_open_dir(self, file_path: str):
         directory = os.path.dirname(file_path)
         if directory and os.path.isdir(directory):
-            self.mw._last_open_dir = directory
+            self.mw.load_state.last_open_dir = directory
 
     def _get_dialog_initial_directory(self) -> str:
-        if getattr(self.mw, "_last_open_dir", None) and os.path.isdir(
-            self.mw._last_open_dir
+        if self.mw.load_state.last_open_dir and os.path.isdir(
+            self.mw.load_state.last_open_dir
         ):
-            return self.mw._last_open_dir
+            return self.mw.load_state.last_open_dir
         return self._default_system_directory()
 
     @staticmethod
@@ -3738,10 +3739,10 @@ class FileLoaderManager(MainWindowBaseManager):
         return status
 
     def _on_load_done(self, new_loader, file_path: str, load_version: int = -1, is_reload: bool = False):
-        if load_version >= 0 and load_version != self.mw._data_version:
+        if load_version >= 0 and load_version != self.mw.load_state.data_version:
             logger.warning(
                 "数据版本不匹配，丢弃过期加载结果 (expected=%d, got=%d)",
-                self.mw._data_version, load_version,
+                self.mw.load_state.data_version, load_version,
             )
             if hasattr(new_loader, "release_memory"):
                 new_loader.release_memory()

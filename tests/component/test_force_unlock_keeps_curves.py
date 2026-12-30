@@ -19,6 +19,7 @@ import pytest
 from PySide6.QtWidgets import QPushButton, QWidget
 
 from src.ui.file_loader_manager import FileLoaderManager
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 class _FakeCurve:
@@ -67,7 +68,7 @@ class _FakePlotWidget:
         self.refresh_calls.append(immediate)
 
 
-class _FakeMainWindow(QWidget):
+class _FakeMainWindow(QWidget, MainWindowStateMixin):
     def __init__(self):
         super().__init__()
         self.load_btn = QPushButton(self)

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import QMainWindow, QPushButton, QWidget
 from src.core.gc_guard import no_autogc
 from src.data.loader import DataLoadThread
 from src.ui.file_loader_manager import FileLoaderManager, _LoaderSignalRelay
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.data_factory import make_simple_rows, write_csv
 from tests.fixtures.waits import flush_deferred_deletes
 
@@ -358,13 +359,14 @@ def test_shutdown_waits_until_load_thread_really_stops(qapp):
     thread = _Thread()
     manager = _Manager()
     host = type(
-        "Host", (),
+        "Host",
+        (MainWindowStateMixin,),
         {
-            "_thread": thread,
             "file_loader_manager": manager,
             "_logger": _Logger(),
         },
     )()
+    host._thread = thread
 
     MainWindow._shutdown_data_load_thread(host)
 
@@ -384,7 +386,10 @@ def test_load_file_refuses_destroyed_window_and_releases_pending(qapp):
         def close(self):
             self.closed = True
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     host._is_being_destroyed = True
     host.loader = None
     manager = FileLoaderManager(host)
@@ -435,7 +440,10 @@ def test_shutdown_blocks_pending_blf_retry_from_reentering_load(qapp, monkeypatc
         def warning(self, *_args, **_kwargs):
             pass
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     host._is_being_destroyed = True
     host._progress = None
     host.loader = None
@@ -467,7 +475,10 @@ def test_modal_return_after_close_never_begins_reload(
     """模态选库/选表期间关窗，返回后不得开始 reload 或创建新线程。"""
     from src.data.can_bindings import CanBindings
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     host._is_being_destroyed = False
     host._is_loading_new_data = False
     host.load_btn = QPushButton(host)
@@ -600,7 +611,10 @@ def test_loader_signal_relay_disconnects_with_main_window(qapp):
         def _on_load_done(self, loader, file_path, load_version, is_reload):
             calls.append((loader, file_path, load_version, is_reload))
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     manager = Manager()
     relay = _LoaderSignalRelay(host, manager, "Demo.csv", 7, False, blf=False)
     sender = _LoaderSignalSender()
@@ -624,7 +638,10 @@ def test_loader_signal_relay_releases_after_terminal_signal(qapp):
         def _on_load_done(self, loader, file_path, load_version, is_reload):
             calls.append((loader, file_path, load_version, is_reload))
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     relay = _LoaderSignalRelay(host, Manager(), "Demo.csv", 7, True, blf=False)
     loader = object()
     relay.finished(loader)
@@ -646,7 +663,10 @@ def test_loader_signal_relay_drops_done_while_window_closing(qapp):
         def _discard_loader(self, loader):
             discarded.append(loader)
 
-    host = QWidget()
+    class _Host(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _Host()
     host._is_being_destroyed = True
     relay = _LoaderSignalRelay(host, Manager(), "Demo.csv", 7, False, blf=False)
     loader = object()

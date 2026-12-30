@@ -17,9 +17,10 @@ from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
 
 import src.ui.file_loader_manager as flm_mod
 from src.ui.file_loader_manager import FileLoaderManager, SUPPORTED_EXTENSIONS
+from src.ui.main_window_state import MainWindowStateMixin
 
 
-class _FakeMainWindow(QWidget):
+class _FakeMainWindow(QWidget, MainWindowStateMixin):
     """只覆盖 _load_file 早退路径会用到的成员。"""
 
     def __init__(self):

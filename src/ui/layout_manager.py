@@ -410,7 +410,7 @@ class LayoutManager(MainWindowBaseManager):
     def _handle_close(self):
         # D12：退出前把防抖窗口里还没落盘的展开宽度冲掉（崩溃丢宽度可忍，
         # 正常退出不丢）
-        timer = getattr(self.mw, "_var_pane_width_save_timer", None)
+        timer = self.mw.var_pane_state.width_save_timer
         if timer is not None and timer.isActive():
             timer.stop()
             self._save_var_pane_width()
@@ -423,7 +423,7 @@ class LayoutManager(MainWindowBaseManager):
 
     def _on_splitter_moved(self, pos, index):
         mw = self.mw
-        if getattr(mw, "_var_pane_collapsed", False):
+        if mw.var_pane_state.collapsed:
             # 折叠期不写宽度记忆：28 不是用户期望的展开宽度，写进去会让
             # var_table_default_width / 持久化宽度被 rail 宽度污染。
             # 只有真鼠标拖动（左键按住）才算「折叠态拖手柄即展开」——
@@ -434,7 +434,7 @@ class LayoutManager(MainWindowBaseManager):
             if sizes and sizes[0] > VAR_PANE_RAIL_WIDTH:
                 # 预捕获拖动当下宽度（emit 时已被 splitter 钳制，非中间值）：
                 # 展开的 setSizes 用它，避免 mid-drag 被拉回旧记忆宽
-                mw._var_pane_saved_width = sizes[0]
+                mw.var_pane_state.saved_width = sizes[0]
             self.set_var_pane_collapsed(False, reason="handle_drag")
             # 展开后落入正常分支：单 move 拖动（首 move 即末 move，快速一甩）
             # 也要走宽度记忆＋防抖落盘，否则新宽度下次 resize 被旧默认宽拉回
@@ -445,7 +445,7 @@ class LayoutManager(MainWindowBaseManager):
         # 只记真展开宽：rail 宽 28 不得进记忆（合成信号/极端钳制的兜底）
         if len(sizes) >= 1 and sizes[0] > VAR_PANE_RAIL_WIDTH:
             mw.var_table_default_width = sizes[0]
-            mw._var_pane_saved_width = sizes[0]
+            mw.var_pane_state.saved_width = sizes[0]
             # D12：用户拖出的展开宽度防抖落盘（拖动期间 splitterMoved 连发，
             # 不能每发一次就 sync 一次磁盘）
             self._schedule_var_pane_width_save()
@@ -459,20 +459,20 @@ class LayoutManager(MainWindowBaseManager):
         """400ms 防抖持久化展开宽度。定时器 parented 到 mw（禁三参
         singleShot：打包 exe 里该重载会 TypeError），窗口销毁随之回收。"""
         mw = self.mw
-        timer = getattr(mw, "_var_pane_width_save_timer", None)
+        timer = mw.var_pane_state.width_save_timer
         if timer is None:
             timer = QTimer(mw)
             timer.setSingleShot(True)
             timer.setInterval(400)
             timer.timeout.connect(self._save_var_pane_width)
-            mw._var_pane_width_save_timer = timer
+            mw.var_pane_state.width_save_timer = timer
         timer.start()
 
     def _save_var_pane_width(self):
         mw = self._mw_ref()
         if mw is None or not _widget_alive(mw):
             return
-        if getattr(mw, "_var_pane_collapsed", False):
+        if mw.var_pane_state.collapsed:
             return
         if not hasattr(mw, "main_splitter"):
             return
@@ -492,7 +492,7 @@ class LayoutManager(MainWindowBaseManager):
         width = settings.get_var_pane_width()
         if width is not None:
             mw.var_table_default_width = width
-            mw._var_pane_saved_width = width
+            mw.var_pane_state.saved_width = width
             sizes = mw.main_splitter.sizes()
             total = sum(sizes)
             if total > width:
@@ -526,7 +526,7 @@ class LayoutManager(MainWindowBaseManager):
         mw._pending_splitter_adjustment = False
         if (
             mw.var_table_user_adjusted
-            or getattr(mw, "_var_pane_collapsed", False)
+            or mw.var_pane_state.collapsed
             or not getattr(mw, "_splitter_ready", False)
             or not hasattr(mw, "main_splitter")
         ):
@@ -615,7 +615,7 @@ class LayoutManager(MainWindowBaseManager):
         """
         mw = self.mw
         collapsed = bool(collapsed)
-        if collapsed == getattr(mw, "_var_pane_collapsed", False):
+        if collapsed == mw.var_pane_state.collapsed:
             return
         if collapsed and not getattr(mw, "_plot_area_visible", True):
             # 折叠×隐藏绘图区矩阵守卫：两区同时收起会把恢复入口全埋掉
@@ -634,22 +634,21 @@ class LayoutManager(MainWindowBaseManager):
                 and sizes[0] > VAR_PANE_RAIL_WIDTH
                 and getattr(mw, "_splitter_ready", False)
             ):
-                mw._var_pane_saved_width = sizes[0]
-            mw._var_pane_collapsed = True
+                mw.var_pane_state.saved_width = sizes[0]
+            mw.var_pane_state.collapsed = True
             mw.left_widget.setMinimumWidth(VAR_PANE_RAIL_WIDTH)
-            mw._var_pane_stack.setCurrentIndex(1)
+            mw.var_pane_state.stack.setCurrentIndex(1)
             with QSignalBlocker(splitter):
                 splitter.setSizes(
                     [VAR_PANE_RAIL_WIDTH, max(total - VAR_PANE_RAIL_WIDTH, 0)]
                 )
         else:
-            width = max(
-                int(getattr(mw, "_var_pane_saved_width", mw.var_table_default_width)),
-                VAR_PANE_RAIL_WIDTH + 1,
-            )
-            mw._var_pane_collapsed = False
+            saved = mw.var_pane_state.saved_width
+            target_width = mw.var_table_default_width if saved is None else saved
+            width = max(int(target_width), VAR_PANE_RAIL_WIDTH + 1)
+            mw.var_pane_state.collapsed = False
             mw.left_widget.setMinimumWidth(0)
-            mw._var_pane_stack.setCurrentIndex(0)
+            mw.var_pane_state.stack.setCurrentIndex(0)
             with QSignalBlocker(splitter):
                 splitter.setSizes([width, max(total - width, 0)])
         logger.info("[LAYOUT] 变量区%s (reason=%s)", "折叠" if collapsed else "展开", reason)
@@ -664,12 +663,14 @@ class LayoutManager(MainWindowBaseManager):
         settings = AppSettings()
         settings.set_var_pane_collapsed(collapsed)
         if collapsed:
-            settings.set_var_pane_width(int(mw._var_pane_saved_width))
+            saved_width = mw.var_pane_state.saved_width
+            if saved_width is not None:
+                settings.set_var_pane_width(int(saved_width))
 
     def toggle_var_pane(self, *, reason: str) -> None:
         """双态切换（Ctrl+B / 手柄双击共用）。"""
         self.set_var_pane_collapsed(
-            not getattr(self.mw, "_var_pane_collapsed", False), reason=reason
+            not self.mw.var_pane_state.collapsed, reason=reason
         )
 
     def _announce_var_pane_state(self, collapsed: bool, *, with_first_hint: bool = True) -> None:
@@ -677,16 +678,16 @@ class LayoutManager(MainWindowBaseManager):
         mw = self.mw
         if collapsed:
             text = "变量区已折叠（Ctrl+B 展开）"
-            if with_first_hint and not getattr(mw, "_var_pane_collapse_announced", False):
+            if with_first_hint and not mw.var_pane_state.collapse_announced:
                 text += "；导入文件可用 Ctrl+O"
-                mw._var_pane_collapse_announced = True
+                mw.var_pane_state.collapse_announced = True
         else:
             text = "变量区已展开"
         mw._broadcast(text)
 
     def toggle_plot_area(self, checked):
         if checked:
-            if getattr(self.mw, "_var_pane_collapsed", False):
+            if self.mw.var_pane_state.collapsed:
                 # 矩阵守卫的另一半：变量区折叠着时隐藏绘图区，会先展开
                 # 变量区再藏绘图区，保证任何时刻至少一区可见可恢复
                 self.set_var_pane_collapsed(False, reason="plot_area_hide")
@@ -910,9 +911,9 @@ class LayoutManager(MainWindowBaseManager):
         （``mark_region is None``）自然跳过，切页时由 ``restore_mark_regions``
         按 ``saved_mark_range`` 补建。
         """
-        if self.mw._is_syncing_mark_region:
+        if self.mw.mark_stats_state.is_syncing_mark_region:
             return
-        self.mw._is_syncing_mark_region = True
+        self.mw.mark_stats_state.is_syncing_mark_region = True
         try:
             min_x, max_x = region_item.getRegion()
             # 全局区间随拖拽即时更新：隐藏页统计与切页补建都读它
@@ -942,7 +943,7 @@ class LayoutManager(MainWindowBaseManager):
             # 不能走纯 trailing 防抖——事件间隔 < 防抖窗会让统计表全程冻结
             self.request_mark_stats_refresh(immediate=True, allow_throttled=True)
         finally:
-            self.mw._is_syncing_mark_region = False
+            self.mw.mark_stats_state.is_syncing_mark_region = False
 
     def revalidate_mark_region_domain(self):
         """数据换源/重载后校验全局标记区间是否仍落在新的 x 域内。
@@ -1010,27 +1011,27 @@ class LayoutManager(MainWindowBaseManager):
         if immediate:
             if allow_throttled:
                 now = time.monotonic()
-                last = getattr(self.mw, "_mark_stats_last_flush", 0.0)
+                last = self.mw.mark_stats_state.last_flush
                 if now - last < MARK_STATS_DRAG_THROTTLE_MS / 1000.0:
-                    self.mw._mark_stats_dirty = True
-                    self.mw._mark_stats_timer.start(
+                    self.mw.mark_stats_state.dirty = True
+                    self.mw.mark_stats_state.timer.start(
                         MARK_STATS_DRAG_THROTTLE_MS
                     )
                     return
-                self.mw._mark_stats_last_flush = now
-            if self.mw._mark_stats_timer.isActive():
-                self.mw._mark_stats_timer.stop()
-            self.mw._mark_stats_dirty = False
+                self.mw.mark_stats_state.last_flush = now
+            if self.mw.mark_stats_state.timer.isActive():
+                self.mw.mark_stats_state.timer.stop()
+            self.mw.mark_stats_state.dirty = False
             self.update_mark_stats()
             return
-        self.mw._mark_stats_dirty = True
-        self.mw._mark_stats_timer.start(UI_DEBOUNCE_DELAY_MS)
+        self.mw.mark_stats_state.dirty = True
+        self.mw.mark_stats_state.timer.start(UI_DEBOUNCE_DELAY_MS)
 
     def _flush_mark_stats_refresh(self):
-        if not self.mw._mark_stats_dirty:
+        if not self.mw.mark_stats_state.dirty:
             return
-        self.mw._mark_stats_dirty = False
-        self.mw._mark_stats_last_flush = time.monotonic()
+        self.mw.mark_stats_state.dirty = False
+        self.mw.mark_stats_state.last_flush = time.monotonic()
         self.update_mark_stats()
 
     def update_mark_stats(self):

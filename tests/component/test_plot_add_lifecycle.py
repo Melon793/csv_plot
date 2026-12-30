@@ -33,6 +33,7 @@ from PySide6.QtWidgets import QMainWindow, QMessageBox, QWidget
 from src.ui.file_loader_manager import FileLoaderManager
 from src.ui.main_window import MainWindow
 from src.ui.plot_add_coordinator import PlotAddCoordinator
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes, wait_until
 
 
@@ -44,7 +45,7 @@ class _FakeLayoutManager:
         self.refresh_calls += 1
 
 
-class _FakeMainWindow:
+class _FakeMainWindow(MainWindowStateMixin):
     def __init__(self, loader=None):
         self.loader = loader
         self._data_version = 0
@@ -367,7 +368,10 @@ def test_purge_page_clears_pending_and_discards_late_result(
 
 
 def test_begin_data_reload_invalidates_before_identity_snapshot(qapp):
-    host = QWidget()
+    class _ReloadHost(QWidget, MainWindowStateMixin):
+        pass
+
+    host = _ReloadHost()
     host._is_loading_new_data = False
     host._data_version = 0
     host.loader = None
@@ -403,7 +407,7 @@ def test_begin_data_reload_invalidates_before_identity_snapshot(qapp):
 
 
 def test_release_old_data_uses_retire_loader_or_sync_fallback(qapp, tmp_path):
-    class _Host(QWidget):
+    class _Host(QWidget, MainWindowStateMixin):
         def __init__(self):
             super().__init__()
             self._is_being_destroyed = False
@@ -422,11 +426,17 @@ def test_release_old_data_uses_retire_loader_or_sync_fallback(qapp, tmp_path):
     close_gate = threading.Event()
     old_loader = _LifecycleLoader(close_gate=close_gate)
     host.loader = old_loader
+    class _CoordHost(MainWindowStateMixin):
+        def __init__(self, loader, layout_manager, pages):
+            self.loader = loader
+            self._data_version = 0
+            self._is_being_destroyed = False
+            self.layout_manager = layout_manager
+            self.pages = pages
+
     coordinator = PlotAddCoordinator(
-        types.SimpleNamespace(
+        _CoordHost(
             loader=old_loader,
-            _data_version=0,
-            _is_being_destroyed=False,
             layout_manager=_FakeLayoutManager(),
             pages=[],
         )

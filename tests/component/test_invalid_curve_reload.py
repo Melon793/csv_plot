@@ -28,6 +28,7 @@ from src.core.data_types import (
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.table_dialog import DataTableDialog
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
+from src.ui.main_window_state import MainWindowStateMixin
 from tests.fixtures.waits import flush_deferred_deletes
 
 N = 60
@@ -95,7 +96,7 @@ class FakeLayoutManager:
         pass
 
 
-class FakeMainWindow(QWidget):
+class FakeMainWindow(QWidget, MainWindowStateMixin):
     def __init__(self):
         super().__init__()
         self.cursor_btn = QPushButton()

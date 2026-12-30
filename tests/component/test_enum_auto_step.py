@@ -23,6 +23,7 @@ from src.core.data_types import (
     DRAW_MODE_STEP_POST,
 )
 from src.data.metadata import VarMetadata
+from src.ui.main_window_state import MainWindowStateMixin
 
 
 def _enum_meta(name="v", **overrides) -> VarMetadata:
@@ -219,7 +220,7 @@ class EnumMutableLoader:
         return (0.0, float(self.datalength))
 
 
-class _ReloadHost(QWidget):
+class _ReloadHost(QWidget, MainWindowStateMixin):
     """最小宿主：覆盖 replots_after_loading 链路访问的成员。"""
 
     def __init__(self):
