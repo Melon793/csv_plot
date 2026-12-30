@@ -72,6 +72,7 @@ class TestSaveLoadRoundtrip:
     def test_concurrent_saves_keep_primary_and_backup_readable(self, auto_save, monkeypatch):
         import threading
         import yaml
+        from src.core.gc_guard import no_autogc
 
         auto_save.auto_save(_make_config(["old"]))
         barrier = threading.Barrier(2)
@@ -89,10 +90,11 @@ class TestSaveLoadRoundtrip:
             results.append(auto_save.auto_save(cfg))
 
         threads = [threading.Thread(target=save, args=(tag,)) for tag in ("a", "b")]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=10)
+        with no_autogc():
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
         assert results == [True, True]
         for path in (auto_save._auto_save_file, auto_save._auto_save_backup_file):
             data = yaml.safe_load(path.read_text(encoding="utf-8"))

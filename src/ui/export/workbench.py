@@ -759,10 +759,15 @@ class ExportWorkbench(QWidget):
         """换源时丢掉旧会话的手工版框（工作台对外入口）。"""
         self.canvas_panel.reset_frame()
 
+    def dispose_preview(self) -> None:
+        """对外清理入口：同步销毁预览场景并复位工作台预览态。"""
+        self._clear_canvas()
+
     def _clear_canvas(self) -> None:
         view = self.canvas_view
         self.canvas_view = None
         if view is not None:
+            view.dispose()
             self.canvas_layout.removeWidget(view)
             view.deleteLater()
         self.popovers.close_all()

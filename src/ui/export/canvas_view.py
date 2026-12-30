@@ -378,6 +378,18 @@ class CanvasView(QGraphicsView):
         if old_scene is not None:
             old_scene.deleteLater()
 
+    def dispose(self) -> None:
+        """同步清空当前预览场景，避免视图销毁时 detached 场景落入 GC 引发 Windows 原生崩溃。"""
+        model = self.scene_model
+        scene = self.scene() if model is not None else None
+        self.scene_model = None
+        if scene is not None:
+            self.setScene(None)
+        if model is not None:
+            model.dispose()
+        if scene is not None:
+            scene.deleteLater()
+
     def _apply_mouse_axes(self) -> None:
         """R2：预览两轴恒等于快照，鼠标不参与数据范围缩放/平移。"""
 

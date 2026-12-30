@@ -817,6 +817,31 @@ def test_clear_canvas_closes_popovers_and_clears_view(qapp, capture_spy):
     assert not wb.ribbon.copy_button.isEnabled()
 
 
+def test_clear_canvas_and_shutdown_dispose_snapshot_scene(qapp, capture_spy):
+    service = ExportWorkbenchService.get_instance()
+    wb = service.open(QWidget())
+    scene_model = wb.canvas_view.scene_model
+    assert scene_model is not None
+    assert scene_model.plot_items
+    assert scene_model.scene.items()
+
+    wb.set_snapshot_state("快照不可用", revision=None)
+    assert wb.canvas_view is None
+    assert scene_model.plot_items == {}
+    assert scene_model.scene.items() == []
+
+    wb = service.open(QWidget())
+    scene_model2 = wb.canvas_view.scene_model
+    assert scene_model2 is not None
+    assert scene_model2.plot_items
+    assert scene_model2.scene.items()
+
+    service.shutdown()
+    assert wb.canvas_view is None
+    assert scene_model2.plot_items == {}
+    assert scene_model2.scene.items() == []
+
+
 def test_narrow_workbench_keeps_entries_available(qapp):
     wb = ExportWorkbenchService.get_instance().workbench
     wb.show()

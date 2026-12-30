@@ -684,4 +684,6 @@ class ExportWorkbenchService(QObject):
         self._end_session()
         if controller is not None:
             controller.shutdown()
-        self._workbench.hide()
+        if widget_alive(self._workbench):
+            self._workbench.dispose_preview()
+            self._workbench.hide()

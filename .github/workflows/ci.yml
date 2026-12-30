@@ -43,7 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 避开 macos-latest (macos-26-arm64) 初期容量拥堵导致的 runner 获取超时。
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux Qt offscreen libraries and fonts
@@ -69,8 +70,10 @@ jobs:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --group dev --frozen
-      - name: Run unit and component tests
-        run: uv run pytest -m "unit or component" -q
+      - name: Run unit tests
+        run: uv run pytest -m unit -q
+      - name: Run component tests
+        run: uv run pytest -m component -q
 
   test-e2e:
     name: E2E (${{ matrix.os }})
@@ -82,7 +85,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # 避开 macos-latest (macos-26-arm64) 初期容量拥堵导致的 runner 获取超时。
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux Qt offscreen libraries and fonts
