@@ -1,7 +1,6 @@
 from __future__ import annotations
 import sys
 import os
-import time
 from collections import OrderedDict
 
 from src.utils.platform_setup import setup_platform
@@ -9,7 +8,6 @@ from src.utils.platform_setup import setup_platform
 ico_path = setup_platform()
 
 from src.core.config import (  # noqa: E402
-    DEFAULT_CURVE_COLOR,
     PLOT_ROW_MAX_DEFAULT, PLOT_COL_MAX_DEFAULT,
     PLOT_ROW_CURRENT_DEFAULT, PLOT_COL_CURRENT_DEFAULT,
     RATIO_RESET_PLOTS,
@@ -20,6 +18,17 @@ from src.core.settings import AppSettings  # noqa: E402
 from src.core.undo_stack import DEFAULT_UNDO_LIMIT, UndoStack  # noqa: E402
 from src.ui import theme  # noqa: E402
 from src.ui.main_window_state import MainWindowStateMixin  # noqa: E402
+from src.ui.status_bar_controller import (  # noqa: E402
+    CAN_SEGMENT_RESERVE,
+    STATUS_MESSAGE_TIMEOUT_MS,
+    STATUS_MESSAGE_WIDTH_RATIO,
+    StatusBarController,
+    announce_applied_for,
+    announce_cleared_plots_for,
+    axis_segment_text_for,
+    show_status_message_for,
+    update_title_for,
+)
 from src.ui.drop_overlay import DropOverlay  # noqa: E402
 from src.ui.undo_commands import focus_in_text_editor  # noqa: E402
 from src.ui.variable_list import MyTableWidget  # noqa: E402
@@ -38,7 +47,6 @@ from src.ui.widgets.plot_tabs import (  # noqa: E402
     PlotTabsWidget,
     _SHELF_CAPSULE_ENTRY,
 )
-from src.ui.widgets.status_drawer import CanDbDrawer  # noqa: E402
 from src.ui.widgets.var_pane_rail import RailSplitter, VarPaneRail  # noqa: E402
 from src.ui.widgets.elided_label import ElidedLabel  # noqa: E402
 from src.ui.widgets.ribbon_button import RibbonButton, SoftBarButton  # noqa: E402
@@ -67,22 +75,20 @@ from PySide6.QtGui import (  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
-    QMessageBox, QMenu, QStatusBar, QFrame, QStackedLayout,
+    QMessageBox, QMenu, QStatusBar, QStackedLayout,
     QSizePolicy, QStyle, QStyleOptionFocusRect, QToolButton,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
 SCREEN_HEIGHT_MARGIN = 0.3
-# 播报文本最多占用的窗口宽度比例，超出按 … 截断（完整内容同时进日志）
-STATUS_MESSAGE_WIDTH_RATIO = 0.6
-# 右区消息停留时长：错误常驻（挡住后续播报直到被新消息替换），其余按时回收
-STATUS_MESSAGE_TIMEOUT_MS = {"info": 5000, "warn": 8000}
-# CAN 段宽度收纳判据里的固定开销：offscreen 实测全可见状态下「段宽之和 ↔
-# 状态栏宽」的差为 67 px（两端留白 8 + 至多三条段间竖线 9 + 项间 6px 间隙
-# 36 + 栏内边距 14），留到 80 给平台样式差（Windows/Fusion 的间隙口径）。
-# 段与消息的 sizeHint 单独累加，这个常量只兜住不逐个量的那几样，宁可略大
-# （早一点收纳）不漏算（收纳迟了 CAN 文字会被硬裁且无省略号）。
-CAN_SEGMENT_RESERVE = 80
+#: 状态栏常量的唯一真相源在 src.ui.status_bar_controller；这里再导出同一批
+#: 对象（不是副本），既有 `from src.ui.main_window import STATUS_MESSAGE_TIMEOUT_MS`
+#: 的调用方与 monkeypatch.setitem 原地改写靠"同对象"生效。
+_STATUS_BAR_REEXPORTS = (
+    STATUS_MESSAGE_WIDTH_RATIO,
+    STATUS_MESSAGE_TIMEOUT_MS,
+    CAN_SEGMENT_RESERVE,
+)
 
 #: 垫片 C1：无页时的共享空列表。可读、不抛异常、不分配。
 EMPTY_PLOT_WIDGETS: list[PlotContainerWidget] = []
@@ -445,6 +451,10 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
     def __init__(self, *, startup_yield=None):
         super().__init__()
         self._init_window_state()
+        # 构造期提前实例化（只存 weakref、零控件）：早到事件（窗口几何恢复触发的
+        # resize / 退出期的抽屉收起）可能早于 _init_status_bar，届时薄委托靠
+        # getattr 拿到的是可用的 controller 而不是 None。
+        self.status_bar_controller = StatusBarController(self)
         from src.core.startup_metrics import get_metrics
 
         metrics = get_metrics()
@@ -2421,326 +2431,63 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
     # ------------------------------------------------------------------
     # 状态栏：常驻四块 —— 文件段 / x 轴段（可点开抽屉）/ 消息区 / 日志入口
     # ------------------------------------------------------------------
-    def _edge_spacer(self, width: int = 4) -> QWidget:
-        """状态栏两端留白：macOS / Win11 的窗口圆角会切掉贴边的文字。"""
-        spacer = QWidget()
-        spacer.setFixedWidth(width)
-        return spacer
 
-    def _vline_separator(self) -> QFrame:
-        """段间竖线：Plain 单笔 + 指定色，只画一条线。
-
-        ``Shadow.Sunken`` 会把这条线交给平台样式画成"暗 + 亮"两笔的 3D 凹槽：
-        实测（offscreen/Fusion）单元格 x=[150,153) 里 150=#9f9f9f、151=#ffffff
-        两列都有墨迹，且落在单元格左沿 —— 状态栏只有 22 px 高，凹槽两笔加上
-        Windows 高 DPI 缩放就是肉眼看到的"细-粗-细"三条、还不居中。
-        ``Plain`` 走 ``qDrawPlainLine``，一笔、画在单元格正中（实测间隙
-        [85,100) → 线在 x=92，与间隙中心重合）。
-
-        颜色取 ``foregroundRole()``（即 ``QPalette.WindowText``）：QFrame 画
-        Plain 线用的就是这一项，实测设 ``Text`` 无效仍是 #000000，设
-        ``WindowText`` 才生效。不用样式表是为了不把 ``QFrame`` 的选择器
-        波及到内部子控件（见 theme.panel_style 的同类说明）。
-        """
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.VLine)
-        line.setFrameShadow(QFrame.Shadow.Plain)
-        line.setLineWidth(1)
-        palette = line.palette()
-        palette.setColor(line.foregroundRole(), QColor(theme.SEP_ON_BAR))
-        line.setPalette(palette)
-        return line
 
     def _init_status_bar(self):
-        status_bar = _ElideStatusBar(self)
-        status_bar.setSizeGripEnabled(False)
-        # 关掉样式给状态栏每个 item 画的边框。
-        #
-        # Windows 样式会在 item 之间的 6 px 间隙里画一对明暗边框（实测：
-        # "变量 ↔ x轴" 那 15 px 间隙里有 5 列墨迹、其中 3 条比背景暗，
-        # "csv" 左边还有 2 条），于是我们那一根 _vline_separator 被夹在中间，
-        # 看起来像三条竖线。``QStatusBar::item { border: none; }`` 是治这个
-        # 症状的惯用规则，实测三个区间收敛到 0 / 1 / 1 条。
-        #
-        # 作用域只有这条状态栏；macOS/Fusion 本来就不画这些边框，实测加与不加
-        # 整条栏 0 像素变化。代价是这里从此带一份样式表，P2-6 全局色板
-        # token 化时要一并收编。
-        status_bar.setStyleSheet("QStatusBar::item { border: none; }")
-        self.setStatusBar(status_bar)
-
-        status_bar.addWidget(self._edge_spacer())
-
-        self._file_segment = _StatusSegment(
-            "未加载文件", tip="加载数据文件后，点击这里查看文件信息"
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is None:
+            ctrl = self.status_bar_controller = StatusBarController(self)
+        ctrl.init_status_bar(
+            status_bar_cls=_ElideStatusBar, segment_cls=_StatusSegment
         )
-        self._file_segment.clicked.connect(self._open_file_info_drawer)
-        status_bar.addWidget(self._file_segment)
-
-        self._axis_segment = _StatusSegment("x轴：—", tip="点击设置 x 轴采样频率与偏移")
-        self._axis_segment.clicked.connect(self._open_axis_drawer)
-        self._axis_segment.hide()
-        #: 锁定态（L3）会把段文字染钴蓝加粗，解锁时还原这份默认色
-        self._axis_segment_default_color = self._axis_segment.palette().color(
-            QPalette.ColorRole.WindowText
-        )
-
-        self._segment_separator = self._vline_separator()
-        self._segment_separator.hide()
-        status_bar.addWidget(self._segment_separator)
-
-        status_bar.addWidget(self._axis_segment)
-
-        # CAN 段：紧接 x 轴段之后 —— normal 区的最后一个，窗口压窄时天然最先
-        # 该被收纳（§6.3）。文案由 _update_can_db_ui 写；非 BLF 数据源时与
-        # 自己的分隔符成组隐藏。分隔符必须新起实例：_segment_separator 是
-        # x 轴段专用的，两段共用一条线会让显隐分组错乱。
-        self._can_segment = _StatusSegment(
-            "CAN：—", tip="点击查看 CAN 数据库与未匹配报文"
-        )
-        self._can_segment.clicked.connect(self._open_can_drawer)
-        self._can_segment.hide()
-        self._can_segment_text = ""
-
-        self._can_segment_separator = self._vline_separator()
-        self._can_segment_separator.hide()
-        status_bar.addWidget(self._can_segment_separator)
-        status_bar.addWidget(self._can_segment)
-
-        self._plot_add_pending_label = QLabel("")
-        self._plot_add_pending_label.setObjectName("plot_add_pending")
-        self._plot_add_pending_label.setToolTip("")
-        self._plot_add_pending_label.hide()
-        status_bar.addPermanentWidget(self._plot_add_pending_label)
-
-        self._message_text = ""
-        self._message_level = "info"
-        self._message_label = QLabel("")
-        status_bar.addPermanentWidget(self._message_label)
-
-        # 日志前的竖线与消息同进退：_message_label 空闲时是常驻空标签
-        # （实测仍占一个 7 px 单元格），线一直亮着就成了右边一条左边没内容的
-        # 孤线。跟着消息显隐，和 _segment_separator 跟着 x 轴段显隐同一套逻辑。
-        self._log_separator = self._vline_separator()
-        self._log_separator.hide()
-        status_bar.addPermanentWidget(self._log_separator)
-        self._log_segment = _StatusSegment("日志", tip="打开日志窗口")
-        self._log_segment.clicked.connect(self.show_log_window)
-        status_bar.addPermanentWidget(self._log_segment)
-
-        status_bar.addPermanentWidget(self._edge_spacer())
-
-        self._status_busy = False
-        self._cursor_overridden = False
-        self._load_elapsed_started = 0.0
-        self._loading_path = ""
-        self._last_load_elapsed = None
-        self._file_info_drawer = None
-        self._file_detail_dialog = None
-        self._axis_drawer = None
-        self._load_elapsed_timer = QTimer(self)
-        self._load_elapsed_timer.setInterval(self.LOAD_ELAPSED_TICK_MS)
-        self._load_elapsed_timer.timeout.connect(self._tick_load_elapsed)
-        self._message_hide_timer = QTimer(self)
-        self._message_hide_timer.setSingleShot(True)
-        self._message_hide_timer.timeout.connect(self.clear_status_message)
-
-        # CAN 抽屉开机即建（§6.4）：_handle_cli_args 在 __init__ 里就会走
-        # load_csv_file → _update_can_db_ui 摸段与 banner，晚建一步就静默不更新；
-        # banner 必须从构造起就是它的子控件 —— 先无 parent、开抽屉时才 setParent
-        # 会在桌面上浮一条 44px 彩条，而 isHidden() 断言看不见这一形态。
-        self._can_db_drawer = CanDbDrawer(self)
-        self.can_db_banner = self._can_db_drawer.banner
 
     def _open_file_info_drawer(self):
-        """左段抽屉：文件级信息 + 复制 / 打开所在文件夹。
-
-        加载期不开：抽屉里的路径、大小、有效性都来自即将被换掉的 loader，
-        弹一个正在失效的快照不如不给。
-        """
-        if self.reject_when_loading("查看文件信息"):
-            return
-        if self.loader is None:
-            self._broadcast("尚未加载数据文件", level="warn")
-            return
-
-        if self._file_info_drawer is None:
-            from src.ui.widgets.status_drawer import FileInfoDrawer
-
-            self._file_info_drawer = FileInfoDrawer(self)
-
-        self._close_status_drawers(keep=self._file_info_drawer)
-        if not self._file_info_drawer.open_for(
-            self, elapsed_s=self._last_load_elapsed
-        ):
-            self._broadcast("窗口高度不足，放大主窗口后再查看文件信息", level="warn")
+        self.status_bar_controller.open_drawer("file_info")
 
     def _open_file_detail_dialog(self):
-        """文件级明细的独立窗（抽屉页脚与变量信息页共用这一个）。
-
-        加载期不开：内容全部来自即将被换掉的 loader，弹一个正在失效的
-        快照不如不给。与 _open_file_info_drawer 同一口径。
-        """
-        if self.reject_when_loading("查看文件详情"):
-            return
-        if self.loader is None:
-            self._broadcast("尚未加载数据文件", level="warn")
-            return
-
-        if self._file_detail_dialog is None:
-            from src.ui.dialogs.file_detail_dialog import FileDetailDialog
-
-            self._file_detail_dialog = FileDetailDialog(self)
-
-        # 抽屉是 Popup，打开期间抓住鼠标/键盘 grab；先收掉再开窗，
-        # 否则新窗口拿不到焦点（同 CanDbDrawer._forward 的既有做法）。
-        self._close_status_drawers()
-        if not self._file_detail_dialog.open_for(self.loader):
-            self._broadcast("当前文件没有可展示的文件级信息", level="warn")
+        self.status_bar_controller.open_drawer("file_detail")
 
     def _open_axis_drawer(self):
-        """中段抽屉：按采样频率/系数/偏移设置 x 轴时间基准，带预览行。
-
-        与顶部「时间修正」对话框改的是同一份全局 factor/offset，落地都走
-        ``layout_manager.apply_time_correction``，所以这里只管输入与预览。
-        """
-        if self.reject_when_loading("改 x 轴基准"):
-            return
-        if self.loader is None:
-            self._broadcast("尚未加载数据文件", level="warn")
-            return
-
-        if self._axis_drawer is None:
-            from src.ui.widgets.status_drawer import XAxisDrawer
-
-            self._axis_drawer = XAxisDrawer(self)
-
-        self._close_status_drawers(keep=self._axis_drawer)
-        if not self._axis_drawer.open_for(self):
-            self._broadcast("窗口高度不足，放大主窗口后再设置 x 轴基准", level="warn")
+        self.status_bar_controller.open_drawer("axis")
 
     def _open_can_drawer(self):
-        """右段（CAN）抽屉：数据库清单 + 重选 / 查看未匹配。
-
-        换库与「查看未匹配」的落地动作都在 file_loader_manager，抽屉只负责
-        展示清单与转发，避免在 UI 层复刻 DB 重绑逻辑。
-        """
-        if self.reject_when_loading("重选 CAN 数据库"):
-            return
-        if self.loader is None:
-            self._broadcast("尚未加载数据文件", level="warn")
-            return
-
-        self._close_status_drawers(keep=self._can_db_drawer)
-        if not self._can_db_drawer.open_for(self):
-            self._broadcast("窗口高度不足，放大主窗口后再查看 CAN 数据库", level="warn")
+        self.status_bar_controller.open_drawer("can")
 
     def _status_drawers(self) -> list:
-        """已创建的状态栏抽屉清单（尚未创建的不出现在里面）。"""
-        return [
-            drawer
-            for drawer in (
-                getattr(self, "_file_info_drawer", None),
-                getattr(self, "_axis_drawer", None),
-                getattr(self, "_can_db_drawer", None),
-            )
-            if drawer is not None
-        ]
+        ctrl = getattr(self, "status_bar_controller", None)
+        return [] if ctrl is None else ctrl.status_drawers()
 
     def _close_status_drawers(self, keep=None) -> None:
-        """收起状态栏抽屉；同一时刻只留一扇。
-
-        两扇抽屉都能改/看 x 轴相关的东西，叠在一起用户分不清刚点的是哪一段。
-        """
-        for drawer in self._status_drawers():
-            if drawer is not keep and drawer.isVisible():
-                drawer.hide()
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is not None:
+            ctrl.close_status_drawers(keep)
 
     def _reposition_status_drawers(self):
-        """主窗口移动/缩放后把抽屉重新贴回状态栏上方。
-
-        用 getattr 而不是直接取属性：__init__ 里的窗口几何恢复会先发
-        resize 事件，那时状态栏和抽屉都还不存在。
-        """
-        for drawer in self._status_drawers():
-            if drawer.isVisible():
-                drawer.reposition()
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is not None:
+            ctrl.reposition_status_drawers()
 
     def _status_elided(self, text: str) -> str:
-        """超长文案按 … 截断：状态栏不参与最小宽度，但也不该吃掉整行。"""
-        label = self._message_label
-        budget = max(120, int(self.width() * STATUS_MESSAGE_WIDTH_RATIO))
-        return label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, budget)
+        return self.status_bar_controller.status_elided(text)
 
     def _reapply_status_elision(self):
-        if not hasattr(self, "_message_label"):
-            return  # _load_window_context 里的 resize 早于状态栏构建
-        self._message_label.setText(self._status_elided(self._message_text))
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is not None:
+            ctrl.reapply_status_elision()
 
     def _broadcast(self, message: str, level: str = "info"):
-        """右区播报。错误常驻，其余按 STATUS_MESSAGE_TIMEOUT_MS 自动回收。"""
-        self._logger.info(message)
-        self._message_text = message
-        self._message_level = level
-        self._message_label.setText(self._status_elided(message))
-        self._message_label.setToolTip(message)
-        self._log_separator.setVisible(bool(message))
-        self._apply_can_segment_fit()
-        timeout = STATUS_MESSAGE_TIMEOUT_MS.get(level)
-        if timeout:
-            self._message_hide_timer.start(timeout)
-        else:
-            self._message_hide_timer.stop()
+        self.status_bar_controller.broadcast(message, level)
 
     def clear_status_message(self):
-        """错误级消息不被自动回收，避免根因还没看清就被抹掉。"""
-        if self._message_level == "error" or self._status_busy:
-            return
-        self._message_text = ""
-        self._message_label.setText("")
-        self._message_label.setToolTip("")
-        self._log_separator.hide()
-        self._apply_can_segment_fit()
+        self.status_bar_controller.clear_status_message()
 
     def _set_plot_add_pending(self, count: int, current_label: str = "") -> None:
-        """状态栏持久 pending 文案（Phase 2 加载态：数量 + 可选当前变量摘要）。
-
-        独立于一次性 _broadcast/_message_label：pending 期间常驻，count 归零
-        （成功/失败/重复/过期/取消/reload/关闭所有出口）立即隐藏清空。
-        """
-        try:
-            label_widget = getattr(self, "_plot_add_pending_label", None)
-            if label_widget is None:
-                return
-            count = int(count or 0)
-            if count <= 0:
-                label_widget.setText("")
-                label_widget.setToolTip("")
-                label_widget.hide()
-                return
-            from src.core import config as config_module
-
-            if current_label:
-                text = config_module.PLOT_ADD_PENDING_STATUS_LABEL_TEXT.format(
-                    count=count, label=current_label
-                )
-            else:
-                text = config_module.PLOT_ADD_PENDING_STATUS_TEXT.format(
-                    count=count
-                )
-            label_widget.setText(text)
-            label_widget.setToolTip(text)
-            label_widget.show()
-        except RuntimeError:
-            pass
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is not None:
+            ctrl.set_plot_add_pending(count, current_label)
 
     def _set_busy_cursor(self, busy: bool):
-        """沙漏光标只在加载期覆盖，成对调用避免光标覆盖栈泄漏。"""
-        if busy and not self._cursor_overridden:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            self._cursor_overridden = True
-        elif not busy and self._cursor_overridden:
-            QApplication.restoreOverrideCursor()
-            self._cursor_overridden = False
+        self.status_bar_controller.set_busy_cursor(busy)
 
     def is_data_loading(self) -> bool:
         """后台加载线程是否真在跑 —— 只有这段时间旧 loader 会被换掉。
@@ -2868,37 +2615,13 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         )
 
     def _update_title(self, file_path: str = ""):
-        """标题只承载三件事：当前文件名、软件名、版本号。"""
-        file_name = os.path.basename(file_path) if file_path else ""
-        if file_name:
-            self.setWindowTitle(f"{file_name} - {self.defaultTitle}")
-        else:
-            self.setWindowTitle(self.defaultTitle)
+        update_title_for(self, file_path)
 
     def update_file_status(
         self, file_path: str, row_count: int, channel_count: int, elapsed_s: float
     ):
-        """加载收尾：刷新标题与左/中两段。
-
-        行数与耗时不进常驻段（对绘图不可执行），只留在日志与左段抽屉里。
-        耗时得存一份（``_last_load_elapsed``）：它是加载链路算出来的量，
-        loader 里没有，抽屉打开时才要用的话已经拿不到了。
-
-        MDF 的行数是"最大通道组的声明记录数"（cycles_nr 取 max），口径与
-        CSV/Excel 的实际行数不同，因此不在界面上冒充"N 行"。
-        """
-        self._update_title(file_path)
-        suffix = os.path.splitext(file_path)[1].lstrip(".").lower() or "?"
-        self._file_segment.setText(f"{suffix}文件 · {channel_count} 个变量")
-        self._file_segment.setToolTip(os.path.abspath(file_path))
-        self._last_load_elapsed = elapsed_s
-        self._update_axis_segment()
-        self._logger.info(
-            "加载完成: %s（%d 行 / %d 变量 / 耗时 %.2fs）",
-            os.path.basename(file_path),
-            row_count,
-            channel_count,
-            elapsed_s,
+        self.status_bar_controller.update_file_status(
+            file_path, row_count, channel_count, elapsed_s
         )
 
     def _axis_segment_text(
@@ -2907,156 +2630,30 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         offset: float,
         always_show_correction: bool = False,
     ) -> str:
-        """按**给定**的 factor/offset 算出 x 轴段该显示什么。
-
-        单独一层是给抽屉的预览行用的：预览必须在不动 ``self.factor`` 的前提
-        下算出"改完会长什么样"，两处共用一套文案才不会预览一个说法、落地
-        另一个说法。
-
-        常态只报轴身份：没修正过时那串系数是恒等的 1 / 反推出来的采样率，
-        读它不如去读抽屉。只有真的修正过，才把**生效**的比例系数与偏移量摆
-        出来 —— 这一句要回答的是"现在横轴被折成了什么"，所以系数与偏移同时
-        给出，只改其一也两句都给，避免同一位置文案长度随改动类型抖动。
-
-        ``always_show_correction`` 给抽屉的预览行用（作者定）：状态栏是常驻段，
-        默认值写出来是噪音；抽屉是正在编辑基准的地方，``系数 1 / 偏移 0`` 本身
-        就是"我还没改"的确认，空着反而像这里没数据。两处仍共用同一套格式，
-        非默认时两句话**逐字相同**。
-        """
-        loader = getattr(self, "loader", None)
-        axis_label = (getattr(loader, "time_axis_label", "") or "Index") if loader else "Index"
-        factor = factor or 1.0
-        corrected = (
-            always_show_correction
-            or abs(factor - self._factor_default) > 1e-12
-            or abs(offset) > 1e-12
-        )
-        if not corrected:
-            return f"x轴：{axis_label}"
-        return f"x轴：{axis_label}（比例系数:{factor:g}, 偏移量:{offset:g}）"
+        return axis_segment_text_for(self, factor, offset, always_show_correction)
 
     def _update_axis_segment(self):
-        """x 轴段：轴身份取自 loader，被修正过时补上生效的系数与偏移。
-
-        轴标题被 DEFAULT_SHOW_X_AXIS_LABEL=False 关掉了，这一段是全软件唯一
-        能看出"横轴是时间还是样本序号、时间基准是多少"的地方。
-        """
-        loader = getattr(self, "loader", None)
-        if loader is None:
-            self._axis_segment.hide()
-            self._segment_separator.hide()
-            return
-
-        text = self._axis_segment_text(self.factor, self.offset)
-        if getattr(self, "_x_axis_locked", False):
-            text += " · 已锁定"
-        self._axis_segment.setText(text)
-        self._apply_axis_segment_lock_style()
-        self._segment_separator.show()
-        self._axis_segment.show()
-        self._apply_can_segment_fit()
+        self.status_bar_controller.update_axis_segment()
 
     def _apply_axis_segment_lock_style(self) -> None:
-        """L3：锁定时段文字钴蓝加粗，解锁还原默认色/字重。
-
-        色走 palette(WindowText)、字重走 QFont —— 与抽屉 manual_check 同一
-        套路：给 QLabel 上 QSS 会被 QStyleSheetStyle 接管、退出平台绘制。
-        钴蓝取曲线首色同源（DEFAULT_CURVE_COLOR），不是 theme.ACCENT。
-        """
-        seg = self._axis_segment
-        locked = getattr(self, "_x_axis_locked", False)
-        pal = seg.palette()
-        pal.setColor(
-            QPalette.ColorRole.WindowText,
-            QColor(DEFAULT_CURVE_COLOR) if locked else self._axis_segment_default_color,
-        )
-        seg.setPalette(pal)
-        font = seg.font()
-        font.setBold(locked)
-        seg.setFont(font)
+        self.status_bar_controller.apply_axis_segment_lock_style()
 
     def _update_can_segment(self, text: str, tip: str = "") -> None:
-        """CAN 段：文案与 tooltip 由 file_loader_manager 写（三态见 §6.3）。
-
-        非 BLF 数据源或未加载时传空串即整段收纳（含自己的竖线）；空串把
-        控件文案一并清掉，避免换回 BLF 前留着上一份数据的旧文案 —— 段的
-        宽度判据（``_can_segment_text``）与控件文案同进同出，不各说各话。
-        """
-        self._can_segment_text = text
-        self._can_segment.setToolTip(tip)
-        if not text:
-            self._can_segment.setText("")
-            self._can_segment.hide()
-            self._can_segment_separator.hide()
-            return
-        self._can_segment.setText(text)
-        self._can_segment_separator.show()
-        self._can_segment.show()
-        self._apply_can_segment_fit()
+        self.status_bar_controller.update_can_segment(text, tip)
 
     def _apply_can_segment_fit(self) -> None:
-        """窄窗口下收纳 CAN 段：宽度不够时隐藏，腾给消息区。
-
-        判据用「各项 sizeHint 显式求和」而不是 ``status_bar.sizeHint()``：
-        后者随 CAN 段自身的显隐变化，隐藏后 bar 变窄 → 一放开就又够宽 →
-        显隐来回抖动。求和里**始终计入** CAN 段与竖线（不按当前可见性），
-        阈值就成了一个与显隐无关的常数，同一宽度下决策稳定。
-
-        由三处触发：段文案更新、x 轴段显隐、消息区显隐（消息与 CAN 段争
-        同一行的空间），以及状态栏 resize（eventFilter）。消息文字已被
-        ``_status_elided`` 按窗口宽度截过，这里的 ``sizeHint`` 即真实占宽。
-        """
-        if not getattr(self, "_can_segment_text", ""):
-            return
-        status_bar = self.statusBar()
-        if status_bar is None:
-            return  # _load_window_context 的 resize 早于状态栏构建
-        needed = (
-            self._file_segment.sizeHint().width()
-            + self._can_segment.sizeHint().width()
-            + self._message_label.sizeHint().width()
-            + self._log_segment.sizeHint().width()
-            + CAN_SEGMENT_RESERVE
-        )
-        if not self._axis_segment.isHidden():
-            needed += self._axis_segment.sizeHint().width()
-        crowded = status_bar.width() < needed
-        self._can_segment.setVisible(not crowded)
-        self._can_segment_separator.setVisible(not crowded)
+        ctrl = getattr(self, "status_bar_controller", None)
+        if ctrl is not None:
+            ctrl.apply_can_segment_fit()
 
     def begin_load_feedback(self, file_path: str):
-        self._status_busy = True
-        self.sync_action_buttons()
-        self._loading_path = file_path
-        self._load_elapsed_started = time.monotonic()
-        self._message_hide_timer.stop()
-        # 抽屉里的路径/大小/基准属于旧 loader，加载一开始就会被换掉；留着它
-        # 等于让用户对着正在失效的快照抄数据
-        self._close_status_drawers()
-        self._broadcast(f"正在加载 {os.path.basename(file_path)} … 0s")
-        self._load_elapsed_timer.start()
-        self._set_busy_cursor(True)
+        self.status_bar_controller.begin_load_feedback(file_path)
 
     def _tick_load_elapsed(self):
-        """秒表只回答"还在干活吗"，不假装知道剩余百分比。"""
-        if not self._status_busy:
-            self._load_elapsed_timer.stop()
-            return
-        elapsed = int(time.monotonic() - self._load_elapsed_started)
-        name = os.path.basename(self._loading_path or "")
-        self._message_text = f"正在加载 {name} … {elapsed}s"
-        self._message_label.setText(self._status_elided(self._message_text))
+        self.status_bar_controller.tick_load_elapsed()
 
     def end_load_feedback(self, hint: str = "", level: str = "info"):
-        self._status_busy = False
-        self.sync_action_buttons()
-        self._load_elapsed_timer.stop()
-        self._set_busy_cursor(False)
-        if hint:
-            self._broadcast(hint, level=level)
-        else:
-            self._message_hide_timer.stop()
-            self.clear_status_message()
+        self.status_bar_controller.end_load_feedback(hint, level)
 
     def _init_managers(self):
         from src.ui.file_loader_manager import FileLoaderManager
@@ -3505,39 +3102,10 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         self._check_and_apply_template(template, template_id, template.metadata.name)
 
     def _announce_applied(self, label: str, ratio: float, unmatched, remapped: int = 0, demoted: int = 0) -> None:
-        """套用一套通道映射之后的播报，三条路径共用（正常套用 / 强制套用 /
-        加载后自动恢复）。
-
-        缺变量就意味着图上有注定空着的格子，所以按 warn（8s）而不是 info
-        （5s）：87% 与 100% 在图上看不出差别，只有这一句能告诉人是少了几条
-        曲线，而它 5 秒就收走等于没说。
-
-        身份匹配 D5：自动重映射 N>0 时同规格追加"（自动重映射 N 条）"；
-        M-1 方案乙：身份矛盾降占位 N>0 时追加"（N 条身份矛盾降占位）"并
-        按 warn。逐条明细进 logger.info/warning（引擎侧），不进播报正文。
-        remapped=demoted=0 时文案与既有精确断言逐字一致。
-        """
-        text = f"{label} · 匹配 {ratio:.0%}"
-        if unmatched:
-            text += f"（{len(unmatched)} 个变量缺失）"
-        if remapped > 0:
-            text += f"（自动重映射 {remapped} 条）"
-        if demoted > 0:
-            text += f"（{demoted} 条身份矛盾降占位）"
-        if unmatched or demoted > 0:
-            self._broadcast(text, level="warn")
-        else:
-            self._broadcast(text)
+        announce_applied_for(self, label, ratio, unmatched, remapped, demoted)
 
     def _announce_cleared_plots(self, label: str, curves: int) -> None:
-        """清除绘图之后的播报，三条入口共用（顶部当前页 / 右键子图 / 双击中键子图）。
-
-        只在真有曲线被清掉时出声 —— 清一遍本来就没曲线的子图，屏上什么都没变，
-        不该占消息区（这条守卫顺带保证文案里的数目 ≥1）。
-        """
-        if curves <= 0:
-            return
-        self._broadcast(f"{label} · {curves} 条曲线")
+        announce_cleared_plots_for(self, label, curves)
 
     def _check_and_apply_template(self, template, template_id: str, name: str):
         from src.core.plot_config import PlotSessionConfig
@@ -3828,8 +3396,7 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
                 )
 
     def _show_status_message(self, message: str):
-        """一次性动作的全局反馈（状态栏右区播报，按级别自动回收）。"""
-        self._broadcast(message)
+        show_status_message_for(self, message)
 
     # ------------------------------------------------------------------
     # 撤销 / 重做（需求 v0.7 §5.2 / §5.5）

@@ -96,6 +96,14 @@ def test_r16_main_window_state_in_hiddenimports():
     )
 
 
+def test_r16_status_bar_controller_in_hiddenimports():
+    """R-16③：抽出的状态栏控制器必须点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    assert "src.ui.status_bar_controller" in hidden, (
+        "spec 的 hiddenimports 漏了 src.ui.status_bar_controller"
+    )
+
+
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in spec_excludes(SPEC)

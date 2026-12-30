@@ -134,6 +134,7 @@ a = Analysis(
         "src.ui.main_window_base_manager",
         "src.ui.main_window",
         "src.ui.main_window_state",
+        "src.ui.status_bar_controller",
         "src.ui.file_loader_manager",
         "src.ui.layout_manager",
         "src.ui.splash_screen",
