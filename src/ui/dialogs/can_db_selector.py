@@ -712,7 +712,14 @@ class CanDatabaseSelectorDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(6)
         layout.setContentsMargins(12, 12, 12, 12)
+        self._build_header_and_notice(layout)
+        self._build_pool_toolbar(layout)
+        self._build_pool_table(layout)
+        self._build_recommend_section(layout)
+        self._build_bind_section(layout)
+        self._build_footer(layout)
 
+    def _build_header_and_notice(self, layout: QVBoxLayout) -> None:
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
         self.subtitle = ElidedLabel(self._subtitle_text(), self)
@@ -740,6 +747,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self.notice.setVisible(False)
         layout.addWidget(self.notice)
 
+    def _build_pool_toolbar(self, layout: QVBoxLayout) -> None:
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
         self.add_btn = QPushButton("＋ 添加文件…")
@@ -770,6 +778,7 @@ class CanDatabaseSelectorDialog(QDialog):
         toolbar.addWidget(pool_hint)
         layout.addLayout(toolbar)
 
+    def _build_pool_table(self, layout: QVBoxLayout) -> None:
         self.table = _PoolTable(self)
         self.table.setColumnCount(len(_COLUMNS))
         self.table.setHorizontalHeaderLabels(list(_COLUMNS))
@@ -805,6 +814,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self.table.itemChanged.connect(self._on_note_changed)
         layout.addWidget(self.table, 1)
 
+    def _build_recommend_section(self, layout: QVBoxLayout) -> None:
         # ---- 推荐区（贪心集合覆盖）--------------------------------------
         # 独立于通道绑定面板：推荐是「用哪几个库」的结论，不是绑定细节。
         # 没有推荐时整块收起，不占常驻纵向空间。
@@ -849,6 +859,7 @@ class CanDatabaseSelectorDialog(QDialog):
         self.recommend_box.setVisible(False)
         layout.addWidget(self.recommend_box)
 
+    def _build_bind_section(self, layout: QVBoxLayout) -> None:
         # ---- 通道绑定区块（自绘标题，默认折叠）---------------------------
         self.bind_box = _BindSection(self)
         self.bind_box.toggled.connect(self._toggle_content)
@@ -912,6 +923,7 @@ class CanDatabaseSelectorDialog(QDialog):
         bind_layout.addWidget(self.bind_hint)
         layout.addWidget(self.bind_box)
 
+    def _build_footer(self, layout: QVBoxLayout) -> None:
         self.button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel
         )

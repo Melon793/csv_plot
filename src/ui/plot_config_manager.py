@@ -11,6 +11,7 @@ from src.core.plot_config import (
     PlotSessionConfig,
     PlotConfig,
     PlotPageConfig,
+    count_valid_page_targets,
 )
 from src.core.template_models import PlotTemplate
 from src.core.logger import get_logger
@@ -421,34 +422,8 @@ class PlotConfigManager(QObject):
                 )
                 return False
 
-            for page, page_config in zip(pages, page_cfgs):
-                rows = min(
-                    max(1, int(page_config.layout_rows)),
-                    max(1, getattr(page, "rows_max", page.rows_current)),
-                )
-                cols = min(
-                    max(1, int(page_config.layout_cols)),
-                    max(1, getattr(page, "cols_max", page.cols_current)),
-                )
-                stride = max(page.grid_cols, cols)
-                valid_targets = 0
-                for index, plot_config in enumerate(page_config.plots):
-                    if (
-                        plot_config.cell_row is not None
-                        and plot_config.cell_col is not None
-                    ):
-                        row, col = plot_config.cell_row, plot_config.cell_col
-                        valid = 0 <= row < rows and 0 <= col < cols and col < stride
-                    else:
-                        cell = plot_config.cell_index
-                        if cell is None:
-                            cell = index
-                        row, col = divmod(cell, stride)
-                        valid = cell >= 0 and row < rows and col < cols
-                    valid_targets += int(valid)
-                if page_config.plots and not valid_targets:
-                    logger.warning("模板页面 %s 的所有目标格均越界，取消套用", page_config.title)
-                    return False
+            if not self._validate_all_pages_targets(pages, page_cfgs):
+                return False
 
             from src.ui.plot_add_coordinator import cancel_pending_for_all_plots
 
@@ -459,157 +434,17 @@ class PlotConfigManager(QObject):
             total_plots = 0
 
             for page, page_config in zip(pages, page_cfgs):
-                # 模板 = 整套替换曲线：所有页先置一次性懒对齐标志。
-                # 目标页正常激活时数据域对齐优先（下方 activate_page 后清空
-                # 本次切页可能写入的跟随范围）；其他隐藏页保留此标志作为首次
-                # 激活兜底，并在有效跟随范围内先对齐、再重放跟随 X。
-                page._range_dirty = True
-                self._apply_page_title(main_window, page, page_config.title)
+                applied, total = self._apply_single_page_plots(
+                    main_window, page, page_config, is_current=page is current
+                )
+                applied_count += applied
+                total_plots += total
 
-                factors = {
-                    int(row): int(value)
-                    for row, value in (page_config.row_height_factors or {}).items()
-                }
-                if factors:
-                    page.row_height_factors = factors
-                page.apply_visibility(page_config.layout_rows, page_config.layout_cols)
-
-                # 模板 = 完整还原：页内未列出的可见格子也要清掉旧曲线与旧占位
-                visible_containers = page.visible_containers()
-                scene = page is current
-                for container in visible_containers:
-                    if scene:
-                        container.plot_widget.clear_plot_item(clear_invalid=True)
-                    else:
-                        with self._quiet_cursor_signals(container.plot_widget):
-                            container.plot_widget.clear_plot_item(clear_invalid=True)
-
-                for index, plot_config in enumerate(page_config.plots):
-                    total_plots += 1
-                    # P1-L：优先按 cell_index 落位（导出端记录的真实格子索引）；
-                    # 旧档无该字段（None）时回退 enumerate 对位（旧行为，零回归）
-                    cell = plot_config.cell_index
-                    # P1-7（第 5 轮）：row/col 与 stride 无关，优先按目标页
-                    # built stride 换算，修复跨会话/缩列后的错位与越界丢弃
-                    if (
-                        plot_config.cell_row is not None
-                        and plot_config.cell_col is not None
-                    ):
-                        # 评审 B2：目标机容量钳制（cols_max < 模板列数）时
-                        # col 可能 ≥ grid_cols，直接换算会回绕到下一行错位
-                        # 覆盖；越界显式跳过（row 越界由下方 cell 校验兜底）
-                        if (
-                            plot_config.cell_row < 0
-                            or plot_config.cell_col < 0
-                            or plot_config.cell_col >= page.grid_cols
-                        ):
-                            logger.warning(
-                                "Plot[%d] cell_row/col=%s/%s 超出目标页网格，跳过",
-                                index, plot_config.cell_row, plot_config.cell_col,
-                            )
-                            continue
-                        cell = (
-                            plot_config.cell_row * page.grid_cols
-                            + plot_config.cell_col
-                        )
-                    if cell is not None:
-                        if (
-                            cell < 0
-                            or cell >= len(page.plot_widgets)
-                            or not page.cell_visible(cell)
-                        ):
-                            logger.warning(
-                                "Plot[%d] cell_index=%s 超出页面可见格子，跳过",
-                                index, cell,
-                            )
-                            continue
-                        container = page.plot_widgets[cell]
-                    else:
-                        if index >= len(visible_containers):
-                            logger.warning("Plot[%d] 超出页面可见格子，跳过", index)
-                            continue
-                        container = visible_containers[index]
-                    plot_widget = container.plot_widget
-                    if self._apply_plot_config(
-                        plot_widget, plot_config, main_window, index, scene=scene
-                    ):
-                        applied_count += 1
-
-            # 全局时间基准：所有页都要重算数据层，隐藏页由 scene=False 分级
-            main_window.factor = config.time_factor
-            main_window.offset = config.time_offset
-            # 状态栏 x 轴段是缓存文案，只在加载收尾/抽屉应用时重算；模板与
-            # auto-save 套用同样改了全局基准，必须同规格补刷，否则抽屉
-            # 现读 mw.factor 显示 0.1、底部还停在"x轴：Index"
-            self._refresh_axis_segment(main_window)
-
-            needs_time_recompute = (
-                config.time_factor != 1.0 or config.time_offset != 0.0
+            self._sync_global_time_correction(
+                main_window, pages, config, current_page=current
             )
-            if not needs_time_recompute:
-                # 模板/auto-save 恢复默认基准时也要校正：新建页可能在建图时
-                # 继承了旧 factor，而原先只按“模板值是否非默认”决定是否重算，
-                # 会把整场恢复停在旧基准（曲线 X 与 mw.factor 不一致）。
-                for page in pages:
-                    for container in page.plot_widgets:
-                        widget = getattr(container, "plot_widget", None)
-                        if widget is None:
-                            continue
-                        if (
-                            abs(
-                                float(getattr(widget, "factor", config.time_factor))
-                                - config.time_factor
-                            ) > 1e-12
-                            or abs(
-                                float(getattr(widget, "offset", config.time_offset))
-                                - config.time_offset
-                            ) > 1e-12
-                        ):
-                            needs_time_recompute = True
-                            break
-                    if needs_time_recompute:
-                        break
 
-            if needs_time_recompute:
-                for page in pages:
-                    is_current = page is current
-                    for container in page.plot_widgets:
-                        container.plot_widget.update_time_correction(
-                            config.time_factor,
-                            config.time_offset,
-                            scene=is_current,
-                            sync_min_xrange=False,
-                        )
-                # 全部页的局部密度都刷新后统一汇总一次；目标页的 limits
-                # 由随后 activate_page 的场景恢复按新全局密度重写。
-                cursor_sync = getattr(main_window, "cursor_sync_manager", None)
-                if cursor_sync is not None:
-                    cursor_sync._sync_min_xrange()
-
-            target = pages[min(max(config.active_page, 0), len(pages) - 1)]
-            main_window.activate_page(target)
-            # 模板目标页优先数据域对齐：清空本次切页可能写入的跟随范围与
-            # 可用性标志。activate_page 通过 0ms 定时器异步执行 _post_activation
-            # （P1-J 同样依赖该契约），同步清空后目标页激活时只会对齐数据域。
-            target.saved_x_range = None
-            target._follow_x_range_usable = False
-
-            # 可选视图态：缺省保留当前值，不覆盖。放在激活之后，
-            # set_cursor_mode / toggle_mark_region 的参考视图才是目标页。
-            if config.cursor_mode is not None:
-                main_window.cursor_mode = config.cursor_mode
-                cursor_sync = getattr(main_window, "cursor_sync_manager", None)
-                if cursor_sync is not None:
-                    cursor_sync.set_cursor_mode(config.cursor_mode)
-            if config.saved_mark_range:
-                # 区间在保存时存在 ⇒ 当时标记区是开着的，恢复时一并打开。
-                # P1-J：不能在这里同步 toggle——activate_page 只排了 0ms 定时器，
-                # 此刻视图还是套用前的旧视野，toggle_mark_region 会把落在旧视野外
-                # 的模板区间钳成旧视野中间 1/3，对齐后钳制值又经 restore_mark_regions
-                # 回写全局，模板区间永久丢失。改为挂 pending 标志，由
-                # _post_activation 在 _range_dirty 对齐之后消费。
-                main_window.saved_mark_range = tuple(config.saved_mark_range)
-                main_window._pending_mark_region_restore = True
+            self._activate_and_restore_view_state(main_window, pages, config)
 
             logger.info(
                 "已成功应用 %d/%d 个 Plot 配置（%d 页）",
@@ -619,6 +454,193 @@ class PlotConfigManager(QObject):
         except Exception as e:
             logger.error("❌ 应用配置失败: %s", e, exc_info=True)
             return False
+
+    @staticmethod
+    def _validate_all_pages_targets(pages, page_cfgs) -> bool:
+        """逐页核对目标格覆盖：非空页目标格全越界即记日志并返回 False。"""
+        for page, page_config in zip(pages, page_cfgs):
+            rows = min(
+                max(1, int(page_config.layout_rows)),
+                max(1, getattr(page, "rows_max", page.rows_current)),
+            )
+            cols = min(
+                max(1, int(page_config.layout_cols)),
+                max(1, getattr(page, "cols_max", page.cols_current)),
+            )
+            stride = max(page.grid_cols, cols)
+            valid_targets = count_valid_page_targets(
+                page_config, rows=rows, cols=cols, stride=stride
+            )
+            if page_config.plots and not valid_targets:
+                logger.warning("模板页面 %s 的所有目标格均越界，取消套用", page_config.title)
+                return False
+        return True
+
+    def _apply_single_page_plots(
+        self, main_window, page, page_config, *, is_current: bool
+    ) -> tuple[int, int]:
+        """应用单页配置，返回 (成功套用数, 配置中 plot 总数)。"""
+        applied_count = 0
+        total_plots = 0
+        # 模板 = 整套替换曲线：所有页先置一次性懒对齐标志。
+        # 目标页正常激活时数据域对齐优先（下方 activate_page 后清空
+        # 本次切页可能写入的跟随范围）；其他隐藏页保留此标志作为首次
+        # 激活兜底，并在有效跟随范围内先对齐、再重放跟随 X。
+        page._range_dirty = True
+        self._apply_page_title(main_window, page, page_config.title)
+
+        factors = {
+            int(row): int(value)
+            for row, value in (page_config.row_height_factors or {}).items()
+        }
+        if factors:
+            page.row_height_factors = factors
+        page.apply_visibility(page_config.layout_rows, page_config.layout_cols)
+
+        # 模板 = 完整还原：页内未列出的可见格子也要清掉旧曲线与旧占位
+        visible_containers = page.visible_containers()
+        scene = is_current
+        for container in visible_containers:
+            if scene:
+                container.plot_widget.clear_plot_item(clear_invalid=True)
+            else:
+                with self._quiet_cursor_signals(container.plot_widget):
+                    container.plot_widget.clear_plot_item(clear_invalid=True)
+
+        for index, plot_config in enumerate(page_config.plots):
+            total_plots += 1
+            # P1-L：优先按 cell_index 落位（导出端记录的真实格子索引）；
+            # 旧档无该字段（None）时回退 enumerate 对位（旧行为，零回归）
+            cell = plot_config.cell_index
+            # P1-7（第 5 轮）：row/col 与 stride 无关，优先按目标页
+            # built stride 换算，修复跨会话/缩列后的错位与越界丢弃
+            if (
+                plot_config.cell_row is not None
+                and plot_config.cell_col is not None
+            ):
+                # 评审 B2：目标机容量钳制（cols_max < 模板列数）时
+                # col 可能 ≥ grid_cols，直接换算会回绕到下一行错位
+                # 覆盖；越界显式跳过（row 越界由下方 cell 校验兜底）
+                if (
+                    plot_config.cell_row < 0
+                    or plot_config.cell_col < 0
+                    or plot_config.cell_col >= page.grid_cols
+                ):
+                    logger.warning(
+                        "Plot[%d] cell_row/col=%s/%s 超出目标页网格，跳过",
+                        index, plot_config.cell_row, plot_config.cell_col,
+                    )
+                    continue
+                cell = (
+                    plot_config.cell_row * page.grid_cols
+                    + plot_config.cell_col
+                )
+            if cell is not None:
+                if (
+                    cell < 0
+                    or cell >= len(page.plot_widgets)
+                    or not page.cell_visible(cell)
+                ):
+                    logger.warning(
+                        "Plot[%d] cell_index=%s 超出页面可见格子，跳过",
+                        index, cell,
+                    )
+                    continue
+                container = page.plot_widgets[cell]
+            else:
+                if index >= len(visible_containers):
+                    logger.warning("Plot[%d] 超出页面可见格子，跳过", index)
+                    continue
+                container = visible_containers[index]
+            plot_widget = container.plot_widget
+            if self._apply_plot_config(
+                plot_widget, plot_config, main_window, index, scene=scene
+            ):
+                applied_count += 1
+        return applied_count, total_plots
+
+    def _sync_global_time_correction(
+        self, main_window, pages, config, *, current_page
+    ) -> None:
+        """写入全局时间基准并重算所有页（隐藏页由 scene=False 分级）。"""
+        # 全局时间基准：所有页都要重算数据层，隐藏页由 scene=False 分级
+        main_window.factor = config.time_factor
+        main_window.offset = config.time_offset
+        # 状态栏 x 轴段是缓存文案，只在加载收尾/抽屉应用时重算；模板与
+        # auto-save 套用同样改了全局基准，必须同规格补刷，否则抽屉
+        # 现读 mw.factor 显示 0.1、底部还停在"x轴：Index"
+        self._refresh_axis_segment(main_window)
+
+        needs_time_recompute = (
+            config.time_factor != 1.0 or config.time_offset != 0.0
+        )
+        if not needs_time_recompute:
+            # 模板/auto-save 恢复默认基准时也要校正：新建页可能在建图时
+            # 继承了旧 factor，而原先只按“模板值是否非默认”决定是否重算，
+            # 会把整场恢复停在旧基准（曲线 X 与 mw.factor 不一致）。
+            for page in pages:
+                for container in page.plot_widgets:
+                    widget = getattr(container, "plot_widget", None)
+                    if widget is None:
+                        continue
+                    if (
+                        abs(
+                            float(getattr(widget, "factor", config.time_factor))
+                            - config.time_factor
+                        ) > 1e-12
+                        or abs(
+                            float(getattr(widget, "offset", config.time_offset))
+                            - config.time_offset
+                        ) > 1e-12
+                    ):
+                        needs_time_recompute = True
+                        break
+                if needs_time_recompute:
+                    break
+
+        if needs_time_recompute:
+            for page in pages:
+                is_current = page is current_page
+                for container in page.plot_widgets:
+                    container.plot_widget.update_time_correction(
+                        config.time_factor,
+                        config.time_offset,
+                        scene=is_current,
+                        sync_min_xrange=False,
+                    )
+            # 全部页的局部密度都刷新后统一汇总一次；目标页的 limits
+            # 由随后 activate_page 的场景恢复按新全局密度重写。
+            cursor_sync = getattr(main_window, "cursor_sync_manager", None)
+            if cursor_sync is not None:
+                cursor_sync._sync_min_xrange()
+
+    @staticmethod
+    def _activate_and_restore_view_state(main_window, pages, config) -> None:
+        """激活目标页并恢复可选视图态（缺省保留当前值，不覆盖）。"""
+        target = pages[min(max(config.active_page, 0), len(pages) - 1)]
+        main_window.activate_page(target)
+        # 模板目标页优先数据域对齐：清空本次切页可能写入的跟随范围与
+        # 可用性标志。activate_page 通过 0ms 定时器异步执行 _post_activation
+        # （P1-J 同样依赖该契约），同步清空后目标页激活时只会对齐数据域。
+        target.saved_x_range = None
+        target._follow_x_range_usable = False
+
+        # 可选视图态：缺省保留当前值，不覆盖。放在激活之后，
+        # set_cursor_mode / toggle_mark_region 的参考视图才是目标页。
+        if config.cursor_mode is not None:
+            main_window.cursor_mode = config.cursor_mode
+            cursor_sync = getattr(main_window, "cursor_sync_manager", None)
+            if cursor_sync is not None:
+                cursor_sync.set_cursor_mode(config.cursor_mode)
+        if config.saved_mark_range:
+            # 区间在保存时存在 ⇒ 当时标记区是开着的，恢复时一并打开。
+            # P1-J：不能在这里同步 toggle——activate_page 只排了 0ms 定时器，
+            # 此刻视图还是套用前的旧视野，toggle_mark_region 会把落在旧视野外
+            # 的模板区间钳成旧视野中间 1/3，对齐后钳制值又经 restore_mark_regions
+            # 回写全局，模板区间永久丢失。改为挂 pending 标志，由
+            # _post_activation 在 _range_dirty 对齐之后消费。
+            main_window.saved_mark_range = tuple(config.saved_mark_range)
+            main_window._pending_mark_region_restore = True
 
     @staticmethod
     def _refresh_axis_segment(main_window) -> None:

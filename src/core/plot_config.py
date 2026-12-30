@@ -481,6 +481,27 @@ class PlotSessionConfig:
         )
 
 
+def count_valid_page_targets(
+    page_config: PlotPageConfig, *, rows: int, cols: int, stride: int
+) -> int:
+    """统计页面配置中落在目标网格可见范围内的 plot 数量（纯函数）。"""
+    if rows < 1 or cols < 1 or stride < 1:
+        return 0
+    valid_targets = 0
+    for index, plot_config in enumerate(page_config.plots):
+        if plot_config.cell_row is not None and plot_config.cell_col is not None:
+            row, col = plot_config.cell_row, plot_config.cell_col
+            valid = 0 <= row < rows and 0 <= col < cols and col < stride
+        else:
+            cell = plot_config.cell_index
+            if cell is None:
+                cell = index
+            row, col = divmod(cell, stride)
+            valid = cell >= 0 and row < rows and col < cols
+        valid_targets += int(valid)
+    return valid_targets
+
+
 # 异常定义
 class TemplateError(Exception):
     """模板相关异常基类"""

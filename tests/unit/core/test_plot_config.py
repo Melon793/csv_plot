@@ -13,6 +13,7 @@ from src.core.plot_config import (
     TemplateNotFoundError,
     TemplateStorageError,
     TemplateValidationError,
+    count_valid_page_targets,
 )
 
 
@@ -291,3 +292,73 @@ class TestMalformedConfigTolerance:
             PlotSessionConfig.from_dict({"layout_rows": "abc", "plots": []})
         # null 键存在时 or 1 兜底（与页级同口径）
         assert PlotSessionConfig.from_dict({"layout_rows": None}).layout_rows == 1
+
+
+class TestCountValidPageTargets:
+    """纯函数 count_valid_page_targets：套用端「全越界取消」判定的同源实现。"""
+
+    @staticmethod
+    def _page(*plots: PlotConfig) -> PlotPageConfig:
+        return PlotPageConfig(
+            title="图 1", layout_rows=1, layout_cols=1, plots=list(plots)
+        )
+
+    def test_row_col_valid_and_boundaries(self):
+        page = self._page(
+            PlotConfig(cell_row=0, cell_col=0),  # 合法
+            PlotConfig(cell_row=1, cell_col=1),  # 右下角合法
+            PlotConfig(cell_row=-1, cell_col=0),  # 行负值
+            PlotConfig(cell_row=0, cell_col=-1),  # 列负值
+            PlotConfig(cell_row=2, cell_col=0),  # row >= rows
+            PlotConfig(cell_row=0, cell_col=2),  # col >= cols
+        )
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=2) == 2
+
+    def test_row_col_beyond_stride_rejected(self):
+        page = self._page(PlotConfig(cell_row=0, cell_col=1))
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=1) == 0
+
+    def test_cell_index_explicit_valid(self):
+        page = self._page(PlotConfig(cell_index=3))
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=2) == 1
+
+    def test_cell_index_negative_rejected(self):
+        page = self._page(PlotConfig(cell_index=-1))
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=2) == 0
+
+    def test_cell_index_row_overflow_rejected(self):
+        # cell=4 按 stride=2 换算 -> row=2 >= rows
+        page = self._page(PlotConfig(cell_index=4))
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=2) == 0
+
+    def test_cell_index_col_overflow_rejected(self):
+        # cell=2 按 stride=3 换算 -> (0, 2)，col=2 >= cols
+        page = self._page(PlotConfig(cell_index=2))
+        assert count_valid_page_targets(page, rows=2, cols=2, stride=3) == 0
+
+    def test_cell_index_none_falls_back_to_enumerate(self):
+        page = self._page(PlotConfig(), PlotConfig())
+        assert count_valid_page_targets(page, rows=1, cols=2, stride=2) == 2
+        # 回退索引 1 换算 (1, 0) 超出 rows=1，仅索引 0 合法
+        assert count_valid_page_targets(page, rows=1, cols=1, stride=1) == 1
+
+    def test_mixed_valid_and_invalid(self):
+        page = self._page(
+            PlotConfig(cell_index=0),
+            PlotConfig(cell_index=99),
+            PlotConfig(cell_row=1, cell_col=-1),
+            PlotConfig(cell_index=1),
+        )
+        assert count_valid_page_targets(page, rows=1, cols=2, stride=2) == 2
+
+    def test_empty_plots_returns_zero(self):
+        assert count_valid_page_targets(self._page(), rows=2, cols=2, stride=2) == 0
+
+    @pytest.mark.parametrize(
+        ("rows", "cols", "stride"),
+        [(0, 2, 2), (2, 0, 2), (2, 2, 0), (-1, 2, 2), (2, -1, 2), (2, 2, -1)],
+    )
+    def test_non_positive_grid_defensive_zero(self, rows, cols, stride):
+        """防御边界：非正网格/步长直接返回 0，不得触发 ZeroDivisionError。"""
+        page = self._page(PlotConfig())
+        assert count_valid_page_targets(page, rows=rows, cols=cols, stride=stride) == 0
