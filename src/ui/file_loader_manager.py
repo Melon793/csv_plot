@@ -182,6 +182,19 @@ def _loader_class(name: str):
 SUPPORTED_EXTENSIONS = SUPPORTED_DATA_EXTENSIONS
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedFileFormat:
+    """一次加载要用的格式参数（`_resolve_file_format` 的返回值）。"""
+
+    sep: str | None
+    desc_rows: int | None
+    has_unit: bool | None
+    encoding: str | None
+    sheet_name: str | None
+    is_blf: bool
+    is_excel: bool
+
+
 @dataclass
 class _ReloadPlotAsset:
     """单个子图在 reload 前的曲线资产与身份快照（R4）。
@@ -1929,6 +1942,238 @@ class FileLoaderManager(MainWindowBaseManager):
                     # _post_reload_ui_refresh 不会运行，必须在此恢复按钮
                     self.mw.reload_btn.setEnabled(True)
 
+    def _resolve_file_format(self, file_path: str, file_ext: str, *, is_reload: bool,
+                             cached_sheet_name: str | None,
+                             fast_loader_cls) -> _ResolvedFileFormat | None:
+        """解析本次加载的格式参数：MDF / BLF / Excel / CSV 四路严格互斥。
+
+        返回 None 表示用户取消或解析失败 —— 弹框与 ``load_btn`` 点亮已在本
+        方法内完成，调用方直接返回 False。
+        """
+        if file_ext in (".mf4", ".mdf", ".dat"):
+            return _ResolvedFileFormat(
+                sep=",", desc_rows=0, has_unit=False, encoding=None,
+                sheet_name=None, is_blf=False, is_excel=False,
+            )
+
+        if file_ext == ".blf":
+            # §5.1：BLF 必须先拿到 CAN 数据库才能导入。拿不到（用户取消）
+            # 就回到导入前状态，**不进入空数据态**。
+            cfg = self._resolve_can_databases(file_path, is_reload=is_reload)
+            if cfg is None:
+                self._cancel_pending_reload(is_reload)
+                return None
+            # 类属性更新时机与下游读取口径保持不变
+            self._blf_can_cfg = cfg
+            return _ResolvedFileFormat(
+                sep=",", desc_rows=0, has_unit=False, encoding=None,
+                sheet_name=None, is_blf=True, is_excel=False,
+            )
+
+        if file_ext in (".xlsx", ".xlsm"):
+            # reload 时复用缓存的 sheet_name，避免重复弹出
+            if is_reload and cached_sheet_name:
+                sheet_name = cached_sheet_name
+            else:
+                from src.ui.dialogs.sheet_selector import SheetSelectorDialog
+                sheet_name = SheetSelectorDialog.pick_sheet(file_path, self.mw)
+                if not sheet_name:
+                    self.mw.load_btn.setEnabled(True)
+                    return None
+
+            # Excel 不需要分隔符/编码检测，desc_rows=None 触发自动检测
+            return _ResolvedFileFormat(
+                sep=",", desc_rows=None, has_unit=None, encoding=None,
+                sheet_name=sheet_name, is_blf=False, is_excel=True,
+            )
+
+        # ---- CSV / 其他：config_dict.json → auto_detect → 最终三值校验 ----
+        delimiter_typ = None
+        desc_rows = None
+        has_unit = None
+        encoding = None
+        config_used = False
+        config_path = self._resolve_config_path("config_dict.json")
+        if config_path is not None and os.path.isfile(config_path):
+            try:
+                config_dict = self.load_dict(config_path)
+                ext_dict = config_dict.get(file_ext[1:], {})
+                cfg_sep = ext_dict.get("sep")
+                cfg_skip = ext_dict.get("skiprows")
+                cfg_has_unit = ext_dict.get("has_unit")
+                if (
+                    cfg_sep is not None
+                    and cfg_skip is not None
+                    and cfg_has_unit is not None
+                ):
+                    delimiter_typ = cfg_sep
+                    desc_rows = int(cfg_skip)
+                    has_unit = bool(cfg_has_unit)
+                    config_used = True
+            except Exception as e:
+                QMessageBox.warning(
+                    self.mw,
+                    "配置文件错误",
+                    f"config_dict.json 读取失败，将使用自动检测方式加载文件。\n\n错误详情: {e}",
+                )
+                logger.warning("config_dict.json 读取失败: %s", e)
+
+        if not config_used:
+            try:
+                fmt = fast_loader_cls.auto_detect(file_path)
+                delimiter_typ = fmt.sep
+                desc_rows = fmt.header_row
+                has_unit = fmt.has_unit
+                encoding = fmt.encoding
+                logger.debug(
+                    "自动检测: sep=%s, header=%d, has_unit=%s, enc=%s",
+                    delimiter_typ, desc_rows, has_unit, encoding,
+                )
+            except AutoDetectError:
+                QMessageBox.critical(
+                    self.mw,
+                    "数据解析失败",
+                    "无法自动识别文件的标题行和分隔符。\n"
+                    "请确认文件格式是否正确。\n"
+                    "支持的分隔符：逗号(,)、分号(;)、制表符(Tab)",
+                )
+                # 调用方（导入按钮 / 拖拽）在进来前已经把 load_btn 灰掉，
+                # 这些「还没上锁就返回」的分支必须自己把它点亮，否则用户
+                # 连下一次导入都点不动
+                self.mw.load_btn.setEnabled(True)
+                return None
+            except OSError as e:
+                # auto_detect 内部要 open(file_path, "rb")：文件在 isfile 校验之后
+                # 被移动/删除/占用（网盘同步、Excel 独占）时抛 OSError。旧实现只
+                # 捕获 AutoDetectError，这个 OSError 会一路逃到 load_csv_file 的
+                # 外层 except，连带把当前已加载的数据清掉。
+                logger.error("自动检测阶段无法读取文件: %s", e, exc_info=True)
+                QMessageBox.critical(
+                    self.mw,
+                    "文件不可读",
+                    f"无法读取文件内容，文件可能已被移动、删除或占用：\n"
+                    f"{file_path}\n\n错误详情: {e}",
+                )
+                self.mw.load_btn.setEnabled(True)
+                return None
+
+        if delimiter_typ is None or desc_rows is None or has_unit is None:
+            QMessageBox.critical(
+                self.mw,
+                "数据解析失败",
+                "无法确定文件的分隔符和标题行位置。\n" "请确认文件格式是否正确。",
+            )
+            self.mw.load_btn.setEnabled(True)
+            return None
+
+        return _ResolvedFileFormat(
+            sep=delimiter_typ,
+            desc_rows=desc_rows,
+            has_unit=has_unit,
+            encoding=encoding,
+            sheet_name=None,
+            is_blf=False,
+            is_excel=False,
+        )
+
+
+    def _run_sync_load(self, file_path: str, fmt: _ResolvedFileFormat, *,
+                       file_size: int, is_reload: bool) -> bool:
+        """同步加载路径（小文件）：try/finally 与成功/失败收尾完整保留。"""
+        delimiter_typ = fmt.sep
+        desc_rows = fmt.desc_rows
+        has_unit = fmt.has_unit
+        encoding = fmt.encoding
+        sheet_name = fmt.sheet_name
+        is_excel_file = fmt.is_excel
+        logger.info("同步加载文件 (%.1f MB)", file_size / 1024 / 1024)
+        try:
+            status = self._load_sync(
+                file_path,
+                desc_rows=desc_rows,
+                sep=delimiter_typ,
+                has_unit=has_unit,
+                encoding=encoding,
+                sheet_name=sheet_name,
+                is_excel=is_excel_file,
+                is_reload=is_reload,
+            )
+        finally:
+            self._end_data_reload()
+        if status:
+            self.set_button_status(
+                self._has_valid_data, asset_actions=True
+            )
+            self.mw.load_btn.setEnabled(True)
+            # 延迟到下一个事件循环，确保 paint 事件先处理，避免 UI 半成品白屏
+            self._schedule_delayed(
+                0,
+                lambda: self._post_load_actions(file_path, is_reload=is_reload),
+            )
+        else:
+            # _load_sync 已经弹过具体错误框；这里只负责把加载期抬起的
+            # 忙等光标 / 秒表 / 6 个分析按钮放平。旧实现只恢复 load/reload，
+            # 结果是失败一次后状态栏永远停在「正在加载 … Ns」、分析按钮
+            # 永久灰掉，只有下一次成功加载才清得掉。
+            self._finish_load_failure(is_reload=is_reload)
+        return False
+
+
+    def _start_async_data_load(self, file_path: str, fmt: _ResolvedFileFormat, *,
+                               file_size: int, is_reload: bool, thread_cls) -> None:
+        """后台加载路径：构造线程/进度框/relay 并启动，start 失败原样抛出。"""
+        delimiter_typ = fmt.sep
+        desc_rows = fmt.desc_rows
+        has_unit = fmt.has_unit
+        encoding = fmt.encoding
+        sheet_name = fmt.sheet_name
+        logger.info("后台加载文件 (%.1f MB)", file_size / 1024 / 1024)
+
+        thread = thread_cls(
+            file_path,
+            desc_rows=desc_rows,
+            sep=delimiter_typ,
+            has_unit=has_unit,
+            encoding=encoding,
+            sheet_name=sheet_name,
+        )
+        # P0-1（第 5 轮）：取消 BLF 后立刻导入大 CSV/MDF/Excel 时，
+        # 被取消的 BLF 线程可能还在跑，mw._thread 是它唯一强引用，
+        # 覆盖前必须收编（与 BLF→BLF 分支同口径）。
+        self._keep_alive_old_thread(thread)
+        self.mw._thread = thread
+
+        # ≥2MB 才弹：小文件同步读，弹一次模态反而比加载本身慢
+        self.mw._progress = QProgressDialog(
+            f"正在加载数据... [{os.path.basename(file_path)}]",
+            None,
+            0, 0,  # min == max → 自动切换为 indeterminate（来回摆动）
+            self.mw
+        )
+        self.mw._progress.setCancelButton(None)
+        self.mw._progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.mw._progress.setAutoClose(True)
+        self.mw._progress.show()
+
+        _load_version = self.mw._data_version
+        relay = _LoaderSignalRelay(
+            self.mw, self, file_path, _load_version, is_reload, blf=False
+        )
+        self.mw._thread.finished.connect(relay.finished)
+        self.mw._thread.error.connect(relay.error)
+        # 跨线程 GC 死锁防护：worker 内一旦发生全量 GC（显式调用或自动分代
+        # 收集），会把主线程的 QObject 包装器拿到 worker 析构，与主线程
+        # 锁序倒置。起跑前先在本线程排空引用环垃圾，使 worker 侧无对象可错。
+        gc.collect()
+        try:
+            self.mw._thread.start()
+        except Exception:
+            # start 失败不会发 terminal 信号，relay 与进度框必须在这里收口，
+            # 不能等一个永远不会到的 finished/error。
+            relay.deleteLater()
+            self._close_load_progress()
+            raise
+
     def _load_file(self, file_path: str, is_reload: bool = False,
                    cached_sheet_name: str | None = None) -> bool:
         # 关窗等待会放行定时器/posted event；所有加载入口最终都经过这里。
@@ -1956,124 +2201,14 @@ class FileLoaderManager(MainWindowBaseManager):
         # 注：撤销栈的清空不在这里做 —— 本函数后续有 CAN 选库弹窗、Excel
         # 选表弹窗等**可取消**交互，用户点取消时数据并未替换。
         # 清栈统一放在 _swap_loader（数据真正被替换的唯一收敛点）。
-        is_mdf_file = file_ext in (".mf4", ".mdf", ".dat")
-        is_blf_file = file_ext == ".blf"
-        is_excel_file = file_ext in (".xlsx", ".xlsm")
-
-        delimiter_typ = None
-        desc_rows = None
-        has_unit = None
-        encoding = None
-        config_used = False
-        sheet_name: str | None = None
-
-        if is_mdf_file:
-            delimiter_typ = ","
-            desc_rows = 0
-            has_unit = False
-            config_used = True
-
-        if is_blf_file:
-            # §5.1：BLF 必须先拿到 CAN 数据库才能导入。拿不到（用户取消）
-            # 就回到导入前状态，**不进入空数据态**。
-            cfg = self._resolve_can_databases(file_path, is_reload=is_reload)
-            if cfg is None:
-                self._cancel_pending_reload(is_reload)
-                return False
-            self._blf_can_cfg = cfg
-            delimiter_typ = ","
-            desc_rows = 0
-            has_unit = False
-            config_used = True
-
-        elif is_excel_file:
-            # reload 时复用缓存的 sheet_name，避免重复弹出
-            if is_reload and cached_sheet_name:
-                sheet_name = cached_sheet_name
-            else:
-                from src.ui.dialogs.sheet_selector import SheetSelectorDialog
-                sheet_name = SheetSelectorDialog.pick_sheet(file_path, self.mw)
-                if not sheet_name:
-                    self.mw.load_btn.setEnabled(True)
-                    return False
-
-            # Excel 不需要分隔符/编码检测，desc_rows=None 触发自动检测
-            delimiter_typ = ","
-            desc_rows = None
-            config_used = True
-
-        if not is_mdf_file and not is_blf_file and not is_excel_file:
-            config_path = self._resolve_config_path("config_dict.json")
-            if config_path is not None and os.path.isfile(config_path):
-                try:
-                    config_dict = self.load_dict(config_path)
-                    ext_dict = config_dict.get(file_ext[1:], {})
-                    cfg_sep = ext_dict.get("sep")
-                    cfg_skip = ext_dict.get("skiprows")
-                    cfg_has_unit = ext_dict.get("has_unit")
-                    if (
-                        cfg_sep is not None
-                        and cfg_skip is not None
-                        and cfg_has_unit is not None
-                    ):
-                        delimiter_typ = cfg_sep
-                        desc_rows = int(cfg_skip)
-                        has_unit = bool(cfg_has_unit)
-                        config_used = True
-                except Exception as e:
-                    QMessageBox.warning(
-                        self.mw,
-                        "配置文件错误",
-                        f"config_dict.json 读取失败，将使用自动检测方式加载文件。\n\n错误详情: {e}",
-                    )
-                    logger.warning("config_dict.json 读取失败: %s", e)
-
-        if not config_used:
-            try:
-                fmt = FastDataLoader.auto_detect(file_path)
-                delimiter_typ = fmt.sep
-                desc_rows = fmt.header_row
-                has_unit = fmt.has_unit
-                encoding = fmt.encoding
-                logger.debug(
-                    "自动检测: sep=%s, header=%d, has_unit=%s, enc=%s",
-                    delimiter_typ, desc_rows, has_unit, encoding,
-                )
-            except AutoDetectError:
-                QMessageBox.critical(
-                    self.mw,
-                    "数据解析失败",
-                    "无法自动识别文件的标题行和分隔符。\n"
-                    "请确认文件格式是否正确。\n"
-                    "支持的分隔符：逗号(,)、分号(;)、制表符(Tab)",
-                )
-                # 调用方（导入按钮 / 拖拽）在进来前已经把 load_btn 灰掉，
-                # 这些「还没上锁就返回」的分支必须自己把它点亮，否则用户
-                # 连下一次导入都点不动
-                self.mw.load_btn.setEnabled(True)
-                return False
-            except OSError as e:
-                # auto_detect 内部要 open(file_path, "rb")：文件在 isfile 校验之后
-                # 被移动/删除/占用（网盘同步、Excel 独占）时抛 OSError。旧实现只
-                # 捕获 AutoDetectError，这个 OSError 会一路逃到 load_csv_file 的
-                # 外层 except，连带把当前已加载的数据清掉。
-                logger.error("自动检测阶段无法读取文件: %s", e, exc_info=True)
-                QMessageBox.critical(
-                    self.mw,
-                    "文件不可读",
-                    f"无法读取文件内容，文件可能已被移动、删除或占用：\n"
-                    f"{file_path}\n\n错误详情: {e}",
-                )
-                self.mw.load_btn.setEnabled(True)
-                return False
-
-        if not is_excel_file and not is_blf_file and (delimiter_typ is None or desc_rows is None or has_unit is None):
-            QMessageBox.critical(
-                self.mw,
-                "数据解析失败",
-                "无法确定文件的分隔符和标题行位置。\n" "请确认文件格式是否正确。",
-            )
-            self.mw.load_btn.setEnabled(True)
+        fmt = self._resolve_file_format(
+            file_path,
+            file_ext,
+            is_reload=is_reload,
+            cached_sheet_name=cached_sheet_name,
+            fast_loader_cls=FastDataLoader,
+        )
+        if fmt is None:
             return False
 
         # P0-4: 取尺寸必须在 _begin_data_reload() 上锁之前 —— 文件在 isfile 校验之后、
@@ -2114,7 +2249,7 @@ class FileLoaderManager(MainWindowBaseManager):
             self.set_button_status(False)
             setup_done = True
 
-            if is_blf_file:
+            if fmt.is_blf:
                 # BLF 一律走后台线程：扫描是逐条构造 Message 的分钟级循环，
                 # 文件再小也不该让 UI 等（且只有在线程里才能做可取消）。
                 self._start_blf_load(
@@ -2126,84 +2261,17 @@ class FileLoaderManager(MainWindowBaseManager):
                 return True
 
             if file_size < _Threshold_Size_Mb * 1024 * 1024:
-                logger.info("同步加载文件 (%.1f MB)", file_size / 1024 / 1024)
-                try:
-                    status = self._load_sync(
-                        file_path,
-                        desc_rows=desc_rows,
-                        sep=delimiter_typ,
-                        has_unit=has_unit,
-                        encoding=encoding,
-                        sheet_name=sheet_name,
-                        is_excel=is_excel_file,
-                        is_reload=is_reload,
-                    )
-                finally:
-                    self._end_data_reload()
-                if status:
-                    self.set_button_status(
-                        self._has_valid_data, asset_actions=True
-                    )
-                    self.mw.load_btn.setEnabled(True)
-                    # 延迟到下一个事件循环，确保 paint 事件先处理，避免 UI 半成品白屏
-                    self._schedule_delayed(
-                        0,
-                        lambda: self._post_load_actions(file_path, is_reload=is_reload),
-                    )
-                else:
-                    # _load_sync 已经弹过具体错误框；这里只负责把加载期抬起的
-                    # 忙等光标 / 秒表 / 6 个分析按钮放平。旧实现只恢复 load/reload，
-                    # 结果是失败一次后状态栏永远停在「正在加载 … Ns」、分析按钮
-                    # 永久灰掉，只有下一次成功加载才清得掉。
-                    self._finish_load_failure(is_reload=is_reload)
-                return False
+                return self._run_sync_load(
+                    file_path, fmt, file_size=file_size, is_reload=is_reload
+                )
 
-            logger.info("后台加载文件 (%.1f MB)", file_size / 1024 / 1024)
-
-            thread = DataLoadThread(
+            self._start_async_data_load(
                 file_path,
-                desc_rows=desc_rows,
-                sep=delimiter_typ,
-                has_unit=has_unit,
-                encoding=encoding,
-                sheet_name=sheet_name,
+                fmt,
+                file_size=file_size,
+                is_reload=is_reload,
+                thread_cls=DataLoadThread,
             )
-            # P0-1（第 5 轮）：取消 BLF 后立刻导入大 CSV/MDF/Excel 时，
-            # 被取消的 BLF 线程可能还在跑，mw._thread 是它唯一强引用，
-            # 覆盖前必须收编（与 BLF→BLF 分支同口径）。
-            self._keep_alive_old_thread(thread)
-            self.mw._thread = thread
-
-            # ≥2MB 才弹：小文件同步读，弹一次模态反而比加载本身慢
-            self.mw._progress = QProgressDialog(
-                f"正在加载数据... [{os.path.basename(file_path)}]",
-                None,
-                0, 0,  # min == max → 自动切换为 indeterminate（来回摆动）
-                self.mw
-            )
-            self.mw._progress.setCancelButton(None)
-            self.mw._progress.setWindowModality(Qt.WindowModality.ApplicationModal)
-            self.mw._progress.setAutoClose(True)
-            self.mw._progress.show()
-
-            _load_version = self.mw._data_version
-            relay = _LoaderSignalRelay(
-                self.mw, self, file_path, _load_version, is_reload, blf=False
-            )
-            self.mw._thread.finished.connect(relay.finished)
-            self.mw._thread.error.connect(relay.error)
-            # 跨线程 GC 死锁防护：worker 内一旦发生全量 GC（显式调用或自动分代
-            # 收集），会把主线程的 QObject 包装器拿到 worker 析构，与主线程
-            # 锁序倒置。起跑前先在本线程排空引用环垃圾，使 worker 侧无对象可错。
-            gc.collect()
-            try:
-                self.mw._thread.start()
-            except Exception:
-                # start 失败不会发 terminal 信号，relay 与进度框必须在这里收口，
-                # 不能等一个永远不会到的 finished/error。
-                relay.deleteLater()
-                self._close_load_progress()
-                raise
             started_async = True
             return True
         except Exception:

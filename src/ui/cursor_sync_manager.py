@@ -892,20 +892,12 @@ class CursorSyncManager(MainWindowBaseManager):
         # cursor/region 场景 item 由 _scene_dirty 延迟到切页。
         containers = self._iter_all_containers()
 
-        def _asset_names(widget) -> list[str]:
-            """R8 二次重建时 widget 已清空，资产名以 override 快照为准。"""
-            override = (
-                asset_override.get(id(widget)) if asset_override else None
-            )
-            if override is not None:
-                saved_state, invalid_snapshot = override
-                return list(saved_state) + list(invalid_snapshot)
-            return list(widget.curves) + list(
-                getattr(widget, "invalid_curves", None) or {}
-            )
-
+        # 口径保持原实现：had_assets 只看各 widget 自身资产（curves ∪ 占位），
+        # 不含表格对话框列名（那是 unique_y_names 的口径）
         had_assets = any(
-            _asset_names(container.plot_widget)
+            self._collect_widget_asset_names(
+                container.plot_widget, asset_override
+            )
             for container in containers
         )
         total_rebuilt = 0
@@ -924,22 +916,15 @@ class CursorSyncManager(MainWindowBaseManager):
             if not skip_pin_reset:
                 self.reset_all_pin_states()
 
-            all_y_names = []
-            for container in containers:
-                widget = container.plot_widget
-                # 空态口径（§5.2）：curves ∪ invalid_curves 都算"有资产"。
-                # 仅剩占位时 unique_y_names 也必须非空，否则会误入全清 reset，
-                # 占位被绕过复活逻辑永久滞留。
-                all_y_names.extend(_asset_names(widget))
-
-            from src.ui.table_dialog import DataTableDialog
-
-            if DataTableDialog._instance is not None:
-                all_y_names.extend(DataTableDialog._instance.get_column_names())
+            # 空态口径（§5.2）：curves ∪ invalid_curves 都算"有资产"。
+            # 仅剩占位时 unique_y_names 也必须非空，否则会误入全清 reset，
+            # 占位被绕过复活逻辑永久滞留。
+            unique_y_names = self._collect_unique_asset_names(
+                containers, asset_override
+            )
 
             is_mdf = is_grouped_loader(self.mw.loader)
 
-            unique_y_names = set(all_y_names)
             skip_var_restore = False
 
             if not unique_y_names:
@@ -962,246 +947,20 @@ class CursorSyncManager(MainWindowBaseManager):
 
                 var_names_set = set(self.mw.loader.var_names)
 
-                def _var_is_plottable(name: str) -> bool:
-                    """变量在新数据中可绘制：存在且 df_validity != INVALID(-1)。
-
-                    仅排除已知无效(INVALID=-1)，保留 UNKNOWN(-2)：MDF 懒加载
-                    不在加载时扫描全部数据，其 df_validity 统一返回 UNKNOWN(-2)，
-                    用 >=0 会把所有 MDF 变量误判为无效。CSV 主动扫描返回
-                    VALID(1)/CONST(0)/INVALID(-1)，!= -1 等价旧逻辑 >=0。
-                    """
-                    exists = (
-                        (name in var_names_set)
-                        if is_mdf
-                        else (name in self.mw.loader.df.columns)
-                    )
-                    return bool(
-                        exists and self.mw.loader.df_validity.get(name, -1) != -1
-                    )
-
                 for idx, container in enumerate(containers):
                     widget = container.plot_widget
                     scene = not self._defers_scene_write(widget)
-
-                    # 游标域 / X limits 的唯一权威源：compute_global_x_limits
-                    # （内部含 min==max 扩展与 ±5% padding），不再在这里手写
-                    # index/时间轴换算，也不在这里重算 padding
-                    if scene:
-                        domain = widget._apply_cursor_x_domain_and_limits()
-                    else:
-                        # 隐藏页只算裸数据域供 vline bounds 使用；
-                        # X limits 场景写入留到激活时 restore_cursor_scene
-                        ctx = getattr(widget, "plot_context", None)
-                        limits = compute_global_x_limits(
-                            getattr(ctx, "loader", None),
-                            factor=widget.factor,
-                            offset=widget.offset,
-                        )
-                        domain = (limits[0], limits[1]) if limits else None
-                    min_x, max_x = domain if domain is not None else (None, None)
-
-                    # === 统一 reload 路径：curves 存状态、invalid_curves 取快照 ===
-                    # draw_mode 仅在用户显式钉住（source=='user'）时跨 reload
-                    # 保留；'auto' 来源让重建按新数据元数据重新判定（枚举通道
-                    # 自动 step-post 的自动语义不因 reload 丢失）
-                    override = (
-                        asset_override.get(id(widget))
-                        if asset_override else None
+                    curves_added, invalid_count = self._rebuild_widget_curves(
+                        idx,
+                        widget,
+                        scene=scene,
+                        asset_override=asset_override,
+                        no_revive=no_revive,
+                        var_names_set=var_names_set,
+                        is_mdf=is_mdf,
                     )
-                    if override is not None:
-                        # R8 二次重建：状态来自身份快照，而不是首轮重建结果
-                        saved_state, invalid_snapshot = override
-                        saved_state = {
-                            name: dict(state)
-                            for name, state in saved_state.items()
-                        }
-                        invalid_snapshot = dict(invalid_snapshot)
-                    else:
-                        saved_state = {
-                            var_name: CurveStyle.from_curve_info(ci).to_reload_dict()
-                            for var_name, ci in widget.curves.items()
-                        }
-                        # 复活数据来源（§5.4）：进入 reload 时各页 invalid_curves 的快照。
-                        # 本轮重建循环内刚 demote 的条目不在此快照中，故不参与复活
-                        # （其失效性刚被新数据确认，数据源未变）。
-                        invalid_snapshot = dict(getattr(widget, "invalid_curves", {}))
-                    revive_blocked = (
-                        (no_revive or {}).get(id(widget)) or set()
-                    )
-                    logger.debug(
-                        "[RELOAD] Plot[%d] saved_state=%s invalid_snapshot=%s",
-                        idx, list(saved_state.keys()), list(invalid_snapshot.keys()),
-                    )
-
-                    # 清空 curves（不动 invalid_curves：占位跨清空存活，
-                    # 由下方 demote/复活段重建）
-                    widget._clear_cursor_items(hide_only=False)
-                    widget._safe_clear_plot_items()
-                    widget.curves.clear()
-                    widget.current_color_index = 0
-                    # 清空后立即归零密度，避免全清场景下 _sync_min_xrange
-                    # 读取陈旧 _max_point_density 抬高全局 minXRange
-                    widget._recalc_max_point_density()
-
-                    # 逐个重建 + 复活（同一 _batch_adding 窗口，§5.4）
-                    curves_added = 0
-                    revived = 0
-                    # batch 模式：抑制单曲线级别的 Y 轴调整 / vline bounds /
-                    # 密度重算，全部重建完成（可见性已恢复）后统一执行一次。
-                    # 否则重建中的隐藏曲线以 visible=True 参与自身触发的 Y 轴
-                    # 计算，若其为最后一条重建曲线会污染 Y 范围；且每条曲线都
-                    # 全量扫描已重建数据，总量 O(N²·L)。复活若放窗口外会走非
-                    # batch 路径，逐条触发全量副作用与 _sync_min_xrange（O(N²)）。
-                    widget._batch_adding = True
-                    try:
-                        for var_name, state in saved_state.items():
-                            style = CurveStyle.from_reload_dict(state)
-                            if not _var_is_plottable(var_name):
-                                # 失效 → 降级为占位（取代旧的 continue 静默删除）
-                                widget.demote_to_invalid(
-                                    var_name, style.color, style.visible, style=style
-                                )
-                                logger.debug(
-                                    "[RELOAD] Plot[%d] 变量 %s 失效，降级为占位",
-                                    idx, var_name,
-                                )
-                                continue
-                            success = widget.add_variable_to_plot(
-                                var_name,
-                                skip_existence_check=True,
-                                preferred_color=style.color,
-                                quiet=True,
-                            )
-                            if success:
-                                curves_added += 1
-                                if var_name in widget.curves:
-                                    # 恢复用户钉住的绘制方式（枚举自动判定
-                                    # 只兜 'auto' 来源；不 emit curves_changed，
-                                    # reload 循环内逐条 emit 会造成 O(N) 刷新）
-                                    if style.draw_mode_source == DRAW_MODE_SOURCE_USER:
-                                        ci = widget.curves[var_name]
-                                        ci.draw_mode = style.draw_mode
-                                        ci.draw_mode_source = DRAW_MODE_SOURCE_USER
-                                        if ci.curve is not None:
-                                            try:
-                                                ci.curve.setData(
-                                                    ci.x_data, ci.y_data,
-                                                    stepMode=step_mode_for(style.draw_mode),
-                                                )
-                                            except Exception:
-                                                logger.debug(
-                                                    "reload 恢复绘制方式失败: %s",
-                                                    var_name, exc_info=True,
-                                                )
-                                    # 恢复用户钉住的样式预设（只写字段；pen 由
-                                    # reload 收尾 _refresh_curve_paint_path 统一
-                                    # 刷到，循环内不逐条 emit/刷 pen）
-                                    if style.line_preset != LINE_PRESET_AUTO:
-                                        widget.curves[var_name].line_preset = style.line_preset
-                                    widget.curves[var_name].symbol_policy = style.symbol_policy
-                                    # 编辑器强化轮 D3/D6：恢复显示名/换算。
-                                    # 重投影从 y_raw 出发 + 无条件 setData（不依赖
-                                    # pinned_mode 分支）；循环内不逐条 emit
-                                    ci_rs = widget.curves[var_name]
-                                    ci_rs.display_name = style.display_name
-                                    if style.factor != 1.0 or style.offset != 0.0:
-                                        ci_rs.factor = style.factor
-                                        ci_rs.offset = style.offset
-                                        reproject(ci_rs)
-                                        if ci_rs.curve is not None:
-                                            try:
-                                                ci_rs.curve.setData(
-                                                    ci_rs.x_data, ci_rs.y_data,
-                                                    stepMode=step_mode_for(ci_rs.draw_mode),
-                                                )
-                                            except Exception:
-                                                logger.debug(
-                                                    "reload 恢复换算失败: %s",
-                                                    var_name, exc_info=True,
-                                                )
-                                    # 恢复可见性
-                                    widget.curves[var_name].visible = style.visible
-                                    if widget.curves[var_name].curve is not None:
-                                        try:
-                                            widget.curves[var_name].curve.setVisible(
-                                                style.visible
-                                            )
-                                        except Exception:
-                                            logger.debug("恢复曲线可见性失败", exc_info=True)
-                            else:
-                                # P1-H：可绘制判定通过（列存在且 df_validity≠-1）
-                                # 但备数据失败（如整列 CAN 哨兵值被过滤成全 NaN，
-                                # validity=0 的常量列）：与「变量不存在」同归宿，
-                                # 降级为占位——不得静默丢失用户的曲线资产。
-                                # quiet=True 保证失败不在 reload 中途弹模态框
-                                # （半重建状态 + 嵌套事件循环，行为未定义）。
-                                widget.demote_to_invalid(
-                                    var_name, style.color, style.visible, style=style
-                                )
-                                logger.debug(
-                                    "[RELOAD] Plot[%d] 变量 %s 重建失败，降级为占位",
-                                    idx, var_name,
-                                )
-
-                        # 复活 invalid_snapshot（仍在 batch 窗口内）：快照中现在
-                        # 有效的变量 → add_variable_to_plot 触发占位查色复活
-                        for var_name, ref in invalid_snapshot.items():
-                            if var_name in revive_blocked:
-                                # D9 矛盾 / 撞名失败：保持占位，禁止复活（§7）
-                                continue
-                            if not _var_is_plottable(var_name):
-                                continue  # 仍失效：占位保持不变
-                            success = widget.add_variable_to_plot(
-                                var_name,
-                                skip_existence_check=True,
-                                preferred_color=ref.color,
-                                quiet=True,
-                            )
-                            if success:
-                                curves_added += 1
-                                revived += 1
-                    finally:
-                        widget._batch_adding = False
-
-                    # 更新 UI（统一路径，无需归一化）
-                    widget._update_header_for_curves()
-
-                    # 占位集合变化 → 补发 curves_changed（§4.5）：驱动编辑器增量
-                    # 刷新与搜索栏候选列表（demote 逐条不 emit，纯失效页否则无感知）
-                    final_invalid = set(getattr(widget, "invalid_curves", {}).keys())
-                    if final_invalid != set(invalid_snapshot.keys()):
-                        widget.curves_changed.emit()
-
-                    invalid_count = len(final_invalid)
                     total_rebuilt += curves_added
                     total_invalid += invalid_count
-                    logger.debug(
-                        "[RELOAD] Plot[%d] 重建完成: curves_added=%d (复活 %d), 占位=%d",
-                        idx, curves_added, revived, invalid_count,
-                    )
-
-                    if curves_added > 0:
-                        # 复用批量添加收尾的权威实现（_finalize_batch_add）：
-                        # 补偿 batch 模式跳过的 Y 轴/vline bounds/cursor/密度。
-                        # 差异参数：header 上方已单独刷新；全隐藏时回退到
-                        # 全局数据范围（与循环前设置的 vline bounds 一致）；
-                        # minXRange 在所有 plot 重建后统一同步一次；
-                        # 隐藏页 scene=False 只写纯数值并置脏（§5.5）。
-                        try:
-                            widget._finalize_batch_add(
-                                update_header=False,
-                                vline_fallback=(min_x, max_x),
-                                sync_min_xrange=False,
-                                scene=scene,
-                            )
-                        except Exception:
-                            # 补偿失败不中断后续 plot 的重建，
-                            # 避免跨 plot 状态不一致（旧实现中这些调用
-                            # 位于 add_variable_to_plot 内部 try/except）
-                            logger.exception(
-                                "[RELOAD] Plot[%d] 补偿失败（Y 轴/vline bounds），跳过",
-                                idx,
-                            )
 
             # 所有 plot 重建完成后统一同步 minXRange
             # （原先每条曲线各触发一次全局同步，现收敛为一次）
@@ -1222,25 +981,7 @@ class CursorSyncManager(MainWindowBaseManager):
                 widget._is_updating_data = False
                 widget._batch_adding = False
 
-            for container in containers:
-                widget = container.plot_widget
-                try:
-                    has_data = bool(widget.curves)
-                    if has_data and not self._defers_scene_write(widget):
-                        widget._queue_ui_refresh(immediate=True, stats=False)
-                except Exception:
-                    logger.debug("刷新 cursor UI 失败", exc_info=True)
-
-            # reload 期间 _on_range_changed 被 _is_updating_data 挡死：
-            # 这里显式补一次左轴宽度重算（update_legend 之外的兜底通道）
-            pages = {
-                getattr(container.plot_widget, "page", None)
-                for container in containers
-            }
-            for page in pages:
-                schedule = getattr(page, "schedule_axis_width_sync", None)
-                if callable(schedule):
-                    schedule()
+            self._finalize_replot_ui(containers)
 
         # reload 完成状态栏汇总（§5.6 / §6.4）：取代旧模态「更新通知」。
         # 无失效则保持静默（正常 reload 不刷屏）；processEvents 防护随模态框删除。
@@ -1253,6 +994,346 @@ class CursorSyncManager(MainWindowBaseManager):
                 )
 
         return "restored" if had_assets else "empty"
+
+    @staticmethod
+    def _collect_widget_asset_names(
+        widget, asset_override: dict | None
+    ) -> list[str]:
+        """R8 二次重建时 widget 已清空，资产名以 override 快照为准。"""
+        override = (
+            asset_override.get(id(widget)) if asset_override else None
+        )
+        if override is not None:
+            saved_state, invalid_snapshot = override
+            return list(saved_state) + list(invalid_snapshot)
+        return list(widget.curves) + list(
+            getattr(widget, "invalid_curves", None) or {}
+        )
+
+    @classmethod
+    def _collect_unique_asset_names(
+        cls, containers, asset_override: dict | None
+    ) -> set[str]:
+        """汇总所有容器与表格列的资产名去重集合。"""
+        all_y_names = []
+        for container in containers:
+            widget = container.plot_widget
+            # 空态口径（§5.2）：curves ∪ invalid_curves 都算"有资产"。
+            # 仅剩占位时 unique_y_names 也必须非空，否则会误入全清 reset，
+            # 占位被绕过复活逻辑永久滞留。
+            all_y_names.extend(
+                cls._collect_widget_asset_names(widget, asset_override)
+            )
+
+        from src.ui.table_dialog import DataTableDialog
+
+        if DataTableDialog._instance is not None:
+            all_y_names.extend(DataTableDialog._instance.get_column_names())
+
+        return set(all_y_names)
+
+    def _is_var_plottable(
+        self, name: str, *, var_names_set: set[str], is_mdf: bool
+    ) -> bool:
+        """变量在新数据中可绘制：存在且 df_validity != INVALID(-1)。
+
+        仅排除已知无效(INVALID=-1)，保留 UNKNOWN(-2)：MDF 懒加载
+        不在加载时扫描全部数据，其 df_validity 统一返回 UNKNOWN(-2)，
+        用 >=0 会把所有 MDF 变量误判为无效。CSV 主动扫描返回
+        VALID(1)/CONST(0)/INVALID(-1)，!= -1 等价旧逻辑 >=0。
+        """
+        exists = (
+            (name in var_names_set)
+            if is_mdf
+            else (name in self.mw.loader.df.columns)
+        )
+        return bool(
+            exists and self.mw.loader.df_validity.get(name, -1) != -1
+        )
+
+    @staticmethod
+    def _snapshot_widget_reload_state(
+        widget, asset_override: dict | None, no_revive: dict | None
+    ) -> tuple[dict, dict, set]:
+        """采集单 widget 的 reload 状态快照与复活阻断集合。"""
+        # === 统一 reload 路径：curves 存状态、invalid_curves 取快照 ===
+        # draw_mode 仅在用户显式钉住（source=='user'）时跨 reload
+        # 保留；'auto' 来源让重建按新数据元数据重新判定（枚举通道
+        # 自动 step-post 的自动语义不因 reload 丢失）
+        override = (
+            asset_override.get(id(widget))
+            if asset_override else None
+        )
+        if override is not None:
+            # R8 二次重建：状态来自身份快照，而不是首轮重建结果
+            saved_state, invalid_snapshot = override
+            saved_state = {
+                name: dict(state)
+                for name, state in saved_state.items()
+            }
+            invalid_snapshot = dict(invalid_snapshot)
+        else:
+            saved_state = {
+                var_name: CurveStyle.from_curve_info(ci).to_reload_dict()
+                for var_name, ci in widget.curves.items()
+            }
+            # 复活数据来源（§5.4）：进入 reload 时各页 invalid_curves 的快照。
+            # 本轮重建循环内刚 demote 的条目不在此快照中，故不参与复活
+            # （其失效性刚被新数据确认，数据源未变）。
+            invalid_snapshot = dict(getattr(widget, "invalid_curves", {}))
+        revive_blocked = (
+            (no_revive or {}).get(id(widget)) or set()
+        )
+        return saved_state, invalid_snapshot, revive_blocked
+
+    @staticmethod
+    def _restore_rebuilt_curve_style(
+        widget, var_name: str, style: CurveStyle
+    ) -> None:
+        """恢复已重建曲线的 draw_mode / 样式预设 / 显示名与换算 / 可见性。"""
+        ci = widget.curves.get(var_name)
+        if ci is None:
+            return
+        if style.draw_mode_source == DRAW_MODE_SOURCE_USER:
+            ci.draw_mode = style.draw_mode
+            ci.draw_mode_source = DRAW_MODE_SOURCE_USER
+            if ci.curve is not None:
+                try:
+                    ci.curve.setData(
+                        ci.x_data, ci.y_data,
+                        stepMode=step_mode_for(style.draw_mode),
+                    )
+                except Exception:
+                    logger.debug(
+                        "reload 恢复绘制方式失败: %s",
+                        var_name, exc_info=True,
+                    )
+        # 恢复用户钉住的样式预设（只写字段；pen 由
+        # reload 收尾 _refresh_curve_paint_path 统一
+        # 刷到，循环内不逐条 emit/刷 pen）
+        if style.line_preset != LINE_PRESET_AUTO:
+            widget.curves[var_name].line_preset = style.line_preset
+        widget.curves[var_name].symbol_policy = style.symbol_policy
+        # 编辑器强化轮 D3/D6：恢复显示名/换算。
+        # 重投影从 y_raw 出发 + 无条件 setData（不依赖
+        # pinned_mode 分支）；循环内不逐条 emit
+        ci_rs = widget.curves[var_name]
+        ci_rs.display_name = style.display_name
+        if style.factor != 1.0 or style.offset != 0.0:
+            ci_rs.factor = style.factor
+            ci_rs.offset = style.offset
+            reproject(ci_rs)
+            if ci_rs.curve is not None:
+                try:
+                    ci_rs.curve.setData(
+                        ci_rs.x_data, ci_rs.y_data,
+                        stepMode=step_mode_for(ci_rs.draw_mode),
+                    )
+                except Exception:
+                    logger.debug(
+                        "reload 恢复换算失败: %s",
+                        var_name, exc_info=True,
+                    )
+        # 恢复可见性
+        widget.curves[var_name].visible = style.visible
+        if widget.curves[var_name].curve is not None:
+            try:
+                widget.curves[var_name].curve.setVisible(
+                    style.visible
+                )
+            except Exception:
+                logger.debug("恢复曲线可见性失败", exc_info=True)
+
+    def _rebuild_widget_curves(
+        self,
+        idx: int,
+        widget,
+        *,
+        scene: bool,
+        asset_override: dict | None,
+        no_revive: dict | None,
+        var_names_set: set[str],
+        is_mdf: bool,
+    ) -> tuple[int, int]:
+        """重建单个 widget 的曲线，返回 (curves_added, invalid_count)。"""
+        # 游标域 / X limits 的唯一权威源：compute_global_x_limits
+        # （内部含 min==max 扩展与 ±5% padding），不再在这里手写
+        # index/时间轴换算，也不在这里重算 padding
+        if scene:
+            domain = widget._apply_cursor_x_domain_and_limits()
+        else:
+            # 隐藏页只算裸数据域供 vline bounds 使用；
+            # X limits 场景写入留到激活时 restore_cursor_scene
+            ctx = getattr(widget, "plot_context", None)
+            limits = compute_global_x_limits(
+                getattr(ctx, "loader", None),
+                factor=widget.factor,
+                offset=widget.offset,
+            )
+            domain = (limits[0], limits[1]) if limits else None
+        min_x, max_x = domain if domain is not None else (None, None)
+
+        # === 统一 reload 路径：curves 存状态、invalid_curves 取快照 ===
+        # draw_mode 仅在用户显式钉住（source=='user'）时跨 reload
+        # 保留；'auto' 来源让重建按新数据元数据重新判定（枚举通道
+        # 自动 step-post 的自动语义不因 reload 丢失）
+        saved_state, invalid_snapshot, revive_blocked = (
+            self._snapshot_widget_reload_state(widget, asset_override, no_revive)
+        )
+        logger.debug(
+            "[RELOAD] Plot[%d] saved_state=%s invalid_snapshot=%s",
+            idx, list(saved_state.keys()), list(invalid_snapshot.keys()),
+        )
+
+        # 清空 curves（不动 invalid_curves：占位跨清空存活，
+        # 由下方 demote/复活段重建）
+        widget._clear_cursor_items(hide_only=False)
+        widget._safe_clear_plot_items()
+        widget.curves.clear()
+        widget.current_color_index = 0
+        # 清空后立即归零密度，避免全清场景下 _sync_min_xrange
+        # 读取陈旧 _max_point_density 抬高全局 minXRange
+        widget._recalc_max_point_density()
+
+        # 逐个重建 + 复活（同一 _batch_adding 窗口，§5.4）
+        curves_added = 0
+        revived = 0
+        # batch 模式：抑制单曲线级别的 Y 轴调整 / vline bounds /
+        # 密度重算，全部重建完成（可见性已恢复）后统一执行一次。
+        # 否则重建中的隐藏曲线以 visible=True 参与自身触发的 Y 轴
+        # 计算，若其为最后一条重建曲线会污染 Y 范围；且每条曲线都
+        # 全量扫描已重建数据，总量 O(N²·L)。复活若放窗口外会走非
+        # batch 路径，逐条触发全量副作用与 _sync_min_xrange（O(N²)）。
+        widget._batch_adding = True
+        try:
+            for var_name, state in saved_state.items():
+                style = CurveStyle.from_reload_dict(state)
+                if not self._is_var_plottable(
+                    var_name, var_names_set=var_names_set, is_mdf=is_mdf
+                ):
+                    # 失效 → 降级为占位（取代旧的 continue 静默删除）
+                    widget.demote_to_invalid(
+                        var_name, style.color, style.visible, style=style
+                    )
+                    logger.debug(
+                        "[RELOAD] Plot[%d] 变量 %s 失效，降级为占位",
+                        idx, var_name,
+                    )
+                    continue
+                success = widget.add_variable_to_plot(
+                    var_name,
+                    skip_existence_check=True,
+                    preferred_color=style.color,
+                    quiet=True,
+                )
+                if success:
+                    curves_added += 1
+                    if var_name in widget.curves:
+                        # 恢复用户钉住的绘制方式 / 样式 / 显示名换算 / 可见性
+                        self._restore_rebuilt_curve_style(widget, var_name, style)
+                else:
+                    # P1-H：可绘制判定通过（列存在且 df_validity≠-1）
+                    # 但备数据失败（如整列 CAN 哨兵值被过滤成全 NaN，
+                    # validity=0 的常量列）：与「变量不存在」同归宿，
+                    # 降级为占位——不得静默丢失用户的曲线资产。
+                    # quiet=True 保证失败不在 reload 中途弹模态框
+                    # （半重建状态 + 嵌套事件循环，行为未定义）。
+                    widget.demote_to_invalid(
+                        var_name, style.color, style.visible, style=style
+                    )
+                    logger.debug(
+                        "[RELOAD] Plot[%d] 变量 %s 重建失败，降级为占位",
+                        idx, var_name,
+                    )
+
+            # 复活 invalid_snapshot（仍在 batch 窗口内）：快照中现在
+            # 有效的变量 → add_variable_to_plot 触发占位查色复活
+            for var_name, ref in invalid_snapshot.items():
+                if var_name in revive_blocked:
+                    # D9 矛盾 / 撞名失败：保持占位，禁止复活（§7）
+                    continue
+                if not self._is_var_plottable(
+                    var_name, var_names_set=var_names_set, is_mdf=is_mdf
+                ):
+                    continue  # 仍失效：占位保持不变
+                success = widget.add_variable_to_plot(
+                    var_name,
+                    skip_existence_check=True,
+                    preferred_color=ref.color,
+                    quiet=True,
+                )
+                if success:
+                    curves_added += 1
+                    revived += 1
+        finally:
+            widget._batch_adding = False
+
+        # 更新 UI（统一路径，无需归一化）
+        widget._update_header_for_curves()
+
+        # 占位集合变化 → 补发 curves_changed（§4.5）：驱动编辑器增量
+        # 刷新与搜索栏候选列表（demote 逐条不 emit，纯失效页否则无感知）
+        final_invalid = set(getattr(widget, "invalid_curves", {}).keys())
+        if final_invalid != set(invalid_snapshot.keys()):
+            widget.curves_changed.emit()
+
+        invalid_count = len(final_invalid)
+        logger.debug(
+            "[RELOAD] Plot[%d] 重建完成: curves_added=%d (复活 %d), 占位=%d",
+            idx, curves_added, revived, invalid_count,
+        )
+
+        if curves_added > 0:
+            # 复用批量添加收尾的权威实现（_finalize_batch_add）：
+            # 补偿 batch 模式跳过的 Y 轴/vline bounds/cursor/密度。
+            # 差异参数：header 上方已单独刷新；全隐藏时回退到
+            # 全局数据范围（与循环前设置的 vline bounds 一致）；
+            # minXRange 在所有 plot 重建后统一同步一次；
+            # 隐藏页 scene=False 只写纯数值并置脏（§5.5）。
+            try:
+                widget._finalize_batch_add(
+                    update_header=False,
+                    vline_fallback=(min_x, max_x),
+                    sync_min_xrange=False,
+                    scene=scene,
+                )
+            except Exception:
+                # 补偿失败不中断后续 plot 的重建，
+                # 避免跨 plot 状态不一致（旧实现中这些调用
+                # 位于 add_variable_to_plot 内部 try/except）
+                logger.exception(
+                    "[RELOAD] Plot[%d] 补偿失败（Y 轴/vline bounds），跳过",
+                    idx,
+                )
+
+        return curves_added, invalid_count
+
+    def _finalize_replot_ui(self, containers) -> None:
+        """补刷 cursor UI 与各页左轴宽度同步。
+
+        在外层 finally 复位标志（setUpdatesEnabled / _is_updating_data /
+        _batch_adding）之后总执行，含 datalength == 0 早退与异常返回
+        "failed" 的路径。
+        """
+        for container in containers:
+            widget = container.plot_widget
+            try:
+                has_data = bool(widget.curves)
+                if has_data and not self._defers_scene_write(widget):
+                    widget._queue_ui_refresh(immediate=True, stats=False)
+            except Exception:
+                logger.debug("刷新 cursor UI 失败", exc_info=True)
+
+        # reload 期间 _on_range_changed 被 _is_updating_data 挡死：
+        # 这里显式补一次左轴宽度重算（update_legend 之外的兜底通道）
+        pages = {
+            getattr(container.plot_widget, "page", None)
+            for container in containers
+        }
+        for page in pages:
+            schedule = getattr(page, "schedule_axis_width_sync", None)
+            if callable(schedule):
+                schedule()
 
     # 兼容别名：跨 manager 调用已统一走公开方法名 realign_pinned_cursor_after_time_correction
     _realign_pinned_cursor_after_time_correction = realign_pinned_cursor_after_time_correction

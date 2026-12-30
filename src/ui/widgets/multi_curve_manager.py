@@ -1968,6 +1968,213 @@ class MultiCurveManager:
             return False
         return list(self.pw.curves) == [item[0] for item in variables_data]
 
+    def _resolve_curve_arrays(self, var_name: str, x_values, y_values, y_format: str | None,
+                              original_index, *, x_dtype
+                              ) -> tuple[bool, np.ndarray | None, np.ndarray | None,
+                                         str | None, np.ndarray | None, str]:
+        """备好曲线的 x/y 数组与 original_index。
+
+        返回 ``(ok, x_values, y_values, y_format, original_index, error_msg)``。
+        **本方法内严禁弹 QMessageBox**：弹框会开嵌套事件循环，占位可能在半态
+        下丢失。备数据失败只返回 ``(False, None, None, y_format,
+        original_index, error_msg)``，由 ``add_variable_to_plot`` 先归还
+        ``revive_ref`` 占位，再按 ``quiet`` 记日志或弹框。
+        """
+        pw = self.pw
+        if x_values is None or y_values is None:
+            success, error_msg, x_array, y_array, y_format = pw._prepare_plot_data(var_name)
+            if not success:
+                # 备数据失败：本方法内不弹框（弹框开嵌套事件循环，占位可能
+                # 丢失半态），只把 error_msg 带回 add_variable_to_plot
+                return False, None, None, y_format, original_index, error_msg
+            original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
+            x_values = pw.offset + pw.factor * original_index
+            y_values = np.ascontiguousarray(y_array)
+        else:
+            # 外部传入的 x_values 已含 factor/offset；内部异步提交可显式
+            # 传入 prepared.x_array 作为 original_index（避免反算精度差），
+            # 其余调用方保持原反算口径不变。
+            if original_index is not None:
+                original_index = np.ascontiguousarray(original_index, dtype=x_dtype)
+            else:
+                original_index = unproject_x_array(
+                    x_values, pw.factor, pw.offset, dtype=x_dtype
+                )
+
+        return True, x_values, y_values, y_format, original_index, ""
+
+    def _create_and_register_curve(self, var_name: str, *, x_values, y_values,
+                                   y_format: str | None, original_index, color: str,
+                                   revive_ref, initial_mode: str | None) -> np.ndarray:
+        """建曲线并登记 CurveInfo，返回投影后的 ``y_plot``。
+
+        复活样式（显示名/换算/预设/可见性）在这里一次带回；
+        ``y_format`` 允许为 None，3 处 ``y_format or ''`` 原样保留。
+        """
+        pw = self.pw
+        revive_style = CurveStyle.from_invalid_ref(revive_ref)
+        initial_visible = revive_style.visible
+        # 编辑器强化轮 D3/D6：复活带回显示名/换算，投影收口构造点
+        y_plot = project_y(
+            y_values, revive_style.factor, revive_style.offset, y_format or ''
+        )
+        pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
+        # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）；
+        # PreparedVariableData 提交路径直接复用准备阶段的 draw_mode。
+        if initial_mode is None:
+            initial_mode = self._data_manager.decide_initial_draw_mode(
+                pw, var_name, y_format or ''
+            )
+        # 默认 connect='auto'：全有限数据走 'all'+skipFiniteCheck 快速路径；
+        # 含 NaN（ragged CSV 尾部补 NaN）自动断线，避免 NaN 坐标进入 Qt
+        # 光栅化产生横线伪影。
+        curve = pw.plot_item.plot(
+            x_values, y_plot,
+            pen=pen,
+            name=var_name,
+            stepMode=step_mode_for(initial_mode),
+        )
+
+        pw.curves[var_name] = CurveInfo(
+            var_name=var_name,
+            curve=curve,
+            x_data=x_values,
+            y_data=y_plot,
+            y_raw=y_values,
+            display_name=revive_style.display_name,
+            factor=revive_style.factor,
+            offset=revive_style.offset,
+            original_index=original_index,
+            color=color,
+            y_format=y_format or '',
+            visible=initial_visible,
+            draw_mode=initial_mode,
+            symbol_policy=revive_style.symbol_policy,
+            line_preset=revive_style.line_preset,
+        )
+        if revive_ref is not None and (
+            revive_style.line_preset != LINE_PRESET_AUTO
+            or revive_style.symbol_policy != SYMBOL_POLICY_AUTO
+        ):
+            apply_style = getattr(pw, "_apply_curve_style", None)
+            if callable(apply_style):
+                try:
+                    _xr = pw.view_box.viewRange()[0]
+                    _xw = float(_xr[1] - _xr[0])
+                except Exception:
+                    _xw = 0.0
+                apply_style(
+                    var_name,
+                    resolve_symbol_show(pw.curves[var_name], _xw),
+                )
+        if not initial_visible and curve is not None:
+            try:
+                if curve.scene() is not None:
+                    curve.setVisible(False)
+            except Exception:
+                logger.debug("复活曲线可见性恢复失败: %s", var_name, exc_info=True)
+        logger.debug(
+            "[ADD_VAR] CurveInfo 已创建: var_name=%s, x_shape=%s, y_shape=%s, color=%s, revived=%s",
+            var_name,
+            x_values.shape if x_values is not None else None,
+            y_values.shape if y_values is not None else None,
+            color,
+            revive_ref is not None,
+        )
+        return y_plot
+
+    def _update_y_range_after_add(self, x_values: np.ndarray, y_plot: np.ndarray) -> None:
+        """单曲线添加后的 header 刷新与 Y 轴视野处理（仅非 batch 调用）。
+
+        ``_update_header_for_curves()`` 在 ``with y_guard:`` 之前；
+        ``with y_guard:`` 上下文完整保留在本方法内，不跨 with 边界。
+        """
+        pw = self.pw
+        self._update_header_for_curves()
+        # P1-N：多曲线上添加不得静默关掉用户的 Ctrl+Y 跟随。首条
+        # 曲线（图内没有别的曲线）时 autoRange 标志多半还是建图
+        # 默认的「开」而非用户意图，无条件保留会让首绘后 Y 轴
+        # 滞留 autoRange（X 缩放联动拉 Y 视野），故不加守卫。
+        # 但用户**显式**按过 Ctrl+Y 时（set_y_autorange 打了标记），
+        # 那就是用户意图而非建图默认，必须保住跟随。
+        y_guard = (
+            y_autorange_preserved(pw.view_box)
+            if len(pw.curves) > 1 or y_follow_explicit(pw.view_box)
+            else contextlib.nullcontext()
+        )
+        with y_guard:
+            # 先捕获用户当前 Y 视野：下方全量 _set_safe_y_range 会无条件
+            # setYRange 覆盖视野，之后再读 viewRange 只会拿到被污染的
+            # 全量范围，使 has_other_curves 并集退化成全量数据范围
+            pre_view_y = tuple(pw.view_box.viewRange()[1])
+            y_arrays = pw._collect_visible_curve_arrays('y_data')
+            if y_arrays:
+                combined_y = np.concatenate(y_arrays)
+                if combined_y.size:
+                    all_data_min_y = np.nanmin(combined_y)
+                    all_data_max_y = np.nanmax(combined_y)
+                    pw._set_safe_y_range(all_data_min_y, all_data_max_y, set_limits=True)
+
+            # F4（D15）：视图扩张/单点兜底同样按投影后的 y_plot 计算
+            special_limits = pw.handle_single_point_limits(x_values, y_plot)
+            if special_limits:
+                min_x, max_x, min_y, max_y = special_limits
+                has_other_curves = len(pw.curves) > 1
+
+                if not has_other_curves:
+                    pw._set_safe_y_range(min_y, max_y, set_limits=False)
+                else:
+                    self._apply_y_view_expand_only(pre_view_y, (min_y, max_y))
+            else:
+                # v5.x 修复问题 B：用 viewRange 与新数据范围的交集，而非旧 viewRange
+                x_min, x_max = self._get_x_window_intersected(x_values)
+                # 交集为空、窗口内无采样点、或窗口内 y 全无效时，
+                # _get_y_range_in_x_window 会回退到新曲线全量范围；
+                # 窗口内看不到这些数据，不应以其全量范围扩张视野
+                window_mask = (x_values >= x_min) & (x_values <= x_max)
+                window_has_data = x_min <= x_max and bool(
+                    np.any(np.isfinite(y_plot[window_mask]))
+                    if window_mask.any() else False
+                )
+
+                new_min_y, new_max_y = pw._get_y_range_in_x_window(x_values, y_plot, x_min, x_max)
+                has_other_curves = len(pw.curves) > 1
+
+                if not has_other_curves:
+                    pw._set_safe_y_range(new_min_y, new_max_y, set_limits=False)
+                else:
+                    self._apply_y_view_expand_only(
+                        pre_view_y,
+                        (new_min_y, new_max_y) if window_has_data else None,
+                    )
+
+    def _sync_after_single_curve_add(self, var_name: str, x_values: np.ndarray, *,
+                                     announce_step: bool, quiet: bool) -> None:
+        """单曲线添加后的 vline bounds / cursor / 密度 / minXRange 同步（仅非 batch）。"""
+        pw = self.pw
+        x_arrays = pw._collect_visible_curve_arrays('x_data')
+        if x_arrays:
+            combined_x = np.concatenate(x_arrays)
+            min_x, max_x = np.nanmin(combined_x), np.nanmax(combined_x)
+        else:
+            min_x, max_x = np.min(x_values), np.max(x_values)
+        pw._set_vline_bounds([min_x, max_x])
+
+        pw._update_cursor_after_plot(min_x, max_x)
+
+        if pw.vline.isVisible():
+            pw.update_cursor_label()
+
+        pw._recalc_max_point_density()
+        main_window = pw.window()
+        if main_window is not None and hasattr(main_window, 'cursor_sync_manager'):
+            main_window.cursor_sync_manager._sync_min_xrange()
+
+        # 枚举通道自动阶梯播报（交互入口；quiet/批量/重建路径静默）
+        if announce_step and not quiet:
+            self._announce_auto_step([var_name])
+
+
     def add_variable_to_plot(self, var_name: str, x_values: np.ndarray = None, y_values: np.ndarray = None,
                              y_format: str = None, skip_existence_check: bool = False,
                              show_duplicate_warning: bool = True, preferred_color: str | None = None,
@@ -1997,32 +2204,24 @@ class MultiCurveManager:
 
             loader = getattr(getattr(pw, "plot_context", None), "loader", None)
             x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
-            if x_values is None or y_values is None:
-                success, error_msg, x_array, y_array, y_format = pw._prepare_plot_data(var_name)
-                if not success:
-                    # 复活失败（数据仍不可用）：把占位还回去，避免资产丢失
-                    if revive_ref is not None:
-                        pw.invalid_curves[var_name] = revive_ref
-                    if quiet:
-                        logger.warning(
-                            "[ADD_VAR] 备数据失败（quiet）: %s — %s", var_name, error_msg
-                        )
-                    else:
-                        QMessageBox.warning(pw, "错误", error_msg)
-                    return False
-                original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
-                x_values = pw.offset + pw.factor * original_index
-                y_values = np.ascontiguousarray(y_array)
-            else:
-                # 外部传入的 x_values 已含 factor/offset；内部异步提交可显式
-                # 传入 prepared.x_array 作为 original_index（避免反算精度差），
-                # 其余调用方保持原反算口径不变。
-                if original_index is not None:
-                    original_index = np.ascontiguousarray(original_index, dtype=x_dtype)
-                else:
-                    original_index = unproject_x_array(
-                        x_values, pw.factor, pw.offset, dtype=x_dtype
+            ok, x_values, y_values, y_format, original_index, error_msg = (
+                self._resolve_curve_arrays(
+                    var_name, x_values, y_values, y_format, original_index,
+                    x_dtype=x_dtype,
+                )
+            )
+            if not ok:
+                # 复活失败（数据仍不可用）：先归还占位，再弹框 —— 弹框会开
+                # 嵌套事件循环，占位不能在半态下丢失
+                if revive_ref is not None:
+                    pw.invalid_curves[var_name] = revive_ref
+                if quiet:
+                    logger.warning(
+                        "[ADD_VAR] 备数据失败（quiet）: %s — %s", var_name, error_msg
                     )
+                else:
+                    QMessageBox.warning(pw, "错误", error_msg)
+                return False
 
             # 统一重复检测：始终检查 curves 字典
             if not skip_existence_check and var_name in pw.curves:
@@ -2040,163 +2239,26 @@ class MultiCurveManager:
                 var_name, preferred_color, color, self.pw.current_color_index,
             )
 
-            revive_style = CurveStyle.from_invalid_ref(revive_ref)
-            initial_visible = revive_style.visible
-            # 编辑器强化轮 D3/D6：复活带回显示名/换算，投影收口构造点
-            y_plot = project_y(
-                y_values, revive_style.factor, revive_style.offset, y_format or ''
-            )
-            pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
-            # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）；
-            # PreparedVariableData 提交路径直接复用准备阶段的 draw_mode。
-            if initial_mode is None:
-                initial_mode = self._data_manager.decide_initial_draw_mode(
-                    pw, var_name, y_format or ''
-                )
-            # 默认 connect='auto'：全有限数据走 'all'+skipFiniteCheck 快速路径；
-            # 含 NaN（ragged CSV 尾部补 NaN）自动断线，避免 NaN 坐标进入 Qt
-            # 光栅化产生横线伪影。
-            curve = pw.plot_item.plot(
-                x_values, y_plot,
-                pen=pen,
-                name=var_name,
-                stepMode=step_mode_for(initial_mode),
-            )
-
-            pw.curves[var_name] = CurveInfo(
-                var_name=var_name,
-                curve=curve,
-                x_data=x_values,
-                y_data=y_plot,
-                y_raw=y_values,
-                display_name=revive_style.display_name,
-                factor=revive_style.factor,
-                offset=revive_style.offset,
+            y_plot = self._create_and_register_curve(
+                var_name,
+                x_values=x_values,
+                y_values=y_values,
+                y_format=y_format,
                 original_index=original_index,
                 color=color,
-                y_format=y_format or '',
-                visible=initial_visible,
-                draw_mode=initial_mode,
-                symbol_policy=revive_style.symbol_policy,
-                line_preset=revive_style.line_preset,
+                revive_ref=revive_ref,
+                initial_mode=initial_mode,
             )
-            if revive_ref is not None and (
-                revive_style.line_preset != LINE_PRESET_AUTO
-                or revive_style.symbol_policy != SYMBOL_POLICY_AUTO
-            ):
-                apply_style = getattr(pw, "_apply_curve_style", None)
-                if callable(apply_style):
-                    try:
-                        _xr = pw.view_box.viewRange()[0]
-                        _xw = float(_xr[1] - _xr[0])
-                    except Exception:
-                        _xw = 0.0
-                    apply_style(
-                        var_name,
-                        resolve_symbol_show(pw.curves[var_name], _xw),
-                    )
-            if not initial_visible and curve is not None:
-                try:
-                    if curve.scene() is not None:
-                        curve.setVisible(False)
-                except Exception:
-                    logger.debug("复活曲线可见性恢复失败: %s", var_name, exc_info=True)
-            logger.debug(
-                "[ADD_VAR] CurveInfo 已创建: var_name=%s, x_shape=%s, y_shape=%s, color=%s, revived=%s",
-                var_name,
-                x_values.shape if x_values is not None else None,
-                y_values.shape if y_values is not None else None,
-                color,
-                revive_ref is not None,
-            )
-
 
             batch_adding = getattr(pw, '_batch_adding', False)
             # batch 模式下 header/legend 由调用方在批量循环后统一刷新，
             # 避免逐曲线重拼 legend 的 O(N²) 开销
             if not batch_adding:
-                self._update_header_for_curves()
-                # P1-N：多曲线上添加不得静默关掉用户的 Ctrl+Y 跟随。首条
-                # 曲线（图内没有别的曲线）时 autoRange 标志多半还是建图
-                # 默认的「开」而非用户意图，无条件保留会让首绘后 Y 轴
-                # 滞留 autoRange（X 缩放联动拉 Y 视野），故不加守卫。
-                # 但用户**显式**按过 Ctrl+Y 时（set_y_autorange 打了标记），
-                # 那就是用户意图而非建图默认，必须保住跟随。
-                y_guard = (
-                    y_autorange_preserved(pw.view_box)
-                    if len(pw.curves) > 1 or y_follow_explicit(pw.view_box)
-                    else contextlib.nullcontext()
+                self._update_y_range_after_add(x_values, y_plot)
+                self._sync_after_single_curve_add(
+                    var_name, x_values, announce_step=announce_step, quiet=quiet
                 )
-                with y_guard:
-                    # 先捕获用户当前 Y 视野：下方全量 _set_safe_y_range 会无条件
-                    # setYRange 覆盖视野，之后再读 viewRange 只会拿到被污染的
-                    # 全量范围，使 has_other_curves 并集退化成全量数据范围
-                    pre_view_y = tuple(pw.view_box.viewRange()[1])
-                    y_arrays = pw._collect_visible_curve_arrays('y_data')
-                    if y_arrays:
-                        combined_y = np.concatenate(y_arrays)
-                        if combined_y.size:
-                            all_data_min_y = np.nanmin(combined_y)
-                            all_data_max_y = np.nanmax(combined_y)
-                            pw._set_safe_y_range(all_data_min_y, all_data_max_y, set_limits=True)
 
-                    # F4（D15）：视图扩张/单点兜底同样按投影后的 y_plot 计算
-                    special_limits = pw.handle_single_point_limits(x_values, y_plot)
-                    if special_limits:
-                        min_x, max_x, min_y, max_y = special_limits
-                        has_other_curves = len(pw.curves) > 1
-
-                        if not has_other_curves:
-                            pw._set_safe_y_range(min_y, max_y, set_limits=False)
-                        else:
-                            self._apply_y_view_expand_only(pre_view_y, (min_y, max_y))
-                    else:
-                        # v5.x 修复问题 B：用 viewRange 与新数据范围的交集，而非旧 viewRange
-                        x_min, x_max = self._get_x_window_intersected(x_values)
-                        # 交集为空、窗口内无采样点、或窗口内 y 全无效时，
-                        # _get_y_range_in_x_window 会回退到新曲线全量范围；
-                        # 窗口内看不到这些数据，不应以其全量范围扩张视野
-                        window_mask = (x_values >= x_min) & (x_values <= x_max)
-                        window_has_data = x_min <= x_max and bool(
-                            np.any(np.isfinite(y_plot[window_mask]))
-                            if window_mask.any() else False
-                        )
-
-                        new_min_y, new_max_y = pw._get_y_range_in_x_window(x_values, y_plot, x_min, x_max)
-                        has_other_curves = len(pw.curves) > 1
-
-                        if not has_other_curves:
-                            pw._set_safe_y_range(new_min_y, new_max_y, set_limits=False)
-                        else:
-                            self._apply_y_view_expand_only(
-                                pre_view_y,
-                                (new_min_y, new_max_y) if window_has_data else None,
-                            )
-
-            # batch 模式下跳过 vline bounds / cursor 更新 / 密度重算，
-            # 由调用方在批量循环完成后统一补偿（可见性已恢复）
-            if not batch_adding:
-                x_arrays = pw._collect_visible_curve_arrays('x_data')
-                if x_arrays:
-                    combined_x = np.concatenate(x_arrays)
-                    min_x, max_x = np.nanmin(combined_x), np.nanmax(combined_x)
-                else:
-                    min_x, max_x = np.min(x_values), np.max(x_values)
-                pw._set_vline_bounds([min_x, max_x])
-
-                pw._update_cursor_after_plot(min_x, max_x)
-
-                if pw.vline.isVisible():
-                    pw.update_cursor_label()
-
-                pw._recalc_max_point_density()
-                main_window = pw.window()
-                if main_window is not None and hasattr(main_window, 'cursor_sync_manager'):
-                    main_window.cursor_sync_manager._sync_min_xrange()
-
-                # 枚举通道自动阶梯播报（交互入口；quiet/批量/重建路径静默）
-                if announce_step and not quiet:
-                    self._announce_auto_step([var_name])
 
             return True
 
