@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Windows 固定 Python 3.12（与 scripts/build_win.py mingw64 打包基线一致，
+  # 且避免 zstd 在 Windows cp314 无预编译轮子导致安装失败）。
+  UV_PYTHON: "3.12"
+  QT_QPA_PLATFORM: "offscreen"
+  QT_LOGGING_RULES: "qt.qpa.fonts=false"
+  CSV_PLOT_TEST_NO_LOCK: "1"
+
+jobs:
+  lint-and-privacy:
+    name: Lint & Privacy (structural)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev --frozen
+      - name: Ruff lint
+        run: uv run ruff check src tests scripts/check_private_terms.py
+      - name: Privacy structural check
+        run: python3 scripts/check_private_terms.py --tree --structural-only
+
+  test-unit-component:
+    name: Unit & Component (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Qt offscreen libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev --frozen
+      - name: Run unit and component tests
+        run: uv run pytest -m "unit or component" -q
+
+  test-e2e:
+    name: E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    # 观察期：确认三平台云端 runner 无偶发时序抖动后再移除 continue-on-error 转为强门禁。
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Qt offscreen libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev --frozen
+      - name: Run e2e tests
+        run: uv run pytest -m e2e -q

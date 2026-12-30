@@ -390,7 +390,12 @@ fixture 用 monkeypatch 替换 QMessageBox 静态方法）。
 - ✅ 挂起护栏：`--timeout=120 --timeout-method=thread`（见 2.1，把静默卡死变成可诊断失败）；
 - ✅ 耗时护栏：`--durations=20` + `tests/conftest.py` 的 `>1s` 点名钩子；
 - ✅ 并行：`pytest-xdist` 默认 `-n auto --dist loadfile`（全量串行 135s → 约 33s；`-n 0` 可覆盖回串行）；
-- GitHub Actions 三平台矩阵（macOS / Windows / Linux，offscreen 模式无需 xvfb）；
+- ✅ 静态检查：`ruff` 已纳入 dev 组并在 `pyproject.toml` 固化（`uv run ruff check src tests scripts/check_private_terms.py`）；
+- ✅ 隐私检查器入库：`scripts/check_private_terms.py` 已纳入 Git 跟踪（本地词表仍留 `.opencode/privacy/`，CI 走 `--structural-only`）；
+- ✅ GitHub Actions 三平台分层 CI（`.github/workflows/ci.yml`，统一 Python 3.12 / offscreen）：
+  - `lint-and-privacy`（强门禁）：ruff + 结构型隐私检查；
+  - `test-unit-component`（强门禁）：macOS / Windows / Linux 矩阵；
+  - `test-e2e`（观察期，`continue-on-error: true`）：稳定后转强门禁；
 - 覆盖率基线护栏（**待落地**）：计划加 `--cov-fail-under=75` 防回退（2026-10-30 实测总体
   79%，若沿用原计划的 65 只剩 14 点余量、门槛偏松；先确认 CI 平台差异再定值）；
 - `pytest-benchmark` 加载/降采样基线，守护滚轮合并节流等历史优化成果；
