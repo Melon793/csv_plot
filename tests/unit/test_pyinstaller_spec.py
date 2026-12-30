@@ -46,6 +46,41 @@ SPEC = ROOT / "scripts" / "csv_plot_pyinstaller.spec"
 SRC = ROOT / "src"
 
 
+def spec_hiddenimports(spec_path) -> set[str]:
+    """取出 PyInstaller spec 里 ``hiddenimports=[...]`` 的内容。
+
+    与 ``scripts/packaging_guard.spec_excludes`` 同口径：AST 解析而不是执行 spec
+    （spec 需要 PyInstaller 才能跑，检查本身不该依赖它）。
+    """
+    import ast
+
+    tree = ast.parse(Path(spec_path).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg == "hiddenimports":
+                return set(ast.literal_eval(kw.value))
+    raise AssertionError("spec 里找不到 hiddenimports 列表")
+
+
+def test_core_config_submodules_in_hiddenimports():
+    """R-15：config.py 拆出的 4 个子模块必须点名保底。
+
+    它们只被 ``src.core.config`` 以 ``from ... import`` 拉进命名空间，PyInstaller
+    静态分析能顺着 config 的导入找到；但 config 的兼容层是唯一入口，一旦漏打包
+    就是「能启动、点某个功能才崩」，故与其它隐藏导入一样点名钉住。
+    """
+    hidden = spec_hiddenimports(SPEC)
+    for name in (
+        "src.core.qt_safety",
+        "src.core.ui_metrics",
+        "src.core.copy_text",
+        "src.core.numeric",
+    ):
+        assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
+
+
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in spec_excludes(SPEC)

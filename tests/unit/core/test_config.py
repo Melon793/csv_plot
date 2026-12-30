@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import ast
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from src.core import config as config_mod
+from src.core import copy_text as copy_text_mod
+from src.core import numeric as numeric_mod
+from src.core import qt_safety as qt_safety_mod
+from src.core import ui_metrics as ui_metrics_mod
 from src.core.config import (
     DEFAULT_PADDING_VAL_X,
     FLOAT32_REPRESENTABLE_MAX,
@@ -260,3 +270,148 @@ class TestFloat32PrecisionGuard:
     ):
         for values in ([large_integer, 1.5], pd.Series([large_integer, 1.5])):
             assert _evaluate_float32_safety(values)[0] is True
+
+
+# ---------------------------------------------------------------------------
+# R-15 拆分护栏：config 兼容层完整性 + 子模块零重依赖 / 零循环导入
+# ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[3]
+
+#: copy_text 里只为生成 BLF_TEXT_TRUNCATED* 服务的内部格式化函数，不对外重导出。
+_COPY_TEXT_INTERNAL = {"format_blf_truncated_text", "format_blf_truncated_payload_text"}
+
+#: 各子模块「自己定义」的顶层符号数（防漂移：新增符号必须同步进 config 兼容层）。
+_EXPECTED_OWN_COUNTS = {
+    "qt_safety": 3,
+    "numeric": 7,
+    "ui_metrics": 64,
+    "copy_text": 43,
+}
+
+
+def _own_definitions(module) -> set[str]:
+    """模块自己定义的顶层符号（不含 import 进来的名字）。"""
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    names = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.FunctionDef):
+            names.add(node.name)
+    names.discard("logger")
+    return names - _COPY_TEXT_INTERNAL
+
+
+@pytest.mark.parametrize(
+    "module",
+    [qt_safety_mod, numeric_mod, ui_metrics_mod, copy_text_mod],
+    ids=lambda m: m.__name__,
+)
+def test_config_reexports_every_submodule_symbol(module):
+    """子模块的每个自有符号都必须能在 config 上取到，且是同一个对象。"""
+    names = _own_definitions(module)
+    short = module.__name__.rsplit(".", 1)[-1]
+    assert len(names) == _EXPECTED_OWN_COUNTS[short], (
+        f"{short} 的顶层符号数变了（{len(names)}），config 兼容层要同步"
+    )
+    for name in sorted(names):
+        assert hasattr(config_mod, name), f"config 漏了重导出 {short}.{name}"
+        assert getattr(config_mod, name) is getattr(module, name), (
+            f"config.{name} 与 {short}.{name} 不是同一个对象"
+        )
+
+
+def test_private_float32_alias_points_at_public_function():
+    assert config_mod._evaluate_float32_safety is numeric_mod.evaluate_float32_safety
+
+
+def test_blf_truncated_texts_are_exact():
+    assert (
+        config_mod.BLF_TEXT_TRUNCATED
+        == "BLF 报文数超过上限 30,000,000，已停止扫描（其余报文不生成信号）。"
+    )
+    assert (
+        config_mod.BLF_TEXT_TRUNCATED_PAYLOAD
+        == "BLF 报文数据超过上限 512 MB，已停止扫描（其余报文不生成信号）。"
+    )
+
+
+def test_dunder_all_is_consistent():
+    names = list(config_mod.__all__)
+    assert len(names) == len(set(names)), "__all__ 里有重复项"
+    for name in names:
+        assert name in vars(config_mod), f"__all__ 里的 {name} 在模块里不存在"
+        assert not name.startswith("_"), f"__all__ 不该暴露私有符号 {name}"
+
+
+def _run_isolated(module_name: str, forbidden: tuple[str, ...]) -> None:
+    code = (
+        "import sys, importlib;"
+        f"importlib.import_module({module_name!r});"
+        f"bad=[m for m in {forbidden!r} if m in sys.modules];"
+        "assert not bad, bad"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        check=True,
+        cwd=str(ROOT),
+    )
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    ["src.core.ui_metrics", "src.core.copy_text", "src.core.numeric"],
+)
+def test_pure_submodules_pull_no_heavy_dependencies(module_name):
+    """纯 Python 子模块独立导入不得拉起 Qt / numpy / pandas。"""
+    _run_isolated(module_name, ("PySide6", "shiboken6", "numpy", "pandas"))
+
+
+@pytest.mark.parametrize("module_name", ["src.core.qt_safety", "src.core.config"])
+def test_qt_safety_and_config_pull_no_numeric_stack(module_name):
+    """qt_safety / config 独立导入不得拉起 numpy / pandas。
+
+    注：src.core.logger 顶层就 ``from PySide6.QtCore import QObject, Signal``
+    （R-15 之前即如此，且不在本次改动面内），因此这两个模块必然带进
+    PySide6.QtCore；这里只钉住 R-15 真正负责的「不得意外拉起数值栈」。
+    """
+    _run_isolated(module_name, ("numpy", "pandas"))
+
+
+@pytest.mark.parametrize(
+    "module",
+    [qt_safety_mod, numeric_mod, ui_metrics_mod, copy_text_mod],
+    ids=lambda m: m.__name__,
+)
+def test_submodules_do_not_import_config_or_each_other(module):
+    """零循环导入：4 个子模块不得 import src.core.config，也不得互相导入。"""
+    siblings = {
+        "src.core.qt_safety",
+        "src.core.numeric",
+        "src.core.ui_metrics",
+        "src.core.copy_text",
+    }
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module != "src.core.config", f"{module.__name__} 导入了 config（成环）"
+            assert node.module not in siblings, f"{module.__name__} 导入了兄弟子模块"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("src.core.config"), "成环"
+                assert alias.name not in siblings, f"{module.__name__} 导入了兄弟子模块"
+
+
+def test_numeric_keeps_numpy_pandas_lazy():
+    """numeric 顶层不得 import numpy / pandas（必须留在函数内惰性导入）。"""
+    tree = ast.parse(Path(numeric_mod.__file__).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            assert not any(
+                a.name.split(".")[0] in {"numpy", "pandas"} for a in node.names
+            )
+        elif isinstance(node, ast.ImportFrom):
+            assert (node.module or "").split(".")[0] not in {"numpy", "pandas"}
