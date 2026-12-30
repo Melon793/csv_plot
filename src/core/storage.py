@@ -80,9 +80,9 @@ class TemplateStorage(QObject):
                         self._id_to_filename[template.metadata.id] = file.name
                         template_ids.append(template.metadata.id)
                 except Exception as e:
-                    logger.warning(f"Failed to read template file {file}: {e}")
+                    logger.warning("Failed to read template file %s: %s", file, e)
         except Exception as e:
-            logger.error(f"Failed to scan template directory: {e}")
+            logger.error("Failed to scan template directory: %s", e)
         return template_ids
 
     def read_template(self, template_id: str) -> Optional[PlotTemplate]:
@@ -105,7 +105,7 @@ class TemplateStorage(QObject):
             if self._validate_template_data(data):
                 return PlotTemplate.from_dict(data)
         except Exception as e:
-            logger.error(f"Error reading template from {file}: {e}")
+            logger.error("Error reading template from %s: %s", file, e)
         return None
 
     def write_template(self, template: PlotTemplate) -> bool:
@@ -185,14 +185,14 @@ class TemplateStorage(QObject):
                 try:
                     old_file.unlink()
                 except OSError as e:
-                    logger.warning(f"Failed to remove old template file {old_file}: {e}")
+                    logger.warning("Failed to remove old template file %s: %s", old_file, e)
             self._cache[template.metadata.id] = template
             self._id_to_filename[template.metadata.id] = new_filename
             return True
         except TemplateStorageError:
             raise
         except Exception as e:
-            logger.error(f"Error writing template {template.metadata.id}: {e}")
+            logger.error("Error writing template %s: %s", template.metadata.id, e)
             raise TemplateStorageError(f"Failed to write template: {e}")
 
     def delete_template(self, template_id: str) -> bool:
@@ -209,7 +209,7 @@ class TemplateStorage(QObject):
             self._id_to_filename.pop(template_id, None)
             return True
         except Exception as e:
-            logger.error(f"Error deleting template {template_id}: {e}")
+            logger.error("Error deleting template %s: %s", template_id, e)
             raise TemplateStorageError(f"Failed to delete template: {e}")
 
     def import_from_external(self, external_path: Path) -> Optional[PlotTemplate]:
@@ -228,7 +228,7 @@ class TemplateStorage(QObject):
                 template.metadata.updated_at = stamp
                 return template
         except Exception as e:
-            logger.error(f"Error importing template from {external_path}: {e}")
+            logger.error("Error importing template from %s: %s", external_path, e)
         return None
 
     def export_to_external(self, template_id: str, target_path: Path) -> bool:
@@ -249,7 +249,7 @@ class TemplateStorage(QObject):
                     raise
                 return True
         except Exception as e:
-            logger.error(f"Error exporting template {template_id} to {target_path}: {e}")
+            logger.error("Error exporting template %s to %s: %s", template_id, target_path, e)
         return False
 
     @staticmethod
@@ -273,7 +273,7 @@ class TemplateStorage(QObject):
         return True
 
     def _on_directory_changed(self, path: str):
-        logger.debug(f"Directory changed: {path}")
+        logger.debug("Directory changed: %s", path)
         old_ids = set(self._cache.keys())
         self.scan_directory()
         new_ids = set(self._cache.keys())
@@ -284,7 +284,7 @@ class TemplateStorage(QObject):
         self.directory_changed.emit()
 
     def _on_file_changed(self, path: str):
-        logger.debug(f"File changed: {path}")
+        logger.debug("File changed: %s", path)
         file = Path(path)
         if file.exists():
             template = self.read_template_from_file(file)

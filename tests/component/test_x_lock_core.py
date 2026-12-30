@@ -219,6 +219,9 @@ class _BroadcastPage:
     def has_plot_content(self):
         return True
 
+    def has_visible_curve_data(self):
+        return True
+
     def apply_x_range(self, x_min, x_max):
         self.x_range = (x_min, x_max)
         return True

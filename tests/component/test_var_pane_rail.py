@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 
 from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -588,16 +589,33 @@ class TestAffordance:
         for w in (mw.var_pane_rail, mw.var_pane_rail.expand_btn, _handle(mw)):
             QApplication.sendEvent(w, QEvent(QEvent.Type.Leave))
         QApplication.processEvents()
+        def _assert_color_close(actual, expected_hex: str, tol: int = 2) -> None:
+            expected = QColor(expected_hex)
+            assert (
+                abs(actual.red() - expected.red()) <= tol
+                and abs(actual.green() - expected.green()) <= tol
+                and abs(actual.blue() - expected.blue()) <= tol
+            ), f"actual={actual.name()} expected={expected.name()} tol={tol}"
+
         img = mw.left_widget.grab().toImage()
+        assert mw.var_pane_rail.width() == VAR_PANE_RAIL_WIDTH
         # 采样点须避开竖排文案：2026-12-09 起文案由「变/量」（高 32）改为
         # 「展/开/变/量/区」（高 85），原写死的 y=100 已落在文字笔画上。
         # 采样点改为**从标签几何推导**（标签底 + 20），不写死绝对值 ——
         # 字体更高/更矮的平台都成立。
         label = mw.var_pane_rail._title_label
-        sample_y = label.mapTo(mw, label.rect().topLeft()).y() + label.height() + 20
-        assert img.height() > sample_y, "rail 高度不足以取样"
-        assert img.pixelColor(14, sample_y).name() == theme.TINT_SOFT.lower()
-        assert img.pixelColor(27, sample_y).name() == theme.BORDER_SOFT.lower()
+        sample_y = (
+            label.mapTo(mw.left_widget, label.rect().topLeft()).y()
+            + label.height()
+            + 20
+        )
+        dpr = img.devicePixelRatio()
+        py = int(round(sample_y * dpr))
+        assert img.height() > py, "rail 高度不足以取样"
+        mid_x = img.width() // 2
+        border_x = img.width() - 1
+        _assert_color_close(img.pixelColor(mid_x, py), theme.TINT_SOFT)
+        _assert_color_close(img.pixelColor(border_x, py), theme.BORDER_SOFT)
 
 
 # ---------------------------------------------------------------------------

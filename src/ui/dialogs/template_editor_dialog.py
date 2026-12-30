@@ -799,7 +799,7 @@ class TemplateEditorDialog(QDialog):
         except yaml.YAMLError as e:
             QMessageBox.warning(self, "警告", f"YAML 格式错误: {str(e)}")
         except Exception as e:
-            logger.error(f"Save error: {e}")
+            logger.error("Save error: %s", e)
             QMessageBox.critical(self, "错误", f"保存失败: {str(e)}")
 
     def _find_conflict_template(self, name: str, edit_id: str | None = None):

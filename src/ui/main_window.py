@@ -732,15 +732,7 @@ class MainWindow(QMainWindow):
             # 同时记录该范围是否来自有可见真实曲线的源页，供模板懒对齐页
             # “先对齐、再重放 X”判定（invalid_curves 占位不算可用源）。
             new.saved_x_range = old_range
-            has_visible = getattr(old, "has_visible_curve_data", None)
-            if callable(has_visible):
-                new._follow_x_range_usable = bool(has_visible())
-            else:
-                # 兼容仅实现 has_plot_content 的测试替身
-                fallback = getattr(old, "has_plot_content", None)
-                new._follow_x_range_usable = (
-                    bool(fallback()) if callable(fallback) else True
-                )
+            new._follow_x_range_usable = bool(old.has_visible_curve_data())
         self._cancel_app_level_pending()
         self._current_page = new
         self._schedule_page_activation(new)
@@ -3505,7 +3497,7 @@ class MainWindow(QMainWindow):
     def apply_template(self, template_id: str):
         template = self.plot_config_manager.template_manager.get_template(template_id)
         if not template:
-            self._logger.error(f"模板不存在: {template_id}")
+            self._logger.error("模板不存在: %s", template_id)
             return
         self._persist_last_template(template_id, template.metadata.name)
         self._check_and_apply_template(template, template_id, template.metadata.name)
@@ -3599,7 +3591,7 @@ class MainWindow(QMainWindow):
                 # D4（review m1）：应用成功才解锁——无数据/加载中/模板损坏/
                 # 匹配度低等失败分支不得丢锁
                 self.set_x_axis_locked(False, reason="已应用模板")
-                self._logger.info(f"应用模板[{name}]成功，匹配度 {ratio:.0%}")
+                self._logger.info("应用模板[%s]成功，匹配度 %.0f%%", name, ratio * 100)
                 self._announce_applied(
                     f"已套用模板[{name}]", ratio, unmatched,
                     remapped=len(remap), demoted=len(demoted),
@@ -3647,7 +3639,7 @@ class MainWindow(QMainWindow):
         assignments = dialog.assignments() if accepted else None
         dialog.deleteLater()
         if not accepted:
-            self._logger.info(f"模板[{name}]匹配确认取消，未做任何改动")
+            self._logger.info("模板[%s]匹配确认取消，未做任何改动", name)
             return
         # 保存用副本：解析会改曲线名，模板本体必须保持原样（只加别名）
         import copy as _copy
@@ -3667,9 +3659,7 @@ class MainWindow(QMainWindow):
                 template_config, template_id, name, template_description,
                 proposals, assignments,
             )
-            self._logger.info(
-                f"应用模板[{name}]成功（R8 确认），匹配度 {ratio:.0%}"
-            )
+            self._logger.info("应用模板[%s]成功（R8 确认），匹配度 %.0f%%", name, ratio * 100)
             self._announce_applied(
                 f"已套用模板[{name}]", ratio, unmatched,
                 remapped=len(snapshot.remap), demoted=len(snapshot.demoted),
@@ -3824,7 +3814,7 @@ class MainWindow(QMainWindow):
             ):
                 # D4（review 第二轮 m1）：强制套用成功与正常套用同口径解锁
                 self.set_x_axis_locked(False, reason="已应用模板")
-                self._logger.info(f"强制应用模板[{name}]，匹配度 {ratio:.0%}")
+                self._logger.info("强制应用模板[%s]，匹配度 %.0f%%", name, ratio * 100)
                 self._announce_applied(
                     f"已强制套用模板[{name}]", ratio, unmatched,
                     remapped=remapped, demoted=demoted,

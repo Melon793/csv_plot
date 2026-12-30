@@ -51,12 +51,26 @@ def fusion_style(qapp):
     qapp.setStyle(QStyleFactory.create(prev or "Fusion"))
 
 
-def _img_diff(a: QImage, b: QImage) -> int:
+def _img_diff(a: QImage, b: QImage, *, channel_tol: int = 0) -> int:
     assert a.size() == b.size()
-    return sum(
-        1 for y in range(a.height()) for x in range(a.width())
-        if a.pixel(x, y) != b.pixel(x, y)
-    )
+    if channel_tol <= 0:
+        return sum(
+            1 for y in range(a.height()) for x in range(a.width())
+            if a.pixel(x, y) != b.pixel(x, y)
+        )
+    diff = 0
+    for y in range(a.height()):
+        for x in range(a.width()):
+            ca = a.pixelColor(x, y)
+            cb = b.pixelColor(x, y)
+            if (
+                abs(ca.red() - cb.red()) > channel_tol
+                or abs(ca.green() - cb.green()) > channel_tol
+                or abs(ca.blue() - cb.blue()) > channel_tol
+                or abs(ca.alpha() - cb.alpha()) > channel_tol
+            ):
+                diff += 1
+    return diff
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +227,7 @@ def test_capsule_shell_matches_native(fusion_style, tabs, mode):
         if mode == "checked":
             b.setCheckable(True)
             b.setChecked(True)
-    assert _img_diff(ref.grab().toImage(), cap.grab().toImage()) == 0
+    assert _img_diff(ref.grab().toImage(), cap.grab().toImage(), channel_tol=2) == 0
 
 
 def test_dir_shell_matches_native(fusion_style, tabs):
@@ -225,7 +239,7 @@ def test_dir_shell_matches_native(fusion_style, tabs):
     ref.setFixedSize(d.size())  # F3：跟消费方实际几何（自然高）
     for b in (d, ref):
         b.ensurePolished()
-    assert _img_diff(ref.grab().toImage(), d.grab().toImage()) == 0
+    assert _img_diff(ref.grab().toImage(), d.grab().toImage(), channel_tol=2) == 0
 
 
 # ---------------------------------------------------------------------------

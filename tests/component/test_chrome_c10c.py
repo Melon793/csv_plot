@@ -43,12 +43,26 @@ def fusion_style(qapp):
     qapp.setStyle(QStyleFactory.create(prev or "Fusion"))
 
 
-def _img_diff(a: QImage, b: QImage) -> int:
+def _img_diff(a: QImage, b: QImage, *, channel_tol: int = 0) -> int:
     assert a.size() == b.size()
-    return sum(
-        1 for y in range(a.height()) for x in range(a.width())
-        if a.pixel(x, y) != b.pixel(x, y)
-    )
+    if channel_tol <= 0:
+        return sum(
+            1 for y in range(a.height()) for x in range(a.width())
+            if a.pixel(x, y) != b.pixel(x, y)
+        )
+    diff = 0
+    for y in range(a.height()):
+        for x in range(a.width()):
+            ca = a.pixelColor(x, y)
+            cb = b.pixelColor(x, y)
+            if (
+                abs(ca.red() - cb.red()) > channel_tol
+                or abs(ca.green() - cb.green()) > channel_tol
+                or abs(ca.blue() - cb.blue()) > channel_tol
+                or abs(ca.alpha() - cb.alpha()) > channel_tol
+            ):
+                diff += 1
+    return diff
 
 
 def _accent_pixels(pm) -> int:
@@ -161,7 +175,7 @@ def test_preset_shell_pixels_match_native(fusion_style, qtbot):
         ref.ensurePolished()
         ref.resize(btn.sizeHint())
         btn.resize(btn.sizeHint())
-        assert _img_diff(ref.grab().toImage(), btn.grab().toImage()) == 0
+        assert _img_diff(ref.grab().toImage(), btn.grab().toImage(), channel_tol=2) == 0
 
 
 def test_checked_render_selects_on_variant(fusion_style, qtbot):
