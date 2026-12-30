@@ -114,6 +114,14 @@ def test_r16_extracted_widgets_in_hiddenimports():
         assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
 
 
+def test_r16_page_controller_in_hiddenimports():
+    """R-16②：抽出的页控制器必须点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    assert "src.ui.page_controller" in hidden, (
+        "spec 的 hiddenimports 漏了 src.ui.page_controller"
+    )
+
+
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in spec_excludes(SPEC)

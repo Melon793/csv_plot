@@ -383,7 +383,7 @@ def sync_linked_x_ranges(grid, *, master_resolver=None) -> None:
 class LayoutManager(MainWindowBaseManager):
     """布局管理器：splitter 调节、plot 矩阵、mark region 同步、事件过滤等"""
 
-    def _mark_all_plots_being_destroyed(self, page=None):
+    def mark_all_plots_being_destroyed(self, page=None):
         """把在架 plot 标成销毁期（默认全部页，兼容既有 e2e 无参调用）。
 
         deleteLater/setParent(None) 到骨架真正析构之间隔着一轮事件循环，期间
@@ -407,6 +407,10 @@ class LayoutManager(MainWindowBaseManager):
             if plot_widget is not None:
                 plot_widget.mark_being_destroyed()
 
+    def _mark_all_plots_being_destroyed(self, page=None):
+        """薄兼容别名：实现体在公开入口 `mark_all_plots_being_destroyed`。"""
+        return self.mark_all_plots_being_destroyed(page)
+
     def _handle_close(self):
         # D12：退出前把防抖窗口里还没落盘的展开宽度冲掉（崩溃丢宽度可忍，
         # 正常退出不丢）
@@ -414,7 +418,7 @@ class LayoutManager(MainWindowBaseManager):
         if timer is not None and timer.isActive():
             timer.stop()
             self._save_var_pane_width()
-        self._mark_all_plots_being_destroyed()
+        self.mark_all_plots_being_destroyed()
         from src.ui.table_dialog import DataTableDialog
 
         if DataTableDialog._instance is not None:

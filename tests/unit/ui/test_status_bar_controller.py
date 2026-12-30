@@ -396,6 +396,7 @@ _CORE_MANAGER_FILES = (
     "plot_config_manager.py",
     "plot_add_coordinator.py",
     "status_bar_controller.py",
+    "page_controller.py",
 )
 _MANAGER_NAMES = {
     "file_loader_manager",
