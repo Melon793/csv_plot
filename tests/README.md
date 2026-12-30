@@ -272,8 +272,10 @@ fixture 用 monkeypatch 替换 QMessageBox 静态方法）。
 合成夹具是默认路径：测试数据一律来自 `tests/fixtures/data_factory.py`，**禁止**从 `data/`
 目录抄真实文件名当夹具（`data/` 本身已被 gitignore，泄漏通道是源码字面量）。
 
-检查方式：提交前跑 `python3 .opencode/privacy/check_private_terms.py --staged`（字面量清单 +
-结构型模式双路；清单缺失时会报错退出而非放行）；改写历史或推送远端前跑 `--all`。
+检查方式：提交前跑 `python3 scripts/check_private_terms.py --staged`（字面量清单 +
+结构型模式双路；本地词表位于被 gitignore 的 `.opencode/privacy/`，缺清单时默认
+报错退出码 2 而非静默放行，跨 worktree 会自动经 `git-common-dir` 定位主仓词表；
+公开 CI 无词表时显式加 `--structural-only`）；改写历史或推送远端前跑 `--all`。
 
 > **盲区（会给出假的"干净"）**：检查器各模式底层都是 `git grep`，**未跟踪文件对它不可见**。
 > 新增测试文件在 `git add` 之前跑 `--staged` 一定放行。正确姿势二选一：
