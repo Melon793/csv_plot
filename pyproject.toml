@@ -31,6 +31,7 @@ dev = [
     "pytest-timeout>=2.4.0",
     "vblf>=0.1",
     "cantools>=39",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
@@ -53,3 +54,18 @@ markers = [
     "full_matrix: e2e 用例要求真实默认子图矩阵（跳过 1×1 加速替身）",
     "slow_timing: 含刻意真实钟表等待以校验超时线的时序用例",
 ]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# PEP 562 延迟导出：TYPE_CHECKING 块内的符号供类型检查与运行时 __getattr__ 对应
+"src/core/__init__.py" = ["F401"]
+# setup_platform() 必须先于 PySide6 / pyqtgraph 导入
+"src/ui/widgets/plot_widget.py" = ["E402"]
+# offscreen 环境变量必须先于 Qt 导入
+"tests/conftest.py" = ["E402"]

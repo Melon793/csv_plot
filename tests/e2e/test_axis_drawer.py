@@ -100,7 +100,7 @@ def test_axis_drawer_uses_its_own_narrower_width(loaded_window, qapp):
     )
     assert drawer.width() == expected
 
-    hint = next(l for l in drawer.findChildren(QLabel) if "Esc" in l.text())
+    hint = next(lbl for lbl in drawer.findChildren(QLabel) if "Esc" in lbl.text())
     assert hint.width() >= hint.sizeHint().width(), (
         f"页脚提示被裁：实际 {hint.width()} < 需要 {hint.sizeHint().width()}"
         f"｜抽屉宽 {drawer.width()} 上限 {STATUS_DRAWER_WIDTH}"

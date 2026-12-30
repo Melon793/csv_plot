@@ -4,12 +4,11 @@ from __future__ import annotations
 from collections import Counter
 from itertools import groupby
 from PySide6.QtCore import Qt, QTimer, QRect
-from PySide6.QtGui import QDrag, QPen, QColor, QAction
+from PySide6.QtGui import QDrag, QAction
 from PySide6.QtWidgets import (
     QApplication,
     QMenu,
     QAbstractItemView,
-    QStyledItemDelegate,
     QMessageBox,
     QTableWidget,
     QTableWidgetItem,
@@ -121,7 +120,6 @@ class NoHoverDelegate(ValiditySquareDelegate):
             option: QStyleOptionViewItem样式选项
             index: QModelIndex单元格索引
         """
-        from PySide6.QtWidgets import QStyle
 
         # 移除悬停和焦点状态，避免出现白色块和焦点框
         self._strip_hover_and_focus(option)

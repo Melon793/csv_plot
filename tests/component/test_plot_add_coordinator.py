@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from src.core import config as config_module
@@ -462,8 +462,10 @@ def test_variable_list_single_invalid_and_validation_error(coord_env, silent_dia
     gate2 = threading.Event()
     loader_ok = _AsyncFakeLoader([0.0, 1.0], {"ok": [1.0, 2.0]}, gate=gate2)
     mw2, pw2, coordinator2 = coord_env(loader_ok)
-    monkeypatch_valid = lambda name: (False, "变量 ok 不存在")
-    pw2._validate_plot_data = monkeypatch_valid
+    def _invalid_validate(name):
+        return (False, "变量 ok 不存在")
+
+    pw2._validate_plot_data = _invalid_validate
     assert _submit(coordinator2, pw2, ["ok"]).accepted
     gate2.set()
     assert coordinator2.wait_idle(5000)
@@ -479,7 +481,6 @@ def test_editor_commit_success_mark_added_and_undo(coord_env, monkeypatch, silen
     mw, pw, coordinator = coord_env(loader)
     editor = _FakeEditor()
     pushed = []
-    real_push = undo_commands.push_asset_command
 
     def fake_push(mw_arg, pw_arg, before, command_cls, label):
         pushed.append((mw_arg, pw_arg, before, command_cls, label))
@@ -632,7 +633,7 @@ def test_batch_chunked_commit_matches_sync_and_pending_progress(
     pw.curves_changed.connect(lambda: pointer["emit"].append(1))
     silent_dialogs["information"].clear()
     states = []
-    coordinator.pending_changed.connect(lambda c, l: states.append((c, l)))
+    coordinator.pending_changed.connect(lambda count, label: states.append((count, label)))
 
     finalize_calls = {"n": 0}
     orig_finalize = pw._multi_curve_manager._finalize_batch_add

@@ -18,7 +18,7 @@ from collections import Counter
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QRect, Signal
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtGui import QColor
 
 from src.core import config as config_module
 from src.core.config import safe_qt_op
@@ -43,7 +43,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QSizePolicy,
-    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -74,7 +73,6 @@ class _CandidateItemDelegate(ValiditySquareDelegate):
         self._draw_background(painter, option)
 
         # 取数据
-        var_name = index.data(Qt.ItemDataRole.UserRole)
         valid = index.data(Qt.ItemDataRole.UserRole + 1)
         is_existing = index.data(Qt.ItemDataRole.UserRole + 2)
         display_text = index.data(Qt.ItemDataRole.DisplayRole)

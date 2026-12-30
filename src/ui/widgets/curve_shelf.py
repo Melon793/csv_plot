@@ -38,10 +38,7 @@ from PySide6.QtWidgets import (
 from src.core.config import widget_alive
 from src.core.data_types import (
     CurveStyle,
-    DRAW_MODE_AUTO,
-    DRAW_MODE_SOURCE_AUTO,
     LINE_PRESET_AUTO,
-    SYMBOL_POLICY_AUTO,
 )
 from src.core.logger import get_logger
 from src.ui import action_receipts, window_placement

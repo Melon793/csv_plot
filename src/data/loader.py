@@ -7,7 +7,6 @@ import re
 import time
 from pathlib import Path
 from typing import Callable
-import numpy as np
 import pandas as pd
 from PySide6.QtCore import QThread, Signal
 from src.core.config import (

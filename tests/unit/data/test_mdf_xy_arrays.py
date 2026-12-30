@@ -13,7 +13,7 @@ import pytest
 from asammdf import MDF
 
 from src.data.mdf_lazy_loader import MDFLazyLoader
-from tests.fixtures.data_factory import ENUM_TEXTS, write_mdf_xy_variants
+from tests.fixtures.data_factory import write_mdf_xy_variants
 
 
 class _GetProxy:

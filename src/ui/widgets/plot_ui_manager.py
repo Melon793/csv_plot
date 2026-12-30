@@ -88,16 +88,16 @@ from src.ui.drag_visuals import (
     drag_hotspot,
     transfer_hint,
 )
+from src.core.scheduler import UnifiedUpdateScheduler
 from src.ui.transfer_broadcast import (
     announce_selection,
     broadcast_text,
     broadcast_transfer,
     loading_reject_message,
 )
+from src.ui.widgets.base_manager import BasePlotManager
 
 logger = get_logger("widget.plot_ui")
-from src.core.scheduler import UnifiedUpdateScheduler
-from src.ui.widgets.base_manager import BasePlotManager
 
 LEGEND_MAX_LINES = 3  # legend 最大显示行数，超出部分通过滚动条查看
 LEGEND_BOTTOM_PAD = 0  # legend 底部留白，保证末行文字不与 plot 上边框接触

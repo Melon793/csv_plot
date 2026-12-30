@@ -84,7 +84,7 @@ from src.ui.identity_labels import (
     source_short_label,
 )
 from src.data import var_info
-from src.data.metadata import VALID, CONST, INVALID
+from src.ui.validity_visual import validity_color as _validity_color
 from src.utils.paths import STYLE_POSIX, STYLE_WINDOWS, format_for_copy
 from src.ui.variable_actions import (
     add_variables_to_blank_plot,
@@ -104,9 +104,6 @@ def _make_ref(obj):
         return weakref.ref(obj)
     except TypeError:
         return lambda: obj
-
-
-from src.ui.validity_visual import validity_color as _validity_color
 
 
 # ---------------------------------------------------------------------------

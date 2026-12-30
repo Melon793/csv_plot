@@ -14,7 +14,6 @@ from PySide6.QtGui import QFocusEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-import src.ui.plot_variable_editor as ed_mod
 from src.core.settings import ConfigKey
 from src.ui.plot_variable_editor import PlotVariableEditorDialog, format_number
 

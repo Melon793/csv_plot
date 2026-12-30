@@ -42,7 +42,7 @@ from src.core.variable_data import (
     PreparedVariableData,
     _datetime_to_unix_seconds,
     _format_raw_values_pure,
-    _get_x_data_for_variable,
+    _get_x_data_for_variable,  # noqa: F401
     _get_x_for_xy_loader_pure,
     _resolve_draw_mode_from_loader,
     _resolve_y_pure,
@@ -744,8 +744,6 @@ class PlotDataManager:
         Returns:
             tuple: (min_x, max_x, min_y, max_y) 或 None（正常情况不需要特殊处理）
         """
-        pw = self.pw
-
         if (
             x_values is None
             or len(x_values) == 0

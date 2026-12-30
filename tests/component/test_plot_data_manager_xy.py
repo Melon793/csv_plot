@@ -9,7 +9,6 @@ from collections import OrderedDict
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from src.core import variable_data as vd_module
 from src.core.config import _evaluate_float32_safety

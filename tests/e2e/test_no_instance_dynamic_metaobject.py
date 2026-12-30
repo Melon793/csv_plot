@@ -35,7 +35,7 @@ import sys
 
 import pytest
 
-from PySide6.QtCore import QFileSystemWatcher, QObject
+from PySide6.QtCore import QObject
 
 #: PySide6 内部标记：实例级动态 metaobject 的胶囊就放在实例 ``__dict__`` 里。
 #: 出处：pyside-setup ``sources/pyside6/libpyside/signalmanager.cpp``

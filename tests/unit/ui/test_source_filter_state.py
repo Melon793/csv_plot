@@ -227,7 +227,6 @@ def test_source_counts_and_available_values_skip_empty_source():
 
 def test_select_all_in_only_touches_target_dimension():
     """分组全选只清目标维度的排除项，其他维度不受影响。"""
-    counts = _counts()
     state = SourceFilterState()
     state.set_enabled("device", True)
     state.toggle_value("device", "Dev1", included=False)

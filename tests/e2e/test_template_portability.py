@@ -22,7 +22,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 from src.core.curve_proposal import build_resolved_snapshot, propose_identities

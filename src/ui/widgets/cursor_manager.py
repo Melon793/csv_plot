@@ -1168,10 +1168,6 @@ class CursorManager:
 
         max_label_width_px = max(label_widths_pixels)
 
-        # 获取 y 轴占用宽度
-        view_width_pixels = max(1, view_box.width())
-        view_height_pixels = max(1, view_box.height())
-
         # Scene 坐标边界。mapViewToScene(x_min) 已是 ViewBox 左界（轴区在
         # ViewBox 之外），不能再叠加左轴宽度——重复计入会让左侧可用宽
         # 凭空缩小，跨组避让误判「预算不足」而回退。

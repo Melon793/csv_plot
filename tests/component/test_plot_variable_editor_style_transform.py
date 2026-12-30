@@ -10,7 +10,7 @@ import types
 import pandas as pd
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit, QMenu
+from PySide6.QtWidgets import QLineEdit
 
 import src.ui.plot_variable_editor as ed_mod
 from src.core.data_types import (

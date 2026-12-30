@@ -1563,7 +1563,6 @@ def test_shift_horizontal_brush_is_noop_during_data_update(shown_plot):
 def test_shift_horizontal_brush_writes_xlink_source(qapp, zoom_group):
     _host, (master, child) = zoom_group("row", 2, left_margin=80)
     child_before = list(child.view_box.viewRange()[0])
-    master_before = list(master.view_box.viewRange()[0])
     local = QPoint(int(child.width() * 0.4), int(child.height() * 0.5))
     anchor = _zoom_center_mapping(child, local)
     target = anchor + 200 / TRACKPAD_SCAN_UNITS_PER_SCREEN * (

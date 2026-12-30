@@ -5,7 +5,6 @@ import copy
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
 
 from src.core.config import GROUP_FP_MAX_NAMES
 

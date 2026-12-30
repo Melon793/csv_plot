@@ -22,7 +22,6 @@ import pytest
 
 from src.core import variable_data as vd_module
 from src.core.variable_data import (
-    PreparedVariableData,
     prepare_xy_core,
 )
 from src.data.mdf_lazy_loader import MDFLazyLoader

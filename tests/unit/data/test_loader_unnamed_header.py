@@ -8,7 +8,6 @@ pandas 3.0 的 ``astype(str)`` 会把缺失值保留为 float NaN。CSV 表头�
 
 from __future__ import annotations
 
-import pytest
 
 from src.data.loader import FastDataLoader
 from tests.fixtures.data_factory import write_csv

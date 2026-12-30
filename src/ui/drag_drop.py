@@ -19,7 +19,7 @@ from urllib.parse import unquote
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QMimeData
 
-from src.core.data_types import CurveStyle as CurveStyleSnapshot
+from src.core.data_types import CurveStyle as CurveStyleSnapshot  # noqa: F401
 
 VAR_SEPARATOR = ";;"
 

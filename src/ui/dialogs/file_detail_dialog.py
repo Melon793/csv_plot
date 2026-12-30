@@ -25,7 +25,6 @@ QTreeWidget），列宽策略、交替行底色、行高、底栏布局、复制
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,

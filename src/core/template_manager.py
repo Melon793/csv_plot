@@ -19,7 +19,6 @@ from src.core.plot_config import (
     TemplateNotFoundError,
     TemplateNameConflictError,
     TemplateValidationError,
-    TemplateStorageError,
 )
 from src.core.logger import get_logger
 

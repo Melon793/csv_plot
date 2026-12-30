@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import pandas as pd
-import pytest
 from PySide6.QtCore import Qt
 
 from src.core.curve_proposal import (

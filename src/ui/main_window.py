@@ -44,7 +44,6 @@ from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
     QEvent,
-    QEventLoop,
     QObject,
     QPointF,
     QRectF,

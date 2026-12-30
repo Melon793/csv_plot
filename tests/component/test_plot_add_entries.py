@@ -5,8 +5,7 @@ from __future__ import annotations
 import threading
 import time
 import types
-import weakref
-from collections import OrderedDict, deque
+from collections import deque
 
 import numpy as np
 import pandas as pd
@@ -114,9 +113,6 @@ class _MainWindow:
         self.broadcast_calls.append((message, level))
 
 
-import pytest
-
-
 @pytest.fixture()
 def silent_dialogs(monkeypatch):
     records = {"warning": [], "information": [], "critical": []}
@@ -166,7 +162,7 @@ def test_blank_plot_entry_submits_async_status_and_commits(async_env, silent_dia
     loader = _Loader(gate=gate)
     mw, pw, coordinator = async_env(loader)
     states = []
-    coordinator.pending_changed.connect(lambda c, l: states.append((c, l)))
+    coordinator.pending_changed.connect(lambda count, label: states.append((count, label)))
     assert variable_actions.add_variables_to_blank_plot(["alpha"], mw) is True
     assert wait_until(lambda: loader.read_started.is_set(), 2.0), (
         "延迟回调后应已异步提交并开始读盘"

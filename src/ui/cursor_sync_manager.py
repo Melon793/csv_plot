@@ -19,7 +19,6 @@ from src.core.data_types import (
     CurveStyle,
     DRAW_MODE_SOURCE_USER,
     LINE_PRESET_AUTO,
-    SYMBOL_POLICY_AUTO,
     step_mode_for,
 )
 from src.core.curve_transform import reproject, unproject_x

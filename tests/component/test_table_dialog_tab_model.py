@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import Qt, QItemSelectionModel, QPoint
+from PySide6.QtCore import Qt, QItemSelectionModel
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,

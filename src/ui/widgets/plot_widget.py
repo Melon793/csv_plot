@@ -1,6 +1,5 @@
 from __future__ import annotations
 import sys
-import os
 import math
 import time
 from dataclasses import dataclass, field
@@ -50,7 +49,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_AUTO,
 )
 from src.ui.transfer_broadcast import announce_selection, broadcast_transfer
-from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, XRANGE_THRESHOLD_FOR_SYMBOLS, FACTOR_SCROLL_ZOOM, DEFAULT_LINE_WIDTH, THICK_LINE_WIDTH, THIN_LINE_WIDTH, UI_DEBOUNCE_DELAY_MS, PLOT_ROW_MAX_DEFAULT, is_grouped_loader, PLOT_ROW_CURRENT_DEFAULT, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
+from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, FACTOR_SCROLL_ZOOM, is_grouped_loader, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
 from src.core.logger import get_logger
 
 
@@ -321,10 +320,6 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             view = dlg.frozen_view
         else:
             view = dlg.main_view
-
-        # 获取视觉列索引（因为列可拖动）
-        header = view.horizontalHeader()
-        visual_col = header.visualIndex(col_idx)
 
         # 创建 QModelIndex
         qindex = model.index(index, col_idx)

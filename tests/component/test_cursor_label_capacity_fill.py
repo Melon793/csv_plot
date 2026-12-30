@@ -24,7 +24,6 @@ from tests.component.test_cursor_label_edge import (
 
 
 def _df6() -> pd.DataFrame:
-    x = np.arange(100.0)
     vals = (1015.1, 1015.1, 1014.8, 1013.3, 89.81, 0.72)
     return pd.DataFrame({f"y{i}": np.full(100, v) for i, v in enumerate(vals)})
 

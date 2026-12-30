@@ -14,10 +14,8 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
 from PySide6.QtCore import Qt, QTimer
 
-from src.core import config as config_module
 from src.data.mdf_lazy_loader import MDFLazyLoader
 from src.ui import variable_actions
 from tests.e2e.test_template_identity_announce import (  # noqa: F401
@@ -41,7 +39,7 @@ def _slow_wrap_loader(loader, gate):
 
 
 def test_real_window_async_add_pending_status_and_commit(
-    mdf_window, mdf_files, qapp, dialog_stubs
+    mdf_window, mdf_files, qapp, dialog_stubs  # noqa: F811
 ):
     mw, load = mdf_window
     load(mdf_files[0])
@@ -76,7 +74,7 @@ def test_real_window_async_add_pending_status_and_commit(
 
 
 def test_real_window_reload_during_slow_read_returns_quickly(
-    mdf_window, mdf_files, qapp, dialog_stubs
+    mdf_window, mdf_files, qapp, dialog_stubs  # noqa: F811
 ):
     mw, load = mdf_window
     load(mdf_files[0])
@@ -85,7 +83,6 @@ def test_real_window_reload_during_slow_read_returns_quickly(
     name = old_loader.var_names[0]
     gate = threading.Event()
     started = _slow_wrap_loader(old_loader, gate)
-    old_weak = None
     try:
         assert variable_actions.add_variables_to_blank_plot([name], mw) is True
         assert wait_until(lambda: started.is_set(), 3.0)
@@ -139,7 +136,6 @@ def test_real_window_reload_during_slow_read_returns_quickly(
 def test_real_window_close_during_slow_read_pumps_and_cleans(
     dialog_stubs, app_settings, monkeypatch, qapp, tmp_path
 ):
-    import sys
 
     from tests.fixtures.data_factory import write_mdf
 
@@ -155,7 +151,6 @@ def test_real_window_close_during_slow_read_pumps_and_cleans(
     )
     old = mw.loader
     dialog_stubs["open_file"] = (str(path), "MDF Files (*.mf4 *.mdf *.dat)")
-    from PySide6.QtCore import Qt
 
     from PySide6.QtWidgets import QApplication
 

@@ -15,7 +15,6 @@ from __future__ import annotations
 import threading
 import time
 
-import numpy as np
 import pytest
 
 from src.data.mdf_lazy_loader import MDFLazyLoader

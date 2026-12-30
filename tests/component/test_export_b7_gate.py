@@ -6,7 +6,6 @@ worker 迟到结果与 GUI 提交前失效都必须终态取消、不落盘、�
 
 from __future__ import annotations
 
-from dataclasses import replace
 import threading
 
 import pytest

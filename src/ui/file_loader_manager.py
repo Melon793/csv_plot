@@ -50,10 +50,6 @@ from src.core.config import (
 from src.core.curve_transform import unproject_x
 from src.core.data_types import (
     CurveStyle,
-    DRAW_MODE_SOURCE_AUTO,
-    DRAW_MODE_SOURCE_USER,
-    LINE_PRESET_AUTO,
-    SYMBOL_POLICY_AUTO,
     AutoDetectError,
 )
 from src.data.can_bindings import (
@@ -2043,7 +2039,7 @@ class FileLoaderManager(MainWindowBaseManager):
                     "自动检测: sep=%s, header=%d, has_unit=%s, enc=%s",
                     delimiter_typ, desc_rows, has_unit, encoding,
                 )
-            except AutoDetectError as e:
+            except AutoDetectError:
                 QMessageBox.critical(
                     self.mw,
                     "数据解析失败",

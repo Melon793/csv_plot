@@ -64,7 +64,7 @@ def _refresh(pw, times=1):
 
 
 def _visible_labels(pw) -> list:
-    return [l for l in pw._cursor_item_pool["labels"] if l.isVisible()]
+    return [lbl for lbl in pw._cursor_item_pool["labels"] if lbl.isVisible()]
 
 
 # ---------- 用例 A：矮图 + 交点在视图上/下边缘 → 标签吸附显示 ----------

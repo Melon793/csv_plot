@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QDialog
 
-from src.ui.dialogs.layout_grid_selector import LayoutGridSelector
 
 
 def _stub_layout_dialog(monkeypatch, rows: int, cols: int) -> None:

@@ -17,9 +17,8 @@ import time
 
 import pytest
 
-from PySide6.QtCore import QEventLoop, QThread, QTimer
+from PySide6.QtCore import QThread, QTimer
 
-from src.core import config as config_module
 from src.ui.qt_thread_wait import wait_qthread_gracefully
 from tests.fixtures.waits import wait_until
 

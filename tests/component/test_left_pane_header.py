@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import pytest
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import VAR_PANE_RAIL_WIDTH
@@ -244,7 +244,7 @@ class TestNewGlyphs:
 
     def test_n8b_newwin_plus_is_top_right_outside_the_box(self):
         """N8b：newwin（B3）的加号在窗口框的右上外侧，且与框体不相接。"""
-        image = _render("newwin", 48)
+        _render("newwin", 48)
         scale = 48 / G.GLYPH_GRID
         box = QRectF(2.5 * scale, 7.0 * scale, 12.0 * scale, 12.0 * scale)
         # 加号横线：y 在框上方、x 在框右侧
@@ -284,7 +284,6 @@ class TestNewGlyphs:
         口径同 compose_weight_compare.py：20px 逻辑、2x 画布、alpha>=200 计数。
         既有纯图标类基准 undo/redo=178、export=273；本轮 4 枚落在 162–285。
         """
-        from src.ui.widgets.ribbon_button import BAR_MIN_STROKE_WIDTH
 
         def ink(kind: str) -> int:
             image = QImage(40, 40, QImage.Format.Format_ARGB32_Premultiplied)

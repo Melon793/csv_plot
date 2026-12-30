@@ -16,7 +16,6 @@ import pandas as pd
 
 from PySide6.QtCore import QPointF
 
-from src.ui.widgets.cursor_manager import CursorManager
 from tests.component.test_cursor_label_edge import (
     _refresh,
     _setup,
@@ -116,10 +115,10 @@ def test_compact_columns_wide_then_narrow_no_overlap(
         f"游标贴左缘时两列都应在右侧，实际列 x={xs}"
     )
 
-    col_inner = [l for l in labels if abs(l.scenePos().x() - xs[0]) < 0.5]
-    col_outer = [l for l in labels if abs(l.scenePos().x() - xs[1]) < 0.5]
-    w_inner = max(_text_width(pw, l) for l in col_inner)
-    assert w_inner > max(_text_width(pw, l) for l in col_outer), (
+    col_inner = [lbl for lbl in labels if abs(lbl.scenePos().x() - xs[0]) < 0.5]
+    col_outer = [lbl for lbl in labels if abs(lbl.scenePos().x() - xs[1]) < 0.5]
+    w_inner = max(_text_width(pw, lbl) for lbl in col_inner)
+    assert w_inner > max(_text_width(pw, lbl) for lbl in col_outer), (
         "前置：第1列（宽文本）应比第2列（窄文本）宽"
     )
     gap = mgr.LABEL_COL_GAP
@@ -166,18 +165,18 @@ def test_wide_labels_in_left_column_anchored_to_gap(
     labels = _visible_labels(pw)
     assert len(labels) == 6
     cursor_scene_x = pw.view_box.mapViewToScene(QPointF(50.0, 100.0)).x()
-    right_col = [l for l in labels if l.scenePos().x() > cursor_scene_x]
-    left_col = [l for l in labels if l.scenePos().x() < cursor_scene_x]
+    right_col = [lbl for lbl in labels if lbl.scenePos().x() > cursor_scene_x]
+    left_col = [lbl for lbl in labels if lbl.scenePos().x() < cursor_scene_x]
     assert len(right_col) == 3 and len(left_col) == 3, (
         f"交替应形成 3 右 + 3 左，实际 {len(right_col)} 右 + {len(left_col)} 左"
     )
 
-    right_xs = {round(l.scenePos().x(), 3) for l in right_col}
-    left_xs = {round(l.scenePos().x(), 3) for l in left_col}
+    right_xs = {round(lbl.scenePos().x(), 3) for lbl in right_col}
+    left_xs = {round(lbl.scenePos().x(), 3) for lbl in left_col}
     assert len(right_xs) == 1 and len(left_xs) == 1
 
-    w_right = max(_text_width(pw, l) for l in right_col)
-    w_left = max(_text_width(pw, l) for l in left_col)
+    w_right = max(_text_width(pw, lbl) for lbl in right_col)
+    w_left = max(_text_width(pw, lbl) for lbl in left_col)
     assert w_left > w_right, "前置：左侧列应比右侧列宽"
 
     right_x = right_xs.pop()

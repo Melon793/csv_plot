@@ -27,10 +27,9 @@ from collections import OrderedDict
 import numpy as np
 import pytest
 
-from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QPushButton, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QMainWindow, QMessageBox, QWidget
 
-from src.core.config import widget_alive
 from src.ui.file_loader_manager import FileLoaderManager
 from src.ui.main_window import MainWindow
 from src.ui.plot_add_coordinator import PlotAddCoordinator
@@ -313,8 +312,6 @@ def test_shutdown_discards_queued_jobs_and_clears_editor_pending(env, silent_dia
     mw, pw, coordinator = env(loader)
     editor = _FakeEditor()
     editor.search_bar.pending.add("b")
-    pushed = []
-    from src.ui import undo_commands
 
     assert coordinator.submit(
         pw, ["a"], source="editor_search",

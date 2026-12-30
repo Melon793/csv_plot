@@ -31,7 +31,7 @@ from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.core import config as config_module
-from src.core.config import safe_qt_op, widget_alive
+from src.core.config import widget_alive
 from src.core.gc_guard import no_autogc
 from src.core.logger import get_logger
 from src.core.variable_data import (

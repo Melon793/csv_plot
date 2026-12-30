@@ -17,9 +17,8 @@ import html
 import math
 
 from PySide6.QtCore import (
-    QEasingCurve,
     QPoint,
-    QPropertyAnimation,
+    QPropertyAnimation,  # noqa: F401 — test_plot_arrange_dialog.py monkeypatch 入口
     QRect,
     Qt,
 )

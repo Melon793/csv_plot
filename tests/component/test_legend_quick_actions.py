@@ -33,7 +33,6 @@ from src.core.data_types import DRAW_MODE_STEP_POST, SYMBOL_POLICY_OFF
 from src.ui.drag_drop import COLOR_SCHEME, parse_legend_anchor
 from src.ui.plot_variable_editor import PlotVariableEditorDialog
 from src.ui.widgets.curve_style_panel import PALETTE_COLUMNS
-from src.ui.widgets.plot_ui_manager import LegendTextBrowser
 from tests.fixtures.waits import pump, settle
 
 RED_NAME = QColor("red").name()  # "#ff0000"
