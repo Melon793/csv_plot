@@ -9,10 +9,10 @@ from src.ui.identity_labels import (
     bare_name,
     display_label,
     identity_line,
+    identity_plain_line,
     load_source_index,
     source_info,
     source_short_label,
-    tooltip_text,
 )
 from src.ui.tooltip_text import identity_tooltip
 
@@ -175,7 +175,7 @@ class TestTooltips:
                 "device": "DevA", "ecu": "EcuA", "group": "100ms",
             }},
         )
-        text = tooltip_text(loader, "Signal_X_G268")
+        text = identity_plain_line(loader, "Signal_X_G268")
         assert text.startswith("Signal_X · EcuA · DevA · 100ms")
         assert "100 Hz" in text
         assert "428k 点" in text
@@ -190,7 +190,7 @@ class TestTooltips:
         """
         loader = _DestroyedLoader()
         name_index = {"Press_ECU_A_Dev1": "Press"}
-        text = tooltip_text(
+        text = identity_plain_line(
             loader, "Press_ECU_A_Dev1", index={}, name_index=name_index
         )
         assert text.startswith("Press"), text
@@ -199,7 +199,7 @@ class TestTooltips:
     def test_tooltip_without_name_index_still_degrades_safely(self):
         """不传 name_index 时行为不变：退正则兜底，不抛异常。"""
         loader = _DestroyedLoader()
-        assert tooltip_text(loader, "Press_G5") == "Press"
+        assert identity_plain_line(loader, "Press_G5") == "Press"
 
     def test_attribution_tooltip_reuses_rows(self):
         info = {
@@ -243,7 +243,7 @@ class TestDestroyedLoader:
     def test_display_label_and_tooltip_degrade(self):
         loader = _DestroyedLoader()
         assert display_label(loader, "Press_G5", with_badge=True) == "Press"
-        assert tooltip_text(loader, "Press_G5") == "Press"
+        assert identity_plain_line(loader, "Press_G5") == "Press"
 
 class _BrokenAttrLoader:
     """属性访问本身就抛 RuntimeError（C++ 包装对象已析构）。"""

@@ -46,6 +46,7 @@ from src.core.config import (
     widget_alive,
     is_grouped_loader,
 )
+from src.core.data_types import name_with_unit
 from src.ui import theme, window_placement
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.identity_labels import (
@@ -272,7 +273,7 @@ class PandasTableModel(QAbstractTableModel):
             col_name = str(self._df.columns[section])
             unit = self._units.get(col_name, "")
             label = self._header_label(col_name)
-            return f"{label}\n({unit})" if unit else f"{label}\n()"
+            return name_with_unit(label, unit, sep="\n")
         return str(section + 1)  # 行号 1-based
 
     def _source_index(self) -> dict:

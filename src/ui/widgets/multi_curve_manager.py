@@ -45,6 +45,7 @@ from src.core.data_types import (
     SYMBOL_POLICIES,
     SYMBOL_POLICY_AUTO,
     CurveInfo,
+    name_with_unit,
     resolve_line_pen,
     resolve_symbol_show,
     step_mode_for,
@@ -280,7 +281,7 @@ def curve_display_text(
     if display_name:
         return display_name
     base = bare_name(var_name, loader) if loader is not None else var_name
-    text = f"{base} ({unit})" if unit else base
+    text = name_with_unit(base, unit)
     return f"{text} ·{source}" if source else text
 
 

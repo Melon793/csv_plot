@@ -56,6 +56,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_AUTO,
     SYMBOL_POLICY_OFF,
     SYMBOL_POLICY_ON,
+    name_with_unit,
 )
 from src.core.logger import get_logger
 from src.ui import theme, window_placement
@@ -65,7 +66,7 @@ from src.ui.identity_labels import (
     identity_line,
     load_original_name_index,
     source_short_label,
-    tooltip_text,
+    identity_plain_line,
 )
 from src.ui.table_selection import select_table_row
 from src.ui.tooltip_text import identity_tooltip
@@ -975,7 +976,7 @@ class PlotVariableEditorDialog(QDialog):
     def _row_base_text(self, var_name: str, unit: str) -> str:
         """变量名列基础文本：裸名 (单位)，永不含 ``_G``。"""
         base = bare_name(var_name, self._identity_loader, index=self._name_index)
-        return f"{base} ({unit})" if unit else base
+        return name_with_unit(base, unit)
 
     def _source_badge_suffix(self, var_name: str) -> str:
         """仅同名兄弟（裸名计数 > 1）追加来源短标签；非同名不追加。"""
@@ -1002,7 +1003,7 @@ class PlotVariableEditorDialog(QDialog):
 
     def _row_source_line(self, var_name: str) -> str:
         """纯文本来源行：裸名 · ECU · 设备 · 组 · 采样率 · 点数。"""
-        return tooltip_text(
+        return identity_plain_line(
             self._identity_loader, var_name, index=self._identity_index,
             name_index=self._name_index,
         )

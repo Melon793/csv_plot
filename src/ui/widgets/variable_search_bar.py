@@ -22,6 +22,7 @@ from PySide6.QtGui import QColor, QPen
 
 from src.core import config as config_module
 from src.core.config import safe_qt_op
+from src.core.data_types import name_with_unit
 from src.core.keyword_match import KeywordMatcher
 from src.ui import theme
 from src.ui.identity_labels import (
@@ -555,9 +556,7 @@ class VariableSearchBar(QWidget):
         避免拼接逻辑漂移（单位格式、后缀文案等）。
         """
         unit = self._units.get(var_name, "")
-        text = self._display_name(var_name)
-        if unit:
-            text = f"{text} ({unit})"
+        text = name_with_unit(self._display_name(var_name), unit)
         if is_existing:
             # 已添加样式优先；pending 与 existing 互斥（pending 变量尚未进 curves）
             text = f"{text} (已添加)"

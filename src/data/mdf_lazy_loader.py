@@ -25,6 +25,7 @@ from src.data.metadata import (
     is_mdf3_version,
     extract_enum_map,
 )
+from src.core.data_types import name_with_unit
 from src.core.group_fingerprint import build_group_fingerprint
 from src.data.mdf_attribution import parse_hd_devices, source_fields
 from src.core.logger import get_logger
@@ -1709,9 +1710,7 @@ class MDFLazyLoader:
     def time_axis_label(self) -> str:
         name = self.time_column_name or "time"
         unit = self.units.get(name, "-")
-        if unit and unit != "-":
-            return f"{name} ({unit})"
-        return name
+        return name_with_unit(name, unit)
 
     @property
     def path(self) -> str:

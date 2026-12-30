@@ -15,6 +15,7 @@ from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import widget_alive
+from src.core.data_types import name_with_unit
 
 from src.core.export_models import (
     AxisSnapshot,
@@ -580,7 +581,7 @@ class SnapshotService:
             unit = str(units.get(var_name, ""))
             display_name = str(getattr(info, "display_name", "") or "")
             if not display_name:
-                display_name = f"{var_name} ({unit})" if unit else var_name
+                display_name = name_with_unit(var_name, unit)
             curve_id = _curve_id(plot_id, var_name)
             curve_ids[var_name] = curve_id
             pen_spec = _pen_snapshot(pen, dpr=dpr)

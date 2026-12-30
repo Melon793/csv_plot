@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import html
 
+from src.core.data_types import EMPTY_UNITS as NO_UNIT
 from src.ui import theme
 from src.ui.identity_labels import bare_name, identity_line
-
-# loader 在缺单位时写 "-"，历史/异常数据可能留下空串，两者都按"无单位"处理
-NO_UNIT = ("", "-")
 
 UNIT_PX = 11  # 单位是副信息：比名称小一档，视觉上退到第二层
 

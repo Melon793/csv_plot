@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 
+from src.core.data_types import EMPTY_UNITS, name_with_unit
 from src.data.mdf_attribution import (
     LABEL_DEVICE,
     LABEL_ECU,
@@ -31,7 +32,6 @@ _SUFFIX_RE = re.compile(r"_G\d+$")
 #: 剥了会把用户的变量名改掉；来源段（_ECU_Dev）段数不定，正则也剥不
 #: 干净，只能靠原始名索引还原。
 _TAIL_SEG_RE = re.compile(r"_~\d+(?:_C\d+)?$")
-_EMPTY_UNITS = ("", "-")
 
 
 def _meta(loader, name: str):
@@ -231,9 +231,7 @@ def display_label(
     if with_unit:
         meta = _meta(loader, name)
         unit = getattr(meta, "unit", "") if meta is not None else ""
-        unit = str(unit or "").strip()
-        if unit and unit not in _EMPTY_UNITS:
-            label += f" ({unit})"
+        label = name_with_unit(label, unit)
     if with_badge:
         badge = source_short_label(loader, name, index)
         if badge:
@@ -268,7 +266,7 @@ def _format_rate(meta) -> str:
     return f"{rate:.1f} Hz"
 
 
-def tooltip_text(
+def identity_plain_line(
     loader, name: str, index: dict | None = None, unit: str = "",
     name_index: dict | None = None,
 ) -> str:
@@ -300,7 +298,7 @@ def tooltip_text(
     if points:
         parts.append(f"{points} 点")
     unit_text = str(unit or "").strip()
-    if unit_text and unit_text not in ("", "-"):
+    if unit_text and unit_text not in EMPTY_UNITS:
         parts.append(unit_text)
     return " · ".join(parts)
 

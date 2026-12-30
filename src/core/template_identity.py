@@ -65,6 +65,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 
+from src.core.data_types import EMPTY_UNITS
 from src.core.config import (
     GROUP_FP_MIN_MARGIN,
     GROUP_FP_MIN_SCORE,
@@ -96,9 +97,6 @@ _TAIL_SEG_RE = re.compile(r"(?:_C\d+|_~\d+)$")
 #: asammdf 写入合成/脚本通道时注入的伪影 source.name（评审 MJ-9 探针实证），
 #: 采集侧视为空，不得当成 ECU 指纹。
 _ASAMMDF_ARTIFACT_SOURCE = "Channel inserted by Python Script"
-
-#: 单位空值口径：MDF/BLF  loader 对无单位通道落 "-" 或 ""。
-_EMPTY_UNITS = ("", "-")
 
 
 @dataclass(frozen=True)
@@ -148,7 +146,7 @@ def _norm_unit(unit) -> str:
     if not isinstance(unit, str):
         return ""
     u = unit.strip()
-    return "" if u in _EMPTY_UNITS else u
+    return "" if u in EMPTY_UNITS else u
 
 
 def identity_from_channel_info(info: dict) -> dict | None:

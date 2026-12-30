@@ -16,7 +16,7 @@ import numpy as np
 import pyqtgraph as pg
 
 from src.core.config import _evaluate_float32_safety, is_grouped_loader, safe_qt_op
-from src.core.data_types import MarkStatEntry
+from src.core.data_types import MarkStatEntry, name_with_unit
 from src.core.value_format import decimals_for_step
 from src.ui import theme
 
@@ -221,7 +221,7 @@ class MarkRegionManager:
                 y_avg = y_max = y_min = np.nan
 
             unit = self.pw.units.get(var_name, "")
-            label = f"{var_name} ({unit})" if unit else var_name
+            label = name_with_unit(var_name, unit)
 
             stats_list.append(
                 MarkStatEntry(

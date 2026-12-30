@@ -32,6 +32,18 @@ class AutoDetectError(Exception):
     pass
 
 
+#: 空单位口径唯一真源：loader 在缺单位时写 "-"，历史/异常数据可能留下空串。
+EMPTY_UNITS: tuple[str, ...] = ("", "-")
+
+
+def name_with_unit(name: str, unit: str | None, *, sep: str = " ") -> str:
+    """将变量名与有效单位拼接为 ``name{sep}(unit)``；空值或 ``"-"`` 仅返回名称。"""
+    u = str(unit or "").strip()
+    if not u or u in EMPTY_UNITS:
+        return str(name)
+    return f"{name}{sep}({u})"
+
+
 @dataclass
 class FormatInfo:
     """文件格式自动检测结果

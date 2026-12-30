@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 
+from src.core.data_types import EMPTY_UNITS
 from src.core.config import (
     GROUP_FP_BONUS_ACQ,
     GROUP_FP_BONUS_SI_NAME,
@@ -35,8 +36,6 @@ CHANGE_ECU = "ECU / DBC / 软件版本变更"
 CHANGE_GROUP = "采集组 / 测量频率变更"
 CHANGE_UNIT = "单位变更（需确认）"
 CHANGE_SOURCE = "来源信息变更"
-
-_EMPTY_UNITS = ("", "-")
 
 
 def hash_name(name: str) -> str:
@@ -187,7 +186,7 @@ def _norm_unit(value) -> str:
     if not isinstance(value, str):
         return ""
     unit = value.strip()
-    return "" if unit in _EMPTY_UNITS else unit
+    return "" if unit in EMPTY_UNITS else unit
 
 
 def _eq_nonempty(a: str, b: str) -> bool:

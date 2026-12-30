@@ -129,15 +129,25 @@ def test_header_out_of_range_section_returns_none(role, section):
 
 
 def test_header_in_range_section_keeps_both_roles():
-    """护栏不得误伤正常列：首列两个 role 仍各自返回应有内容。"""
+    """护栏不得误伤正常列：空单位与 '-' 不再拼空括号，正常单位仍保留换行格式。"""
     df = pd.DataFrame({LONG: [1.0]})
     model = PandasTableModel(df, {})
     assert model.headerData(
         0, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
-    ) == f"{LONG}\n()"
+    ) == LONG
     assert LONG in model.headerData(
         0, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole
     )
+
+    model_dash = PandasTableModel(df, {LONG: "-"})
+    assert model_dash.headerData(
+        0, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
+    ) == LONG
+
+    model_deg = PandasTableModel(df, {LONG: "deg"})
+    assert model_deg.headerData(
+        0, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
+    ) == f"{LONG}\n(deg)"
 
 
 # ---------------------------------------------------------------- 变量列表

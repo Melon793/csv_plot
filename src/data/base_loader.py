@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from src.core.config import _evaluate_float32_safety
+from src.core.data_types import name_with_unit
 from src.core.logger import get_logger
 
 logger = get_logger(__name__)
@@ -229,9 +230,7 @@ class BaseDataLoader:
     def time_axis_label(self) -> str:
         if self.time_column_name:
             unit = self._units.get(self.time_column_name, "")
-            if unit and unit != "-":
-                return f"{self.time_column_name} ({unit})"
-            return self.time_column_name
+            return name_with_unit(self.time_column_name, unit)
         return "Index"
 
     @property
