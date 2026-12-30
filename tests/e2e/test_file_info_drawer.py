@@ -7,6 +7,9 @@
 字段口径本身在 tests/unit/data/test_file_info.py 里钉；这里只验 UI 层。
 """
 
+import sys
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
@@ -165,7 +168,11 @@ def test_open_button_asks_system_file_manager(loaded_window, qapp, monkeypatch):
     args = calls[0]
     joined = " ".join(args) if isinstance(args, list) else args
     assert joined.split(maxsplit=1)[0] in {"open", "explorer", "xdg-open"}, joined
-    assert "e2e_demo.csv" in joined, f"没把目标文件交给系统: {joined}"
+    if sys.platform.startswith("linux"):
+        expected_dir = str(Path(loaded_window.loader.path).parent)
+        assert expected_dir in joined, f"Linux xdg-open 未打开目标目录: {joined}"
+    else:
+        assert "e2e_demo.csv" in joined, f"没把目标文件交给系统: {joined}"
 
 
 def test_open_button_when_file_moved_says_so(loaded_window, qapp, monkeypatch):

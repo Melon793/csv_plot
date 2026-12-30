@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -18,8 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
     ],
 )
 @pytest.mark.skipif(
-    shutil.which("bash") is None,
-    reason="POSIX wrapper 需要 bash；Windows 无 bash 时跳过",
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="POSIX wrapper 仅用于 Unix/macOS（Windows 下 bash 可能指向未安装的 WSL 占位符）",
 )
 def test_posix_wrapper_uses_selected_python_module(tmp_path, script_name, module):
     scripts = tmp_path / "scripts"

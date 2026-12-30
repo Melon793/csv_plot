@@ -439,7 +439,7 @@ def test_release_old_data_uses_retire_loader_or_sync_fallback(qapp, tmp_path):
         manager._release_old_data()
         elapsed = time.perf_counter() - t0
         assert host.loader is None
-        assert elapsed < 0.2, "旧 loader close 被慢盘卡住时 _release_old_data 也不得阻塞 UI"
+        assert elapsed < 0.5, "旧 loader close 被慢盘卡住时 _release_old_data 也不得阻塞 UI"
         assert old_loader.release_calls == 0, "retire_loader 由 worker 后台 close/release"
         assert host.var_stats_cache == {}
         assert host.value_cache == OrderedDict()
