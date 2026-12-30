@@ -31,7 +31,7 @@ BAR_ICON_SIZE = 16
 BAR_BUTTON_HEIGHT = 30
 STATUS_ICON_SIZE = 22
 TOP_BAR_HEIGHT = 44
-COMPACT_WIDTH = 860
+TOP_BAR_COMPACT_THRESHOLD = 860
 GLYPH_COLOR = "#3C4043"
 
 #: 顶栏「复制」主按钮的常驻提示文案（忙碌超时时原位切成「取消复制」）。
@@ -50,7 +50,7 @@ def _hairline(
     return line
 
 
-class RibbonButton(QToolButton):
+class ExportBarButton(QToolButton):
     """图标与文字由矢量层绘制，按钮壳仍走当前平台 QStyle。
 
     variant:
@@ -434,10 +434,10 @@ class _BarRow(_RowChrome):
         layout.addLayout(self.left_layout)
         layout.addStretch(1)
         layout.addLayout(self.right_layout)
-        self._compact_buttons: list[RibbonButton] = []
+        self._compact_buttons: list[ExportBarButton] = []
         self._compact = False
 
-    def track_compact(self, *buttons: RibbonButton) -> None:
+    def track_compact(self, *buttons: ExportBarButton) -> None:
         self._compact_buttons.extend(buttons)
         self._apply_compact()
 
@@ -446,7 +446,7 @@ class _BarRow(_RowChrome):
         self._apply_compact()
 
     def _apply_compact(self) -> None:
-        compact = self.width() < COMPACT_WIDTH
+        compact = self.width() < TOP_BAR_COMPACT_THRESHOLD
         if compact == self._compact:
             return
         self._compact = compact
@@ -586,10 +586,10 @@ class ExportRibbon(QObject):
         text: str,
         kind: str,
         tooltip: str,
-    ) -> RibbonButton:
+    ) -> ExportBarButton:
         """状态栏紧凑入口：复用 22px 语义图标，不显示文字标签。"""
 
-        return RibbonButton(text, kind, tooltip, variant="status", parent=parent)
+        return ExportBarButton(text, kind, tooltip, variant="status", parent=parent)
 
     @staticmethod
     def _bar(
@@ -602,8 +602,8 @@ class ExportRibbon(QObject):
         with_text: bool = True,
         indicator: bool = False,
         primary: bool = False,
-    ) -> RibbonButton:
-        button = RibbonButton(
+    ) -> ExportBarButton:
+        button = ExportBarButton(
             text,
             kind,
             tooltip,

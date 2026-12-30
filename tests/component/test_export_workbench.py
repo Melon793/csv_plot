@@ -55,7 +55,7 @@ from src.ui.export.output_panel import OutputPanel
 from src.ui.export.ribbon import (
     BAR_BUTTON_HEIGHT,
     BAR_ICON_SIZE,
-    RibbonButton,
+    ExportBarButton,
     TOP_BAR_HEIGHT,
 )
 from src.ui.export.snapshot_service import SnapshotCaptureError
@@ -318,7 +318,7 @@ def test_icon_only_bar_buttons_center_their_glyph(qapp):
     # 图标态曾按「图标 + 文字」的左内边距 10pt 绘制，30pt 按钮里右偏 3pt；
     # 这里用字形墨迹质心守住「按钮中心 = 字形中心」。
     for kind in ("fit", "checker"):
-        button = RibbonButton("", kind, "居中检查", variant="bar", with_text=False)
+        button = ExportBarButton("", kind, "居中检查", variant="bar", with_text=False)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button.show()
         qapp.processEvents()

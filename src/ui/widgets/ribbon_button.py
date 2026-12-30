@@ -1,6 +1,6 @@
 """共享图标按钮：bar（图标左 + 文字右）/ status（纯图标）。
 
-与导出工作台 ribbon.py 的 RibbonButton 同源，但只保留 bar/status 两种实心变体
+与导出工作台 ribbon.py 的 ExportBarButton 同源，但只保留 bar/status 两种实心变体
 （tool/swatch 及其依赖留在导出分支）。
 
 要点：
