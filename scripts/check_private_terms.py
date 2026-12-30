@@ -319,10 +319,10 @@ def scan_messages(repo: Path, mode: str, terms: list[str],
 
 
 def main() -> None:
-    # 终端编码不足以表示字面量时（如 Windows cp936），用替换字符而不是抛异常。
+    # 统一输出 UTF-8（Windows 控制台/管道默认 cp1252/cp936 会把中文替换成 ?）。
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, OSError):
             pass
     ap = argparse.ArgumentParser(description="公开仓库隐私检查器")

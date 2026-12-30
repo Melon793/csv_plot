@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,11 +34,13 @@ def _commit_file(repo: Path, rel: str, content: str) -> None:
 
 
 def _run_cli(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     return subprocess.run(
         [sys.executable, str(SCRIPT_PATH), "--repo", str(repo), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=env,
     )
 
 

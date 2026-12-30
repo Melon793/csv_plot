@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import tempfile
+import threading
 import os
 import shutil
 import yaml
@@ -64,6 +65,9 @@ class AutoSaveManager(QObject):
         self._storage_path.mkdir(parents=True, exist_ok=True)
         self._auto_save_file = self._storage_path / "auto_save.yaml"
         self._auto_save_backup_file = self._storage_path / "auto_save.yaml.backup"
+        # 保护「备份旧主档 + 替换备份 + 替换主档」临界区：Windows NTFS 不允许
+        # 并发读写/替换同一目标路径（WinError 5）。
+        self._write_lock = threading.Lock()
 
     def is_auto_save_enabled(self) -> bool:
         return AppSettings().is_auto_save_enabled()
@@ -85,20 +89,23 @@ class AutoSaveManager(QObject):
                 tmp_files.append(tmp_file)
                 yaml.dump(config.to_dict(), f, default_flow_style=False, allow_unicode=True, indent=2)
 
-            # 主档和备份都先写私有临时文件，避免并发保存交错覆盖同一 inode。
-            if self._auto_save_file.exists():
-                with tempfile.NamedTemporaryFile(
-                    dir=self._storage_path, prefix=".auto-save-backup-",
-                    suffix=".tmp", delete=False,
-                ) as backup_tmp:
-                    backup_file = Path(backup_tmp.name)
-                tmp_files.append(backup_file)
-                shutil.copy2(self._auto_save_file, backup_file)
-                os.replace(backup_file, self._auto_save_backup_file)
-                tmp_files.remove(backup_file)
+            # 主档和备份都先写私有临时文件，再在写锁内原子替换（Windows NTFS
+            # 并发 os.replace 同一目标文件会触发 WinError 5；yaml.dump 留在锁外
+            # 以免阻塞序列化并发）。
+            with self._write_lock:
+                if self._auto_save_file.exists():
+                    with tempfile.NamedTemporaryFile(
+                        dir=self._storage_path, prefix=".auto-save-backup-",
+                        suffix=".tmp", delete=False,
+                    ) as backup_tmp:
+                        backup_file = Path(backup_tmp.name)
+                    tmp_files.append(backup_file)
+                    shutil.copy2(self._auto_save_file, backup_file)
+                    os.replace(backup_file, self._auto_save_backup_file)
+                    tmp_files.remove(backup_file)
 
-            os.replace(tmp_file, self._auto_save_file)
-            tmp_files.remove(tmp_file)
+                os.replace(tmp_file, self._auto_save_file)
+                tmp_files.remove(tmp_file)
             logger.debug("Auto-saved config successfully")
             return True
         except Exception as e:

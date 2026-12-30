@@ -1,0 +1,12 @@
+# 避免 Windows core.autocrlf 改写 POSIX 脚本与二进制数据文件
+*.sh text eol=lf
+scripts/build_exe_nuitka text eol=lf
+scripts/build_exe_pyinstaller text eol=lf
+*.blf binary
+*.mf4 binary
+*.mdf binary
+*.dat binary
+
+# 公开总线测试夹具：tests/fixtures/bus_data/manifest.json 按原始字节校验 sha256，
+# 放最后确保任何规则都不改写其行尾（含上游自带 LF 或 CRLF 的 .dbc / .arxml）。
+tests/fixtures/bus_data/** -text
