@@ -16,10 +16,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QPushButton, QWidget
-
 from src.ui.file_loader_manager import FileLoaderManager
-from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_loader_fake_main_window
 
 
 class _FakeCurve:
@@ -68,22 +66,11 @@ class _FakePlotWidget:
         self.refresh_calls.append(immediate)
 
 
-class _FakeMainWindow(QWidget, MainWindowStateMixin):
-    def __init__(self):
-        super().__init__()
-        self.load_btn = QPushButton(self)
-        self.reload_btn = QPushButton(self)
-        self.reload_btn.setEnabled(False)
-        self.load_btn.setEnabled(False)
-        self._is_loading_new_data = True
-        self._is_being_destroyed = False
-        self._data_version = 3
-        self.plot_widgets = []
-
-
 @pytest.fixture()
 def host(qtbot):
-    mw = _FakeMainWindow()
+    mw = make_loader_fake_main_window(
+        is_loading_new_data=True, data_version=3, buttons_enabled=False
+    )
     qtbot.addWidget(mw)
     mgr = FileLoaderManager(mw)
     return mw, mgr
@@ -148,7 +135,9 @@ class TestForceUnlockIsNonDestructive:
         """
         import shiboken6
 
-        mw = _FakeMainWindow()
+        mw = make_loader_fake_main_window(
+            is_loading_new_data=True, data_version=3, buttons_enabled=False
+        )
         qtbot.addWidget(mw)
         mgr = FileLoaderManager(mw)
         widget = _FakePlotWidget({"speed": _curve_info(_FakeCurve())})

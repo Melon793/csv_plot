@@ -16,10 +16,10 @@ from src.ui import plot_add_coordinator as coord_mod
 from src.ui.plot_add_coordinator import _AddRequest
 from tests.component.test_plot_add_coordinator import (
     _AsyncFakeLoader,
-    _FakeMainWindow,
     _FakePage,
     _submit,
 )
+from tests.fixtures.fake_main_window import make_coordinator_fake_main_window
 
 
 @pytest.fixture()
@@ -51,7 +51,7 @@ def coord_env(plot_factory, qapp):
         pw.plot_context.loader = loader
         pw.plot_context.value_cache.clear()
         pw.plot_context._enum_text_maps.clear()
-        mw = _FakeMainWindow(loader)
+        mw = make_coordinator_fake_main_window(loader)
         coordinator = coord_mod.PlotAddCoordinator(mw)
         mw.plot_add_coordinator = coordinator
         coordinators.append(coordinator)

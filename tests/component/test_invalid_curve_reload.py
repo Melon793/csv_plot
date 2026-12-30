@@ -11,14 +11,11 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 from src.core.data_types import (
     LINE_PRESET_BOLD,
@@ -28,7 +25,7 @@ from src.core.data_types import (
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.table_dialog import DataTableDialog
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
-from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_cursor_fake_main_window
 from tests.fixtures.waits import flush_deferred_deletes
 
 N = 60
@@ -91,40 +88,6 @@ class FakeCtx:
         self.cleared_announces.append((label, curves))
 
 
-class FakeLayoutManager:
-    def request_mark_stats_refresh(self, immediate: bool = False):
-        pass
-
-
-class FakeMainWindow(QWidget, MainWindowStateMixin):
-    def __init__(self):
-        super().__init__()
-        self.cursor_btn = QPushButton()
-        self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setChecked(True)
-        self.cursor_values_hidden = False
-        self.layout_manager = FakeLayoutManager()
-        self.cursor_mode = "1 free cursor"
-        self.pinned_x_values = []
-        self._is_loading_new_data = False
-        self._is_syncing_crosshair = False
-        self._pending_crosshair_x = None
-        self._crosshair_update_timer = QTimer(self)
-        self.plot_widgets = []
-        self.loader = None
-        self.value_cache = OrderedDict()
-        self._enum_text_maps = {}
-        self._baseline_density = 0.0
-        self._global_max_density = 0.0
-        self.cursor_sync_manager = None
-        self.status_messages: list[str] = []
-        self.mark_stats_window = None
-        self.mark_region_btn = QPushButton()
-
-    def _show_status_message(self, message: str):
-        self.status_messages.append(message)
-
-
 class Container:
     def __init__(self, pw):
         self.plot_widget = pw
@@ -174,7 +137,9 @@ def _df(columns: dict[str, list[float]]):
 @pytest.fixture()
 def env(qapp):
     """真实 CursorSyncManager + 单页可绘图 plot widget + 可变 loader"""
-    host = FakeMainWindow()
+    host = make_cursor_fake_main_window(
+        cursor_sync_manager=None, with_mark_region=True
+    )
     df0 = _df({"a": list(np.arange(N, dtype=float)), "b": list(np.sin(np.arange(N) / 5.0))})
     loader = MutableLoader(df0)
     ctx = FakeCtx(host, loader)

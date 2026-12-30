@@ -11,10 +11,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QPushButton, QWidget
-
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
+from tests.fixtures.fake_main_window import make_cursor_fake_main_window
 from tests.fixtures.waits import flush_deferred_deletes
 
 # 时间轴基准：1370 s 附近是 BLF 长录制的典型量级（float32 ULP≈0.12 ms）
@@ -93,35 +91,6 @@ class FakeCtx:
         pass
 
 
-class FakeCursorSync:
-    def _sync_min_xrange(self):
-        pass
-
-
-class FakeLayoutManager:
-    def request_mark_stats_refresh(self, immediate: bool = False):
-        pass
-
-
-class FakeMainWindow(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.cursor_btn = QPushButton()
-        self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setChecked(True)
-        self.cursor_values_hidden = False
-        self.cursor_sync_manager = FakeCursorSync()
-        self.layout_manager = FakeLayoutManager()
-        self.cursor_mode = "1 free cursor"
-        self.pinned_x_values = []
-        self._is_loading_new_data = False
-        self._is_syncing_crosshair = False
-        self._pending_crosshair_x = None
-        self._crosshair_update_timer = QTimer(self)
-        self.plot_widgets = []
-        self.loader = None
-
-
 class Container:
     def __init__(self, pw):
         self.plot_widget = pw
@@ -132,7 +101,7 @@ class Container:
 
 @pytest.fixture()
 def host(qapp):
-    h = FakeMainWindow()
+    h = make_cursor_fake_main_window()
     yield h
     h.deleteLater()
     flush_deferred_deletes()

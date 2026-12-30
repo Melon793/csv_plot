@@ -16,19 +16,17 @@ harness 与 test_invalid_curve_reload.py 同构（真实 PlotWidget + 最小宿�
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 from src.core.plot_config import PlotConfig
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.plot_config_manager import PlotConfigManager
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
+from tests.fixtures.fake_main_window import make_cursor_fake_main_window
 from tests.fixtures.waits import flush_deferred_deletes
 
 N = 60
@@ -83,38 +81,6 @@ class FakeCtx:
         pass
 
 
-class FakeLayoutManager:
-    def request_mark_stats_refresh(self, immediate: bool = False):
-        pass
-
-
-class FakeMainWindow(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.cursor_btn = QPushButton()
-        self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setChecked(True)
-        self.cursor_values_hidden = False
-        self.layout_manager = FakeLayoutManager()
-        self.cursor_mode = "1 free cursor"
-        self.pinned_x_values = []
-        self._is_loading_new_data = False
-        self._is_syncing_crosshair = False
-        self._pending_crosshair_x = None
-        self._crosshair_update_timer = QTimer(self)
-        self.plot_widgets = []
-        self.loader = None
-        self.value_cache = OrderedDict()
-        self._enum_text_maps = {}
-        self._baseline_density = 0.0
-        self._global_max_density = 0.0
-        self.cursor_sync_manager = None
-        self.status_messages: list[str] = []
-
-    def _show_status_message(self, message: str):
-        self.status_messages.append(message)
-
-
 @pytest.fixture(autouse=True)
 def modal_records(monkeypatch):
     """任何模态弹窗都替身化并记录：模板套用中途不得弹框。"""
@@ -133,7 +99,7 @@ def modal_records(monkeypatch):
 
 @pytest.fixture()
 def env(qapp):
-    host = FakeMainWindow()
+    host = make_cursor_fake_main_window(cursor_sync_manager=None)
     df = pd.DataFrame(
         {
             "a": list(np.arange(N, dtype=float)),

@@ -27,11 +27,11 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QPushButton, QWidget
+from PySide6.QtWidgets import QWidget
 
 import src.ui.file_loader_manager as flm_mod
 from src.ui.file_loader_manager import FileLoaderManager
-from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_loader_fake_main_window
 
 
 class _Recorder:
@@ -54,22 +54,9 @@ class _Recorder:
         object.__setattr__(self, name, value)
 
 
-class _FakeMainWindow(QWidget, MainWindowStateMixin):
-    """只覆盖被测方法用到的成员（真实 MainWindow 见 tests/e2e）。"""
-
-    def __init__(self):
-        super().__init__()
-        self.load_btn = QPushButton(self)
-        self.reload_btn = _Recorder()
-        self._is_loading_new_data = False
-        self._is_being_destroyed = False
-        self._data_version = 7
-        self.plot_widgets = []
-
-
 @pytest.fixture()
 def manager(qtbot):
-    mw = _FakeMainWindow()
+    mw = make_loader_fake_main_window(reload_btn=_Recorder(), data_version=7)
     qtbot.addWidget(mw)
     return mw, FileLoaderManager(mw)
 

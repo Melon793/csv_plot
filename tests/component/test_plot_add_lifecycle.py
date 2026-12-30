@@ -34,24 +34,8 @@ from src.ui.file_loader_manager import FileLoaderManager
 from src.ui.main_window import MainWindow
 from src.ui.plot_add_coordinator import PlotAddCoordinator
 from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_coordinator_fake_main_window
 from tests.fixtures.waits import flush_deferred_deletes, wait_until
-
-
-class _FakeLayoutManager:
-    def __init__(self):
-        self.refresh_calls = 0
-
-    def request_mark_stats_refresh(self, *_a, **_k):
-        self.refresh_calls += 1
-
-
-class _FakeMainWindow(MainWindowStateMixin):
-    def __init__(self, loader=None):
-        self.loader = loader
-        self._data_version = 0
-        self._is_being_destroyed = False
-        self.layout_manager = _FakeLayoutManager()
-        self.pages = []
 
 
 class _LifecycleLoader:
@@ -167,7 +151,7 @@ def env(plot_factory):
         pw.plot_context.loader = loader
         pw.plot_context.value_cache.clear()
         pw.plot_context._enum_text_maps.clear()
-        mw = _FakeMainWindow(loader)
+        mw = make_coordinator_fake_main_window(loader)
         coordinator = PlotAddCoordinator(mw)
         mw.plot_add_coordinator = coordinator
         coordinators.append(coordinator)
@@ -426,20 +410,8 @@ def test_release_old_data_uses_retire_loader_or_sync_fallback(qapp, tmp_path):
     close_gate = threading.Event()
     old_loader = _LifecycleLoader(close_gate=close_gate)
     host.loader = old_loader
-    class _CoordHost(MainWindowStateMixin):
-        def __init__(self, loader, layout_manager, pages):
-            self.loader = loader
-            self._data_version = 0
-            self._is_being_destroyed = False
-            self.layout_manager = layout_manager
-            self.pages = pages
-
     coordinator = PlotAddCoordinator(
-        _CoordHost(
-            loader=old_loader,
-            layout_manager=_FakeLayoutManager(),
-            pages=[],
-        )
+        make_coordinator_fake_main_window(loader=old_loader)
     )
     host.plot_add_coordinator = coordinator
     manager = FileLoaderManager(host)
@@ -605,7 +577,7 @@ def test_slow_plot_add_worker_and_slow_var_info_chunk_no_deadlock(
     loader._mdf = _GateProxy(loader._mdf, plot_gate, read_started)
     pw = plot_factory(pd.DataFrame({"placeholder": [0.0]}))
     pw.plot_context.loader = loader
-    mw = _FakeMainWindow(loader)
+    mw = make_coordinator_fake_main_window(loader)
     coordinator = PlotAddCoordinator(mw)
     mw.plot_add_coordinator = coordinator
 

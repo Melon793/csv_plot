@@ -13,27 +13,16 @@ from __future__ import annotations
 import json
 import pytest
 
-from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 import src.ui.file_loader_manager as flm_mod
 from src.ui.file_loader_manager import FileLoaderManager, SUPPORTED_EXTENSIONS
-from src.ui.main_window_state import MainWindowStateMixin
-
-
-class _FakeMainWindow(QWidget, MainWindowStateMixin):
-    """只覆盖 _load_file 早退路径会用到的成员。"""
-
-    def __init__(self):
-        super().__init__()
-        self.load_btn = QPushButton(self)
-        self.reload_btn = QPushButton(self)
-        self._is_loading_new_data = False
-        self.loader = None
+from tests.fixtures.fake_main_window import make_loader_fake_main_window
 
 
 @pytest.fixture()
 def env(qapp, monkeypatch, tmp_path):
-    mw = _FakeMainWindow()
+    mw = make_loader_fake_main_window()
     mw.load_btn.setEnabled(False)  # load_btn_click 进对话框前就是这么关掉的
     manager = FileLoaderManager(mw)
 

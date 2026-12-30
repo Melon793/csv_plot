@@ -35,25 +35,8 @@ from src.core import variable_data as vd_module
 from src.ui import plot_add_coordinator as coord_mod
 from src.ui import undo_commands
 from src.ui.plot_add_coordinator import PlotAddCoordinator, PlotAddWorker
-from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_coordinator_fake_main_window
 from tests.fixtures.waits import wait_until
-
-
-class _FakeLayoutManager:
-    def __init__(self):
-        self.refresh_calls = 0
-
-    def request_mark_stats_refresh(self, *_a, **_k):
-        self.refresh_calls += 1
-
-
-class _FakeMainWindow(MainWindowStateMixin):
-    def __init__(self, loader=None):
-        self.loader = loader
-        self._data_version = 0
-        self._is_being_destroyed = False
-        self.layout_manager = _FakeLayoutManager()
-        self.pages = []
 
 
 class _AsyncFakeLoader:
@@ -219,7 +202,7 @@ def coord_env(plot_factory, qapp):
         pw.plot_context.loader = loader
         pw.plot_context.value_cache.clear()
         pw.plot_context._enum_text_maps.clear()
-        mw = _FakeMainWindow(loader)
+        mw = make_coordinator_fake_main_window(loader)
         coordinator = PlotAddCoordinator(mw)
         mw.plot_add_coordinator = coordinator
         coordinators.append(coordinator)
@@ -928,7 +911,7 @@ def test_resolve_async_coordinator_conditions(case, monkeypatch, qapp):
                 self.get_xy_arrays = lambda name: None
 
     loader = _Loader(with_xy=(case != "no_xy"))
-    mw = _FakeMainWindow(loader)
+    mw = make_coordinator_fake_main_window(loader)
     coordinator = PlotAddCoordinator(mw)
     mw.plot_add_coordinator = coordinator
     pw = SimpleNamespace(plot_context=SimpleNamespace(loader=loader))

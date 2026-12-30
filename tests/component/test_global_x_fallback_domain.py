@@ -21,20 +21,17 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import numpy as np
 import pandas as pd
 import pytest
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 from src.core.config import compute_global_x_limits
 from src.ui.cursor_sync_manager import CursorSyncManager
 from src.ui.table_dialog import DataTableDialog
 from src.ui.widgets.plot_widget import DraggableGraphicsLayoutWidget
-from src.ui.main_window_state import MainWindowStateMixin
+from tests.fixtures.fake_main_window import make_cursor_fake_main_window
 from tests.fixtures.waits import flush_deferred_deletes
 
 N = 100
@@ -112,36 +109,6 @@ class FakeCtx:
         self.cleared_announces.append((label, curves))
 
 
-class FakeLayoutManager:
-    def request_mark_stats_refresh(self, immediate: bool = False):
-        pass
-
-
-class FakeMainWindow(QWidget, MainWindowStateMixin):
-    """replots_after_loading / collect_global_x_range 走到的宿主成员。"""
-
-    def __init__(self):
-        super().__init__()
-        self.cursor_btn = QPushButton()
-        self.cursor_btn.setCheckable(True)
-        self.cursor_btn.setChecked(True)
-        self.cursor_values_hidden = False
-        self.layout_manager = FakeLayoutManager()
-        self.cursor_mode = "1 free cursor"
-        self.pinned_x_values = []
-        self._is_loading_new_data = False
-        self._is_syncing_crosshair = False
-        self._pending_crosshair_x = None
-        self._crosshair_update_timer = QTimer(self)
-        self.plot_widgets = []
-        self.loader = None
-        self.value_cache = OrderedDict()
-        self._enum_text_maps = {}
-        self._baseline_density = 0.0
-        self._global_max_density = 0.0
-        self.cursor_sync_manager = None  # 真 manager 建好后回填
-
-
 class Container:
     def __init__(self, pw):
         self.plot_widget = pw
@@ -179,7 +146,7 @@ def modal_records(monkeypatch):
 @pytest.fixture()
 def env(qapp):
     """真实 CursorSyncManager + 一个已挂到宿主上的可绘图 plot widget"""
-    host = FakeMainWindow()
+    host = make_cursor_fake_main_window(cursor_sync_manager=None)
     df = pd.DataFrame(
         {
             "a": np.arange(N, dtype=float) % 7,
