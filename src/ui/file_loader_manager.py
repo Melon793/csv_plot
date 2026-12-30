@@ -49,6 +49,7 @@ from src.core.config import (
 )
 from src.core.curve_transform import unproject_x
 from src.core.data_types import (
+    CurveStyle,
     DRAW_MODE_SOURCE_AUTO,
     DRAW_MODE_SOURCE_USER,
     LINE_PRESET_AUTO,
@@ -777,29 +778,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 asset.names.append(name)
                 asset.identities[name] = self._safe_identity(get_info, name)
                 _capture_group(asset, name)
-                asset.curve_state[name] = {
-                    "color": getattr(ci, "color", ""),
-                    "visible": bool(getattr(ci, "visible", True)),
-                    "symbol_policy": getattr(
-                        ci, "symbol_policy", SYMBOL_POLICY_AUTO
-                    ),
-                    # 与统一 reload 路径同口径：仅用户钉住的绘制方式跨
-                    # reload 接力；'auto' 来源交给新数据元数据重新判定
-                    "draw_mode": (
-                        getattr(ci, "draw_mode", None)
-                        if getattr(
-                            ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
-                        )
-                        == DRAW_MODE_SOURCE_USER
-                        else None
-                    ),
-                    "line_preset": getattr(
-                        ci, "line_preset", LINE_PRESET_AUTO
-                    ),
-                    "display_name": getattr(ci, "display_name", ""),
-                    "factor": getattr(ci, "factor", 1.0),
-                    "offset": getattr(ci, "offset", 0.0),
-                }
+                asset.curve_state[name] = CurveStyle.from_curve_info(ci).to_reload_dict()
             for name in list(invalid):
                 asset.invalid_names.append(name)
                 asset.identities[name] = self._safe_identity(get_info, name)
@@ -826,18 +805,7 @@ class FileLoaderManager(MainWindowBaseManager):
 
     @staticmethod
     def _invalid_ref_from_state(name: str, state: dict):
-        from src.core.data_types import InvalidCurveRef
-
-        return InvalidCurveRef(
-            var_name=name,
-            color=state.get("color") or "gray",
-            visible_preference=bool(state.get("visible", True)),
-            display_name=state.get("display_name", ""),
-            factor=state.get("factor", 1.0),
-            offset=state.get("offset", 0.0),
-            symbol_policy=state.get("symbol_policy", SYMBOL_POLICY_AUTO),
-            line_preset=state.get("line_preset") or LINE_PRESET_AUTO,
-        )
+        return CurveStyle.from_reload_dict(state).to_invalid_ref(name)
 
     def _prepare_reload_identity_remap(self) -> None:
         """R4 首次重建：按级联推荐改写 widget 键，再交给 replots 重建。

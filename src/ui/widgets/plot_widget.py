@@ -43,7 +43,12 @@ from src.ui.drag_visuals import (
     transfer_hint,
 )
 from src.core.curve_transform import unproject_x
-from src.core.data_types import DRAW_MODE_AUTO, LINE_PRESET_AUTO, SYMBOL_POLICY_AUTO
+from src.core.data_types import (
+    CurveStyle,
+    DRAW_MODE_AUTO,
+    LINE_PRESET_AUTO,
+    SYMBOL_POLICY_AUTO,
+)
 from src.ui.transfer_broadcast import announce_selection, broadcast_transfer
 from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, XRANGE_THRESHOLD_FOR_SYMBOLS, FACTOR_SCROLL_ZOOM, DEFAULT_LINE_WIDTH, THICK_LINE_WIDTH, THIN_LINE_WIDTH, UI_DEBOUNCE_DELAY_MS, PLOT_ROW_MAX_DEFAULT, is_grouped_loader, PLOT_ROW_CURRENT_DEFAULT, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
 from src.core.logger import get_logger
@@ -2134,6 +2139,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         factor: float | None = None, offset: float | None = None,
         symbol_policy: str | None = None,
         line_preset: str | None = None,
+        style: CurveStyle | None = None,
     ) -> None:
         """把不可绘制的变量降级为失效占位 → 委托到 PlotDataManager（不 emit）"""
         self._plot_data_manager.demote_to_invalid(
@@ -2141,6 +2147,7 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             display_name=display_name, factor=factor, offset=offset,
             symbol_policy=symbol_policy,
             line_preset=line_preset,
+            style=style,
         )
 
     def clear_current_plot(self) -> None:

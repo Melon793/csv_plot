@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.config import safe_qt_op, widget_alive
+from src.core.data_types import CurveStyle
 from src.core.undo_stack import in_undo_replay, undo_replay_guard
 
 #: 回放守卫住在 ``src/core/undo_stack.py``（栈在执行命令时用它包住整段回放，
@@ -738,18 +739,12 @@ class CurveVisibleBatchCommand(CommandBase):
 
 #: 样式命令写回的字段集合：显隐归显隐命令、显示名与换算归显示命令，
 #: 各命令只写自己那几项，避免撤销顺序交错时互相覆盖。
-_STYLE_FIELDS = (
-    "color",
-    "draw_mode",
-    "symbol_policy",
-    "draw_mode_source",
-    "line_preset",
-)
+_STYLE_FIELDS = CurveStyle.STYLE_FIELDS
 
 
 def style_state(ci) -> dict:
     """抓一条曲线的样式字段（不取显隐 / 显示名 / 换算）。"""
-    return {name: getattr(ci, name) for name in _STYLE_FIELDS}
+    return CurveStyle.capture_fields(ci, _STYLE_FIELDS)
 
 
 def _apply_style_state(pw, var_name: str, state: dict) -> bool:

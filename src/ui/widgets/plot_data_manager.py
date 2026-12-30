@@ -30,6 +30,7 @@ from src.core.config import (
 )
 from src.core.data_types import (
     CurveInfo,
+    CurveStyle,
     DRAW_MODE_AUTO,
     InvalidCurveRef,
     LINE_PRESET_AUTO,
@@ -951,6 +952,7 @@ class PlotDataManager:
         factor: float | None = None, offset: float | None = None,
         symbol_policy: str | None = None,
         line_preset: str | None = None,
+        style: CurveStyle | None = None,
     ) -> None:
         """把不可绘制的变量降级为失效占位（reload / 模板应用调用）。
 
@@ -973,20 +975,35 @@ class PlotDataManager:
         )
         old_ci = pw.curves.get(var_name)
         if display_name is None:
-            display_name = old_ci.display_name if old_ci is not None else ""
+            if style is not None:
+                display_name = style.display_name
+            else:
+                display_name = old_ci.display_name if old_ci is not None else ""
         if factor is None:
-            factor = old_ci.factor if old_ci is not None else 1.0
+            if style is not None:
+                factor = style.factor
+            else:
+                factor = old_ci.factor if old_ci is not None else 1.0
         if offset is None:
-            offset = old_ci.offset if old_ci is not None else 0.0
+            if style is not None:
+                offset = style.offset
+            else:
+                offset = old_ci.offset if old_ci is not None else 0.0
         if symbol_policy is None:
-            symbol_policy = (
-                old_ci.symbol_policy if old_ci is not None else SYMBOL_POLICY_AUTO
-            )
+            if style is not None:
+                symbol_policy = style.symbol_policy
+            else:
+                symbol_policy = (
+                    old_ci.symbol_policy if old_ci is not None else SYMBOL_POLICY_AUTO
+                )
         if line_preset is None:
-            line_preset = (
-                getattr(old_ci, "line_preset", LINE_PRESET_AUTO)
-                if old_ci is not None else LINE_PRESET_AUTO
-            )
+            if style is not None:
+                line_preset = style.line_preset
+            else:
+                line_preset = (
+                    getattr(old_ci, "line_preset", LINE_PRESET_AUTO)
+                    if old_ci is not None else LINE_PRESET_AUTO
+                )
         line_preset = line_preset or LINE_PRESET_AUTO
         if var_name in pw.curves:
             # 非 reload 场景（模板应用）可能曲线仍在：先轻量移除

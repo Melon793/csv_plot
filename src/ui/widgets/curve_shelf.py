@@ -16,7 +16,7 @@ from __future__ import annotations
 import html
 import uuid
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from src.core.config import widget_alive
 from src.core.data_types import (
+    CurveStyle,
     DRAW_MODE_AUTO,
     DRAW_MODE_SOURCE_AUTO,
     LINE_PRESET_AUTO,
@@ -80,27 +81,55 @@ SHELF_KEY_ROLE = Qt.ItemDataRole.UserRole + 101
 SHELF_STALE_MARK = " ✕"
 
 
-@dataclass
+@dataclass(init=False)
 class ShelfEntry:
-    """托盘条目：入区时从源 CurveInfo 拷贝的全量样式快照。"""
+    """托盘条目：入区时从源 CurveInfo 拷贝的全量样式快照（内部持有 CurveStyle）。
+
+    兼容层说明：暂存相关测试存在多处扁平样式 kwargs 构造调用，
+    ``__init__`` 与 ``__getattr__`` 暂时保留扁平参数/属性访问；待测试
+    迁移至 ``style=CurveStyle(...)`` 后可移除。
+    """
 
     key: str
     var_name: str
-    color: str = ""
-    visible: bool = True
-    draw_mode: str = DRAW_MODE_AUTO
-    symbol_policy: str = SYMBOL_POLICY_AUTO
-    # 快照保真：出区落地后必须回写，不得被 apply 入口误钉成 'user'
-    draw_mode_source: str = DRAW_MODE_SOURCE_AUTO
-    line_preset: str = LINE_PRESET_AUTO
-    # 编辑器强化轮 D3/D6：显示名/换算随暂存保真（出区落地回写）
-    display_name: str = ""
-    factor: float = 1.0
-    offset: float = 0.0
+    style: CurveStyle
     origin_label: str = ""
     stale: bool = False
     #: 剪切入区的来源绘图（弱引用，不延长生命周期）；复制/变量列表入区为 None
     origin_plot_ref: weakref.ReferenceType | None = None
+
+    def __init__(
+        self,
+        key: str,
+        var_name: str,
+        *,
+        style: CurveStyle | None = None,
+        origin_label: str = "",
+        stale: bool = False,
+        origin_plot_ref: weakref.ReferenceType | None = None,
+        **style_kwargs: Any,
+    ) -> None:
+        unknown = set(style_kwargs) - set(CurveStyle.ALL_FIELDS)
+        if unknown:
+            names = ", ".join(sorted(unknown))
+            raise TypeError(f"ShelfEntry() got unexpected keyword argument(s): {names}")
+        if style is None:
+            resolved_style = CurveStyle(**style_kwargs) if style_kwargs else CurveStyle()
+        elif style_kwargs:
+            resolved_style = replace(style, **style_kwargs)
+        else:
+            resolved_style = style
+        self.key = key
+        self.var_name = var_name
+        self.style = resolved_style
+        self.origin_label = origin_label
+        self.stale = stale
+        self.origin_plot_ref = origin_plot_ref
+
+    def __getattr__(self, name: str) -> Any:
+        if name in CurveStyle.ALL_FIELDS:
+            return getattr(object.__getattribute__(self, "style"), name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     @classmethod
     def from_curve_info(
@@ -126,17 +155,7 @@ class ShelfEntry:
         return cls(
             key=uuid.uuid4().hex,
             var_name=var_name,
-            color=getattr(ci, "color", "") or "",
-            visible=bool(getattr(ci, "visible", True)),
-            draw_mode=getattr(ci, "draw_mode", DRAW_MODE_AUTO),
-            symbol_policy=getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
-            draw_mode_source=getattr(
-                ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
-            ),
-            line_preset=getattr(ci, "line_preset", LINE_PRESET_AUTO),
-            display_name=getattr(ci, "display_name", "") or "",
-            factor=getattr(ci, "factor", 1.0),
-            offset=getattr(ci, "offset", 0.0),
+            style=CurveStyle.from_curve_info(ci),
             origin_label=origin_label,
             origin_plot_ref=ref,
         )
@@ -244,22 +263,11 @@ class CurveShelfWidget(QListWidget):
         existing = self.entry_for_name(entry.var_name)
         if existing is not None:
             # D10：按名去重更新（保留原 key，避免在飞 MIME 失效）
-            for attr in (
-                "color",
-                "visible",
-                "draw_mode",
-                "symbol_policy",
-                "draw_mode_source",
-                "line_preset",
-                "display_name",
-                "factor",
-                "offset",
-                "origin_label",
-                # 来源引用必须跟随最近一次入区：剪入 A 后又从 B 剪入同名
-                # 变量时，退回目标必须是 B（漏掉会静默退错图）
-                "origin_plot_ref",
-            ):
-                setattr(existing, attr, getattr(entry, attr))
+            existing.style = entry.style
+            existing.origin_label = entry.origin_label
+            # 来源引用必须跟随最近一次入区：剪入 A 后又从 B 剪入同名
+            # 变量时，退回目标必须是 B（漏掉会静默退错图）
+            existing.origin_plot_ref = entry.origin_plot_ref
             existing.stale = False
             self._refresh_item(existing)
             self.entries_changed.emit()

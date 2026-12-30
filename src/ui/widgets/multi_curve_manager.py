@@ -45,6 +45,7 @@ from src.core.data_types import (
     SYMBOL_POLICIES,
     SYMBOL_POLICY_AUTO,
     CurveInfo,
+    CurveStyle,
     name_with_unit,
     resolve_line_pen,
     resolve_symbol_show,
@@ -1715,22 +1716,12 @@ class MultiCurveManager:
                         var_name, color, revive_ref is not None,
                     )
 
-                    initial_visible = (
-                        True if revive_ref is None else revive_ref.visible_preference
-                    )
+                    revive_style = CurveStyle.from_invalid_ref(revive_ref)
+                    initial_visible = revive_style.visible
                     # 编辑器强化轮 D3/D6：复活带回显示名/换算，投影收口构造点
-                    _dn = revive_ref.display_name if revive_ref is not None else ""
-                    _f = revive_ref.factor if revive_ref is not None else 1.0
-                    _o = revive_ref.offset if revive_ref is not None else 0.0
-                    _sp = (
-                        getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
-                        if revive_ref is not None else SYMBOL_POLICY_AUTO
+                    y_plot = project_y(
+                        y_contiguous, revive_style.factor, revive_style.offset, y_format or ''
                     )
-                    _lp = (
-                        (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
-                        if revive_ref is not None else LINE_PRESET_AUTO
-                    )
-                    y_plot = project_y(y_contiguous, _f, _o, y_format or '')
                     pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
                     # 枚举通道自动阶梯（legacy 元组按元数据现算；Prepared 用其值）
                     if initial_mode is None:
@@ -1751,19 +1742,20 @@ class MultiCurveManager:
                         x_data=x_values,
                         y_data=y_plot,
                         y_raw=y_contiguous,
-                        display_name=_dn,
-                        factor=_f,
-                        offset=_o,
+                        display_name=revive_style.display_name,
+                        factor=revive_style.factor,
+                        offset=revive_style.offset,
                         original_index=original_index,
                         color=color,
                         y_format=y_format or '',
                         visible=initial_visible,
                         draw_mode=initial_mode,
-                        symbol_policy=_sp,
-                        line_preset=_lp,
+                        symbol_policy=revive_style.symbol_policy,
+                        line_preset=revive_style.line_preset,
                     )
                     if revive_ref is not None and (
-                        _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+                        revive_style.line_preset != LINE_PRESET_AUTO
+                        or revive_style.symbol_policy != SYMBOL_POLICY_AUTO
                     ):
                         apply_style = getattr(pw, "_apply_curve_style", None)
                         if callable(apply_style):
@@ -2048,20 +2040,12 @@ class MultiCurveManager:
                 var_name, preferred_color, color, self.pw.current_color_index,
             )
 
-            initial_visible = True if revive_ref is None else revive_ref.visible_preference
+            revive_style = CurveStyle.from_invalid_ref(revive_ref)
+            initial_visible = revive_style.visible
             # 编辑器强化轮 D3/D6：复活带回显示名/换算，投影收口构造点
-            _dn = revive_ref.display_name if revive_ref is not None else ""
-            _f = revive_ref.factor if revive_ref is not None else 1.0
-            _o = revive_ref.offset if revive_ref is not None else 0.0
-            _sp = (
-                getattr(revive_ref, "symbol_policy", SYMBOL_POLICY_AUTO)
-                if revive_ref is not None else SYMBOL_POLICY_AUTO
+            y_plot = project_y(
+                y_values, revive_style.factor, revive_style.offset, y_format or ''
             )
-            _lp = (
-                (getattr(revive_ref, "line_preset", LINE_PRESET_AUTO) or LINE_PRESET_AUTO)
-                if revive_ref is not None else LINE_PRESET_AUTO
-            )
-            y_plot = project_y(y_values, _f, _o, y_format or '')
             pen = pg.mkPen(color=color, width=DEFAULT_LINE_WIDTH)
             # 枚举通道自动阶梯（O(1) 元数据查表，CSV/Excel 恒 'auto'）；
             # PreparedVariableData 提交路径直接复用准备阶段的 draw_mode。
@@ -2085,19 +2069,20 @@ class MultiCurveManager:
                 x_data=x_values,
                 y_data=y_plot,
                 y_raw=y_values,
-                display_name=_dn,
-                factor=_f,
-                offset=_o,
+                display_name=revive_style.display_name,
+                factor=revive_style.factor,
+                offset=revive_style.offset,
                 original_index=original_index,
                 color=color,
                 y_format=y_format or '',
                 visible=initial_visible,
                 draw_mode=initial_mode,
-                symbol_policy=_sp,
-                line_preset=_lp,
+                symbol_policy=revive_style.symbol_policy,
+                line_preset=revive_style.line_preset,
             )
             if revive_ref is not None and (
-                _lp != LINE_PRESET_AUTO or _sp != SYMBOL_POLICY_AUTO
+                revive_style.line_preset != LINE_PRESET_AUTO
+                or revive_style.symbol_policy != SYMBOL_POLICY_AUTO
             ):
                 apply_style = getattr(pw, "_apply_curve_style", None)
                 if callable(apply_style):

@@ -13,19 +13,13 @@ DragDropHandler —— 变量拖放统一工具类
 """
 
 import json
-from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QMimeData
 
-from src.core.data_types import (
-    DRAW_MODE_AUTO,
-    DRAW_MODE_SOURCE_AUTO,
-    LINE_PRESET_AUTO,
-    SYMBOL_POLICY_AUTO,
-)
+from src.core.data_types import CurveStyle as CurveStyleSnapshot
 
 VAR_SEPARATOR = ";;"
 
@@ -209,43 +203,6 @@ def get_active_legend_drag_source(mime_data) -> Any | None:
 SHELF_MIME_FORMAT = "application/x-csvplot-shelf"
 
 _active_shelf_drag: dict[str, Any] = {}
-
-
-@dataclass(frozen=True)
-class CurveStyleSnapshot:
-    """曲线样式快照：搬运入区/出区全程自持，出区零源依赖。
-
-    ``draw_mode_source`` 必须原样保留：出区落地后要回写（apply 入口会把
-    来源强制钉成 'user'，直接落 'auto' 快照会改变 reload 后的行为）。
-    """
-
-    color: str = ""
-    visible: bool = True
-    draw_mode: str = DRAW_MODE_AUTO
-    symbol_policy: str = SYMBOL_POLICY_AUTO
-    draw_mode_source: str = DRAW_MODE_SOURCE_AUTO
-    line_preset: str = LINE_PRESET_AUTO
-    # 编辑器强化轮 D3/D6：显示名/换算随搬运保真（出区落地回写）
-    display_name: str = ""
-    factor: float = 1.0
-    offset: float = 0.0
-
-    @classmethod
-    def from_curve_info(cls, ci: Any) -> "CurveStyleSnapshot":
-        """从 CurveInfo 拷贝全部样式值（须在源存活期调用）。"""
-        return cls(
-            color=getattr(ci, "color", "") or "",
-            visible=bool(getattr(ci, "visible", True)),
-            draw_mode=getattr(ci, "draw_mode", DRAW_MODE_AUTO),
-            symbol_policy=getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
-            draw_mode_source=getattr(
-                ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
-            ),
-            line_preset=getattr(ci, "line_preset", LINE_PRESET_AUTO),
-            display_name=getattr(ci, "display_name", "") or "",
-            factor=getattr(ci, "factor", 1.0),
-            offset=getattr(ci, "offset", 0.0),
-        )
 
 
 def build_shelf_mimedata(

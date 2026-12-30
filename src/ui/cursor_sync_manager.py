@@ -16,6 +16,7 @@ from src.core.config import (
     widget_alive,
 )
 from src.core.data_types import (
+    CurveStyle,
     DRAW_MODE_SOURCE_USER,
     LINE_PRESET_AUTO,
     SYMBOL_POLICY_AUTO,
@@ -1018,28 +1019,7 @@ class CursorSyncManager(MainWindowBaseManager):
                         invalid_snapshot = dict(invalid_snapshot)
                     else:
                         saved_state = {
-                            var_name: {
-                                "color": ci.color,
-                                "visible": ci.visible,
-                                "symbol_policy": getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
-                                "draw_mode": (
-                                    ci.draw_mode
-                                    if getattr(ci, "draw_mode_source", "auto")
-                                    == DRAW_MODE_SOURCE_USER
-                                    else None
-                                ),
-                                "line_preset": (
-                                    ci.line_preset
-                                    if getattr(ci, "line_preset", LINE_PRESET_AUTO)
-                                    != LINE_PRESET_AUTO
-                                    else None
-                                ),
-                                # 编辑器强化轮 D3/D6：显示名/换算跨 reload 接力
-                                # （demote 发生在 curves.clear() 之后，拿不到旧 ci）
-                                "display_name": ci.display_name,
-                                "factor": ci.factor,
-                                "offset": ci.offset,
-                            }
+                            var_name: CurveStyle.from_curve_info(ci).to_reload_dict()
                             for var_name, ci in widget.curves.items()
                         }
                         # 复活数据来源（§5.4）：进入 reload 时各页 invalid_curves 的快照。
@@ -1076,18 +1056,11 @@ class CursorSyncManager(MainWindowBaseManager):
                     widget._batch_adding = True
                     try:
                         for var_name, state in saved_state.items():
+                            style = CurveStyle.from_reload_dict(state)
                             if not _var_is_plottable(var_name):
                                 # 失效 → 降级为占位（取代旧的 continue 静默删除）
                                 widget.demote_to_invalid(
-                                    var_name, state["color"], state["visible"],
-                                    display_name=state.get("display_name", ""),
-                                    factor=state.get("factor", 1.0),
-                                    offset=state.get("offset", 0.0),
-                                    symbol_policy=state.get(
-                                        "symbol_policy", SYMBOL_POLICY_AUTO
-                                    ),
-                                    line_preset=state.get("line_preset")
-                                    or LINE_PRESET_AUTO,
+                                    var_name, style.color, style.visible, style=style
                                 )
                                 logger.debug(
                                     "[RELOAD] Plot[%d] 变量 %s 失效，降级为占位",
@@ -1097,7 +1070,7 @@ class CursorSyncManager(MainWindowBaseManager):
                             success = widget.add_variable_to_plot(
                                 var_name,
                                 skip_existence_check=True,
-                                preferred_color=state["color"],
+                                preferred_color=style.color,
                                 quiet=True,
                             )
                             if success:
@@ -1106,16 +1079,15 @@ class CursorSyncManager(MainWindowBaseManager):
                                     # 恢复用户钉住的绘制方式（枚举自动判定
                                     # 只兜 'auto' 来源；不 emit curves_changed，
                                     # reload 循环内逐条 emit 会造成 O(N) 刷新）
-                                    pinned_mode = state.get("draw_mode")
-                                    if pinned_mode:
+                                    if style.draw_mode_source == DRAW_MODE_SOURCE_USER:
                                         ci = widget.curves[var_name]
-                                        ci.draw_mode = pinned_mode
+                                        ci.draw_mode = style.draw_mode
                                         ci.draw_mode_source = DRAW_MODE_SOURCE_USER
                                         if ci.curve is not None:
                                             try:
                                                 ci.curve.setData(
                                                     ci.x_data, ci.y_data,
-                                                    stepMode=step_mode_for(pinned_mode),
+                                                    stepMode=step_mode_for(style.draw_mode),
                                                 )
                                             except Exception:
                                                 logger.debug(
@@ -1125,22 +1097,17 @@ class CursorSyncManager(MainWindowBaseManager):
                                     # 恢复用户钉住的样式预设（只写字段；pen 由
                                     # reload 收尾 _refresh_curve_paint_path 统一
                                     # 刷到，循环内不逐条 emit/刷 pen）
-                                    pinned_preset = state.get("line_preset")
-                                    if pinned_preset:
-                                        widget.curves[var_name].line_preset = pinned_preset
-                                    widget.curves[var_name].symbol_policy = state.get(
-                                        "symbol_policy", SYMBOL_POLICY_AUTO
-                                    )
+                                    if style.line_preset != LINE_PRESET_AUTO:
+                                        widget.curves[var_name].line_preset = style.line_preset
+                                    widget.curves[var_name].symbol_policy = style.symbol_policy
                                     # 编辑器强化轮 D3/D6：恢复显示名/换算。
                                     # 重投影从 y_raw 出发 + 无条件 setData（不依赖
                                     # pinned_mode 分支）；循环内不逐条 emit
                                     ci_rs = widget.curves[var_name]
-                                    ci_rs.display_name = state.get("display_name", "")
-                                    rs_f = state.get("factor", 1.0)
-                                    rs_o = state.get("offset", 0.0)
-                                    if rs_f != 1.0 or rs_o != 0.0:
-                                        ci_rs.factor = rs_f
-                                        ci_rs.offset = rs_o
+                                    ci_rs.display_name = style.display_name
+                                    if style.factor != 1.0 or style.offset != 0.0:
+                                        ci_rs.factor = style.factor
+                                        ci_rs.offset = style.offset
                                         reproject(ci_rs)
                                         if ci_rs.curve is not None:
                                             try:
@@ -1154,11 +1121,11 @@ class CursorSyncManager(MainWindowBaseManager):
                                                     var_name, exc_info=True,
                                                 )
                                     # 恢复可见性
-                                    widget.curves[var_name].visible = state["visible"]
+                                    widget.curves[var_name].visible = style.visible
                                     if widget.curves[var_name].curve is not None:
                                         try:
                                             widget.curves[var_name].curve.setVisible(
-                                                state["visible"]
+                                                style.visible
                                             )
                                         except Exception:
                                             logger.debug("恢复曲线可见性失败", exc_info=True)
@@ -1170,15 +1137,7 @@ class CursorSyncManager(MainWindowBaseManager):
                                 # quiet=True 保证失败不在 reload 中途弹模态框
                                 # （半重建状态 + 嵌套事件循环，行为未定义）。
                                 widget.demote_to_invalid(
-                                    var_name, state["color"], state["visible"],
-                                    display_name=state.get("display_name", ""),
-                                    factor=state.get("factor", 1.0),
-                                    offset=state.get("offset", 0.0),
-                                    symbol_policy=state.get(
-                                        "symbol_policy", SYMBOL_POLICY_AUTO
-                                    ),
-                                    line_preset=state.get("line_preset")
-                                    or LINE_PRESET_AUTO,
+                                    var_name, style.color, style.visible, style=style
                                 )
                                 logger.debug(
                                     "[RELOAD] Plot[%d] 变量 %s 重建失败，降级为占位",

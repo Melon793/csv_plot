@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from src.core.config import (
     BOLD_PRESET_LINE_WIDTH,
@@ -318,6 +318,174 @@ class InvalidCurveRef:
     offset: float = 0.0
     symbol_policy: str = SYMBOL_POLICY_AUTO
     line_preset: str = LINE_PRESET_AUTO
+
+
+@dataclass(frozen=True)
+class CurveStyle:
+    """曲线样式与显示配置值对象（R-3 单一权威定义）。
+
+    覆盖搬运快照（``CurveStyleSnapshot`` / ``ShelfEntry``）、reload 接力、
+    失效占位降级复活与撤销命令字段分组常量。``apply_to`` 仅写回字段，
+    **不**触发 ``setData`` / ``reproject`` / ``emit`` 副作用。
+    """
+
+    color: str = ""
+    visible: bool = True
+    draw_mode: str = DRAW_MODE_AUTO
+    symbol_policy: str = SYMBOL_POLICY_AUTO
+    draw_mode_source: str = DRAW_MODE_SOURCE_AUTO
+    line_preset: str = LINE_PRESET_AUTO
+    display_name: str = ""
+    factor: float = 1.0
+    offset: float = 0.0
+
+    ALL_FIELDS: ClassVar[tuple[str, ...]] = (
+        "color",
+        "visible",
+        "draw_mode",
+        "symbol_policy",
+        "draw_mode_source",
+        "line_preset",
+        "display_name",
+        "factor",
+        "offset",
+    )
+    #: 撤销「样式命令」独占的 5 个字段（不含 visible / 显示名 / 换算，防互相覆盖）
+    STYLE_FIELDS: ClassVar[tuple[str, ...]] = (
+        "color",
+        "draw_mode",
+        "symbol_policy",
+        "draw_mode_source",
+        "line_preset",
+    )
+    #: 撤销「显示命令」独占的 3 个字段
+    DISPLAY_FIELDS: ClassVar[tuple[str, ...]] = (
+        "display_name",
+        "factor",
+        "offset",
+    )
+    #: 失效占位保留字段（显式不含 draw_mode / draw_mode_source，复活不覆盖自动判定）
+    INVALID_REF_FIELDS: ClassVar[tuple[str, ...]] = (
+        "color",
+        "visible",
+        "display_name",
+        "factor",
+        "offset",
+        "symbol_policy",
+        "line_preset",
+    )
+
+    @classmethod
+    def from_curve_info(cls, ci: Any) -> "CurveStyle":
+        """从 CurveInfo 拷贝全部样式与显示值（须在源存活期调用）。"""
+        return cls(
+            color=getattr(ci, "color", "") or "",
+            visible=bool(getattr(ci, "visible", True)),
+            draw_mode=getattr(ci, "draw_mode", DRAW_MODE_AUTO),
+            symbol_policy=getattr(ci, "symbol_policy", SYMBOL_POLICY_AUTO),
+            draw_mode_source=getattr(
+                ci, "draw_mode_source", DRAW_MODE_SOURCE_AUTO
+            ),
+            line_preset=getattr(ci, "line_preset", LINE_PRESET_AUTO)
+            or LINE_PRESET_AUTO,
+            display_name=getattr(ci, "display_name", "") or "",
+            factor=getattr(ci, "factor", 1.0),
+            offset=getattr(ci, "offset", 0.0),
+        )
+
+    @classmethod
+    def from_invalid_ref(cls, ref: InvalidCurveRef | None) -> "CurveStyle":
+        """从失效占位提取复活样式（draw_mode 保持 AUTO，交由新数据判定）。"""
+        if ref is None:
+            return cls()
+        return cls(
+            color=getattr(ref, "color", "") or "",
+            visible=bool(getattr(ref, "visible_preference", True)),
+            symbol_policy=getattr(ref, "symbol_policy", SYMBOL_POLICY_AUTO),
+            line_preset=getattr(ref, "line_preset", LINE_PRESET_AUTO)
+            or LINE_PRESET_AUTO,
+            display_name=getattr(ref, "display_name", "") or "",
+            factor=getattr(ref, "factor", 1.0),
+            offset=getattr(ref, "offset", 0.0),
+        )
+
+    def to_reload_dict(self) -> dict[str, Any]:
+        """转为 reload 接力字典（auto draw_mode 与默认 line_preset 折叠为 None）。"""
+        return {
+            "color": self.color,
+            "visible": self.visible,
+            "symbol_policy": self.symbol_policy,
+            "draw_mode": (
+                self.draw_mode
+                if self.draw_mode_source == DRAW_MODE_SOURCE_USER
+                else None
+            ),
+            "line_preset": (
+                self.line_preset
+                if self.line_preset != LINE_PRESET_AUTO
+                else None
+            ),
+            "display_name": self.display_name,
+            "factor": self.factor,
+            "offset": self.offset,
+        }
+
+    @classmethod
+    def from_reload_dict(
+        cls, state: dict[str, Any] | "CurveStyle" | None
+    ) -> "CurveStyle":
+        """从 reload 接力字典（或 CurveStyle）恢复值对象。"""
+        if isinstance(state, cls):
+            return state
+        if not state:
+            return cls()
+        raw_mode = state.get("draw_mode")
+        if "draw_mode_source" in state:
+            draw_mode_source = state["draw_mode_source"] or DRAW_MODE_SOURCE_AUTO
+        else:
+            draw_mode_source = (
+                DRAW_MODE_SOURCE_USER if raw_mode else DRAW_MODE_SOURCE_AUTO
+            )
+        return cls(
+            color=state.get("color") or "",
+            visible=bool(state.get("visible", True)),
+            draw_mode=raw_mode or DRAW_MODE_AUTO,
+            symbol_policy=state.get("symbol_policy", SYMBOL_POLICY_AUTO),
+            draw_mode_source=draw_mode_source,
+            line_preset=state.get("line_preset") or LINE_PRESET_AUTO,
+            display_name=state.get("display_name", "") or "",
+            factor=state.get("factor", 1.0),
+            offset=state.get("offset", 0.0),
+        )
+
+    def to_invalid_ref(
+        self, var_name: str, *, default_color: str = "gray"
+    ) -> InvalidCurveRef:
+        """降级为失效占位（显式不带 draw_mode / draw_mode_source）。"""
+        return InvalidCurveRef(
+            var_name=var_name,
+            color=self.color or default_color,
+            visible_preference=bool(self.visible),
+            display_name=self.display_name,
+            factor=self.factor,
+            offset=self.offset,
+            symbol_policy=self.symbol_policy,
+            line_preset=self.line_preset or LINE_PRESET_AUTO,
+        )
+
+    def apply_to(
+        self, ci: Any, *, fields: tuple[str, ...] | None = None
+    ) -> None:
+        """纯字段写回（零副作用，不调用 setData / reproject / emit）。"""
+        for name in (self.ALL_FIELDS if fields is None else fields):
+            setattr(ci, name, getattr(self, name))
+
+    @classmethod
+    def capture_fields(
+        cls, ci: Any, fields: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """按字段子集抓取当前 CurveInfo 值（撤销命令共用）。"""
+        return {name: getattr(ci, name) for name in fields}
 
 
 @dataclass
