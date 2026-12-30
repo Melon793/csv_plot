@@ -961,10 +961,14 @@ def test_near_one_text_scale_anchors_legend_bottom(source_container) -> None:
     clip = scene.legend_items[plot.plot_id]
     text = clip.childItems()[0]
     pad = plot.legend.bottom_padding_px * scene._px_to_mm
-    legacy_height = plot.legend.rect_normalized[3] * canvas.plot_frame.height_mm
+    avail = item.geometry().top() - canvas.plot_frame.y_mm
+    expected_fit = min(max(0.1, text.boundingRect().height() + pad), avail)
 
     assert clip.geometry().bottom() == pytest.approx(item.geometry().top())
-    assert abs(clip.geometry().height() - legacy_height) > 0.05
+    assert clip.geometry().height() == pytest.approx(expected_fit, abs=1e-6)
+    assert clip.geometry().y() == pytest.approx(
+        item.geometry().top() - expected_fit, abs=1e-6
+    )
     assert clip.geometry().bottom() - text.sceneBoundingRect().bottom() == (
         pytest.approx(pad, abs=0.02)
     )
