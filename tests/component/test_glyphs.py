@@ -292,3 +292,24 @@ def test_export_glyph_is_upward_share_arrow():
     # 盒口敞开：托盘两侧顶端之间没有横梁（区别于向下箭头托盘字形）。
     assert alpha(9.0, 12.0) == 0, "托盘口应为开口"
     assert alpha(15.0, 12.0) == 0, "托盘口应为开口"
+
+
+def test_export_ribbon_glyphs_registered_in_shared_table():
+    """导出工作台使用的全部 12 种字形必须统一注册在 GLYPH_KINDS。"""
+
+    export_kinds = {
+        "refresh",
+        "fit",
+        "actual",
+        "checker",
+        "export",
+        "copy",
+        "canvas",
+        "textsize",
+        "chevron",
+        "zoom",
+        "minus",
+        "plus",
+    }
+    missing = export_kinds - set(GLYPH_KINDS)
+    assert not missing, f"导出栏字形未收拢进 GLYPH_KINDS：{sorted(missing)}"

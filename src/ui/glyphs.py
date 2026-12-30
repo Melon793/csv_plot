@@ -8,6 +8,9 @@ arrange 的端点箭头减淡（ARRANGE_ARROW_ALPHA）、fit 的四角加粗
 
 字形来源：
 - fit / undo / redo：导出工作台 ribbon.py 的 _paint_icon（只搬不改）；
+- refresh / actual / checker / copy / canvas / textsize / chevron / zoom / minus / plus：
+  自导出工作台 ribbon.py 收拢，全仓统一走本库（export 统一分享式向上箭头，
+  fit 统一 DPR 保底加粗四角版）；
 - template / grid / cursor / mark：设计稿 GLYPHS 字典；
 - yaxis：上下界横条 + 左右错开的双向箭头（细横条托底，实心箭头为主）；
 - arrange：左上实心方块 + 右下空心方块 + 一对 180° 对称的 S 弧箭头。
@@ -98,6 +101,16 @@ GLYPH_KINDS = (
     "help",
     "collapse",
     "expand",
+    "refresh",
+    "actual",
+    "checker",
+    "copy",
+    "canvas",
+    "textsize",
+    "chevron",
+    "zoom",
+    "minus",
+    "plus",
 )
 
 
@@ -388,6 +401,64 @@ def draw_glyph(
         _draw_chevrons(painter, pen, local_stroke, mirrored=False)   # «
     elif kind == "expand":
         _draw_chevrons(painter, pen, local_stroke, mirrored=True)    # »
+    elif kind == "refresh":
+        # 缺口留右上，箭头接在弧端甩出的短弯上。
+        path = QPainterPath()
+        path.arcMoveTo(QRectF(4.0, 4.0, 16.0, 16.0), 0.0)
+        path.arcTo(QRectF(4.0, 4.0, 16.0, 16.0), 0.0, -270.0)
+        path.cubicTo(16.4, 4.2, 18.0, 5.4, 20.0, 7.2)
+        painter.drawPath(path)
+        painter.drawPolyline(
+            [QPointF(20.4, 3.6), QPointF(20.4, 7.2), QPointF(16.8, 7.2)]
+        )
+    elif kind == "actual":
+        painter.drawEllipse(QRectF(3.0, 3.0, 13.0, 13.0))
+        painter.drawLine(QPointF(14.0, 14.0), QPointF(21.0, 21.0))
+        painter.drawLine(QPointF(8.0, 10.0), QPointF(11.0, 10.0))
+    elif kind == "checker":
+        painter.drawRect(QRectF(3.0, 3.0, 18.0, 18.0))
+        fill_color = QColor(color)
+        for row in range(3):
+            for col in range(3):
+                if (row + col) % 2 == 0:
+                    painter.fillRect(
+                        QRectF(4.0 + col * 5.2, 4.0 + row * 5.2, 5.2, 5.2),
+                        fill_color,
+                    )
+    elif kind == "copy":
+        painter.drawRect(QRectF(8.0, 8.0, 12.0, 12.0))
+        path = QPainterPath(QPointF(4.0, 15.0))
+        path.lineTo(4.0, 4.0)
+        path.lineTo(15.0, 4.0)
+        painter.drawPath(path)
+    elif kind == "canvas":
+        painter.drawRect(QRectF(4.0, 3.0, 16.0, 18.0))
+        painter.drawLine(QPointF(4.0, 8.0), QPointF(20.0, 8.0))
+        painter.drawLine(QPointF(8.0, 3.0), QPointF(8.0, 8.0))
+    elif kind == "textsize":
+        # 大 A + 小 A：表达「字号/线宽」整体缩放。
+        painter.drawPolyline(
+            [QPointF(2.5, 19.0), QPointF(8.0, 4.0), QPointF(13.5, 19.0)]
+        )
+        painter.drawLine(QPointF(4.6, 13.5), QPointF(11.4, 13.5))
+        painter.drawPolyline(
+            [QPointF(14.6, 19.0), QPointF(17.9, 9.6), QPointF(21.2, 19.0)]
+        )
+        painter.drawLine(QPointF(16.1, 15.8), QPointF(19.7, 15.8))
+    elif kind == "chevron":
+        painter.drawPolyline(
+            [QPointF(8.0, 10.0), QPointF(12.0, 14.0), QPointF(16.0, 10.0)]
+        )
+    elif kind == "zoom":
+        painter.drawEllipse(QRectF(4.0, 4.0, 12.5, 12.5))
+        painter.drawLine(QPointF(15.0, 15.0), QPointF(20.5, 20.5))
+        painter.drawLine(QPointF(7.5, 10.25), QPointF(13.0, 10.25))
+        painter.drawLine(QPointF(10.25, 7.5), QPointF(10.25, 13.0))
+    elif kind == "minus":
+        painter.drawLine(QPointF(5.0, 12.0), QPointF(19.0, 12.0))
+    elif kind == "plus":
+        painter.drawLine(QPointF(5.0, 12.0), QPointF(19.0, 12.0))
+        painter.drawLine(QPointF(12.0, 5.0), QPointF(12.0, 19.0))
 
     block = SOLID_BLOCKS.get(kind)
     if block is not None:

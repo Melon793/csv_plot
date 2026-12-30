@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QSizePolicy,
@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QToolButton,
     QWidget,
 )
+
+from src.ui.glyphs import GLYPH_MIN_STROKE_WIDTH, draw_glyph
 
 from src.ui.theme import (
     ACCENT,
@@ -299,97 +301,13 @@ class ExportBarButton(QToolButton):
     ) -> None:
         painter.save()
         painter.translate(x, y)
-        painter.scale(self.icon_size / 24.0, self.icon_size / 24.0)
-        pen = QPen(
+        draw_glyph(
+            painter,
+            self.icon_kind,
             color,
-            1.7,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
+            self.icon_size,
+            min_stroke=GLYPH_MIN_STROKE_WIDTH,
         )
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        kind = self.icon_kind
-        if kind == "refresh":
-            # 缺口留右上，箭头接在弧端甩出的短弯上；早先箭头三点落在弧线内侧，
-            # 读起来像圆环上长了个小钩，与弧端不相接。
-            path = QPainterPath()
-            path.arcMoveTo(QRectF(4, 4, 16, 16), 0.0)
-            path.arcTo(QRectF(4, 4, 16, 16), 0.0, -270.0)
-            path.cubicTo(16.4, 4.2, 18.0, 5.4, 20.0, 7.2)
-            painter.drawPath(path)
-            painter.drawPolyline(
-                [QPointF(20.4, 3.6), QPointF(20.4, 7.2), QPointF(16.8, 7.2)]
-            )
-        elif kind == "fit":
-            for points in (
-                [QPointF(3, 9), QPointF(3, 3), QPointF(9, 3)],
-                [QPointF(15, 3), QPointF(21, 3), QPointF(21, 9)],
-                [QPointF(21, 15), QPointF(21, 21), QPointF(15, 21)],
-                [QPointF(9, 21), QPointF(3, 21), QPointF(3, 15)],
-            ):
-                painter.drawPolyline(points)
-        elif kind == "actual":
-            painter.drawEllipse(QRectF(3, 3, 13, 13))
-            painter.drawLine(QPointF(14, 14), QPointF(21, 21))
-            painter.drawLine(QPointF(8, 10), QPointF(11, 10))
-        elif kind == "checker":
-            painter.drawRect(QRectF(3, 3, 18, 18))
-            for row in range(3):
-                for col in range(3):
-                    if (row + col) % 2 == 0:
-                        painter.fillRect(
-                            QRectF(4 + col * 5.2, 4 + row * 5.2, 5.2, 5.2),
-                            color,
-                        )
-        elif kind == "export":
-            painter.drawLine(QPointF(12, 3), QPointF(12, 14))
-            painter.drawPolyline([QPointF(7, 10), QPointF(12, 15), QPointF(17, 10)])
-            path = QPainterPath(QPointF(3, 15))
-            path.lineTo(21, 15)
-            path.lineTo(18, 21)
-            path.lineTo(6, 21)
-            path.closeSubpath()
-            painter.drawPath(path)
-        elif kind == "copy":
-            painter.drawRect(QRectF(8, 8, 12, 12))
-            path = QPainterPath(QPointF(4, 15))
-            path.lineTo(4, 4)
-            path.lineTo(15, 4)
-            painter.drawPath(path)
-        elif kind == "canvas":
-            painter.drawRect(QRectF(4, 3, 16, 18))
-            painter.drawLine(QPointF(4, 8), QPointF(20, 8))
-            painter.drawLine(QPointF(8, 3), QPointF(8, 8))
-        elif kind == "textsize":
-            # 大 A + 小 A：表达「字号/线宽」这一整体缩放。
-            # 早先画的是「A + 底部粗横线」（想表示线宽），但 16px 下那根横线
-            # 紧贴 A 的基线，读起来就是一个下划线，线宽语义反而丢失；
-            # 改成大小两个 A 后，字号语义一眼可辨，线宽由按钮文案承担。
-            painter.drawPolyline(
-                [QPointF(2.5, 19), QPointF(8, 4), QPointF(13.5, 19)]
-            )
-            painter.drawLine(QPointF(4.6, 13.5), QPointF(11.4, 13.5))
-            painter.drawPolyline(
-                [QPointF(14.6, 19), QPointF(17.9, 9.6), QPointF(21.2, 19)]
-            )
-            painter.drawLine(QPointF(16.1, 15.8), QPointF(19.7, 15.8))
-        elif kind == "chevron":
-            painter.drawPolyline(
-                [QPointF(8, 10), QPointF(12, 14), QPointF(16, 10)]
-            )
-        elif kind == "zoom":
-            painter.drawEllipse(QRectF(4.0, 4.0, 12.5, 12.5))
-            painter.drawLine(QPointF(15.0, 15.0), QPointF(20.5, 20.5))
-            painter.drawLine(QPointF(7.5, 10.25), QPointF(13.0, 10.25))
-            painter.drawLine(QPointF(10.25, 7.5), QPointF(10.25, 13.0))
-        elif kind == "minus":
-            painter.drawLine(QPointF(5, 12), QPointF(19, 12))
-        elif kind == "plus":
-            painter.drawLine(QPointF(5, 12), QPointF(19, 12))
-            painter.drawLine(QPointF(12, 5), QPointF(12, 19))
-        else:
-            raise ValueError(f"未知 Ribbon 图标：{kind}")
         painter.restore()
 
 
