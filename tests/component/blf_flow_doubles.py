@@ -72,7 +72,7 @@ class BlfFlowHost(QMainWindow, MainWindowStateMixin):
         self.reload_btn = QPushButton("重载", self)
         # 与真窗口同构（§6.4）：banner 必须从构造起就是抽屉的子控件，
         # 否则显隐断言测不出「桌面上浮一条彩条」那种形态。宿主不建状态栏，
-        # 段用真 QLabel 顶替（真段是 _StatusSegment，只多 hover 底色）。
+        # 段用真 QLabel 顶替（真段是 StatusSegment，只多 hover 底色）。
         self._can_db_drawer = CanDbDrawer(self)
         self.can_db_banner = self._can_db_drawer.banner
         self._can_segment = QLabel("CAN：—", self)

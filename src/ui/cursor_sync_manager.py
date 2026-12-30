@@ -741,6 +741,10 @@ class CursorSyncManager(MainWindowBaseManager):
         return result
 
     def _compute_baseline_density(self):
+        """薄兼容别名：实现见 `refresh_baseline_density`。"""
+        return self.refresh_baseline_density()
+
+    def refresh_baseline_density(self):
         if not self.mw.loader or self.mw.loader.datalength == 0:
             self.mw._baseline_density = 0.0
             return
@@ -757,6 +761,10 @@ class CursorSyncManager(MainWindowBaseManager):
             self.mw._baseline_density = 0.0
 
     def _sync_min_xrange(self):
+        """薄兼容别名：实现见 `sync_min_xrange`。"""
+        return self.sync_min_xrange()
+
+    def sync_min_xrange(self):
         # 密度是全局量（§7.2 #12/#18）：跨页收集，取所有页显式可见子图的
         # max_point_density；隐藏页的子图不是「不可见单元格」，必须用
         # isHidden() 而不是 isVisible()（R0，否则隐藏页密度被整体漏掉）。
@@ -964,7 +972,7 @@ class CursorSyncManager(MainWindowBaseManager):
 
             # 所有 plot 重建完成后统一同步 minXRange
             # （原先每条曲线各触发一次全局同步，现收敛为一次）
-            self._sync_min_xrange()
+            self.sync_min_xrange()
 
             if self.mw.plot_widgets:
                 first_plot = self.mw.plot_widgets[0].plot_widget

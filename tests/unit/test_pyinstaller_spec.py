@@ -104,6 +104,16 @@ def test_r16_status_bar_controller_in_hiddenimports():
     )
 
 
+def test_r16_extracted_widgets_in_hiddenimports():
+    """R-16④：搬出的两个控件模块必须点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    for name in (
+        "src.ui.widgets.status_bar_widgets",
+        "src.ui.widgets.var_pane_chips",
+    ):
+        assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
+
+
 def test_asyncio_is_not_excluded():
     """asyncio 被排除 = 打包版读不了 BLF（can.listener / can.notifier 顶层要它）。"""
     assert "asyncio" not in spec_excludes(SPEC)

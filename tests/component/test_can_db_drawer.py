@@ -21,7 +21,7 @@ from src.core.config import BLF_DB_COLOR_ERROR, BLF_DB_COLOR_OK, BLF_DB_COLOR_WA
 from src.data.blf_loader import BLFLazyLoader
 from src.data.can_database import DbFileReport
 from src.ui.widgets.elided_label import ElidedLabel
-from src.ui.widgets.status_drawer import _can_db_status
+from src.ui.widgets.status_drawer import CanDbDrawer, _can_db_status
 from tests.fixtures.data_factory import write_blf_pair, write_dbc
 
 
@@ -409,3 +409,57 @@ def test_both_reselect_entrances_close_the_drawer_first(blf_flow):
     drawer.show()
     host.can_db_banner.reselect_btn.click()
     assert host.drawer_events == ["close_drawers", "reselect"]
+
+
+# ---------------------------------------------------------------------------
+# R-16⑤：字符串派发已移除 + 注入式回调
+# ---------------------------------------------------------------------------
+
+def test_string_dispatch_helper_is_gone():
+    """`_forward(manager_method)` 字符串派发必须彻底移除。"""
+    assert not hasattr(CanDbDrawer, "_forward")
+
+
+def test_injected_callbacks_close_drawer_first_and_bypass_manager(blf_flow):
+    host, manager, _threads = blf_flow
+    manager.reselect_can_database = lambda: host.drawer_events.append("manager_reselect")
+    manager.show_can_unmatched = lambda: host.drawer_events.append("manager_unmatched")
+    original = host._can_db_drawer
+    drawer = CanDbDrawer(
+        host,
+        on_reselect=lambda: host.drawer_events.append("cb_reselect"),
+        on_view_unmatched=lambda: host.drawer_events.append("cb_unmatched"),
+    )
+    # 让宿主的收抽屉路径收的是这一扇（真窗口收的是「所有抽屉」）
+    host._can_db_drawer = drawer
+    try:
+        drawer.show()
+        drawer._on_reselect()
+        assert host.drawer_events == ["close_drawers", "cb_reselect"]
+        assert drawer.isHidden() is True
+
+        host.drawer_events.clear()
+        drawer.show()
+        drawer._on_view_unmatched()
+        assert host.drawer_events == ["close_drawers", "cb_unmatched"]
+        assert drawer.isHidden() is True
+    finally:
+        host._can_db_drawer = original
+        drawer.hide()
+        drawer.deleteLater()
+
+
+def test_standalone_drawer_without_host_hides_itself_and_hits_callback(qapp):
+    events: list[str] = []
+    drawer = CanDbDrawer(
+        None,
+        on_reselect=lambda: events.append("reselect"),
+        on_view_unmatched=lambda: events.append("unmatched"),
+    )
+    try:
+        drawer._on_reselect()
+        drawer._on_view_unmatched()
+        assert events == ["reselect", "unmatched"]
+        assert drawer.isHidden() is True, "无宿主时只收自己"
+    finally:
+        drawer.deleteLater()

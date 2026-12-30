@@ -8,8 +8,8 @@
 * **跨方法调用一律走 `mw.<method>`**：宿主上的薄委托是唯一入口，测试对
   `mw._broadcast` / `mw._close_status_drawers` / `mw.clear_status_message` 的覆写
   必须仍然命中（spy 语义不能被 controller 内部自调用绕过）。
-* `_ElideStatusBar` / `_StatusSegment` 暂留 `src/ui/main_window.py`（R-16④ 统一
-  迁入 `src/ui/widgets/`），通过 keyword-only 参数注入，零循环导入。
+* `ElideStatusBar` / `StatusSegment` 已迁入 `src/ui/widgets/status_bar_widgets.py`
+  （R-16④），本模块顶层直接导入；keyword-only 参数保留为默认值，仍可覆盖注入。
 
 模块常量是唯一真相源：`main_window` 只是再导出同一批对象（E2E 里
 `monkeypatch.setitem(STATUS_MESSAGE_TIMEOUT_MS, ...)` 靠"同对象"原地生效）。
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
 from src.core.config import DEFAULT_CURVE_COLOR
 from src.ui import theme
 from src.ui.main_window_base_manager import MainWindowBaseManager
+from src.ui.widgets.status_bar_widgets import ElideStatusBar, StatusSegment
 from src.ui.widgets.status_drawer import CanDbDrawer
 
 # 播报文本最多占用的窗口宽度比例，超出按 … 截断（完整内容同时进日志）
@@ -255,8 +256,12 @@ class StatusBarController(MainWindowBaseManager):
     # ------------------------------------------------------------------
     # 构建
     # ------------------------------------------------------------------
-    def init_status_bar(self, *, status_bar_cls, segment_cls) -> None:
-        """构建状态栏；`status_bar_cls` / `segment_cls` 由宿主注入（零循环导入）。
+    def init_status_bar(
+        self, *, status_bar_cls=ElideStatusBar, segment_cls=StatusSegment
+    ) -> None:
+        """构建状态栏；`status_bar_cls` / `segment_cls` 默认取 widgets 模块的实现。
+
+        两个参数保留为可覆盖入口，便于单测注入替身。
 
         信号一律连到 `mw` 的绑定方法（而不是本 controller）：controller 不是
         QObject，直连会破坏 `QObject::destroyed` 的自动断连，并给

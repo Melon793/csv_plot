@@ -612,7 +612,7 @@ class PlotConfigManager(QObject):
             # 由随后 activate_page 的场景恢复按新全局密度重写。
             cursor_sync = getattr(main_window, "cursor_sync_manager", None)
             if cursor_sync is not None:
-                cursor_sync._sync_min_xrange()
+                cursor_sync.sync_min_xrange()
 
     @staticmethod
     def _activate_and_restore_view_state(main_window, pages, config) -> None:

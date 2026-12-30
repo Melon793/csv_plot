@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
@@ -391,8 +392,8 @@ class FileInfoDrawer(StatusDrawer):
         """打开「文件详情」窗。
 
         **先收抽屉再开窗**：Popup 打开期间会抓住鼠标/键盘 grab，
-        不先收掉的话新窗口拿不到焦点。同 ``CanDbDrawer._forward()`` 的
-        既有做法（见 status_drawer.py 内该方法）。
+        不先收掉的话新窗口拿不到焦点。同 ``CanDbDrawer._close_drawer_for_action()``
+        的既有做法（见 status_drawer.py 内该方法）。
         """
 
         mw = self._mw()
@@ -466,7 +467,7 @@ class FileInfoDrawer(StatusDrawer):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         # Ignored：QLabel 的 minimumSizeHint 等于整串文本宽度，长值会把抽屉顶得
-        # 比窗口还宽（状态栏上同一件事已修过一次，见 _ElideStatusBar）
+        # 比窗口还宽（状态栏上同一件事已修过一次，见 ElideStatusBar）
         label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -1041,8 +1042,17 @@ class CanDbDrawer(StatusDrawer):
     ``show_*()`` 才能让「换了库但状态条没更新」这类断言继续有效。
     """
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        on_reselect: Callable[[], None] | None = None,
+        on_view_unmatched: Callable[[], None] | None = None,
+    ):
         super().__init__(parent)
+        #: 注入式回调（字段名带 _cb 后缀，刻意不与槽方法同名以免遮蔽）
+        self._on_reselect_cb = on_reselect
+        self._on_view_unmatched_cb = on_view_unmatched
         self.banner = CanDbBanner(self)
         self._reposition_timer = QTimer(self)
         self._reposition_timer.setSingleShot(True)
@@ -1362,20 +1372,31 @@ class CanDbDrawer(StatusDrawer):
 
     # -- 动作 ---------------------------------------------------------------
 
+    def _close_drawer_for_action(self):
+        """先收抽屉再开模态框（Popup 不能压模态框）；无宿主时只收自己。"""
+        mw = self._mw()
+        if mw is not None:
+            mw._close_status_drawers()
+        else:
+            self.hide()
+        return mw
+
     def _on_reselect(self) -> None:
         """页脚与 banner 「重选…」共用的入口。"""
-        self._forward("reselect_can_database")
+        mw = self._close_drawer_for_action()
+        if self._on_reselect_cb is not None:
+            self._on_reselect_cb()
+            return
+        manager = getattr(mw, "file_loader_manager", None) if mw is not None else None
+        if manager is not None:
+            manager.reselect_can_database()
 
     def _on_view_unmatched(self) -> None:
         """banner 的「查看」/未匹配链接：先收抽屉（Popup 不能压模态框）。"""
-        self._forward("show_can_unmatched")
-
-    def _forward(self, manager_method: str) -> None:
-        """先收抽屉，再把动作交给 file_loader_manager 的对应入口。"""
-        mw = self._mw()
-        if mw is None:
+        mw = self._close_drawer_for_action()
+        if self._on_view_unmatched_cb is not None:
+            self._on_view_unmatched_cb()
             return
-        mw._close_status_drawers()
-        manager = getattr(mw, "file_loader_manager", None)
+        manager = getattr(mw, "file_loader_manager", None) if mw is not None else None
         if manager is not None:
-            getattr(manager, manager_method)()
+            manager.show_can_unmatched()

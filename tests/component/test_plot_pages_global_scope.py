@@ -290,9 +290,13 @@ class _CursorSync:
     def realign_pinned_cursor_after_time_correction(self, *args):
         pass
 
-    def _sync_min_xrange(self):
+    def sync_min_xrange(self):
         self.sync_calls += 1
         self.events.append("sync")
+
+    # 外围模块仍走薄别名，转发到同一实现，计数与事件不弱化
+    def _sync_min_xrange(self):
+        return self.sync_min_xrange()
 
 
 class _Container:
@@ -398,8 +402,11 @@ class _FakeCtx:
 
 
 class _FakeCursorSync:
-    def _sync_min_xrange(self):
+    def sync_min_xrange(self):
         pass
+
+    def _sync_min_xrange(self):
+        self.sync_min_xrange()
 
 
 class _FakeLayoutManager:

@@ -181,8 +181,8 @@ def test_apply_loader_records_explicit_replot_result(qapp, monkeypatch, status):
             widget = SimpleNamespace(update_x_axis_label=lambda: None)
             self.plot_widgets = [SimpleNamespace(plot_widget=widget)]
             self.cursor_sync_manager = SimpleNamespace(
-                _compute_baseline_density=lambda: None,
-                _sync_min_xrange=lambda: None,
+                refresh_baseline_density=lambda: None,
+                sync_min_xrange=lambda: None,
                 replots_after_loading=lambda **kwargs: status,
             )
 

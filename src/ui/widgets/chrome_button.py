@@ -23,7 +23,7 @@ state 映射契约（探针 P-N1/N3，tmp/2026-11-23/probe-pn-results.md）：
   IDE tab strip 语言，与原生 bevel/autoRaise 冲突（D-g，例外覆盖字形＋
   hover 壳整体，不只字形）；
 - 「修改布局」15 格 CellButton：QSS 三态＝当前/将切同框，原生布尔态表达不了；
-- _ColorSwatch：选中环＝当前色通道；_StatusSegment：状态栏内容面（palette hover）。
+- _ColorSwatch：选中环＝当前色通道；StatusSegment：状态栏内容面（palette hover）。
 
 输入类 QSS（variable_search_bar / status_drawer 输入框）在按钮 scope 之外。
 """

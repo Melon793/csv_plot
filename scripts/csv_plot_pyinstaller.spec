@@ -173,6 +173,8 @@ a = Analysis(
         "src.ui.widgets.mark_region_manager",
         "src.ui.widgets.event_handler",
         "src.ui.widgets.log_viewer",
+        "src.ui.widgets.status_bar_widgets",
+        "src.ui.widgets.var_pane_chips",
         # 第三方库中可能自动检测漏掉的
         "asammdf",
         # ── BLF / CAN 数据库（§4）───────────────────────────────

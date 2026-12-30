@@ -365,3 +365,70 @@ def test_announce_helpers_hit_broadcast_spy():
         ("已清除全部页 · 3 条曲线", "info"),
         ("导出完成", "info"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# R-16⑤：公开入口 + 跨 manager 私有调用静态守卫
+# ---------------------------------------------------------------------------
+
+def test_cursor_sync_public_entry_points_and_thin_aliases():
+    """`refresh_baseline_density` / `sync_min_xrange` 是公开实现，旧名是薄别名。"""
+    import inspect
+
+    from src.ui.cursor_sync_manager import CursorSyncManager
+
+    assert callable(CursorSyncManager.refresh_baseline_density)
+    assert callable(CursorSyncManager.sync_min_xrange)
+
+    alias_density = inspect.getsource(CursorSyncManager._compute_baseline_density)
+    alias_xrange = inspect.getsource(CursorSyncManager._sync_min_xrange)
+    assert "refresh_baseline_density" in alias_density
+    assert "sync_min_xrange" in alias_xrange
+    # 薄别名不得复制实现体
+    assert alias_density.count("def ") == 1
+    assert alias_xrange.count("def ") == 1
+
+
+_CORE_MANAGER_FILES = (
+    "file_loader_manager.py",
+    "layout_manager.py",
+    "cursor_sync_manager.py",
+    "plot_config_manager.py",
+    "plot_add_coordinator.py",
+    "status_bar_controller.py",
+)
+_MANAGER_NAMES = {
+    "file_loader_manager",
+    "layout_manager",
+    "cursor_sync_manager",
+    "plot_config_manager",
+}
+
+
+def test_no_cross_manager_private_calls_in_core_files():
+    """核心文件不得再经 manager 对象调私有方法（AST 静态守卫）。"""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    offenders: list[str] = []
+    for name in _CORE_MANAGER_FILES:
+        path = root / "src" / "ui" / name
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            attr = node.func.attr
+            if not attr.startswith("_"):
+                continue
+            chain: list[str] = []
+            cur = node.func.value
+            while isinstance(cur, ast.Attribute):
+                chain.append(cur.attr)
+                cur = cur.value
+            if isinstance(cur, ast.Name):
+                chain.append(cur.id)
+            if _MANAGER_NAMES & set(chain):
+                offenders.append(f"{name}:{node.lineno} -> {attr}")
+    assert not offenders, f"仍有跨 manager 私有调用：{offenders}"
+

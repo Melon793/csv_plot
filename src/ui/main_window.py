@@ -50,24 +50,18 @@ from src.ui.widgets.plot_tabs import (  # noqa: E402
 from src.ui.widgets.var_pane_rail import RailSplitter, VarPaneRail  # noqa: E402
 from src.ui.widgets.elided_label import ElidedLabel  # noqa: E402
 from src.ui.widgets.ribbon_button import RibbonButton, SoftBarButton  # noqa: E402
+from src.ui.widgets.var_pane_chips import FunnelChip, VarCollapseChip  # noqa: E402
 from src.ui import action_receipts  # noqa: E402
 
 from PySide6.QtCore import (  # noqa: E402
     QEvent,
     QObject,
-    QPointF,
-    QRectF,
     Qt,
     QTimer,
-    Signal,
 )
 from PySide6.QtGui import (  # noqa: E402
     QColor,
     QIcon,
-    QPainter,
-    QPainterPath,
-    QPalette,
-    QPen,
     QAction,
     QShortcut,
     QKeySequence,
@@ -75,8 +69,8 @@ from PySide6.QtGui import (  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QInputDialog,
-    QMessageBox, QMenu, QStatusBar, QStackedLayout,
-    QSizePolicy, QStyle, QStyleOptionFocusRect, QToolButton,
+    QMessageBox, QMenu, QStackedLayout,
+    QSizePolicy,
 )
 
 SCREEN_WIDTH_MARGIN = 0.3
@@ -106,218 +100,6 @@ _SHELF_AUTO_PEEK = False
 #: 「compact 30」两种形态，零裁切。
 LEFT_HEADER_COMPACT_WIDTH = 196
 
-
-class _ElideStatusBar(QStatusBar):
-    """状态栏不参与窗口最小宽度。
-
-    QLabel 的 minimumSizeHint 等于整行文本宽度，播报与段文案长度不可控；
-    若按默认行为，长文案会把 QMainWindow 的最小宽度顶起来，窗口在贴边宽度
-    下会被突然拉宽。这里只裁掉宽度维度的最小值，高度维度保持原样，
-    文本改由 MainWindow._status_elided 按可用宽度截断。
-    """
-
-    def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        hint.setWidth(0)
-        return hint
-
-
-class _VarCollapseChip(SoftBarButton):
-    """左栏标题行 «：与 rail » 同族的矢量双 chevron；展开黑、折叠蓝。
-
-    颜色随态契约沿用旧 _TitleCollapseChip：展开＝正文黑（不抢注意力），
-    折叠＝品牌蓝（与 rail » 同族）。« 只在展开态可见，折叠态的蓝是状态语义
-    而非可见色。
-
-    壳改为与右侧顶栏同一个描边壳变体（RibbonButton bar 变体）：
-    原生 mac 大按钮（32px 高）会让整行撑到 44px，与右侧 32px 顶栏错位。
-    """
-
-    def __init__(self, parent=None):
-        # 显式构造：SoftBarButton 的首参是 text，父对象必须走 keyword，
-        # 否则 parent 会被当成 text 传进去。
-        super().__init__(
-            # 构造器里的 tooltip 只是占位短文案；创建处必须在构造后
-            # setToolTip 覆盖，否则 test_var_pane_rail.py:422-423 的
-            # Ctrl+B / Ctrl+O 断言会红。
-            "",
-            "collapse",
-            "折叠变量区 (Ctrl+B)",
-            width=VAR_PANE_RAIL_WIDTH,
-            fixed=True,
-            parent=parent,
-        )
-
-    def _glyph_color(self):
-        if not self.isEnabled():
-            return QColor(theme.TEXT_MUTED)
-        collapsed = getattr(self.window(), "_var_pane_collapsed", False)
-        return QColor(theme.ACCENT if collapsed else theme.TEXT_PRIMARY)
-
-
-class _FunnelChip(QToolButton):
-    """单位行筛选入口：矢量漏斗＋常驻壳（白底 + 细边框）。
-
-    不走 ``ChromeButton`` 的原生壳：28×23 落在 Mini 档，QMacStyle 的
-    ``CE_PushButtonBevel`` 在这个尺寸下画不全（右/下有残线、左/上无边框），
-    观感是"坏掉的方框"。这里自绘壳，沿用应用的 chip 描边语言：rest 为
-    白底 + 细边框（与同行的单位输入框同款控件感），只画 glyph 会被当成
-    装饰图标而忽略；hover 浅灰底、激活态浅蓝底 + 品牌蓝边。颜色只作状态
-    提示，不引入第二套视觉语言。纯图标入口，语义依赖 tooltip 与
-    accessibleName。
-    """
-
-    _COLOR_HOVER = "#1F2329"
-    _COLOR_DISABLED = "#B5B5B5"
-    #: 常驻壳（C2）：白底 + 细边框，与旁边输入框同款控件感；
-    #: 只画 glyph 时会被当成装饰图标而忽略。
-    _BG_REST = QColor(theme.BG)
-    _BD_REST = QColor(theme.CHIP_OFF_BD)
-    _BG_HOVER = QColor("#F5F6F8")
-    _BD_HOVER = QColor("#C9CED6")
-    _BG_ACTIVE = QColor(theme.TINT_SOFT)
-    _BD_ACTIVE = QColor(theme.ACCENT)
-    _BG_RADIUS = 4
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._active = False
-        self.setToolTip("筛选变量（设备 / ECU）")
-        self.setAccessibleName("筛选")
-        self.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
-        # 纯图标入口需要键盘可达（焦点环见 paintEvent）
-        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-    def set_active(self, active: bool) -> None:
-        active = bool(active)
-        if active != self._active:
-            self._active = active
-            self.update()
-
-    def is_active(self) -> bool:
-        return self._active
-
-    def _glyph_color(self) -> QColor:
-        if not self.isEnabled():
-            return QColor(self._COLOR_DISABLED)
-        if self._active:
-            return QColor(theme.ACCENT)
-        return QColor(
-            self._COLOR_HOVER if self.underMouse() else theme.TEXT_PRIMARY
-        )
-
-    def _draw_glyph(self, painter, color):
-        center = QPointF(self.rect().center())
-        pen = QPen(color, 1.5)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        # 12×10.4：比初版（10.4×9）略放大，在小按钮里更饱满
-        path = QPainterPath(center + QPointF(-6.0, -5.3))
-        path.lineTo(center + QPointF(6.0, -5.3))
-        path.lineTo(center + QPointF(1.8, 0.2))
-        path.lineTo(center + QPointF(1.8, 5.1))
-        path.lineTo(center + QPointF(-1.8, 3.7))
-        path.lineTo(center + QPointF(-1.8, 0.2))
-        path.closeSubpath()
-        painter.drawPath(path)
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        if self._active:
-            fill, border = self._BG_ACTIVE, self._BD_ACTIVE
-        elif self.isEnabled() and (self.underMouse() or self.isDown()):
-            fill, border = self._BG_HOVER, self._BD_HOVER
-        else:
-            fill, border = self._BG_REST, self._BD_REST
-        painter.setBrush(fill)
-        painter.setPen(QPen(border, 1))
-        painter.drawRoundedRect(rect, self._BG_RADIUS, self._BG_RADIUS)
-        self._draw_glyph(painter, self._glyph_color())
-        if self.hasFocus():
-            focus_opt = QStyleOptionFocusRect()
-            focus_opt.initFrom(self)
-            focus_opt.rect = rect.toRect()
-            self.style().drawPrimitive(
-                QStyle.PrimitiveElement.PE_FrameFocusRect,
-                focus_opt,
-                painter,
-                self,
-            )
-        painter.end()
-
-    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().enterEvent(event)
-        self.update()
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().leaveEvent(event)
-        self.update()
-
-
-class _StatusSegment(QLabel):
-    """状态栏上的可点击段：整块 hover 底色 + 手型光标，点击发 clicked 信号。
-
-    照 VS Code 状态栏的 item cell：色块占满整行高、文字两侧留内边距，hover 换
-    底色而不是加下划线。下划线只有 1 px，实测 hover 前后仅 436 个像素不同
-    （作者据此判定"看不出能点"）；整块底色既是反馈，也顺带把命中区从"必须点
-    到字"扩成整个格子。
-
-    底色走 ``palette(Highlight)`` 而不是样式表：状态栏坐在系统窗口条上，写死
-    浅色会在深色模式里发刺；本仓样式表等 P2-6 统一 token 化，这里不新增色块。
-
-    格子高 = 文字高（实测 17 / 状态栏 22）：VS Code 那种"占满整条"做不到 ——
-    ``QStatusBar`` 给每个 item 带对齐标志地塞进布局，纵向 Expanding 实测无效，
-    硬撑会把整条状态栏顶高，影响所有平台。
-    """
-
-    clicked = Signal()
-
-    PAD_X = 6  # 左右内边距：VS Code 状态栏 item 的留白量级
-    # 30%：cocoa 实测 mac 的 Highlight 反推约 #A4CBFD（本身就浅），18% 叠在
-    # #ECECEC 上只挪动 R-13/G-6/B+3，肉眼几乎看不出；30% 得到 #D6E2F1
-    HOVER_ALPHA = 0x4D
-
-    def __init__(self, text: str = "", tip: str = "", parent=None):
-        super().__init__(text, parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        # 内边距交给 contentsMargins，sizeHint 与绘制用同一套值：格子比文字宽，
-        # 鼠标落在字缝里也点得动
-        self.setContentsMargins(self.PAD_X, 0, self.PAD_X, 0)
-        self._hovered = False
-        if tip:
-            self.setToolTip(tip)
-
-    def paintEvent(self, event):
-        if self._hovered:
-            color = QColor(self.palette().color(QPalette.ColorRole.Highlight))
-            color.setAlpha(self.HOVER_ALPHA)
-            painter = QPainter(self)
-            painter.fillRect(self.rect(), color)
-            painter.end()
-        super().paintEvent(event)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
 
 _widget_logger = get_logger("widget")
 
@@ -1876,7 +1658,7 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         # 变量搜索/拖变量进图不可用、导入按钮看不见，导入文件可用 Ctrl+O。
         # 壳改为与右侧顶栏同一个描边壳变体：原生 mac 大按钮（32px 高）会让
         # 整行撑到 44px，与右侧 32px 顶栏错位（实测）。
-        self.var_collapse_btn = _VarCollapseChip(content)
+        self.var_collapse_btn = VarCollapseChip(content)
         # 构造器里的 tooltip 是占位短文案，这里覆盖成完整文案
         # （test_var_pane_rail.py:422-423 依赖 Ctrl+B 与 Ctrl+O）。
         self.var_collapse_btn.setToolTip(
@@ -1931,7 +1713,7 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         unit_row = QHBoxLayout()
         unit_row.setContentsMargins(0, 0, 0, 0)
         unit_row.setSpacing(5)
-        self.source_filter_btn = _FunnelChip(left_widget)
+        self.source_filter_btn = FunnelChip(left_widget)
         self.source_filter_btn.setFixedSize(
             28, max(22, self.unit_filter_input.sizeHint().height())
         )
@@ -2437,9 +2219,7 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         ctrl = getattr(self, "status_bar_controller", None)
         if ctrl is None:
             ctrl = self.status_bar_controller = StatusBarController(self)
-        ctrl.init_status_bar(
-            status_bar_cls=_ElideStatusBar, segment_cls=_StatusSegment
-        )
+        ctrl.init_status_bar()
 
     def _open_file_info_drawer(self):
         self.status_bar_controller.open_drawer("file_info")

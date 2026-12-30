@@ -30,8 +30,11 @@ class FakeCursorSyncManager:
     def __init__(self):
         self.sync_min_xrange_calls = 0
 
-    def _sync_min_xrange(self) -> None:
+    def sync_min_xrange(self) -> None:
         self.sync_min_xrange_calls += 1
+
+    def _sync_min_xrange(self) -> None:
+        self.sync_min_xrange()
 
     def collect_global_x_range(self, curves_filter: str = "visible"):
         return None, None

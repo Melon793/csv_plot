@@ -31,10 +31,13 @@ class FakeLayoutManagerStub:
 
 
 class FakeCursorSyncStub:
-    """最小 CursorSyncManager 占位：仅提供 ``_sync_min_xrange`` 空实现。"""
+    """最小 CursorSyncManager 占位：公开入口与薄别名都提供空实现。"""
+
+    def sync_min_xrange(self) -> None:
+        pass
 
     def _sync_min_xrange(self) -> None:
-        pass
+        self.sync_min_xrange()
 
 
 class FakeMainWindowBase(MainWindowStateMixin):

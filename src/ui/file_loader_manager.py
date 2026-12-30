@@ -3862,8 +3862,8 @@ class FileLoaderManager(MainWindowBaseManager):
             widget.time_axis_label = self.mw.loader.time_axis_label
             widget.update_x_axis_label()
 
-        self.mw.cursor_sync_manager._compute_baseline_density()
-        self.mw.cursor_sync_manager._sync_min_xrange()
+        self.mw.cursor_sync_manager.refresh_baseline_density()
+        self.mw.cursor_sync_manager.sync_min_xrange()
         # BLF：banner 与「CAN 数据库…」按钮跟数据源走（非 BLF 时自动隐去）
         self._update_can_db_ui()
 

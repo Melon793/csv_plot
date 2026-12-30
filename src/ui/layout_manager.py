@@ -1228,7 +1228,7 @@ class LayoutManager(MainWindowBaseManager):
             # 放在最终 setXRange 之前，保证视窗按新 minXRange 落地。
             cursor_sync = getattr(self.mw, "cursor_sync_manager", None)
             if cursor_sync is not None:
-                cursor_sync._sync_min_xrange()
+                cursor_sync.sync_min_xrange()
             for container in list(getattr(self.mw, "plot_widgets", [])):
                 if getattr(container, "isHidden", lambda: False)():
                     continue
