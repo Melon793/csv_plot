@@ -21,7 +21,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_AUTO,
     step_mode_for,
 )
-from src.core.curve_transform import reproject
+from src.core.curve_transform import reproject, unproject_x
 from src.core.logger import get_logger
 from src.ui.main_window_base_manager import MainWindowBaseManager
 
@@ -411,13 +411,9 @@ class CursorSyncManager(MainWindowBaseManager):
             pinned_values = list(getattr(self.mw, "pinned_x_values", []) or [])
             if not pinned_values:
                 return
-            if old_factor == 0:
-                return
             for pinned_value in pinned_values:
-                if pinned_value is None or not np.isfinite(pinned_value):
-                    continue
-                index_pos = (pinned_value - old_offset) / old_factor
-                if np.isfinite(index_pos):
+                index_pos = unproject_x(pinned_value, old_factor, old_offset)
+                if index_pos is not None:
                     pinned_indices.append(index_pos)
         if not pinned_indices:
             return
@@ -471,7 +467,7 @@ class CursorSyncManager(MainWindowBaseManager):
         self.mw.pinned_x_values = new_display_values
         # 与 PlotWidget.pinned_index_values 同口径（最终显示值在新基准下的反算）
         self.mw.pinned_index_values = [
-            (value - new_offset) / new_factor for value in new_display_values
+            unproject_x(value, new_factor, new_offset) for value in new_display_values
         ]
 
         for container in all_containers:

@@ -241,3 +241,24 @@ def test_new_plot_seeds_time_base_before_cursor_init(page):
     assert plot_widget.is_cursor_pinned is True
     assert plot_widget.pinned_index_value == pytest.approx(50.0)
     assert plot_widget.vline.value() == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize(
+    "mode,pinned_x",
+    [
+        ("1 anchored cursor", [5.0]),
+        ("2 anchored cursor", [5.0, 8.0]),
+    ],
+)
+def test_zero_factor_preserves_pinned_index_values_length(page, mode, pinned_x):
+    """B-13：factor == 0 时 pinned_index_values 补 None，与 pinned_x_values 等长。"""
+    fake = page.services
+    fake.factor = 0.0
+    fake.cursor_btn._checked = True
+    fake.cursor_mode = mode
+    fake.pinned_x_values = list(pinned_x)
+
+    page.build_matrix(1, 1)
+    plot_widget = page.plot_widgets[0].plot_widget
+    assert plot_widget.pinned_x_values == pinned_x
+    assert plot_widget.pinned_index_values == [None] * len(pinned_x)

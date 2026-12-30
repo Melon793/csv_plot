@@ -42,6 +42,7 @@ from src.ui.drag_visuals import (
     drag_hotspot,
     transfer_hint,
 )
+from src.core.curve_transform import unproject_x
 from src.core.data_types import DRAW_MODE_AUTO, LINE_PRESET_AUTO, SYMBOL_POLICY_AUTO
 from src.ui.transfer_broadcast import announce_selection, broadcast_transfer
 from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, XRANGE_THRESHOLD_FOR_SYMBOLS, FACTOR_SCROLL_ZOOM, DEFAULT_LINE_WIDTH, THICK_LINE_WIDTH, THIN_LINE_WIDTH, UI_DEBOUNCE_DELAY_MS, PLOT_ROW_MAX_DEFAULT, is_grouped_loader, PLOT_ROW_CURRENT_DEFAULT, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
@@ -293,11 +294,11 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             return
 
         # c. 非 MDF 数据：原有单表逻辑
-        if self.factor == 0:
-            return  # 避免除零
+        raw_index = unproject_x(x, self.factor, self.offset)
+        if raw_index is None:
+            return  # 避免除零或非有限值
 
-        index = (x - self.offset) / self.factor
-        index = int(round(index)) - 1  # 转换为 0-based 行索引
+        index = int(round(raw_index)) - 1  # 转换为 0-based 行索引
         index = max(0, min(index, main_window.loader.datalength - 1))
 
         # 用真正入表的第一个变量定位（取数失败被跳过的曲线会让
@@ -343,11 +344,10 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
             var_names: 实际已入表的变量名列表（不是曲线名全集）；取第一个
                 能在表里找到的变量定位——多曲线跳转时它们通常同组。
         """
-        if self.factor == 0:
-            return
-
         # 反算目标时间（MDF 场景下通常为 offset=0, factor=1，x 即时间）
-        target_time = (x - self.offset) / self.factor
+        target_time = unproject_x(x, self.factor, self.offset)
+        if target_time is None:
+            return
 
         target_var = next((v for v in var_names if dlg.has_column(v)), None)
         if target_var is None:

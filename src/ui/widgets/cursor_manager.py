@@ -25,6 +25,7 @@ from PySide6.QtCore import QPointF, QSignalBlocker, Qt
 from PySide6.QtWidgets import QApplication
 
 from src.core.config import is_grouped_loader, safe_qt_op
+from src.core.curve_transform import unproject_x
 from src.core.logger import get_logger
 from src.core.value_format import decimals_for_step, format_fixed_trim
 
@@ -171,12 +172,12 @@ class CursorManager:
         self.pw.pinned_index_value = value
 
     @property
-    def pinned_index_values(self) -> list:
-        """固定光标对应的数据索引值列表（多光标模式）"""
+    def pinned_index_values(self) -> list[float | None]:
+        """固定光标对应的数据索引值列表（与 ``pinned_x_values`` 等长，非法/零系数项为 ``None``）。"""
         return getattr(self.pw, "pinned_index_values", [])
 
     @pinned_index_values.setter
-    def pinned_index_values(self, value: list):
+    def pinned_index_values(self, value: list[float | None]):
         self.pw.pinned_index_values = value
 
     @property
@@ -283,15 +284,14 @@ class CursorManager:
             )
             if self.pinned_x_values:
                 self.pinned_x_value = self.pinned_x_values[0]
-            if self.factor != 0 and self.pinned_x_value is not None:
-                self.pinned_index_value = (
-                    self.pinned_x_value - self.offset
-                ) / self.factor
-            else:
-                self.pinned_index_value = None
-            self.pinned_index_values = (
-                [self.pinned_index_value] if self.pinned_index_value is not None else []
+            self.pinned_index_value = unproject_x(
+                self.pinned_x_value, self.factor, self.offset
             )
+            # 与 pinned_x_values 保持等长（factor == 0 或非法值补 None）
+            self.pinned_index_values = [
+                unproject_x(x_val, self.factor, self.offset)
+                for x_val in self.pinned_x_values
+            ]
             if hasattr(self.pw, "vline") and self.pinned_x_value is not None:
                 self.pw.vline.setMovable(True)
                 with QSignalBlocker(self.pw.vline):
@@ -324,10 +324,11 @@ class CursorManager:
                 else:
                     self.pinned_x_values = [0.0, 0.0]
             self.pinned_x_value = self.pinned_x_values[0]
-            self.pinned_index_values = []
-            for x_val in self.pinned_x_values:
-                if self.factor != 0:
-                    self.pinned_index_values.append((x_val - self.offset) / self.factor)
+            # 与 pinned_x_values 保持等长（factor == 0 或非法值补 None）
+            self.pinned_index_values = [
+                unproject_x(x_val, self.factor, self.offset)
+                for x_val in self.pinned_x_values
+            ]
             if hasattr(self.pw, "vline"):
                 self.pw.vline.setMovable(True)
             if hasattr(self.pw, "vline2"):
@@ -2037,15 +2038,15 @@ class CursorManager:
 
             if cursor_index == 0:
                 self.pinned_x_value = x_pos
-                if self.factor != 0:
-                    self.pinned_index_value = (x_pos - self.offset) / self.factor
-                else:
-                    self.pinned_index_value = None
+                self.pinned_index_value = unproject_x(
+                    x_pos, self.factor, self.offset
+                )
 
-            self.pinned_index_values = []
-            for x_val in self.pinned_x_values:
-                if self.factor != 0:
-                    self.pinned_index_values.append((x_val - self.offset) / self.factor)
+            # 与 pinned_x_values 保持等长（factor == 0 或非法值补 None）
+            self.pinned_index_values = [
+                unproject_x(x_val, self.factor, self.offset)
+                for x_val in self.pinned_x_values
+            ]
 
             if self.pw.plot_context:
                 self.pw.plot_context.pinned_x_values = list(self.pinned_x_values)
@@ -2079,12 +2080,9 @@ class CursorManager:
                         widget.pinned_x_values[cursor_index] = x_pos
                         if cursor_index == 0:
                             widget.pinned_x_value = x_pos
-                            if widget.factor != 0:
-                                widget.pinned_index_value = (
-                                    x_pos - widget.offset
-                                ) / widget.factor
-                            else:
-                                widget.pinned_index_value = None
+                            widget.pinned_index_value = unproject_x(
+                                x_pos, widget.factor, widget.offset
+                            )
                         widget.update_cursor_label()
 
             self.update_cursor_label()

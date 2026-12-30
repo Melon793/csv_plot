@@ -47,6 +47,7 @@ from src.core.config import (
     safe_qt_op,
     widget_alive as _qt_alive,
 )
+from src.core.curve_transform import unproject_x
 from src.core.data_types import (
     DRAW_MODE_SOURCE_AUTO,
     DRAW_MODE_SOURCE_USER,
@@ -1323,11 +1324,14 @@ class FileLoaderManager(MainWindowBaseManager):
                 widget.pinned_x_values = list(saved_pinned_x_values)
                 if saved_pinned_x_values:
                     widget.pinned_x_value = saved_pinned_x_values[0]
-                    widget.pinned_index_value = (saved_pinned_x_values[0] - widget.offset) / widget.factor if widget.factor != 0 else None
-                widget.pinned_index_values = []
-                for x_val in saved_pinned_x_values:
-                    if widget.factor != 0:
-                        widget.pinned_index_values.append((x_val - widget.offset) / widget.factor)
+                    widget.pinned_index_value = unproject_x(
+                        saved_pinned_x_values[0], widget.factor, widget.offset
+                    )
+                # 与 pinned_x_values 保持等长（factor == 0 或非法值补 None）
+                widget.pinned_index_values = [
+                    unproject_x(x_val, widget.factor, widget.offset)
+                    for x_val in saved_pinned_x_values
+                ]
 
                 if not scene:
                     # 隐藏页：Python 状态已就绪，vline 位置/可见性/tag 留给激活补建

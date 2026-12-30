@@ -8,10 +8,55 @@ Unix 时间戳（'s' 纯时间 / 'date' 日期）不得参与数值变换，与�
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 #: 禁用线性变换的 y_format 集合（枚举码值 / 时间戳）
 NON_NUMERIC_FORMATS = frozenset({"enum", "date", "s"})
+
+
+def unproject_x(x: float | None, factor: float, offset: float) -> float | None:
+    """将显示域 x 反算回原始索引/时间域；非法输入或零系数返回 ``None``。
+
+    纯 Python ``float`` 标量运算，避免标量热路径经 numpy 产生额外开销或
+    返回 ``np.float64``。
+    """
+    if x is None:
+        return None
+    try:
+        fx = float(x)
+        ff = float(factor)
+        fo = float(offset)
+    except (TypeError, ValueError):
+        return None
+    if ff == 0.0 or not (math.isfinite(fx) and math.isfinite(ff) and math.isfinite(fo)):
+        return None
+    val = (fx - fo) / ff
+    return val if math.isfinite(val) else None
+
+
+def unproject_x_array(
+    x,
+    factor: float,
+    offset: float,
+    *,
+    dtype=None,
+) -> np.ndarray | None:
+    """将显示域 x 数组反算回原始索引/时间域；非法系数返回 ``None``。"""
+    if x is None:
+        return None
+    try:
+        ff = float(factor)
+        fo = float(offset)
+    except (TypeError, ValueError):
+        return None
+    if ff == 0.0 or not (math.isfinite(ff) and math.isfinite(fo)):
+        return None
+    arr = (np.asarray(x) - offset) / factor
+    if dtype is None:
+        return np.ascontiguousarray(arr)
+    return np.ascontiguousarray(arr, dtype=dtype)
 
 
 def project_y(

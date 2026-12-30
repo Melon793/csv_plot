@@ -8,6 +8,8 @@ from src.core.curve_transform import (
     format_transform,
     project_y,
     reproject,
+    unproject_x,
+    unproject_x_array,
 )
 from src.core.data_types import CurveInfo, InvalidCurveRef
 
@@ -118,4 +120,57 @@ class TestDataclassFields:
         ref2 = InvalidCurveRef(
             var_name="v", display_name="别名", factor=2.0, offset=-1.0
         )
-        assert (ref2.display_name, ref2.factor, ref2.offset) == ("别名", 2.0, -1.0)
+        assert ref2.display_name == "别名"
+        assert ref2.factor == 2.0 and ref2.offset == -1.0
+
+
+class TestUnprojectX:
+    def test_scalar_roundtrip_returns_plain_float(self):
+        out = unproject_x(12.5, 2.0, 2.5)
+        assert type(out) is float
+        assert out == pytest.approx(5.0)
+
+    def test_zero_factor_returns_none(self):
+        assert unproject_x(5.0, 0.0, 1.0) is None
+
+    @pytest.mark.parametrize(
+        "x,factor,offset",
+        [
+            (None, 1.0, 0.0),
+            (float("nan"), 1.0, 0.0),
+            (float("inf"), 1.0, 0.0),
+            (1.0, float("nan"), 0.0),
+            (1.0, float("inf"), 0.0),
+            (1.0, 1.0, float("nan")),
+            (1.0, 1.0, float("inf")),
+        ],
+    )
+    def test_invalid_or_non_finite_returns_none(self, x, factor, offset):
+        assert unproject_x(x, factor, offset) is None
+
+    def test_overflow_returns_none(self):
+        assert unproject_x(1e308, 1e-308, -1e308) is None
+
+
+class TestUnprojectXArray:
+    def test_array_roundtrip_and_dtype(self):
+        x = np.array([2.0, 4.0, 6.0], dtype=np.float64)
+        out = unproject_x_array(x, 2.0, 2.0, dtype=np.float32)
+        assert out is not None
+        assert out.dtype == np.float32
+        assert out.flags["C_CONTIGUOUS"]
+        np.testing.assert_allclose(out, [0.0, 1.0, 2.0])
+
+    def test_array_default_dtype_keeps_precision(self):
+        x = [10.0, 20.0]
+        out = unproject_x_array(x, 0.1, 0.0)
+        assert out is not None
+        assert out.flags["C_CONTIGUOUS"]
+        np.testing.assert_allclose(out, [100.0, 200.0])
+
+    @pytest.mark.parametrize("factor", [0.0, float("nan"), float("inf")])
+    def test_invalid_factor_returns_none(self, factor):
+        assert unproject_x_array(np.array([1.0, 2.0]), factor, 0.0) is None
+
+    def test_none_input_returns_none(self):
+        assert unproject_x_array(None, 1.0, 0.0) is None

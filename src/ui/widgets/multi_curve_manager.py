@@ -55,6 +55,7 @@ from src.core.curve_transform import (
     format_transform,
     project_y,
     reproject,
+    unproject_x_array,
 )
 from src.ui.drag_drop import (
     ANCHOR_SCHEME,
@@ -2025,9 +2026,9 @@ class MultiCurveManager:
                 # 其余调用方保持原反算口径不变。
                 if original_index is not None:
                     original_index = np.ascontiguousarray(original_index, dtype=x_dtype)
-                elif pw.factor != 0:
-                    original_index = np.ascontiguousarray(
-                        (np.asarray(x_values) - pw.offset) / pw.factor, dtype=x_dtype
+                else:
+                    original_index = unproject_x_array(
+                        x_values, pw.factor, pw.offset, dtype=x_dtype
                     )
 
             # 统一重复检测：始终检查 curves 字典

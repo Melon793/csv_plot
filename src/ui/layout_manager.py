@@ -20,6 +20,7 @@ from src.core.config import (
     compute_global_x_limits,
     widget_alive as _widget_alive,
 )
+from src.core.curve_transform import unproject_x
 from src.utils.paths import extract_supported_extension, normalize_input_path
 from src.core.logger import get_logger
 from src.core.settings import AppSettings
@@ -1172,16 +1173,10 @@ class LayoutManager(MainWindowBaseManager):
         try:
             if self.mw.cursor_btn.isChecked():
                 mode = getattr(self.mw, "cursor_mode", "1 free cursor")
-                if (
-                    mode != "1 free cursor"
-                    and old_factor != 0
-                    and self.mw.pinned_x_values
-                ):
+                if mode != "1 free cursor" and self.mw.pinned_x_values:
                     for x_val in self.mw.pinned_x_values:
-                        if x_val is None or not np.isfinite(x_val):
-                            continue
-                        index_pos = (x_val - old_offset) / old_factor
-                        if np.isfinite(index_pos):
+                        index_pos = unproject_x(x_val, old_factor, old_offset)
+                        if index_pos is not None:
                             self.mw._time_correction_pinned_index_values.append(
                                 index_pos
                             )
@@ -1240,9 +1235,9 @@ class LayoutManager(MainWindowBaseManager):
                 if plot_widget is not None and _widget_alive(plot_widget):
                     plot_widget._refresh_global_x_limits()
 
-            if old_factor != 0:
-                index_min = (curr_min - old_offset) / old_factor
-                index_max = (curr_max - old_offset) / old_factor
+            index_min = unproject_x(curr_min, old_factor, old_offset)
+            index_max = unproject_x(curr_max, old_factor, old_offset)
+            if index_min is not None and index_max is not None:
                 new_min = new_offset + new_factor * index_min
                 new_max = new_offset + new_factor * index_max
             else:

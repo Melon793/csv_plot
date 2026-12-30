@@ -48,7 +48,7 @@ from src.core.variable_data import (
     prepare_xy_core,
 )
 from src.core.logger import get_logger
-from src.core.curve_transform import project_y
+from src.core.curve_transform import project_y, unproject_x
 from src.ui.widgets.axis_manager import y_autorange_preserved, y_follow_explicit
 
 logger = get_logger("widget.plot_data")
@@ -901,9 +901,9 @@ class PlotDataManager:
                 and pw is pw.plot_context.plot_widgets[0].plot_widget
             ):
                 old_min, old_max = pw.mark_region.getRegion()
-                if old_factor != 0:
-                    index_min = (old_min - old_offset) / old_factor
-                    index_max = (old_max - old_offset) / old_factor
+                index_min = unproject_x(old_min, old_factor, old_offset)
+                index_max = unproject_x(old_max, old_factor, old_offset)
+                if index_min is not None and index_max is not None:
                     new_min = new_offset + new_factor * index_min
                     new_max = new_offset + new_factor * index_max
                     # 用 with 持有 QSignalBlocker，确保阻塞覆盖 setRegion 全过程，
