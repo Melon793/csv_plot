@@ -190,19 +190,65 @@ class TestTabularSnapshotIsO1:
     """
 
     ROWS = 2_000_000
-    # 阈值取实测新值（约 0.7 ms）的 ~30 倍：既留足 CI 抖动余量，又能稳稳
-    # 捕获旧实现的 61~223 ms 回归
-    BUDGET_MS = 20.0
+    # 阈值取实测新值（约 0.7 ms）的 ~40 倍并取多轮最小耗时：既消除 CI 并发
+    # 调度抢占或 GC 带来的偶发毛刺（曾实测 21.6 ms 撞线），又能稳稳捕获
+    # 旧实现的 61~223 ms 回归
+    BUDGET_MS = 30.0
+    TRIALS = 3
 
-    @staticmethod
-    def _time_snapshots(loader, names) -> float:
+    @classmethod
+    def _time_snapshots(cls, loader, names) -> float:
         import time
 
         var_info.build_snapshot(loader, names[0])  # 预热，排除首次导入开销
-        t0 = time.perf_counter()
-        for name in names:
-            var_info.build_snapshot(loader, name)
-        return (time.perf_counter() - t0) * 1000
+        best = float("inf")
+        for _ in range(cls.TRIALS):
+            t0 = time.perf_counter()
+            for name in names:
+                var_info.build_snapshot(loader, name)
+            best = min(best, (time.perf_counter() - t0) * 1000)
+        return best
+
+    def test_tabular_snapshot_never_calls_full_scan_apis(self, monkeypatch):
+        """确定性结构守护：快照路径不得触碰全列物化或全列 NaN 扫描 API。"""
+        import pandas as pd
+
+        def _forbid(name):
+            def _fail(*_args, **_kwargs):
+                pytest.fail(f"build_snapshot 不得调用全列扫描/物化 API: {name}")
+
+            return _fail
+
+        df = pd.DataFrame(
+            {
+                "cat": pd.Series(["alpha", "beta", "gamma", "delta"] * 25, dtype="category"),
+                "flt": np.linspace(0.0, 1.0, 100),
+                "empty_cat": pd.Series([np.nan] * 100).astype("category"),
+            }
+        )
+        loader = _TabularStub(df)
+
+        monkeypatch.setattr(pd.Series, "to_numpy", _forbid("pandas.Series.to_numpy"))
+        monkeypatch.setattr(var_info.np, "isnan", _forbid("numpy.isnan"))
+        monkeypatch.setattr(pd, "isna", _forbid("pandas.isna"))
+
+        snap_cat = var_info.build_snapshot(loader, "cat")
+        assert snap_cat.dtype == "object"
+        assert snap_cat.is_numeric is False
+        assert snap_cat.all_empty is False
+        assert snap_cat.length == 100
+
+        snap_flt = var_info.build_snapshot(loader, "flt")
+        assert snap_flt.dtype == "float64"
+        assert snap_flt.is_numeric is True
+        assert snap_flt.all_empty is False
+        assert snap_flt.length == 100
+
+        snap_empty = var_info.build_snapshot(loader, "empty_cat")
+        assert snap_empty.dtype == "object"
+        assert snap_empty.is_numeric is False
+        assert snap_empty.all_empty is True
+        assert snap_empty.length == 100
 
     def test_category_columns_are_not_materialized(self):
         """50 列文本 category：旧实现会物化出 50 份完整 object 数组。

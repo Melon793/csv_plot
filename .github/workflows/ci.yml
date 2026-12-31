@@ -36,15 +36,16 @@ jobs:
       - name: Privacy structural check
         run: python3 scripts/check_private_terms.py --tree --structural-only
 
-  test-unit-component:
-    name: Unit & Component (${{ matrix.os }})
+  test:
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # 避开 macos-latest (macos-26-arm64) 初期容量拥堵导致的 runner 获取超时。
-        os: [ubuntu-latest, windows-latest, macos-15]
+        # macOS 已拆至独立 ci-macos.yml（避开 macOS arm64 托管池 15 分钟获取超时，
+        # 且 continue-on-error 无法屏蔽该基础设施级取消）。
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Linux Qt offscreen libraries and fonts
@@ -74,41 +75,5 @@ jobs:
         run: uv run pytest -m unit -q
       - name: Run component tests
         run: uv run pytest -m component -q
-
-  test-e2e:
-    name: E2E (${{ matrix.os }})
-    needs: [lint-and-privacy, test-unit-component]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        # 避开 macos-latest (macos-26-arm64) 初期容量拥堵导致的 runner 获取超时。
-        os: [ubuntu-latest, windows-latest, macos-15]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Linux Qt offscreen libraries and fonts
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0 \
-            fonts-dejavu-core fonts-noto-cjk
-          mkdir -p ~/.config/fontconfig
-          cat <<'EOF' > ~/.config/fontconfig/fonts.conf
-          <?xml version="1.0"?>
-          <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-          <fontconfig>
-            <match target="font">
-              <edit name="rgba" mode="assign"><const>none</const></edit>
-            </match>
-          </fontconfig>
-          EOF
-          fc-cache -f
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          python-version: "3.12"
-      - run: uv sync --group dev --frozen
       - name: Run e2e tests
         run: uv run pytest -m e2e -q
