@@ -43,8 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS 已拆至独立 ci-macos.yml（避开 macOS arm64 托管池 15 分钟获取超时，
-        # 且 continue-on-error 无法屏蔽该基础设施级取消）。
+        # macOS 已拆至独立 ci-macos.yml（避开 macOS arm64 托管池容量受限导致的
+        # runner 分配失败；continue-on-error 无法屏蔽该基础设施级取消）。
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
