@@ -1,13 +1,14 @@
-"""R-17④（第 1 批）：TableContextActions / TableFrozenController 契约守卫。
+"""R-17④：TableContextActions / TableFrozenController / TableTabController 契约守卫。
 
 覆盖：weakref 生命周期、logger 单例复用、rows_to_tsv_lines 一致性、
-XYScatterPlotDialog re-export 同对象，以及启动惰性导入红线（两个协作模块
-只能由 src.ui.table_dialog 顶层拉入）。
+XYScatterPlotDialog 与 tab 模式顶层符号的同对象 re-export、@staticmethod 薄转发，
+以及启动惰性导入红线（三个协作模块只能由 src.ui.table_dialog 顶层拉入）。
 """
 
 from __future__ import annotations
 
 import gc
+import inspect
 import logging
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import pytest
 
 from src.ui.table_context_actions import TableContextActions
 from src.ui.table_frozen_controller import TableFrozenController
+from src.ui.table_tab_controller import TableTabController
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -31,8 +33,10 @@ def test_weakref_lifecycle_raises_after_host_collected():
     host = _Host()
     actions = TableContextActions(host)
     frozen = TableFrozenController(host)
+    tabs = TableTabController(host)
     assert actions.dlg is host
     assert frozen.dlg is host
+    assert tabs.dlg is host
 
     del host
     gc.collect()
@@ -41,15 +45,19 @@ def test_weakref_lifecycle_raises_after_host_collected():
         actions.dlg
     with pytest.raises(RuntimeError):
         frozen.dlg
+    with pytest.raises(RuntimeError):
+        tabs.dlg
 
 
 def test_loggers_share_table_dialog_singleton():
     import src.ui.table_context_actions as ctx_mod
     import src.ui.table_frozen_controller as frz_mod
+    import src.ui.table_tab_controller as tab_mod
 
     expected = logging.getLogger("ui.table_dialog")
     assert ctx_mod.logger is expected
     assert frz_mod.logger is expected
+    assert tab_mod.logger is expected
 
 
 def test_rows_to_tsv_lines_delegate_matches():
@@ -61,6 +69,36 @@ def test_rows_to_tsv_lines_delegate_matches():
         == TableContextActions.rows_to_tsv_lines(df)
         == ["1.5\t", "\t2.0"]
     )
+
+
+def test_tab_controller_top_level_symbols_reexported():
+    """R-17④（第 2 批）：迁出的顶层符号在 table_dialog 必须是同对象 re-export。"""
+    import src.ui.table_dialog as dlg_mod
+    import src.ui.table_tab_controller as tab_mod
+
+    for name in (
+        "_GroupTabState",
+        "_EMPTY_TIME",
+        "_BULK_ADD_MAX_COLS",
+        "_BULK_ADD_PROGRESS_COLS",
+        "_BULK_ADD_MAX_EST_MB",
+        "_nearest_time_row",
+        "_state_time_array",
+    ):
+        assert getattr(dlg_mod, name) is getattr(tab_mod, name), name
+
+
+def test_tab_controller_static_forwards_are_staticmethods():
+    """类直接调用兼容：4 个 @staticmethod 薄转发必须仍是 staticmethod。"""
+    from src.ui.table_dialog import DataTableDialog
+
+    for name in ("_loader_identity", "_align_len", "_row_header_width", "_fmt_mem"):
+        assert isinstance(
+            inspect.getattr_static(DataTableDialog, name), staticmethod
+        ), f"{name} 必须是 @staticmethod 薄转发"
+
+    assert DataTableDialog._fmt_mem(1500.0) == TableTabController.fmt_mem(1500.0)
+    assert DataTableDialog._loader_identity(None) is None
 
 
 def test_xy_scatter_dialog_reexport_is_same_object():
@@ -82,7 +120,8 @@ def test_collaborators_not_imported_eagerly(module):
         "bad = [n for n in ("
         "'src.ui.table_dialog',"
         "'src.ui.table_context_actions',"
-        "'src.ui.table_frozen_controller'"
+        "'src.ui.table_frozen_controller',"
+        "'src.ui.table_tab_controller'"
         ") if n in sys.modules];"
         "assert not bad, bad"
     )

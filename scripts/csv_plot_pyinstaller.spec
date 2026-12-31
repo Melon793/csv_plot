@@ -148,6 +148,7 @@ a = Analysis(
         "src.ui.table_dialog",
         "src.ui.table_context_actions",
         "src.ui.table_frozen_controller",
+        "src.ui.table_tab_controller",
         "src.ui.table_selection_analysis",
         "src.ui.drop_overlay",
         "src.ui.plot_variable_editor",
