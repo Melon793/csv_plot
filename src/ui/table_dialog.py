@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QPoint,
 )
-from PySide6.QtGui import QFontMetrics, QColor, QAction, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QFontMetrics, QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QTableView,
     QStyledItemDelegate,
     QMessageBox,
-    QDialog,
     QSplitter,
     QMenu,
     QTabWidget,
@@ -49,10 +48,13 @@ from src.core.data_types import name_with_unit
 from src.ui import theme, window_placement
 from src.ui.drag_drop import parse_var_names_from_mimedata
 from src.ui.drop_overlay import DropOverlay as DropOverlay
-from src.ui.table_selection_analysis import analyze_selection
+from src.ui.table_context_actions import (
+    TableContextActions,
+    XYScatterPlotDialog as XYScatterPlotDialog,
+)
+from src.ui.table_frozen_controller import TableFrozenController
 from src.ui.identity_labels import (
     bare_name,
-    copy_bare_names,
     load_original_name_index,
     load_source_index,
     source_short_label,
@@ -312,63 +314,6 @@ class CustomDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class XYScatterPlotDialog(QDialog):
-    """
-    XY散点图对话框类
-    用于创建和配置XY散点图，允许用户选择X轴和Y轴变量
-    提供图形参数设置和预览功能
-    """
-
-    def __init__(self, x_data, y_data, x_name, y_name, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("X/Y 散点图")
-        self.resize(500, 500)
-
-        layout = QVBoxLayout(self)
-
-        import pyqtgraph as pg
-
-        # 创建 pyqtgraph 绘图组件
-        self.plot_widget = pg.PlotWidget()
-        layout.addWidget(self.plot_widget)
-
-        # 绘制散点图
-        scatter = pg.ScatterPlotItem(x=x_data, y=y_data, pen="r", brush="r", size=5)
-        self.plot_widget.addItem(scatter)
-        self.plot_widget.setBackground("w")
-        black_pen = pg.mkPen(color="k", width=2)
-        self.plot_widget.getViewBox().setBorder(black_pen)  # 外框黑色
-
-        # 文字加粗，但字体家族用系统默认
-        bold_font = QFont()
-        bold_font.setBold(True)
-
-        # 设置坐标轴标签和标题
-        self.plot_widget.setLabel("bottom", text=x_name, color="k", font=bold_font)
-        self.plot_widget.setLabel("left", text=y_name, color="k", font=bold_font)
-
-        # 直接设置标签字体
-        axis_bottom = self.plot_widget.getAxis("bottom")
-        axis_left = self.plot_widget.getAxis("left")
-        axis_bottom.label.setFont(bold_font)
-        axis_left.label.setFont(bold_font)
-
-        # self.plot_widget.setTitle(f"{y_name} vs. {x_name}")
-        self.plot_widget.showGrid(x=True, y=True, alpha=0.3)
-
-        # 拿到 AxisItem 句柄
-        axis_bottom = self.plot_widget.getAxis("bottom")
-        axis_left = self.plot_widget.getAxis("left")
-
-        for ax in (axis_bottom, axis_left):
-            # 设置轴线和刻度线的颜色为黑色
-            ax.setPen("k")
-            # 设置刻度文字颜色为黑色
-            ax.setTextPen("k")
-            # 设置刻度文字的字体
-            ax.setTickFont(QFont())
-
-
 class DataTableDialog(QMainWindow):
     """
     变量数值表对话框类
@@ -484,6 +429,9 @@ class DataTableDialog(QMainWindow):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # R-17④：Cluster C / B 协作类，weakref 持有本对话框
+        self._context_actions = TableContextActions(self)
+        self._frozen_controller = TableFrozenController(self)
         self.setWindowTitle("变量数值表")
         # 显式接管选中项绘制：Win11 原生样式会给每个选中单元格左缘画
         # 1px 强调色竖条（压在文字上）。设在对话框上，frozen_view /
@@ -1170,10 +1118,7 @@ class DataTableDialog(QMainWindow):
             # tab 退回时若不补一个空模型，_update_views 会直接 return，窗口就是
             # 左右两块白板（frozen_view 也得不到隐藏）
             self._df = pd.DataFrame()
-            self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            self.model = self._build_table_model(self._df)
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
             self._connect_signals()
@@ -1288,10 +1233,7 @@ class DataTableDialog(QMainWindow):
             if var_name in state.df.columns:
                 return state  # 已存在
             state.df[var_name] = self._align_len(y_data, len(state.df))
-            state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            state.model = self._build_table_model(state.df)
             state.view.setModel(state.model)
             # 与新 tab 分支对齐：切到该列所在页。否则向非当前 tab 加列时
             # “加了看不见”，且调用方随后打在隐藏页上的闪烁用户完全看不到
@@ -1305,10 +1247,7 @@ class DataTableDialog(QMainWindow):
             # 因此 tab 持有的是自己那一份，不会钉住 loader 的 _time_cache
             tab_df = pd.DataFrame({"time": np.asarray(time_array)})
             tab_df[var_name] = self._align_len(y_data, len(tab_df))
-            tab_model = PandasTableModel(
-                tab_df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            tab_model = self._build_table_model(tab_df)
 
             tab_view = QTableView()
             tab_view.setModel(tab_model)
@@ -1396,25 +1335,28 @@ class DataTableDialog(QMainWindow):
             self._tab_widget.setCurrentIndex(widget_index)
             return state
 
+    def _build_table_model(self, df: pd.DataFrame) -> PandasTableModel:
+        """R-17④：模型构造唯一入口（守护 PandasTableModel monkeypatch）。"""
+        return PandasTableModel(
+            df,
+            self.units,
+            loader=self._resolve_loader(),
+            name_index=self._identity_indexes()[1],
+        )
+
     def _update_user_left_width(self, pos, index):
-        if index == 1:  # Handle for the first splitter section
-            self.user_left_width = self.splitter.sizes()[0]
+        return self._frozen_controller.update_user_left_width(pos, index)
 
     def _on_main_vertical_scroll(self, value: int):
-        self._sync_vertical_scrollbars(self.frozen_view.verticalScrollBar(), value)
+        return self._frozen_controller.on_main_vertical_scroll(value)
 
     def _on_frozen_vertical_scroll(self, value: int):
-        self._sync_vertical_scrollbars(self.main_view.verticalScrollBar(), value)
+        return self._frozen_controller.on_frozen_vertical_scroll(value)
 
     def _sync_vertical_scrollbars(self, target_scrollbar, value: int):
-        if self._syncing_vertical_scroll:
-            return
-        self._syncing_vertical_scroll = True
-        try:
-            if target_scrollbar.value() != value:
-                target_scrollbar.setValue(value)
-        finally:
-            self._syncing_vertical_scroll = False
+        return self._frozen_controller.sync_vertical_scrollbars(
+            target_scrollbar, value
+        )
 
     def _cancel_plot_drag_indicator(self):
         main_window = self._get_owner_window()
@@ -1685,10 +1627,7 @@ class DataTableDialog(QMainWindow):
         if loader:
             self.units = loader.units
 
-        self.model = PandasTableModel(
-            self._df, self.units, loader=self._resolve_loader(),
-            name_index=self._identity_indexes()[1],
-        )
+        self.model = self._build_table_model(self._df)
         self.main_view.setModel(self.model)
         self.frozen_view.setModel(self.model)
         self._connect_signals()
@@ -1713,74 +1652,17 @@ class DataTableDialog(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _update_highlights_on_focus_change(self):
-        # 根据当前焦点视图更新高亮
-        if self.current_focused_view == self.frozen_view:
-            # 清除主视图的同步高亮
-            self.delegate_main.highlighted_rows = set()
-            self.delegate_frozen.highlighted_rows = set()
-            selection_model = self.frozen_view.selectionModel()
-            if selection_model is None:
-                return
-            selected_indexes = selection_model.selectedIndexes()
-            self.delegate_frozen.selected_rows = set(
-                idx.row() for idx in selected_indexes
-            )
-            self.delegate_frozen.selected_cols = set(
-                idx.column() for idx in selected_indexes
-            )
-
-            # 设置主视图的高亮行
-            self.delegate_main.highlighted_rows = self.delegate_frozen.selected_rows
-
-            # 清除主视图的选中状态（只保留高亮行）
-            self.delegate_main.selected_rows = set()
-            self.delegate_main.selected_cols = set()
-
-        elif self.current_focused_view == self.main_view:
-            # 清除冻结视图的同步高亮
-            self.delegate_frozen.highlighted_rows = set()
-            self.delegate_main.highlighted_rows = set()
-            selection_model = self.main_view.selectionModel()
-            if selection_model is None:
-                return
-            selected_indexes = selection_model.selectedIndexes()
-            self.delegate_main.selected_rows = set(
-                idx.row() for idx in selected_indexes
-            )
-            self.delegate_main.selected_cols = set(
-                idx.column() for idx in selected_indexes
-            )
-
-            # 设置冻结视图的高亮行
-            self.delegate_frozen.highlighted_rows = self.delegate_main.selected_rows
-
-            # 清除冻结视图的选中状态（只保留高亮行）
-            self.delegate_frozen.selected_rows = set()
-            self.delegate_frozen.selected_cols = set()
-
-        else:
-            # 没有焦点，清空所有高亮
-            self.delegate_frozen.selected_rows = set()
-            self.delegate_frozen.selected_cols = set()
-            self.delegate_frozen.highlighted_rows = set()
-
-            self.delegate_main.selected_rows = set()
-            self.delegate_main.selected_cols = set()
-            self.delegate_main.highlighted_rows = set()
-
-        # 更新视图
-        self.frozen_view.viewport().update()
-        self.main_view.viewport().update()
+        return self._frozen_controller.update_highlights_on_focus_change()
 
     def _update_highlights_frozen(self, _selected, _deselected):
-        # selected/deselected 由 Qt selectionModel 信号传入，此处不需要
-        self.current_focused_view = self.frozen_view
-        self._update_highlights_on_focus_change()
+        return self._frozen_controller.update_highlights_frozen(
+            _selected, _deselected
+        )
 
     def _update_highlights_main(self, _selected, _deselected):
-        # selected/deselected 由 Qt selectionModel 信号传入，此处不需要
-        self.current_focused_view = self.main_view
-        self._update_highlights_on_focus_change()
+        return self._frozen_controller.update_highlights_main(
+            _selected, _deselected
+        )
 
     def focusInEvent(self, event):
         # 当对话框获得焦点时，更新高亮
@@ -1794,181 +1676,20 @@ class DataTableDialog(QMainWindow):
         self._update_highlights_on_focus_change()
 
     def _show_table_context_menu(self, pos):
-        """
-        根据视觉顺序判断是否显示绘图菜单，并传递正确的列索引。
-        """
-        view = self.sender()
-        if not isinstance(view, QTableView):
-            return
-
-        analysis = self._analyze_selection(view)
-        if analysis is None:
-            return
-
-        menu = QMenu(self)
-        scatter_added = self._build_plot_menu(menu, analysis)
-        self._build_copy_menu(menu, analysis, scatter_added, view=view)
-        menu.exec(view.mapToGlobal(pos))
-        # 第 6 轮 E-2：exec 后释放，防长寿命对话框下右键菜单累积
-        menu.deleteLater()
+        return self._context_actions.show_table_context_menu(
+            pos, sender=self.sender(), menu_cls=QMenu
+        )
 
     def _analyze_selection(self, view):
-        """分析当前视图及另一视图的选中内容，返回分析结果字典；无选中时返回 None。"""
-        # tab 模式的每个 tab 有独立 df/model、无冻结区概念，单独分析。
-        # （旧版直接引用无 model 的 main_view/_df，tab 模式右键直接崩溃）
-        if self._tab_mode or self._group_tabs:
-            state = self._group_state_by_view(view)
-            if state is not None:
-                sm = view.selectionModel()
-                if sm is None:
-                    return None
-                selected = sm.selectedIndexes()
-                if not selected:
-                    return None
-                header = view.horizontalHeader()
-                result = analyze_selection(
-                    ((idx.row(), idx.column()) for idx in selected),
-                    main_visual_index=header.visualIndex,
-                )
-                if result is None:
-                    return None
-                return result.to_dict(df=state.df, model=state.model)
-
-        sm = view.selectionModel()
-        if sm is None:
-            return None
-        selected_indexes = sm.selectedIndexes()
-        if not selected_indexes:
-            # 严守原口径：当前点击的视图无选区时，即使另一视图有选区也返回 None
-            return None
-
-        frozen_cols = {
-            int(self._df.columns.get_loc(col))
-            for col in self.frozen_columns
-            if col in self._df.columns
-        }
-        other_view = self.frozen_view if view == self.main_view else self.main_view
-        other_sm = other_view.selectionModel()
-        other_selected = other_sm.selectedIndexes() if other_sm else []
-        all_selected = list(selected_indexes) + list(other_selected)
-
-        result = analyze_selection(
-            ((idx.row(), idx.column()) for idx in all_selected),
-            frozen_cols=frozen_cols,
-            frozen_visual_index=self.frozen_view.horizontalHeader().visualIndex,
-            main_visual_index=self.main_view.horizontalHeader().visualIndex,
-        )
-        if result is None:
-            return None
-        return result.to_dict()
+        return self._context_actions.analyze_selection(view)
 
     def _build_plot_menu(self, menu, analysis):
-        """构建绘图子菜单。返回是否已添加可用的散点图动作。"""
-        total_cols = analysis["total_cols"]
-        if len(total_cols) != 2:
-            return False
-
-        plot_enabled = analysis["plot_enabled"]
-        x_col = analysis["x_col"]
-        y_col = analysis["y_col"]
-        plot_rows = analysis["plot_rows"]
-
-        cols_list = sorted(list(total_cols))
-        if plot_enabled and x_col is not None and y_col is not None:
-            x_show, y_show = x_col, y_col
-        else:
-            x_show, y_show = cols_list[0], cols_list[1]
-        # 模型路由：tab 分析结果自带 model，单表回退 self.model
-        model = analysis.get("model") or self.model
-        if model is None:
-            return False
-        x_name = model.headerData(
-            x_show, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
-        ).replace("\n", " ")
-        y_name = model.headerData(
-            y_show, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
-        ).replace("\n", " ")
-
-        # 存储列名供 _build_copy_menu 在禁用场景下复用
-        analysis["x_name"] = x_name
-        analysis["y_name"] = y_name
-
-        act1 = QAction(f"绘制x/y图，x={x_name}，y={y_name}", menu)
-        act2 = QAction(f"绘制x/y图，x={y_name}，y={x_name}", menu)
-        if plot_enabled and x_col is not None and y_col is not None:
-            act1.triggered.connect(
-                lambda _checked=False, rows=plot_rows, x=x_col, y=y_col,
-                d=analysis.get("df"), m=analysis.get("model"): self._plot_xy_scatter(
-                    x, y, rows=rows, df=d, model=m
-                )
-            )
-            act2.triggered.connect(
-                lambda _checked=False, rows=plot_rows, x=x_col, y=y_col,
-                d=analysis.get("df"), m=analysis.get("model"): self._plot_xy_scatter(
-                    y, x, rows=rows, df=d, model=m
-                )
-            )
-            act1.setEnabled(True)
-            act2.setEnabled(True)
-            menu.addAction(act1)
-            menu.addAction(act2)
-            return True
-        else:
-            act1.setEnabled(False)
-            act2.setEnabled(False)
-            return False
+        return self._context_actions.build_plot_menu(menu, analysis)
 
     def _build_copy_menu(self, menu, analysis, scatter_added, *, view=None):
-        """构建复制子菜单（含禁用绘图项的补位逻辑）。
-
-        ``view`` 是弹出菜单的发送方视图（tab 模式为所属 tab 的 QTableView），
-        供全表复制按该表头的视觉列序取列。
-        """
-        can_copy = analysis["can_copy"]
-        ordered_cols = analysis["ordered_cols"]
-        rows_order = analysis["rows_order"]
-        total_cols = analysis["total_cols"]
-
-        act_copy_selected = QAction("复制所选数据到剪贴板", menu)
-        act_copy_selected.setEnabled(can_copy)
-        if can_copy:
-            act_copy_selected.triggered.connect(
-                lambda checked=False, cols=ordered_cols, rows=rows_order,
-                d=analysis.get("df"): self._copy_selected_to_clipboard(cols, rows, d)
-            )
-
-        act_copy_all = QAction("复制表内所有数据到剪贴板", menu)
-        cur_df = analysis.get("df")
-        if cur_df is None:
-            cur_df = self._df
-        enable_all = (
-            cur_df is not None and cur_df.shape[0] > 0 and cur_df.shape[1] > 0
+        return self._context_actions.build_copy_menu(
+            menu, analysis, scatter_added, view=view
         )
-        act_copy_all.setEnabled(enable_all)
-        if enable_all:
-            act_copy_all.triggered.connect(
-                lambda checked=False, d=cur_df, v=view: self._copy_all_to_clipboard(
-                    d, view=v
-                )
-            )
-
-        if scatter_added:
-            menu.addSeparator()
-            menu.addAction(act_copy_selected)
-            menu.addAction(act_copy_all)
-        else:
-            menu.addAction(act_copy_selected)
-            menu.addAction(act_copy_all)
-            if len(total_cols) == 2:
-                menu.addSeparator()
-                x_name = analysis.get("x_name", "")
-                y_name = analysis.get("y_name", "")
-                act1 = QAction(f"绘制x/y图，x={x_name}，y={y_name}", menu)
-                act2 = QAction(f"绘制x/y图，x={y_name}，y={x_name}", menu)
-                act1.setEnabled(False)
-                act2.setEnabled(False)
-                menu.addAction(act1)
-                menu.addAction(act2)
 
     def _plot_xy_scatter(
         self,
@@ -1980,166 +1701,32 @@ class DataTableDialog(QMainWindow):
         df=None,
         model=None,
     ):
-        """
-        接收已按视觉顺序确定的逻辑列索引进行绘图。
-
-        df/model 由右键分析结果透传（tab 模式指向对应 tab 的数据）；
-        省略时回退单表 self._df/self.model。
-        """
-        try:
-            if df is None:
-                df = self._df
-            if model is None:
-                model = self.model
-            if rows is None:
-                if start_row is None or num_rows is None:
-                    return
-                row_indexer = slice(start_row, start_row + num_rows)
-            else:
-                row_indexer = rows
-
-            # 直接使用正确的逻辑索引提取数据
-            x_data_series = pd.to_numeric(
-                df.iloc[row_indexer, x_col_idx], errors="coerce"
-            )
-            y_data_series = pd.to_numeric(
-                df.iloc[row_indexer, y_col_idx], errors="coerce"
-            )
-
-            # 验证1：检查是否有非数值数据
-            if x_data_series.isnull().any() or y_data_series.isnull().any():
-                QMessageBox.warning(
-                    self, "绘图错误", "选中区域包含无法转换为数字的单元格。"
-                )
-                return
-
-            # 获取清理后的列标题
-            x_header = model.headerData(
-                x_col_idx, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
-            ).replace("\n", " ")
-            y_header = model.headerData(
-                y_col_idx, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole
-            ).replace("\n", " ")
-
-            # 创建并显示绘图窗口
-            plot_dialog = XYScatterPlotDialog(
-                x_data_series.to_numpy(),
-                y_data_series.to_numpy(),
-                x_header,
-                y_header,
-                self,
-            )
-            self.scatter_plot_windows.append(plot_dialog)
-            plot_dialog.show()
-
-        except Exception as e:
-            QMessageBox.critical(self, "未知错误", f"绘图时发生错误: {e}")
+        return self._context_actions.plot_xy_scatter(
+            x_col_idx,
+            y_col_idx,
+            rows=rows,
+            start_row=start_row,
+            num_rows=num_rows,
+            df=df,
+            model=model,
+        )
 
     @staticmethod
     def _rows_to_tsv_lines(sub: pd.DataFrame) -> list[str]:
-        """P1-M（上轮 P1-11）：整块子矩阵一次取出、按行拼 TSV，替代逐格 df.iloc。
-
-        逐格 ``df.iloc[r, c]`` 单次标量访问约几十微秒，10 万行 × 20 列的
-        「复制全部」是 200 万次调用，GUI 线程冻结分钟级（用户以为程序死了）。
-        文本语义保持不变：NaN → 空串；其余 ``str(val)``——``to_numpy(object)``
-        取出的 numpy 标量与原 ``df.iloc`` 元素的 ``str()`` 行为一致。
-        """
-        if sub.shape[0] == 0 or sub.shape[1] == 0:
-            return []
-        values = sub.to_numpy(dtype=object)
-        mask = sub.isna().to_numpy()
-        out = np.empty(values.shape, dtype=object)
-        out[mask] = ""
-        out[~mask] = [str(v) for v in values[~mask]]
-        return ["\t".join(row) for row in out.tolist()]
+        return TableContextActions.rows_to_tsv_lines(sub)
 
     def _copy_selected_to_clipboard(
         self, ordered_cols: list[int], rows_order: list[int], df=None
     ):
-        """将选中区域的数据复制到剪贴板。
-
-        第一行：变量名；第二行：单位；第三行开始为数据。
-        df 省略时用单表 self._df（tab 模式由右键分析结果透传）。
-        """
-        if not ordered_cols or not rows_order:
-            return
-        if df is None:
-            df = self._df
-        # 变量名与单位
-        var_names = [str(df.columns[c]) for c in ordered_cols]
-        units = [self.units.get(name, "") for name in var_names]
-
-        # 组装数据（按行）——P1-M：整块 iloc 取子矩阵后向量化转字符串
-        lines = []
-        lines.append("\t".join(var_names))
-        lines.append("\t".join(units))
-        lines.extend(
-            self._rows_to_tsv_lines(df.iloc[list(rows_order), list(ordered_cols)])
+        return self._context_actions.copy_selected_to_clipboard(
+            ordered_cols, rows_order, df
         )
 
-        text = "\n".join(lines)
-        QApplication.clipboard().setText(text)
-
     def _copy_all_to_clipboard(self, df=None, *, view=None):
-        """复制表内所有数据到剪贴板，列顺序按可视顺序（先冻结区再主区）。
-
-        ``view`` 是发出复制动作的表格视图。tab 模式下，若发送方确为某个
-        tab 的视图且 ``state.df is df``（同一 tab 自己的数据），按该 tab 表头
-        拖列后的视觉顺序复制（tab 单视图无冻结区，不套用单表的分区表头）。
-        没有 ``view`` 的旧调用仍保持原语义：单表按冻结区+主区表头，别的
-        df（旧 tab helper 直接传 df）按逻辑列序。
-        """
-        if df is None:
-            df = self._df
-        if df is None or df.shape[0] == 0 or df.shape[1] == 0:
-            return
-
-        tab_state = self._group_state_by_view(view) if view is not None else None
-        if tab_state is not None and tab_state.df is df:
-            # tab 模式：单视图无冻结分割，按当前 tab 表头的视觉顺序
-            tab_header = tab_state.view.horizontalHeader()
-            ordered_cols = sorted(
-                range(df.shape[1]), key=tab_header.visualIndex
-            )
-        elif df is not self._df:
-            # 无 view（或不属于该 view 的旧 tab helper 调用）：按 df 逻辑列序
-            ordered_cols = list(range(df.shape[1]))
-        else:
-            # 计算可视列顺序：先冻结区，再主区
-            frozen_cols = set(
-                self._df.columns.get_loc(col) for col in self.frozen_columns
-            )
-            frozen_header = self.frozen_view.horizontalHeader()
-            main_header = self.main_view.horizontalHeader()
-
-            all_cols = list(range(df.shape[1]))
-            frozen_list = [c for c in all_cols if c in frozen_cols]
-            main_list = [c for c in all_cols if c not in frozen_cols]
-            frozen_list.sort(key=lambda c: frozen_header.visualIndex(c))
-            main_list.sort(key=lambda c: main_header.visualIndex(c))
-            ordered_cols = frozen_list + main_list
-
-        # 变量名与单位
-        var_names = [str(df.columns[c]) for c in ordered_cols]
-        units = [self.units.get(name, "") for name in var_names]
-
-        lines = []
-        lines.append("\t".join(var_names))
-        lines.append("\t".join(units))
-        # P1-M：整块 iloc 取列重排后的子矩阵，向量化转字符串（见 _rows_to_tsv_lines）
-        lines.extend(self._rows_to_tsv_lines(df.iloc[:, list(ordered_cols)]))
-
-        text = "\n".join(lines)
-        QApplication.clipboard().setText(text)
+        return self._context_actions.copy_all_to_clipboard(df, view=view)
 
     def _connect_signals(self):
-        if self.model:
-            self.main_view.selectionModel().selectionChanged.connect(
-                self._update_highlights_main
-            )
-            self.frozen_view.selectionModel().selectionChanged.connect(
-                self._update_highlights_frozen
-            )
+        return self._frozen_controller.connect_signals()
 
     def _init_initial_geometry(self) -> None:
         """首次定位唯一入口：恢复有效快照，否则居中父窗口所在屏幕。"""
@@ -2296,10 +1883,7 @@ class DataTableDialog(QMainWindow):
             for state in self._group_tabs.values():
                 if state.df is not None and len(state.df.columns):
                     state.df = state.df.rename(columns=mapping)
-                state.model = PandasTableModel(
-                    state.df, self.units, loader=self._resolve_loader(),
-                    name_index=self._identity_indexes()[1],
-                )
+                state.model = self._build_table_model(state.df)
                 state.view.setModel(state.model)
             self._refresh_var_locator_items()
             return
@@ -2309,10 +1893,7 @@ class DataTableDialog(QMainWindow):
             mapping.get(name, name) for name in self.frozen_columns
         ]
         if self.model is not None:
-            self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            self.model = self._build_table_model(self._df)
             self.main_view.setModel(self.model)
             self.frozen_view.setModel(self.model)
             self._connect_signals()
@@ -2336,298 +1917,51 @@ class DataTableDialog(QMainWindow):
         self._add_variable_to_table(var_name, data)
 
     def _update_views(self):
-        if self.model is None:
-            return
-        frozen_count = 0
-        for col in range(self.model.columnCount()):
-            var_name = self._df.columns[col]
-            if var_name in self.frozen_columns:
-                self.main_view.setColumnHidden(col, True)
-                self.frozen_view.setColumnHidden(col, False)
-                frozen_count += 1
-            else:
-                self.main_view.setColumnHidden(col, False)
-                self.frozen_view.setColumnHidden(col, True)
-        if frozen_count == 0:
-            self.frozen_view.hide()
-        else:
-            self.frozen_view.show()
-        if frozen_count > 0:
-            self.frozen_view.verticalHeader().setVisible(True)
-            self.main_view.verticalHeader().setVisible(False)
-        else:
-            self.frozen_view.verticalHeader().setVisible(False)
-            self.main_view.verticalHeader().setVisible(True)
+        return self._frozen_controller.update_views()
 
     def _get_full_visual_order(self):
-        """获取所有列的完整视觉顺序（从左到右）"""
-        full_order = []
-
-        # 获取冻结区的视觉顺序
-        frozen_header = self.frozen_view.horizontalHeader()
-        for visual_idx in range(frozen_header.count()):
-            logical_idx = frozen_header.logicalIndex(visual_idx)
-            if not self.frozen_view.isColumnHidden(logical_idx):
-                col_name = self._df.columns[logical_idx]
-                full_order.append(col_name)
-
-        # 获取非冻结区的视觉顺序
-        main_header = self.main_view.horizontalHeader()
-        for visual_idx in range(main_header.count()):
-            logical_idx = main_header.logicalIndex(visual_idx)
-            if not self.main_view.isColumnHidden(logical_idx):
-                col_name = self._df.columns[logical_idx]
-                full_order.append(col_name)
-
-        return full_order
+        return self._frozen_controller.get_full_visual_order()
 
     def _restore_visual_order_after_model_change(
         self, old_visual_order, new_logical_order
     ):
-        """在模型改变后恢复视觉顺序"""
-        # 创建从列名到新逻辑索引的映射
-        name_to_new_logical = {name: idx for idx, name in enumerate(new_logical_order)}
-
-        # 获取冻结区和非冻结区的表头
-        frozen_header = self.frozen_view.horizontalHeader()
-        main_header = self.main_view.horizontalHeader()
-
-        # 按照旧的视觉顺序重新排列列
-        current_visual_index = 0
-
-        # 处理冻结区的列
-        for col_name in old_visual_order:
-            if col_name in self.frozen_columns:
-                logical_idx = name_to_new_logical[col_name]
-                current_visual_idx = frozen_header.visualIndex(logical_idx)
-                if current_visual_idx != current_visual_index:
-                    frozen_header.moveSection(current_visual_idx, current_visual_index)
-                current_visual_index += 1
-
-        # 重置视觉索引计数器，开始处理非冻结区
-        current_visual_index = 0
-
-        # 处理非冻结区的列
-        for col_name in old_visual_order:
-            if col_name not in self.frozen_columns:
-                logical_idx = name_to_new_logical[col_name]
-                current_visual_idx = main_header.visualIndex(logical_idx)
-                if current_visual_idx != current_visual_index:
-                    main_header.moveSection(current_visual_idx, current_visual_index)
-                current_visual_index += 1
-
-    def _rebuild_frozen_column_order(self, full_visual_order: list[str]) -> list[str]:
-        """根据 frozen_columns 重建完整视觉列顺序（冻结列在前）"""
-        new_order: list[str] = []
-        # 冻结列在前
-        for col in full_visual_order:
-            if col in self.frozen_columns and col not in new_order:
-                new_order.append(col)
-        # 非冻结列在后
-        for col in full_visual_order:
-            if col not in self.frozen_columns and col not in new_order:
-                new_order.append(col)
-        return new_order
-
-    def freeze_column(self, logical_col):
-        # tab 模式无冻结区概念（time 首列常驻，水平滚动即可），直接拒绝
-        if self._tab_mode or self._group_tabs:
-            return
-        var_name = self._df.columns[logical_col]
-
-        if var_name not in self.frozen_columns:
-            # 调整splitter大小的代码保持不变
-            col_width = self.main_view.columnWidth(logical_col)
-            current_sizes = self.splitter.sizes()
-            frozen_width, main_width = current_sizes[0], current_sizes[1]
-
-            if not self.frozen_columns:
-                new_frozen_width = FROZEN_VIEW_WIDTH_DEFAULT
-                total_width = frozen_width + main_width
-                new_main_width = total_width - new_frozen_width
-            else:
-                new_frozen_width = frozen_width + col_width
-                new_main_width = main_width - col_width
-
-            self.splitter.setSizes([new_frozen_width, new_main_width])
-            self.user_left_width = new_frozen_width
-
-            # 获取当前所有列的完整视觉顺序
-            full_visual_order = self._get_full_visual_order()
-
-            # 将要冻结的列添加到冻结列列表
-            self.frozen_columns.append(var_name)
-
-            new_column_order = self._rebuild_frozen_column_order(full_visual_order)
-
-            # 重新排列DataFrame
-            self._df = self._df[new_column_order]
-            self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
-            self.main_view.setModel(self.model)
-            self.frozen_view.setModel(self.model)
-            self._connect_signals()
-            self._update_views()
-
-            # 重新设置模型后，恢复用户调整的视觉顺序
-            self._restore_visual_order_after_model_change(
-                full_visual_order, new_column_order
-            )
-
-    def unfreeze_column(self, logical_col):
-        if self._tab_mode or self._group_tabs:
-            return
-        var_name = self._df.columns[logical_col]
-
-        if var_name in self.frozen_columns:
-            # 调整splitter大小的代码保持不变
-            col_width = self.frozen_view.columnWidth(logical_col)
-            current_sizes = self.splitter.sizes()
-            frozen_width, main_width = current_sizes[0], current_sizes[1]
-
-            if len(self.frozen_columns) == 2:
-                new_frozen_width = FROZEN_VIEW_WIDTH_DEFAULT
-                total_width = frozen_width + main_width
-                new_main_width = total_width - new_frozen_width
-            else:
-                new_frozen_width = max(0, frozen_width - col_width)
-                new_main_width = main_width + col_width
-
-            self.splitter.setSizes([new_frozen_width, new_main_width])
-            self.user_left_width = new_frozen_width
-
-            # 获取当前所有列的完整视觉顺序
-            full_visual_order = self._get_full_visual_order()
-
-            # 将要解冻的列从冻结列列表中移除
-            self.frozen_columns.remove(var_name)
-
-            new_column_order = self._rebuild_frozen_column_order(full_visual_order)
-
-            # 重新排列DataFrame
-            self._df = self._df[new_column_order]
-            self.model = PandasTableModel(
-                self._df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
-            self.main_view.setModel(self.model)
-            self.frozen_view.setModel(self.model)
-            self._connect_signals()
-            self._update_views()
-
-            # 重新设置模型后，恢复用户调整的视觉顺序
-            self._restore_visual_order_after_model_change(
-                full_visual_order, new_column_order
-            )
-
-    def _sync_row_heights(self, logicalIndex, oldSize, newSize):
-        if self._syncing_row_height:
-            return
-        sender = self.sender()
-        target_header = None
-        target_view = None
-        if sender == self.main_view.verticalHeader():
-            target_header = self.frozen_view.verticalHeader()
-            target_view = self.frozen_view
-        elif sender == self.frozen_view.verticalHeader():
-            target_header = self.main_view.verticalHeader()
-            target_view = self.main_view
-        if target_view is None:
-            return
-        self._syncing_row_height = True
-        try:
-            current_size = target_header.sectionSize(logicalIndex)
-            if current_size != newSize:
-                target_view.setRowHeight(logicalIndex, newSize)
-        finally:
-            self._syncing_row_height = False
-
-    def _on_frozen_header_right_click(self, pos):
-        self._on_header_right_click(pos, self.frozen_view)
-
-    def _on_main_header_right_click(self, pos):
-        self._on_header_right_click(pos, self.main_view)
-
-    def _on_header_right_click(self, pos, view):
-        """表头右键菜单（单表与 MDF tab 模式共用一个入口）。
-
-        tab 模式按 view 反查所属 state，删除列作用于该 tab 的 df。冻结列在
-        tab 模式无意义（time 首列常驻、水平滚动即达），但菜单项仍列出并置灰：
-        旧写法是 freeze_column 里静默 return，用户点了没有任何反馈。
-        """
-        header = view.horizontalHeader()
-        logical_col = header.logicalIndexAt(pos)
-        if logical_col < 0:
-            return
-
-        state = self._group_state_by_view(view)
-        df = state.df if state is not None else self._df
-        if logical_col >= len(df.columns):
-            return
-        var_name = str(df.columns[logical_col])
-
-        menu = QMenu(self)
-        act_delete = menu.addAction(f'删除列 "{var_name}"')
-        if state is not None:
-            # time 列是整页的行→时刻映射，删掉它该 tab 就没法看了
-            act_delete.setEnabled(var_name != "time")
-
-        act_freeze = None
-        if state is not None:
-            act_freeze = menu.addAction("冻结列（tab 模式不支持）")
-            act_freeze.setEnabled(False)
-            act_freeze.setToolTip("tab 模式下 time 首列常驻，水平滚动即可查看")
-        elif var_name in self.frozen_columns:
-            act_freeze = menu.addAction("解除冻结列")
-        else:
-            act_freeze = menu.addAction("冻结列")
-
-        # 复制变量名：给裸名（R2），内部名只作逻辑键
-        act_copy = menu.addAction("复制变量名")
-        act_copy.triggered.connect(
-            lambda: QApplication.clipboard().setText(
-                copy_bare_names(
-                    self._resolve_loader(),
-                    [var_name],
-                    index=self._identity_indexes()[1],
-                )
-            )
+        return self._frozen_controller.restore_visual_order_after_model_change(
+            old_visual_order, new_logical_order
         )
 
-        # 新增: 清空列表（全局操作，不依赖具体列）
-        act_clear = menu.addAction("清空列表")
-        act_clear.triggered.connect(self._clear_all_columns)
+    def _rebuild_frozen_column_order(self, full_visual_order: list[str]) -> list[str]:
+        return self._frozen_controller.rebuild_frozen_column_order(
+            full_visual_order
+        )
 
-        selected = menu.exec(header.mapToGlobal(pos))
-        menu.deleteLater()  # 第 6 轮 E-2：exec 后释放
-        if selected is None or selected not in (act_delete, act_freeze):
-            return
-        if state is not None:
-            if selected == act_delete:
-                self._remove_tab_column(state, var_name)
-            return
-        # menu.exec 跑的是嵌套事件循环：期间后台重载（update_data）可能已增删列，
-        # exec 之前捕获的 logical_col 届时指向的是别的列甚至越界，只能按列名重查
-        col = self._column_index_of(var_name)
-        if col is None:
-            logger.debug("表头菜单收尾时列 %s 已不在表内，跳过", var_name)
-            return
-        if selected == act_delete:
-            self._remove_column(col)
-        elif var_name in self.frozen_columns:
-            self.unfreeze_column(col)
-        else:
-            self.freeze_column(col)
+    def freeze_column(self, logical_col):
+        return self._frozen_controller.freeze_column(logical_col)
+
+    def unfreeze_column(self, logical_col):
+        return self._frozen_controller.unfreeze_column(logical_col)
+
+    def _sync_row_heights(self, logicalIndex, oldSize, newSize):
+        return self._frozen_controller.sync_row_heights(
+            logicalIndex, oldSize, newSize, sender=self.sender()
+        )
+
+    def _on_frozen_header_right_click(self, pos):
+        return self._context_actions.on_frozen_header_right_click(
+            pos, menu_cls=QMenu
+        )
+
+    def _on_main_header_right_click(self, pos):
+        return self._context_actions.on_main_header_right_click(
+            pos, menu_cls=QMenu
+        )
+
+    def _on_header_right_click(self, pos, view):
+        return self._context_actions.on_header_right_click(
+            pos, view, menu_cls=QMenu
+        )
 
     def _column_index_of(self, var_name: str) -> int | None:
-        """按列名取当前 logical 列号；不在表内或有重名（无从判定）时返回 None。"""
-        try:
-            loc = self._df.columns.get_loc(var_name)
-        except KeyError:
-            return None
-        return loc if isinstance(loc, (int, np.integer)) else None
+        return self._frozen_controller.column_index_of(var_name)
 
     def _remove_tab_column(self, state: _GroupTabState, var_name: str):
         """tab 模式删除一列；该组已无变量列时整页移除。"""
@@ -2636,10 +1970,7 @@ class DataTableDialog(QMainWindow):
         state.df.drop(columns=[var_name], inplace=True)
         if any(c != "time" for c in state.df.columns):
             # setModel 只换模型不换视图，垂直滚动条对象不变 → 锚点监听仍有效
-            state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            state.model = self._build_table_model(state.df)
             state.view.setModel(state.model)
             self._refresh_var_locator_items()
             return
@@ -2941,10 +2272,7 @@ class DataTableDialog(QMainWindow):
             return
 
         if added:
-            state.model = PandasTableModel(
-                state.df, self.units, loader=self._resolve_loader(),
-                name_index=self._identity_indexes()[1],
-            )
+            state.model = self._build_table_model(state.df)
             state.view.setModel(state.model)
             self._refresh_var_locator_items()
             # 定位到第一个新列、不闪烁：734 列时闪烁既无意义又拖时间；
@@ -3006,100 +2334,10 @@ class DataTableDialog(QMainWindow):
         self._update_views()
 
     def scroll_to_column(self, var_name: str):
-        """滚动到指定变量名的列，不影响垂直滚动位置。
-
-        tab 模式：切到变量所在 tab 并水平滚动（旧版只查 _df，tab 模式下
-        恒为静默 no-op，variable_list 双击定位失效）。
-        """
-        if self._tab_mode or self._group_tabs:
-            for state in self._group_tabs.values():
-                if var_name in state.df.columns:
-                    if self._tab_widget:
-                        self._tab_widget.setCurrentIndex(state.widget_index)
-                    self._scroll_tab_to_column(state, var_name, blink=False)
-                    return True
-            return False
-        if var_name not in self._df.columns:
-            return False
-
-        # 获取列的索引
-        col_idx = self._df.columns.get_loc(var_name)
-
-        # 确定列在哪个视图（冻结区或普通区）
-        if var_name in self.frozen_columns:
-            view = self.frozen_view
-        else:
-            view = self.main_view
-
-        # 获取水平头部
-        header = view.horizontalHeader()
-
-        # 获取列的视觉位置
-        visual_idx = header.visualIndex(col_idx)
-
-        # 计算列的位置和大小
-        col_pos = 0
-        for i in range(visual_idx):
-            col_pos += header.sectionSize(header.logicalIndex(i))
-
-        col_width = header.sectionSize(col_idx)
-
-        # 获取当前水平滚动位置
-        scroll_pos = view.horizontalScrollBar().value()
-
-        # 计算需要的滚动位置，使列在视图中可见
-        viewport_width = view.viewport().width()
-
-        # 如果列在视图左侧之外
-        if col_pos < scroll_pos:
-            view.horizontalScrollBar().setValue(col_pos)
-        # 如果列在视图右侧之外
-        elif col_pos + col_width > scroll_pos + viewport_width:
-            view.horizontalScrollBar().setValue(col_pos + col_width - viewport_width)
-
-        return True
+        return self._frozen_controller.scroll_to_column(var_name)
 
     def _remove_column(self, logical_col):
-        var_name = self._df.columns[logical_col]
-
-        # 如果要删除的列在冻结区，则执行与解冻相同的宽度调整策略
-        if var_name in self.frozen_columns:
-            # 1. 从 frozen_view 获取列宽
-            col_width = self.frozen_view.columnWidth(logical_col)
-            current_sizes = self.splitter.sizes()
-            frozen_width, main_width = current_sizes[0], current_sizes[1]
-
-            # 2. 应用特殊宽度逻辑：
-            #    如果删除后只剩一列（即删除前有两列），则将剩余的冻结区宽度设为 150
-            if len(self.frozen_columns) == 2:
-                new_frozen_width = 150
-                total_width = frozen_width + main_width
-                new_main_width = total_width - new_frozen_width
-            else:
-                #    否则，直接减去被删除列的宽度
-                new_frozen_width = max(0, frozen_width - col_width)
-                new_main_width = main_width + col_width
-
-            # 3. 应用新尺寸并更新用户偏好宽度
-            self.splitter.setSizes([new_frozen_width, new_main_width])
-            self.user_left_width = new_frozen_width
-
-        # 从冻结列表中移除
-        if var_name in self.frozen_columns:
-            self.frozen_columns.remove(var_name)
-
-        # 从DataFrame中删除列
-        self._df.drop(columns=[var_name], inplace=True)
-
-        # 刷新模型和视图
-        self.model = PandasTableModel(
-            self._df, self.units, loader=self._resolve_loader(),
-            name_index=self._identity_indexes()[1],
-        )
-        self.main_view.setModel(self.model)
-        self.frozen_view.setModel(self.model)
-        self._connect_signals()
-        self._update_views()
+        return self._frozen_controller.remove_column(logical_col)
 
     def update_data(self, loader):
         """主窗口加载/重载新数据后，用新 loader 重建本对话框内容。
@@ -3164,10 +2402,7 @@ class DataTableDialog(QMainWindow):
             self._df = new_df
             self.units = loader.units
             if not self._df.empty:
-                self.model = PandasTableModel(
-                    self._df, self.units, loader=self._resolve_loader(),
-                    name_index=self._identity_indexes()[1],
-                )
+                self.model = self._build_table_model(self._df)
                 self.main_view.setModel(self.model)
                 self.frozen_view.setModel(self.model)
                 self._connect_signals()

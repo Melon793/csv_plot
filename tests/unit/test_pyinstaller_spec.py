@@ -88,6 +88,16 @@ def test_r17_extracted_modules_in_hiddenimports():
         assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
 
 
+def test_r17_batch2_table_collaborators_in_hiddenimports():
+    """R-17④（第 1 批）：抽出的两个协作模块必须点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    for name in (
+        "src.ui.table_context_actions",
+        "src.ui.table_frozen_controller",
+    ):
+        assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
+
+
 def test_r16_main_window_state_in_hiddenimports():
     """R-16①：MainWindow 状态契约模块必须点名保底。"""
     hidden = spec_hiddenimports(SPEC)
