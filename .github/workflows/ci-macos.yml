@@ -2,8 +2,8 @@ name: CI (macOS)
 
 on:
   schedule:
-    # 每日 UTC 20:00（北京时间次日 04:00）低峰回归，避免阻塞 push/PR 主门禁。
-    - cron: "0 20 * * *"
+    # 每日 UTC 06:23（北京时间 14:23）欧美低峰且错开整点触发，避免阻塞 push/PR 主门禁。
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 concurrency:
