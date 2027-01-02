@@ -234,14 +234,16 @@ def _reset_category_tracker(state: dict) -> None:
     state["cat_has_num"] = False
     state["cat_min"] = None
     state["cat_max"] = None
+    state["cat_has_nonmissing"] = False
 
 
 def _feed_category_tracker(state: dict, values: list[str | None]) -> None:
     """按 FastDataLoader 同口径在线累计文本列数值有效性。"""
-    if not state["cat_ok"]:
-        return
     nonmissing = [v for v in values if v is not None]
     if not nonmissing:
+        return
+    state["cat_has_nonmissing"] = True
+    if not state["cat_ok"]:
         return
     try:
         nums = pd.to_numeric(pd.Series(nonmissing), errors="raise").to_numpy()
@@ -529,6 +531,7 @@ def _convert_impl(
 
             if state["mode"] == "date":
                 validity[col] = 1
+                all_empty = total_rows == 0
 
             elif state["mode"] == "numeric":
                 if state["valid_count"] == 0:
@@ -537,6 +540,7 @@ def _convert_impl(
                     validity[col] = 0
                 else:
                     validity[col] = 1
+                all_empty = state["valid_count"] == 0
                 chunk_dtypes = [str(c[2]) for c in state["chunks"]]
                 has_int = any(np.dtype(d).kind in "iu" for d in chunk_dtypes)
                 if state["seen_float64"] or (state["seen_float32"] and has_int):
@@ -564,6 +568,7 @@ def _convert_impl(
                     _reset_category_tracker(state)
                     _feed_category_tracker(state, [])
                     validity[col] = -1
+                    all_empty = True
                 else:
                     all_finite_numeric = True
                     parsed_floats: list[float] = []
@@ -596,19 +601,23 @@ def _convert_impl(
                         validity[col] = (
                             0 if min(parsed_floats) == max(parsed_floats) else 1
                         )
+                        all_empty = False
                     else:
                         state["kind"] = "enum"
                         state["dtype"] = "enum_i32"
                         validity[col] = 0 if len(labels) == 1 else 1
                         enum_labels[col] = list(labels)
+                        all_empty = False
 
             else:  # category
                 validity[col] = _category_validity(state)
+                all_empty = not state.get("cat_has_nonmissing", False)
 
             columns_meta[col] = {
                 "kind": state["kind"],
                 "dtype": state["dtype"],
                 "chunks": state["chunks"],
+                "all_empty": bool(all_empty),
             }
 
         meta = {

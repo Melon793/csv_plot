@@ -35,6 +35,7 @@ KEY_FOLDER = "所在文件夹"
 #: LOADER_TYPE → 可读格式名。未登记的值回落到按扩展名判断
 _FORMAT_NAME = {
     "csv": "CSV 文本",
+    "csv_lazy": "CSV 文本（惰性）",
     "excel": "Excel 工作簿",
     "mdf": "MDF 二进制",
     "blf": "BLF 二进制",

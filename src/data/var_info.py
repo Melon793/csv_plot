@@ -246,6 +246,8 @@ def build_snapshot(loader, var_name: str, generation: int = 0) -> VarInfoSnapsho
         return _from_mdf(loader, var_name, generation)
     if kind == "blf":
         return _from_blf(loader, var_name, generation)
+    if kind == "csv_lazy":
+        return _from_colbin(loader, var_name, generation)
     return _from_tabular(loader, var_name, generation, kind or "tabular")
 
 
@@ -334,6 +336,77 @@ def _from_tabular(loader, var_name, generation, kind) -> VarInfoSnapshot:
         "基本信息": [
             ("变量名", var_name),
             ("数据类型", str(dtype)),
+            ("数据点总数", f"{length}"),
+            ("单位", unit),
+            ("有效性", validity_label(validity)),
+        ],
+        "列信息": column_rows,
+        "文件信息": _tabular_file_rows(loader),
+    }
+    return snap
+
+
+def _from_colbin(loader, var_name, generation) -> VarInfoSnapshot:
+    """COLBIN 惰性 CSV 的快照：只读内存列元数据，严格零磁盘 I/O。"""
+    col_meta = loader.get_column_meta(var_name)
+    col_kind = col_meta["kind"]
+    dtype_str = col_meta.get("dtype", "object")
+    all_empty = bool(col_meta.get("all_empty", False))
+    is_enum = col_kind == "enum"
+    is_numeric = col_kind == "numeric"
+    display_dtype = (
+        "enum"
+        if is_enum
+        else ("object" if (col_kind == "category" and all_empty) else dtype_str)
+    )
+
+    length = int(loader.datalength)
+    validity = (getattr(loader, "df_validity", None) or {}).get(
+        var_name, UNKNOWN
+    )
+    unit = (getattr(loader, "units", None) or {}).get(var_name, "-") or "-"
+    time_formats = getattr(loader, "time_channels_info", None) or {}
+    time_fmt = time_formats.get(var_name, "")
+
+    snap = VarInfoSnapshot(
+        name=var_name,
+        source_kind="csv_lazy",
+        original_name=var_name,
+        dtype=display_dtype,
+        length=length,
+        unit=unit,
+        validity=validity,
+        is_numeric=is_numeric,
+        is_enum=is_enum,
+        all_empty=all_empty,
+        generation=generation,
+    )
+
+    column_rows = [
+        ("是否时间格式列", "是" if var_name in time_formats else "否"),
+    ]
+    if time_fmt:
+        column_rows.append(("时间格式", str(time_fmt)))
+    if is_enum:
+        enum_map = getattr(loader, "get_enum_map", lambda _n: {})(var_name)
+        column_rows.append(("枚举标签数", f"{len(enum_map)}"))
+        column_rows.append(
+            ("说明", "低基数文本枚举列（支持阶梯绘图，不适用数值统计）")
+        )
+    elif all_empty:
+        column_rows.append(
+            ("说明", f"该列全部为空值（共 {length} 行），"
+                     "无有效样本（不支持统计与绘图）")
+        )
+    elif not is_numeric:
+        column_rows.append(
+            ("说明", f"非数值列（{display_dtype}），不支持统计与绘图")
+        )
+
+    snap.sections = {
+        "基本信息": [
+            ("变量名", var_name),
+            ("数据类型", display_dtype),
             ("数据点总数", f"{length}"),
             ("单位", unit),
             ("有效性", validity_label(validity)),
@@ -694,6 +767,8 @@ def compute_stats(
             return _stats_mdf(loader, var_name, should_cancel)
         if kind == "blf":
             return _stats_blf(loader, var_name, should_cancel)
+        if kind == "csv_lazy":
+            return _stats_colbin(loader, var_name, should_cancel)
         return _stats_tabular(loader, var_name)
     except Exception as e:  # noqa: BLE001 - 后台线程须把任何异常转成可展示的错误
         logger.debug("计算 %s 统计失败", var_name, exc_info=True)
@@ -705,6 +780,23 @@ def _stats_tabular(loader, var_name) -> VarStats:
     if df is None or var_name not in df.columns:
         return VarStats(error="变量不存在或数据已释放")
     return _stats_from_array(df[var_name].to_numpy())
+
+
+def _stats_colbin(loader, var_name, should_cancel) -> VarStats:
+    """COLBIN 列统计：类型判定零 I/O，仅数值列按需读列。"""
+    if should_cancel is not None and should_cancel(var_name):
+        return VarStats(error="已取消")
+    col_meta = loader.get_column_meta(var_name)
+    kind = col_meta.get("kind")
+    if kind == "enum":
+        return VarStats(error="枚举类型（非数值），不适用统计")
+    if kind != "numeric":
+        return VarStats(
+            error=f"非数值类型（{col_meta.get('dtype', 'object')}），不适用统计"
+        )
+    if loader.datalength == 0:
+        return VarStats(error="数据为空")
+    return _stats_from_array(loader.get_series(var_name).to_numpy())
 
 
 def _stats_from_array(a: np.ndarray) -> VarStats:
