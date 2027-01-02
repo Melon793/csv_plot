@@ -352,6 +352,13 @@ class PlotAddCoordinator(QObject):
         entry = self._pending_items.get((id(plot_widget), var_name))
         return entry is not None
 
+    def pending_vars_for_plot(self, plot_widget) -> set[str]:
+        """返回指定子图当前仍在途读取的变量名集合（供检查器切绑同步）。"""
+        if plot_widget is None:
+            return set()
+        target_id = id(plot_widget)
+        return {var for (pid, var) in self._pending_items if pid == target_id}
+
     def is_stopping(self) -> bool:
         return self._stopping
 

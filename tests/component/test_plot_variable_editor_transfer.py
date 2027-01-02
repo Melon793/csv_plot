@@ -242,10 +242,14 @@ def test_open_variable_editor_respects_monkeypatched_fake(env, monkeypatch):
 
 
 def test_cascade_offsets_when_peer_visible_only(env, qapp):
+    """多窗并排模型：dlg2 可见时打开 pw3 错位新开不抢占；dlg1 隐藏时不级联。"""
     make_plot, _open_direct, created = env
     pw1 = make_plot()
+    host = pw1.window()
     pw2 = make_plot()
     pw3 = make_plot()
+    for p in (pw2, pw3):
+        p.setParent(host)
 
     dlg1 = pw1.open_variable_editor()
     created.append(dlg1)
@@ -261,10 +265,11 @@ def test_cascade_offsets_when_peer_visible_only(env, qapp):
     pos2 = dlg2.frameGeometry().topLeft()
     assert abs(pos2.x() - 100) <= 6 and abs(pos2.y() - 100) <= 6
 
-    # dlg2 当前可见 → dlg3 必须与 dlg2 错开
+    # dlg2 当前可见 → 打开 pw3 新开窗口且与 dlg2 错开
     dlg3 = pw3.open_variable_editor()
     created.append(dlg3)
     qapp.processEvents()
+    assert dlg3 is not dlg2
     pos3 = dlg3.frameGeometry().topLeft()
     assert (
         abs(pos3.x() - pos2.x()) >= ed_mod._CASCADE_COLLISION_PX

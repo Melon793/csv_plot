@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
 from src.core.config import (
@@ -32,6 +34,16 @@ from src.ui.widgets.plot_page import PlotPage
 from src.ui.widgets.plot_tabs import LAST_PAGE_CLOSE_HINT
 
 _widget_logger = get_logger("widget")
+
+
+def _notify_open_variable_editors() -> None:
+    """惰性通知已打开的变量编辑器刷新目标条（零启动导入开销）。"""
+    mod = sys.modules.get("src.ui.plot_variable_editor")
+    if mod is None:
+        return
+    fn = getattr(mod, "notify_workspace_changed", None)
+    if callable(fn):
+        fn()
 
 
 def iter_all_plot_widgets_for(mw):
@@ -329,6 +341,7 @@ class PageController(MainWindowBaseManager):
 
         # 页面矩阵已就绪：同步导出按钮等依赖「可见容器」的启用态。
         mw.sync_action_buttons()
+        _notify_open_variable_editors()
 
     def align_restored_page_range(self, page: PlotPage) -> None:
         """消费模板恢复遗留的 _range_dirty：视图对齐恢复后的数据域。
@@ -391,6 +404,7 @@ class PageController(MainWindowBaseManager):
         # 新建页是结构性动作（需求 D11 / FR8）：不入栈，但旧命令作废。
         mw._clear_undo_stack("新建绘图页")
         mw._broadcast(f"已新建「{page.title}」", "info")
+        _notify_open_variable_editors()
         return page
 
     def on_duplicate_page_requested(self, index: int) -> None:
@@ -529,6 +543,7 @@ class PageController(MainWindowBaseManager):
         mw._broadcast(
             f"已复制「{src_title}」→「{new_page.title}」（{detail}）", "info"
         )
+        _notify_open_variable_editors()
         return new_page
 
     def page_curve_count(self, page: PlotPage) -> int:
@@ -720,6 +735,7 @@ class PageController(MainWindowBaseManager):
             # 的行与幽灵页筛选项，直到下一次拖动/切页。补一次刷新收口
             # （无统计窗口时 request_mark_stats_refresh 自身 no-op）。
             layout_manager.request_mark_stats_refresh(immediate=True)
+        _notify_open_variable_editors()
         return True
 
     def on_tab_rename_requested(self, index: int) -> None:
@@ -754,6 +770,7 @@ class PageController(MainWindowBaseManager):
                 f"重命名为「{title}」", mw, page, old_title, title
             ),
         )
+        _notify_open_variable_editors()
 
     def on_tab_moved(self, from_index: int, to_index: int) -> None:
         """拖动标签后同步 pages 顺序（按页对象搬运，不重排容器）。"""
@@ -771,6 +788,7 @@ class PageController(MainWindowBaseManager):
             mw,
             PageReorderCommand("移动绘图页", mw, before, list(mw.pages)),
         )
+        _notify_open_variable_editors()
 
     def page_index(self, page: PlotPage | None) -> int:
         mw = self.mw

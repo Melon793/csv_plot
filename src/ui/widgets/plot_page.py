@@ -11,6 +11,7 @@ P0-2 从 LayoutManager 搬迁进来。
 from __future__ import annotations
 
 import math
+import sys
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
@@ -455,6 +456,11 @@ class PlotPage:
         self.adjust_stretch_and_range(rows, cols)
         self.schedule_axis_width_sync(context=True)
         self._notify_layout_changed()
+        mod = sys.modules.get("src.ui.plot_variable_editor")
+        if mod is not None:
+            fn = getattr(mod, "notify_workspace_changed", None)
+            if callable(fn):
+                fn()
 
     def _notify_layout_changed(self) -> None:
         for container in self.plot_widgets:

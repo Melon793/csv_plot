@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFrame,
     QVBoxLayout,
     QHBoxLayout,
     QLineEdit,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QCheckBox,
     QColorDialog,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
@@ -148,6 +150,182 @@ def find_open_editor_for(plot_widget) -> PlotVariableEditorDialog | None:
         except RuntimeError:
             continue
     return None
+
+
+def sync_editor_focus_overlays(host_window) -> None:
+    """同步主窗所有子图容器的「当前编辑中」高亮边框。"""
+    if host_window is None:
+        return
+    pages = getattr(host_window, "pages", None) or ()
+    active_ids: set[int] = set()
+    for editor in open_editors():
+        if getattr(editor, "_teardown_done", False):
+            continue
+        try:
+            if not editor.isVisible():
+                continue
+            pw = editor.plot_widget
+            if widget_alive(pw):
+                active_ids.add(id(pw))
+        except RuntimeError:
+            continue
+    for page in pages:
+        if getattr(page, "disposed", False):
+            continue
+        for container in getattr(page, "plot_widgets", ()) or ():
+            if not widget_alive(container):
+                continue
+            setter = getattr(container, "set_editor_focused", None)
+            if not callable(setter):
+                continue
+            pw = getattr(container, "plot_widget", None)
+            try:
+                setter(id(pw) in active_ids if widget_alive(pw) else False)
+            except RuntimeError:
+                continue
+
+
+def notify_workspace_changed() -> None:
+    """页增删/重命名/切页/改行列后通知所有活编辑器刷新切换入口与聚焦框。"""
+    for editor in open_editors():
+        if getattr(editor, "_teardown_done", False):
+            continue
+        try:
+            editor.on_workspace_layout_changed()
+        except RuntimeError:
+            continue
+
+
+class _IdentityLabel(QLabel):
+    """身份行文字：裁剪 minimumSizeHint 宽度，避免长页名撑大对话框最小宽。"""
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
+
+
+class _IdentitySwitchPill(QFrame):
+    """样式 A：顶栏同款白底描边下拉胶囊 ``[ page 1 · 第 1 行  ▾ ]``。
+
+    - 有其他可见子图时呈白底 + 1px 灰边 + 6px 圆角，悬停/展开切浅蓝底 + 品牌蓝边；
+    - 仅单页 1×1 时退回透明无描边纯文字并隐藏箭头，零视觉噪音；
+    - 无身份文本时整块隐藏；固定 26px 行高确保形态切换不抖动。
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("identitySwitchPill")
+        self._switchable = False
+        self._hovered = False
+        self._menu_open = False
+
+        self.setFixedHeight(26)
+        self.setMaximumWidth(440)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
+
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(6)
+
+        self.identity_label = _IdentityLabel(self)
+        self.identity_label.setStyleSheet(theme.muted_text())
+        self.identity_label.setVisible(False)
+        self._row.addWidget(self.identity_label)
+
+        self.arrow_label = QLabel("▾", self)
+        self.arrow_label.setVisible(False)
+        self._row.addWidget(self.arrow_label)
+
+        self._apply_style()
+
+    def is_switchable(self) -> bool:
+        return self._switchable
+
+    def set_state(self, text: str, *, switchable: bool) -> None:
+        self.identity_label.setText(text)
+        self.identity_label.setToolTip(text)
+        has_text = bool(text)
+        self.identity_label.setVisible(has_text)
+        self.setVisible(has_text)
+
+        self._switchable = bool(has_text and switchable)
+        if not self._switchable:
+            self._hovered = False
+            self._menu_open = False
+        self.arrow_label.setVisible(self._switchable)
+        cursor = (
+            Qt.CursorShape.PointingHandCursor
+            if self._switchable
+            else Qt.CursorShape.ArrowCursor
+        )
+        self.setCursor(cursor)
+        self.identity_label.setCursor(cursor)
+        self.arrow_label.setCursor(cursor)
+        if self._switchable:
+            self._row.setContentsMargins(10, 0, 8, 0)
+            self.setToolTip(f"{text}\n点击切换要编辑的子图（保留当前搜索词）")
+            self.arrow_label.setToolTip("点击切换要编辑的子图（保留当前搜索词）")
+        else:
+            self._row.setContentsMargins(0, 0, 0, 0)
+            self.setToolTip(text)
+            self.arrow_label.setToolTip("")
+        self._apply_style()
+
+    def set_menu_open(self, opened: bool) -> None:
+        self._menu_open = bool(opened)
+        self._apply_style()
+
+    def click(self) -> None:
+        if self._switchable:
+            self.clicked.emit()
+
+    def _apply_style(self) -> None:
+        if not self._switchable:
+            self.setStyleSheet(
+                "#identitySwitchPill { background-color: transparent; border: none; }"
+            )
+            self.arrow_label.setStyleSheet(
+                f"color: {theme.TEXT_SECONDARY}; font-size: 11px; border: none;"
+            )
+            return
+        active = self._hovered or self._menu_open
+        bg = theme.TINT_SOFT if active else theme.BG
+        bd = theme.ACCENT if active else theme.SEP_ON_BAR
+        arrow_fg = theme.ACCENT if active else theme.TEXT_SECONDARY
+        self.setStyleSheet(
+            f"#identitySwitchPill {{"
+            f" background-color: {bg};"
+            f" border: 1px solid {bd};"
+            f" border-radius: 6px;"
+            f"}}"
+        )
+        self.arrow_label.setStyleSheet(
+            f"color: {arrow_fg}; font-size: 11px; border: none;"
+        )
+
+    def enterEvent(self, event) -> None:
+        if self._switchable:
+            self._hovered = True
+            self._apply_style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._hovered:
+            self._hovered = False
+            self._apply_style()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if self._switchable and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 # 绘制方式 / 数据点下拉选项（itemData 存 data_types 常量，变更时取
 # currentData() 直接透传给 MultiCurveManager）
@@ -671,12 +849,18 @@ class PlotVariableEditorDialog(QDialog):
         """设置UI界面"""
         layout = QVBoxLayout()
 
-        # 顶部身份行：窗口标题已给出名称，这里只回答「我是哪个页、哪个格子」。
-        # 12px 次要文字；解析不到时整行隐藏（不留占位、不写"未知绘图区"）。
-        self.identity_label = QLabel()
-        self.identity_label.setStyleSheet(theme.muted_text())
-        self.identity_label.setVisible(False)
-        layout.addWidget(self.identity_label)
+        # 顶部身份切换胶囊（样式 A）：与主窗顶栏同源的白底描边下拉胶囊。
+        # 单页 1×1 时退回透明无描边纯灰字，多图/多页时点击弹原生 QMenu。
+        identity_row = QHBoxLayout()
+        identity_row.setContentsMargins(0, 0, 0, 0)
+        identity_row.setSpacing(0)
+
+        self.target_switch_pill = _IdentitySwitchPill(self)
+        self.identity_label = self.target_switch_pill.identity_label
+        self.target_switch_pill.clicked.connect(self._open_target_switch_menu)
+        identity_row.addWidget(self.target_switch_pill)
+        identity_row.addStretch()
+        layout.addLayout(identity_row)
 
         # ===== 内嵌搜索栏 =====
         # 数据源：从主窗口获取 var_names 与 data_validity；units 用 plot_widget.units（与现有 _add_variable_to_table 一致）
@@ -848,26 +1032,19 @@ class PlotVariableEditorDialog(QDialog):
         button_layout.addStretch()
         layout.addLayout(button_layout)
 
-        # 底部：提示（左）+ 确定/取消（右）合为一行（D21）。此前提示是单独
-        # 一整行、按钮又一行，白白多占 33px（27 行高 + 6 间距）；并排实测只需
-        # 476px，比最小窗宽 560 还宽松。提示不再要 margin-top：它在按钮行里
-        # 会被布局垂直居中，留着会把文字压偏 10px。
+        # 底部：提示（左）+ 单「关闭」按钮（右）（实时生效，保留 accept/reject 兼容）。
         bottom_layout = QHBoxLayout()
         # R6：提示行提为成员，on_selection_changed 内更新来源提示。
         # 横向 Ignored：来源文本可能很长，不能反过来顶大对话框最小宽。
-        self._info_hint = "提示：拖拽变量到此窗口，或用上方搜索框添加"
+        self._info_hint = "提示：拖拽变量到此窗口，修改实时生效"
         self.info_label = _InfoLabel(self._info_hint)
         self.info_label.setStyleSheet(theme.muted_text())
         bottom_layout.addWidget(self.info_label)
         bottom_layout.addStretch()
 
-        self.ok_btn = QPushButton("确定")
-        self.ok_btn.clicked.connect(self.accept)
-        bottom_layout.addWidget(self.ok_btn)
-
-        self.cancel_btn = QPushButton("取消")
-        self.cancel_btn.clicked.connect(self.reject)
-        bottom_layout.addWidget(self.cancel_btn)
+        self.close_btn = QPushButton("关闭")
+        self.close_btn.clicked.connect(self.accept)
+        bottom_layout.addWidget(self.close_btn)
 
         layout.addLayout(bottom_layout)
         self.setLayout(layout)
@@ -883,18 +1060,188 @@ class PlotVariableEditorDialog(QDialog):
         self.plot_widget.curves_changed.connect(self._on_curves_changed_incremental)
 
     def _refresh_identity(self) -> None:
-        """刷新顶部身份行与窗口标题（无可用身份时顶部行隐藏，标题回退默认）。
+        """刷新顶部身份胶囊与窗口标题（无身份时隐藏，标题回退默认）。
 
         tooltip 始终给全文：身份行没有省略号，超长页名会被布局硬裁，
         悬停是唯一的完整出口（D6）。
         """
         text = self._plot_identity_text()
-        self.identity_label.setText(text)
-        self.identity_label.setToolTip(text)
-        self.identity_label.setVisible(bool(text))
+        has_others = bool(text) and bool(self._list_transfer_targets())
+        self.target_switch_pill.set_state(text, switchable=has_others)
         self.setWindowTitle(
             f"绘图变量编辑器 — {text}" if text else "绘图变量编辑器"
         )
+
+    def _open_target_switch_menu(self) -> None:
+        """弹出原生 QMenu 切换编辑目标（复用折叠与惰性物化逻辑）。"""
+        targets = self._list_transfer_targets()
+        if not targets:
+            return
+        menu = QMenu(self)
+        mapping = self._populate_target_submenu(menu, targets)
+        anchor = self.target_switch_pill
+        anchor.set_menu_open(True)
+        try:
+            chosen = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        finally:
+            if widget_alive(anchor):
+                anchor.set_menu_open(False)
+            menu.deleteLater()
+        if chosen is None or chosen not in mapping:
+            return
+        target_pw = self._resolve_transfer_target(mapping[chosen])
+        if not widget_alive(target_pw):
+            return
+        existing = find_open_editor_for(target_pw)
+        if existing is not None and existing is not self:
+            self._activate_plot_page(target_pw)
+            if existing.isMinimized():
+                existing.showNormal()
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return
+        self.rebind_plot(target_pw, activate_page=True)
+
+    def _commit_focused_cell_edit(self) -> None:
+        """切绑前提交当前表格内聚焦输入框的未落盘编辑，避免丢失用户输入。"""
+        focus = QApplication.focusWidget()
+        if focus is None or not widget_alive(focus):
+            return
+        if not self.var_table.isAncestorOf(focus):
+            return
+        if isinstance(focus, _NumericLineEdit):
+            try:
+                focus.commit()
+            except RuntimeError:
+                pass
+            return
+        if isinstance(focus, QLineEdit):
+            for row in range(self.var_table.rowCount()):
+                if self.var_table.cellWidget(row, 2) is focus:
+                    item = self.var_table.item(row, 1)
+                    var_name = (
+                        item.data(Qt.ItemDataRole.UserRole)
+                        if item is not None
+                        else None
+                    )
+                    if var_name:
+                        self._on_legend_name_changed(var_name, focus)
+                    break
+
+    def _activate_plot_page(self, plot_widget) -> None:
+        if not widget_alive(plot_widget):
+            return
+        try:
+            main_window = plot_widget.window()
+        except RuntimeError:
+            return
+        target_page = getattr(plot_widget, "page", None)
+        current_page = getattr(main_window, "_current_page", None)
+        if target_page is None or target_page is current_page:
+            return
+        activator = getattr(main_window, "activate_page", None)
+        if callable(activator):
+            activator(target_page)
+
+    def rebind_plot(self, plot_widget, *, activate_page: bool = False) -> bool:
+        """将当前编辑窗平滑切换到另一个目标子图（保留搜索词）。"""
+        if not widget_alive(plot_widget):
+            return False
+        self._commit_focused_cell_edit()
+        if plot_widget is self.plot_widget:
+            self._refresh_identity()
+            if activate_page:
+                self._activate_plot_page(plot_widget)
+            try:
+                sync_editor_focus_overlays(plot_widget.window())
+            except RuntimeError:
+                pass
+            return True
+
+        old_pw = self.plot_widget
+        if old_pw is not None:
+            try:
+                old_pw.curves_changed.disconnect(self._on_curves_changed_incremental)
+            except (TypeError, RuntimeError):
+                pass
+
+        self.plot_widget = plot_widget
+        plot_widget.curves_changed.connect(self._on_curves_changed_incremental)
+
+        try:
+            main_window = plot_widget.window()
+        except RuntimeError:
+            main_window = None
+
+        if self.search_bar is not None:
+            pending: set[str] = set()
+            from src.ui.plot_add_coordinator import resolve_async_coordinator
+
+            coordinator = resolve_async_coordinator(main_window, plot_widget)
+            if coordinator is not None:
+                getter = getattr(coordinator, "pending_vars_for_plot", None)
+                if callable(getter):
+                    pending = getter(plot_widget)
+            try:
+                units = plot_widget.units or {}
+            except RuntimeError:
+                units = {}
+            self.search_bar.rebind_plot(
+                plot_widget, units=units, pending_vars=pending
+            )
+
+        self._refresh_identity()
+        self.load_current_curves()
+        self._update_info_label()
+        if activate_page:
+            self._activate_plot_page(plot_widget)
+        sync_editor_focus_overlays(main_window)
+        return True
+
+    def _current_target_state(self) -> str:
+        """返回当前目标状态：'alive' / 'hidden' / 'gone'。"""
+        pw = self.plot_widget
+        if not widget_alive(pw):
+            return "gone"
+        page = getattr(pw, "page", None)
+        if page is None:
+            return "alive"
+        if getattr(page, "disposed", False):
+            return "gone"
+        try:
+            host = pw.window()
+            page_index_of = getattr(host, "page_index", None)
+            if callable(page_index_of) and page_index_of(page) < 0:
+                return "gone"
+            layout = getattr(page, "plot_layout", None)
+            for container in getattr(page, "plot_widgets", ()):
+                if getattr(container, "plot_widget", None) is not pw:
+                    continue
+                idx = layout.indexOf(container) if layout is not None else -1
+                if idx >= 0:
+                    row, col, _rs, _cs = layout.getItemPosition(idx)
+                    rows_vis = _visible_grid_dim(page, "rows_current", layout.rowCount())
+                    cols_vis = _visible_grid_dim(page, "cols_current", layout.columnCount())
+                    if row >= rows_vis or col >= cols_vis:
+                        return "hidden"
+                return "alive"
+        except RuntimeError:
+            return "gone"
+        return "alive"
+
+    def on_workspace_layout_changed(self) -> None:
+        """页增删/重命名/切页/改行列后刷新切换入口；目标失效时自动关闭。"""
+        if self._teardown_done or not widget_alive(self):
+            return
+        if self._current_target_state() == "gone":
+            self.close()
+            return
+        self._refresh_identity()
+        try:
+            sync_editor_focus_overlays(self.plot_widget.window())
+        except RuntimeError:
+            pass
 
     def _plot_identity_text(self) -> str:
         """本窗口所属「页名 · 位次」；无法解析时返回空串。"""
@@ -1384,6 +1731,19 @@ class PlotVariableEditorDialog(QDialog):
         self._sync_ordinal_gutter()
         self._distribute_column_widths()
         QTimer.singleShot(0, self._safe_distribute)
+        try:
+            if widget_alive(self.plot_widget):
+                sync_editor_focus_overlays(self.plot_widget.window())
+        except RuntimeError:
+            pass
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        try:
+            if widget_alive(self.plot_widget):
+                sync_editor_focus_overlays(self.plot_widget.window())
+        except RuntimeError:
+            pass
 
     def _safe_distribute(self):
         if widget_alive(self):
@@ -2632,6 +2992,11 @@ class PlotVariableEditorDialog(QDialog):
                 )
             except (TypeError, RuntimeError):
                 pass
+        try:
+            if widget_alive(self.plot_widget):
+                sync_editor_focus_overlays(self.plot_widget.window())
+        except RuntimeError:
+            pass
 
     def closeEvent(self, event):
         """关闭时落盘并断开 curves_changed，避免重复打开导致信号连接累积"""
@@ -3067,81 +3432,65 @@ class PlotVariableEditorDialog(QDialog):
 
         if mime.hasText():
             var_names = parse_var_names_from_mimedata(mime)
-            from src.ui.undo_commands import (
-                CurveAddCommand,
-                push_asset_command,
-                snapshot_plot_assets,
-            )
-
-            pw = self.plot_widget
-            before = snapshot_plot_assets(pw)
-            added: list[str] = []
-
-            if len(var_names) > 1:
-                # 多个变量：批量添加
-                failed_vars = []
-                success_count = 0
-
-                for var_name in var_names:
-                    # 检查变量是否已存在（统一版：始终检查 curves 字典）
-                    if var_name in self.plot_widget.curves:
-                        failed_vars.append(f"{var_name} (已存在)")
-                        continue
-
-                    # 添加变量到绘图
-                    success = self.plot_widget.add_variable_to_plot(var_name)
-                    if success:
-                        success_count += 1
-                        added.append(var_name)
-                    else:
-                        failed_vars.append(var_name)
-
-                # 重新加载列表以显示新添加的变量
-                # 表格刷新由 curves_changed 信号触发增量更新（每次 add_variable_to_plot 成功都 emit）
-                # 批量添加时信号多次触发，增量路径每次仅追加 1 行，开销可忽略
-
-                # 显示结果消息（只在有失败时提示）
-                if failed_vars:
-                    QMessageBox.warning(
-                        self,
-                        "批量添加结果",
-                        f"成功添加 {success_count} 个变量\n失败的变量: {', '.join(failed_vars)}",
-                    )
-            else:
-                # 单个变量：原有逻辑
-                var_name = var_names[0] if var_names else ""
-                if not var_name:
-                    event.ignore()
-                    self.plot_widget._notify_drag_indicator(
-                        hide=True, source_widget=self
-                    )
-                    return
-
-                # 检查变量是否已存在（统一版）
-                if var_name in self.plot_widget.curves:
-                    QMessageBox.information(self, "提示", f"变量 {var_name} 已在绘图中")
-                    return
-
-                # 添加变量到绘图
-                success = self.plot_widget.add_variable_to_plot(var_name)
-                if success:
-                    added.append(var_name)
-                # 表格刷新由 curves_changed 信号触发增量更新，无需显式调用
-                if not success:
-                    QMessageBox.warning(self, "错误", f"无法添加变量 {var_name}")
-
-            if added:
-                push_asset_command(
-                    pw.window(),
-                    pw,
-                    before,
-                    CurveAddCommand,
-                    f"新增曲线 {added[0]}"
-                    if len(added) == 1
-                    else f"新增 {len(added)} 条曲线",
+            if not var_names:
+                event.ignore()
+                self.plot_widget._notify_drag_indicator(
+                    hide=True, source_widget=self
                 )
-
+                return
+            self._add_vars_from_text_drop(self.plot_widget, var_names)
             event.acceptProposedAction()
         else:
             event.ignore()
         self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+
+    def _add_vars_from_text_drop(self, pw, var_names: list[str]) -> bool:
+        """向目标子图添加变量列表纯文本拖入的变量并入撤销栈。"""
+        from src.ui.undo_commands import (
+            CurveAddCommand,
+            push_asset_command,
+            snapshot_plot_assets,
+        )
+
+        before = snapshot_plot_assets(pw)
+        added: list[str] = []
+
+        if len(var_names) > 1:
+            failed_vars = []
+            success_count = 0
+            for var_name in var_names:
+                if var_name in pw.curves:
+                    failed_vars.append(f"{var_name} (已存在)")
+                    continue
+                if pw.add_variable_to_plot(var_name):
+                    success_count += 1
+                    added.append(var_name)
+                else:
+                    failed_vars.append(var_name)
+            if failed_vars:
+                QMessageBox.warning(
+                    self,
+                    "批量添加结果",
+                    f"成功添加 {success_count} 个变量\n失败的变量: {', '.join(failed_vars)}",
+                )
+        else:
+            var_name = var_names[0]
+            if var_name in pw.curves:
+                QMessageBox.information(self, "提示", f"变量 {var_name} 已在绘图中")
+                return False
+            if pw.add_variable_to_plot(var_name):
+                added.append(var_name)
+            else:
+                QMessageBox.warning(self, "错误", f"无法添加变量 {var_name}")
+
+        if added:
+            push_asset_command(
+                pw.window(),
+                pw,
+                before,
+                CurveAddCommand,
+                f"新增曲线 {added[0]}"
+                if len(added) == 1
+                else f"新增 {len(added)} 条曲线",
+            )
+        return bool(added)

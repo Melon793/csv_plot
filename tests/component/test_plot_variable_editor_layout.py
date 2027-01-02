@@ -246,11 +246,10 @@ class TestBottomBarSingleRow:
         hint = next(
             w for w in dlg.findChildren(QLabel) if w.text().startswith("提示：")
         )
-        ok, cancel = dlg.ok_btn, dlg.cancel_btn
-        assert hint.parent() is ok.parent(), "提示与按钮需在同一个水平布局里"
-        assert abs(hint.geometry().center().y() - ok.geometry().center().y()) <= 2
-        assert abs(cancel.geometry().center().y() - ok.geometry().center().y()) <= 2
-        assert hint.geometry().right() < ok.geometry().left() < cancel.geometry().left()
+        close_btn = dlg.close_btn
+        assert hint.parent() is close_btn.parent(), "提示与关闭按钮需在同一个水平布局里"
+        assert abs(hint.geometry().center().y() - close_btn.geometry().center().y()) <= 2
+        assert hint.geometry().right() < close_btn.geometry().left()
         assert hint.width() >= hint.sizeHint().width(), (
             f"最小窗宽下提示被压缩：{hint.width()} < {hint.sizeHint().width()}"
         )

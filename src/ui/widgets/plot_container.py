@@ -9,9 +9,34 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 from PySide6.QtWidgets import QWidget, QSizePolicy, QVBoxLayout
-from PySide6.QtCore import QMargins
+from PySide6.QtCore import QMargins, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 
+from src.ui import theme
 from src.ui.drag_visuals import DragIndicatorOverlay
+
+
+class _EditorFocusOverlay(QWidget):
+    """当前被变量编辑器瞄准的子图高亮外框（不拦鼠标、不改布局）。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.hide()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pen = QPen(QColor(theme.ACCENT), 2)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            rect = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+            painter.drawRoundedRect(rect, 4.0, 4.0)
+        finally:
+            painter.end()
 
 
 class PlotContainerWidget(QWidget):
@@ -29,11 +54,29 @@ class PlotContainerWidget(QWidget):
         layout.setContentsMargins(QMargins(0, 0, 5, 3))
         layout.setSpacing(0)
         layout.addWidget(plot_widget, 1)  # 拉伸因子1，让plot占用所有空间
+        self._editor_focused = False
+        self._editor_focus_overlay = _EditorFocusOverlay(self)
         self._init_indicator()
 
     def _init_indicator(self):
         self._indicator = DragIndicatorOverlay(self)
         self._indicator.hide()
+
+    def set_editor_focused(self, active: bool) -> None:
+        """设置/取消「当前变量编辑器正在编辑本子图」的视觉锚点框。"""
+        active = bool(active)
+        self._editor_focused = active
+        if active:
+            self._editor_focus_overlay.setGeometry(self.rect())
+            self._editor_focus_overlay.show()
+            self._editor_focus_overlay.raise_()
+            if self._indicator.isVisible():
+                self._indicator.raise_()
+        else:
+            self._editor_focus_overlay.hide()
+
+    def is_editor_focused(self) -> bool:
+        return self._editor_focused
 
     def _build_indicator_text(self, _var_names: list[str]) -> str:
         """构建拖拽指示文本。非 Shift 路径统一返回固定文本。"""
@@ -53,5 +96,7 @@ class PlotContainerWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self._editor_focus_overlay.isVisible():
+            self._editor_focus_overlay.setGeometry(self.rect())
         if self._indicator.isVisible():
             self._indicator.setGeometry(self.rect())

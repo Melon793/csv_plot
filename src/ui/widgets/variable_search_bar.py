@@ -324,6 +324,34 @@ class VariableSearchBar(QWidget):
         self.search_edit.setFocus()
         self.search_edit.selectAll()
 
+    def rebind_plot(
+        self,
+        plot_widget: Any,
+        *,
+        units: dict[str, str] | None = None,
+        pending_vars: set[str] | None = None,
+    ) -> None:
+        """重绑定目标子图（保留搜索词与滚动过滤结果，仅同步标记与单位）。"""
+        old_plot = self._plot_ref() if self._plot_ref is not None else None
+        if old_plot is not None:
+            try:
+                old_plot.curves_changed.disconnect(self._on_curves_changed)
+            except (TypeError, RuntimeError):
+                pass
+        self._plot_ref = weakref.ref(plot_widget) if plot_widget is not None else None
+        if units is not None:
+            self._units = dict(units)
+        self._pending = set(pending_vars or ())
+        if plot_widget is not None:
+            try:
+                plot_widget.curves_changed.connect(self._on_curves_changed)
+            except (TypeError, RuntimeError):
+                pass
+        if self.candidate_list.count() > 0:
+            safe_qt_op(self._update_existing_marks)
+        elif self.search_edit.text().strip():
+            safe_qt_op(self._refresh_list)
+
     def _on_curves_changed(self):
         """plot_widget 曲线变化时刷新候选列表（拖拽添加等外部来源）
 
