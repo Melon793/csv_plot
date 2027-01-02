@@ -12,6 +12,7 @@ _EXPORTS = {
     "DataLoadThread": ("src.data.loader", "DataLoadThread"),
     "MDFLazyLoader": ("src.data.mdf_lazy_loader", "MDFLazyLoader"),
     "BLFLazyLoader": ("src.data.blf_loader", "BLFLazyLoader"),
+    "ColbinLazyLoader": ("src.data.colbin_lazy_loader", "ColbinLazyLoader"),
     "VarMetadata": ("src.data.metadata", "VarMetadata"),
     "VALID": ("src.data.metadata", "VALID"),
     "CONST": ("src.data.metadata", "CONST"),

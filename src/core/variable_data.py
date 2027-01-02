@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from src.core.config import _evaluate_float32_safety, is_grouped_loader
+from src.core.config import _evaluate_float32_safety, is_lazy_loader
 from src.core.data_types import DRAW_MODE_AUTO, decide_draw_mode
 from src.core.logger import get_logger
 
@@ -199,7 +199,7 @@ def _resolve_y_pure(
         )
         return y_values, y_format, x_array, wrote, enum_map, unit
 
-    if is_grouped_loader(loader):
+    if is_lazy_loader(loader):
         raw_values = loader.get_series(var_name)
     else:
         raw_values = data_frame[var_name]
@@ -208,7 +208,7 @@ def _resolve_y_pure(
     if (
         loader is not None
         and hasattr(loader, "get_value_from_name")
-        and is_grouped_loader(loader)
+        and is_lazy_loader(loader)
     ):
         try:
             _, _, _, text_map = loader.get_value_from_name(var_name)

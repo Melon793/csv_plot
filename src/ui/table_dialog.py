@@ -36,6 +36,7 @@ from src.core.config import (
     BLINK_PULSE,
     widget_alive,
     is_grouped_loader,
+    is_lazy_loader,
 )
 from src.core.data_types import name_with_unit
 from src.ui import theme, window_placement
@@ -838,13 +839,13 @@ class DataTableDialog(QMainWindow):
                 continue
 
             # 检查变量是否在数据中存在
-            is_mdf_loader = is_grouped_loader(loader)
-            if not is_mdf_loader and var_name not in loader.df.columns:
+            is_lazy = is_lazy_loader(loader)
+            if not is_lazy and (loader.df is None or var_name not in loader.df.columns):
                 invalid_vars.append(var_name)
                 continue
 
             try:
-                if is_mdf_loader:
+                if is_lazy:
                     series = loader.get_series(var_name)
                 else:
                     series = loader.df[var_name]
@@ -908,20 +909,24 @@ class DataTableDialog(QMainWindow):
             QMessageBox.warning(self, "错误", "没有加载数据")
             return
 
-        is_mdf_loader = is_grouped_loader(loader)
-        if not is_mdf_loader and var_name not in loader.df.columns:  # 改为 loader
+        is_lazy = is_lazy_loader(loader)
+        if is_lazy:
+            try:
+                series = loader.get_series(var_name)
+            except KeyError:
+                QMessageBox.warning(self, "错误", f"变量 '{var_name}' 不存在")
+                return
+        elif loader.df is None or var_name not in loader.df.columns:
             QMessageBox.warning(self, "错误", f"变量 '{var_name}' 不存在")
             return
+        else:
+            series = loader.df[var_name]
 
         # 保存当前的垂直滚动位置，避免添加变量后列表位置变化
         self._saved_scroll_pos = (
             self.main_view.verticalScrollBar().value() if self.main_view else None
         )
 
-        if is_mdf_loader:
-            series = loader.get_series(var_name)
-        else:
-            series = loader.df[var_name]  # 改为 loader
         self._add_variable_to_table(var_name, series)
 
         # 滚动到新添加的列
@@ -1441,9 +1446,15 @@ class DataTableDialog(QMainWindow):
                 if self._add_variable_to_tab(col, gi, loader=loader) is None:
                     removed.append(col)
         else:
+            is_lazy = is_lazy_loader(loader)
             new_df = pd.DataFrame()
             for col in old_flat:
-                if loader.df is not None and col in loader.df.columns:
+                if is_lazy:
+                    try:
+                        new_df[col] = loader.get_series(col).reset_index(drop=True)
+                    except KeyError:
+                        removed.append(col)
+                elif loader.df is not None and col in loader.df.columns:
                     new_df[col] = loader.df[col]
                 else:
                     removed.append(col)

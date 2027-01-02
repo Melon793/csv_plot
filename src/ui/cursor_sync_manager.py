@@ -12,6 +12,7 @@ from src.core.config import (
     MIN_INDEX_LENGTH,
     safe_qt_op,
     is_grouped_loader,
+    is_lazy_loader,
     compute_global_x_limits,
     widget_alive,
 )
@@ -932,6 +933,7 @@ class CursorSyncManager(MainWindowBaseManager):
             )
 
             is_mdf = is_grouped_loader(self.mw.loader)
+            is_lazy = is_lazy_loader(self.mw.loader)
 
             skip_var_restore = False
 
@@ -965,7 +967,7 @@ class CursorSyncManager(MainWindowBaseManager):
                         asset_override=asset_override,
                         no_revive=no_revive,
                         var_names_set=var_names_set,
-                        is_mdf=is_mdf,
+                        is_lazy=is_lazy,
                     )
                     total_rebuilt += curves_added
                     total_invalid += invalid_count
@@ -1041,7 +1043,7 @@ class CursorSyncManager(MainWindowBaseManager):
         return set(all_y_names)
 
     def _is_var_plottable(
-        self, name: str, *, var_names_set: set[str], is_mdf: bool
+        self, name: str, *, var_names_set: set[str], is_lazy: bool
     ) -> bool:
         """变量在新数据中可绘制：存在且 df_validity != INVALID(-1)。
 
@@ -1052,8 +1054,11 @@ class CursorSyncManager(MainWindowBaseManager):
         """
         exists = (
             (name in var_names_set)
-            if is_mdf
-            else (name in self.mw.loader.df.columns)
+            if is_lazy
+            else (
+                self.mw.loader.df is not None
+                and name in self.mw.loader.df.columns
+            )
         )
         return bool(
             exists and self.mw.loader.df_validity.get(name, -1) != -1
@@ -1161,7 +1166,7 @@ class CursorSyncManager(MainWindowBaseManager):
         asset_override: dict | None,
         no_revive: dict | None,
         var_names_set: set[str],
-        is_mdf: bool,
+        is_lazy: bool,
     ) -> tuple[int, int]:
         """重建单个 widget 的曲线，返回 (curves_added, invalid_count)。"""
         # 游标域 / X limits 的唯一权威源：compute_global_x_limits
@@ -1217,7 +1222,7 @@ class CursorSyncManager(MainWindowBaseManager):
             for var_name, state in saved_state.items():
                 style = CurveStyle.from_reload_dict(state)
                 if not self._is_var_plottable(
-                    var_name, var_names_set=var_names_set, is_mdf=is_mdf
+                    var_name, var_names_set=var_names_set, is_lazy=is_lazy
                 ):
                     # 失效 → 降级为占位（取代旧的 continue 静默删除）
                     widget.demote_to_invalid(
@@ -1261,7 +1266,7 @@ class CursorSyncManager(MainWindowBaseManager):
                     # D9 矛盾 / 撞名失败：保持占位，禁止复活（§7）
                     continue
                 if not self._is_var_plottable(
-                    var_name, var_names_set=var_names_set, is_mdf=is_mdf
+                    var_name, var_names_set=var_names_set, is_lazy=is_lazy
                 ):
                     continue  # 仍失效：占位保持不变
                 success = widget.add_variable_to_plot(

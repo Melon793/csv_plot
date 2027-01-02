@@ -317,12 +317,18 @@ def is_lazy_loader(loader) -> bool:
     与 ``is_grouped_loader`` 正交分离：
     - ``is_grouped_loader`` —— 格式/组语义（MDF/BLF：多组独立时间轴、数值表 tab 模式）。
     - ``is_lazy_loader`` —— 存储/取数能力语义（``loader.df is None``，按列懒读）；
-      ``MDFLazyLoader``、``BLFLazyLoader`` 与未来的 ``ColbinLazyLoader`` 为 True，
-      ``BaseDataLoader``（CSV 内存模式 / Excel）及未声明 ``IS_LAZY`` 的替身为 False。
+      ``MDFLazyLoader``、``BLFLazyLoader`` 与 ``ColbinLazyLoader`` 显式声明
+      ``IS_LAZY = True``，``BaseDataLoader``（CSV 内存模式 / Excel）显式声明
+      ``IS_LAZY = False``。
+    - 兼容规则：未显式声明 ``IS_LAZY``（或为 ``None``）的旧测试替身回落到
+      ``is_grouped_loader(loader)``，显式声明时始终以 ``IS_LAZY`` 为准。
     """
     if loader is None:
         return False
-    return bool(getattr(loader, "IS_LAZY", False))
+    explicit = getattr(loader, "IS_LAZY", None)
+    if explicit is not None:
+        return bool(explicit)
+    return is_grouped_loader(loader)
 
 # —— CSV 读入分阶段计时（日志前缀 [PERF]）——
 # 单阶段耗时超过该阈值就落 WARNING。现场出现过「251 行的小文件读失败用了 17 秒」，

@@ -3543,16 +3543,23 @@ class FileLoaderManager(MainWindowBaseManager):
             recovery_failure = ("自动恢复失败：加载收尾未完成", "warn")
 
         # D1 披露：源头乱码修复必须让用户知情（所有加载路径都汇到这里）。
+        # D10 披露：惰性转换失败回退到内存模式时，也合并进同一条状态栏播报。
         # 同一回调的播报会互相顶掉，失败与披露合并为一条，级别取失败。
         fffd_fixes = getattr(self.mw.loader, "fffd_unit_fixes", 0) or 0
         disclosure = (
             f"已推断修复 {fffd_fixes} 处单位乱码（°C，源文件导出时已丢失°字符）"
             if fffd_fixes else ""
         )
+        lazy_fallback_reason = getattr(self.mw.loader, "_lazy_fallback_reason", None)
+        fallback_notice = (
+            f"临时文件转换失败，本次已按内存模式加载（{lazy_fallback_reason}）"
+            if lazy_fallback_reason else ""
+        )
         messages = [
             message for message in (
                 recovery_failure[0] if recovery_failure else "",
                 empty_feedback[0] if empty_feedback else "",
+                fallback_notice,
                 disclosure,
             ) if message
         ]
@@ -3685,37 +3692,27 @@ class FileLoaderManager(MainWindowBaseManager):
 
         try:
             ext = os.path.splitext(file_path)[1].lower()
-            if ext in (".mf4", ".mdf", ".dat"):
-                new_loader = MDFLazyLoader(file_path)
-            elif ext == ".blf":
-                # 正常导入路径下 BLF 一律走后台线程（§5.4），这里保留同步
-                # 入口只为给单测 / 脚本一个能直接拿到 loader 的等价通道。
-                # 通道绑定 / 别名刻意不接线：生产路径在 :1273 已提前返回，
-                # 走不到这里；接线只会制造第二份需要维护的传递链（评审 F8 #10）。
-                from src.data.blf_loader import BLFLazyLoader
+            if ext == ".blf" and not db_paths:
+                QMessageBox.warning(
+                    self.mw, "未选择数据库", BLF_TEXT_NO_DB_SELECTED
+                )
+                return False
+            from src.data.loader_factory import create_loader
 
-                if not db_paths:
-                    QMessageBox.warning(
-                        self.mw, "未选择数据库", BLF_TEXT_NO_DB_SELECTED
-                    )
-                    return False
-                new_loader = BLFLazyLoader(file_path, db_paths=db_paths)
-            elif ext in (".xlsx", ".xlsm") or is_excel:
-                from src.data.excel_loader import ExcelDataLoader
-                new_loader = ExcelDataLoader(
-                    file_path,
-                    sheet_name=sheet_name or 0,
-                    desc_rows=desc_rows,
-                    has_unit=has_unit,
-                )
-            else:
-                new_loader = FastDataLoader(
-                    file_path,
-                    desc_rows=desc_rows,
-                    sep=sep,
-                    has_unit=has_unit,
-                    encoding=encoding,
-                )
+            new_loader = create_loader(
+                file_path,
+                desc_rows=desc_rows,
+                sep=sep,
+                has_unit=has_unit,
+                encoding=encoding,
+                sheet_name=sheet_name,
+                is_excel=is_excel,
+                db_paths=db_paths,
+                # 同步 UI 线程入口严禁执行 COLBIN 转换（避免阻塞主线程）。
+                allow_lazy_convert=False,
+                fast_loader_cls=FastDataLoader,
+                mdf_loader_cls=MDFLazyLoader,
+            )
             # 新 loader 成功 → 释放旧数据 → 应用新数据
             self._swap_loader(new_loader, is_reload=is_reload)
             status = True
@@ -3744,6 +3741,7 @@ class FileLoaderManager(MainWindowBaseManager):
                 "数据版本不匹配，丢弃过期加载结果 (expected=%d, got=%d)",
                 self.mw.load_state.data_version, load_version,
             )
+            self._discard_loader(new_loader)
             if hasattr(new_loader, "release_memory"):
                 new_loader.release_memory()
             return

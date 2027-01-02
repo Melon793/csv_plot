@@ -88,6 +88,13 @@ def main():
     app = QApplication(sys.argv)
     _metrics.mark("qapplication_created")
 
+    try:
+        from src.data.temp_cache_dir import TempCacheDir
+
+        TempCacheDir.sweep_stale()
+    except Exception:
+        pass
+
     if ico_path and os.path.exists(ico_path):
         app.setWindowIcon(QIcon(str(ico_path)))
 

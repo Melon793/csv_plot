@@ -27,6 +27,7 @@ from src.core.config import (
     compute_global_x_limits,
     safe_qt_op,
     is_grouped_loader,
+    is_lazy_loader,
 )
 from src.core.data_types import (
     CurveInfo,
@@ -265,7 +266,14 @@ class PlotDataManager:
         # t≈1370 s 时 ULP≈0.12 ms，长录制会抹平毫秒级采样，小数位加长后
         # 显示的全是量化噪声
         loader = getattr(getattr(pw, "plot_context", None), "loader", None)
-        x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
+        x_dtype = (
+            np.float64
+            if (
+                is_grouped_loader(loader)
+                or getattr(prepared.x_array, "dtype", None) == np.float64
+            )
+            else np.float32
+        )
         original_index = np.ascontiguousarray(prepared.x_array, dtype=x_dtype)
         # 复用准备阶段已完成的 float32 安全评估结果：
         # 不再对同一 y 做第二次全量扫描，keep_float64 口径保持一致。
@@ -444,7 +452,7 @@ class PlotDataManager:
             and pw.plot_context.loader is not None
         ):
             loader = pw.plot_context.loader
-            if is_grouped_loader(loader):
+            if is_lazy_loader(loader):
                 return True, ""
 
         if not hasattr(pw, "data") or pw.data is None:

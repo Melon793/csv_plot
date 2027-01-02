@@ -1690,7 +1690,7 @@ class MultiCurveManager:
                 # 分组数据源的时间轴保 float64（float32 会抹平毫秒级采样，
                 # 见 plot_data_manager.plot_variable 同处说明）
                 loader = getattr(getattr(pw, "plot_context", None), "loader", None)
-                x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
+                grouped_x = is_grouped_loader(loader)
                 for entry in variables_data:
                     if isinstance(entry, tuple):
                         var_name, x_array, y_array, y_format = entry
@@ -1702,6 +1702,11 @@ class MultiCurveManager:
                         y_array = entry.y_array
                         y_format = entry.y_format
                         initial_mode = entry.draw_mode
+                    x_dtype = (
+                        np.float64
+                        if (grouped_x or getattr(x_array, "dtype", None) == np.float64)
+                        else np.float32
+                    )
                     original_index = np.ascontiguousarray(x_array, dtype=x_dtype)
                     x_values = pw.offset + pw.factor * original_index
                     y_contiguous = np.ascontiguousarray(y_array)
@@ -2203,7 +2208,14 @@ class MultiCurveManager:
                 preferred_color = revive_ref.color
 
             loader = getattr(getattr(pw, "plot_context", None), "loader", None)
-            x_dtype = np.float64 if is_grouped_loader(loader) else np.float32
+            x_dtype = (
+                np.float64
+                if (
+                    is_grouped_loader(loader)
+                    or getattr(loader, "datalength", 0) > (1 << 24)
+                )
+                else np.float32
+            )
             ok, x_values, y_values, y_format, original_index, error_msg = (
                 self._resolve_curve_arrays(
                     var_name, x_values, y_values, y_format, original_index,

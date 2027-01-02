@@ -49,7 +49,7 @@ from src.core.data_types import (
     SYMBOL_POLICY_AUTO,
 )
 from src.ui.transfer_broadcast import announce_selection, broadcast_transfer
-from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, FACTOR_SCROLL_ZOOM, is_grouped_loader, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
+from src.core.config import (safe_callback, safe_qt_op, CURVE_LIFT_LONG_PRESS_MS, DEFAULT_PADDING_VAL_X, FACTOR_SCROLL_ZOOM, is_grouped_loader, is_lazy_loader, DEFAULT_SHOW_X_AXIS_LABEL, INVALID_CURVE_COLOR, SCROLL_APPLY_INTERVAL_MS, CTRL_NOTCH_ZOOM_FACTOR, WHEEL_NOTCH_UNIT)
 from src.core.logger import get_logger
 
 
@@ -267,17 +267,18 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
         from src.ui.table_dialog import DataTableDialog
 
         is_mdf_loader = is_grouped_loader(main_window.loader)
+        is_lazy = is_lazy_loader(main_window.loader)
         dlg = None
         # 实际入表的变量名：上面两个 continue 会跳过取数失败/列不存在的曲线，
         # 而 var_names[0] 正是这类情况下最容易被跳过的那个
         opened: list[str] = []
         for var_name in var_names:
-            if is_mdf_loader:
+            if is_lazy:
                 try:
                     series = main_window.loader.get_series(var_name)
                 except KeyError:
                     continue
-            elif var_name not in main_window.loader.df.columns:
+            elif main_window.loader.df is None or var_name not in main_window.loader.df.columns:
                 continue
             else:
                 series = main_window.loader.df[var_name]

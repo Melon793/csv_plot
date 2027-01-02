@@ -50,6 +50,21 @@ class TestIsLazyLoader:
         assert is_lazy_loader(double) is True
         assert is_grouped_loader(double) is False
 
+    def test_grouped_stub_compat_and_explicit_override(self):
+        class _MdfStubNoFlag:
+            LOADER_TYPE = "mdf"
+
+        class _BlfStubNoFlag:
+            LOADER_TYPE = "blf"
+
+        class _MdfExplicitFalse:
+            LOADER_TYPE = "mdf"
+            IS_LAZY = False
+
+        assert is_lazy_loader(_MdfStubNoFlag()) is True
+        assert is_lazy_loader(_BlfStubNoFlag()) is True
+        assert is_lazy_loader(_MdfExplicitFalse()) is False
+
     def test_reexport_identity_and_no_heavy_imports(self):
         assert config_is_lazy_loader is is_lazy_loader
 

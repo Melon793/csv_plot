@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 from src.core.keyword_match import KeywordMatcher
 from src.core.logger import get_logger
-from src.core.config import VAR_INFO_MAX_TABS, is_grouped_loader
+from src.core.config import VAR_INFO_MAX_TABS, is_lazy_loader
 from src.ui.drag_drop import build_var_mimedata
 from src.ui.drag_visuals import DragItem, build_drag_pixmap, drag_hotspot
 from src.ui.identity_labels import (
@@ -685,11 +685,11 @@ class MyTableWidget(QTableWidget):
         if not hasattr(main_window, "loader") or main_window.loader is None:
             return
 
-        if is_grouped_loader(main_window.loader):
+        if is_lazy_loader(main_window.loader):
             try:
                 series = main_window.loader.get_series(var_name)
             except KeyError:
-                logger.warning("MDF 变量 '%s' 在 loader 中不存在", var_name)
+                logger.warning("惰性数据源变量 '%s' 不存在", var_name)
                 return
         else:
             try:

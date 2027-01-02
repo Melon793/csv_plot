@@ -966,6 +966,11 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         self.mark_stats_state.dirty = False
         self.mark_stats_state.timer = QTimer(self)
         self.mark_stats_state.timer.setSingleShot(True)
+        # 惰性 CSV 临时目录心跳：每 30 分钟 touch 一次活跃目录，防多实例清扫误删
+        self._lazy_cache_heartbeat_timer = QTimer(self)
+        self._lazy_cache_heartbeat_timer.setInterval(30 * 60 * 1000)
+        self._lazy_cache_heartbeat_timer.timeout.connect(self._touch_lazy_cache_dirs)
+        self._lazy_cache_heartbeat_timer.start()
         self._is_syncing_crosshair = False
         self.mark_stats_state.is_syncing_mark_region = False
         self._last_template_name = ""
@@ -1943,6 +1948,8 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         # 必须先置位再收尾：下面的清理会开嵌套事件循环（等线程退出、存盘），
         # 期间排着的 singleShot/防抖回调还会打到正在退出的窗口
         self.load_state.is_being_destroyed = True
+        if getattr(self, "_lazy_cache_heartbeat_timer", None) is not None:
+            self._lazy_cache_heartbeat_timer.stop()
         # R4（§7）：窗口销毁必须清理换数据身份快照，不得跨加载残留
         try:
             loader_manager = getattr(self, "file_loader_manager", None)
@@ -1991,6 +1998,14 @@ class MainWindow(QMainWindow, MainWindowStateMixin):
         except Exception:
             self._logger.debug("退出时释放 loader 资源失败", exc_info=True)
         super().closeEvent(event)
+
+    def _touch_lazy_cache_dirs(self) -> None:
+        try:
+            from src.data.temp_cache_dir import TempCacheDir
+
+            TempCacheDir.touch_all_live()
+        except Exception:
+            pass
 
     def _shutdown_var_info_worker(self):
         """应用退出前终止变量信息窗口的后台统计线程。

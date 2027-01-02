@@ -321,45 +321,28 @@ class DataLoadThread(QThread):
                 self.error.emit("文件不存在或已被删除")
                 return
 
-            ext = os.path.splitext(self.file_path)[1].lower()
-            if ext in (".xlsx", ".xlsm"):
-                from src.data.excel_loader import ExcelDataLoader
-                loader = ExcelDataLoader(
-                    self.file_path,
-                    sheet_name=self.sheet_name or 0,
-                    desc_rows=self.desc_rows,
-                    has_unit=self.has_unit,
-                    _progress=_progress_cb,
-                )
-            elif ext == ".blf":
-                from src.data.blf_loader import BLFLazyLoader
+            from src.data.loader_factory import create_loader
 
-                loader = BLFLazyLoader(
-                    self.file_path,
-                    db_paths=self.db_paths,
-                    bindings=self.bindings,
-                    aliases=self.aliases,
-                    _progress=_progress_cb,
-                    _should_cancel=lambda: self._cancel_requested,
-                    _stats=self.scan_stats,
-                )
-            elif ext in (".mf4", ".mdf", ".dat"):
-                from src.data.mdf_lazy_loader import MDFLazyLoader
-
-                loader = MDFLazyLoader(self.file_path, _progress=_progress_cb)
-            else:
-                loader = FastDataLoader(
-                    self.file_path,
-                    desc_rows=self.desc_rows,
-                    sep=self.sep,
-                    has_unit=self.has_unit,
-                    encoding=self.encoding,
-                    chunksize=3600,
-                    _progress=_progress_cb,
-                    # 本类是 worker 线程：全量 GC 会把主线程的 QObject 包装器拿到
-                    # 本线程析构，与 Shiboken 主线程延迟删除互锁 → 整窗死锁
-                    allow_gc=False,
-                )
+            loader = create_loader(
+                self.file_path,
+                desc_rows=self.desc_rows,
+                sep=self.sep,
+                has_unit=self.has_unit,
+                encoding=self.encoding,
+                sheet_name=self.sheet_name,
+                db_paths=self.db_paths,
+                bindings=self.bindings,
+                aliases=self.aliases,
+                allow_lazy_convert=True,
+                chunksize=3600,
+                # 本类是 worker 线程：全量 GC 会把主线程的 QObject 包装器拿到
+                # 本线程析构，与 Shiboken 主线程延迟删除互锁 → 整窗死锁
+                allow_gc=False,
+                _progress=_progress_cb,
+                _should_cancel=lambda: self._cancel_requested,
+                _stats=self.scan_stats,
+                fast_loader_cls=FastDataLoader,
+            )
             self.finished.emit(loader)
         except InterruptedError:
             # 用户主动取消：不是错误，不发 error 信号，也不发 finished。
