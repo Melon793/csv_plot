@@ -2269,12 +2269,27 @@ class DraggableGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
 
         双击绘图区、ViewBox 右键菜单（request_variable_editor 信号）、
         legend 右键菜单三路均调本方法，避免多份构造逻辑漂移。
-        非模态 Tool 窗口，每次新建一个实例（多实例为既有设计，
-        信号断连见 PlotVariableEditorDialog.closeEvent）。
+        非模态 Tool 窗口：真实对话框按 plot 去重激活（D1），已打开时直接
+        置前；不同 plot 新建实例并错位级联。monkeypatch 替身类保持每次新建。
         """
         dialog_cls = globals().get("PlotVariableEditorDialog")
         if dialog_cls is None:
             dialog_cls = __getattr__("PlotVariableEditorDialog")
+
+        from src.ui.plot_variable_editor import (
+            PlotVariableEditorDialog as _RealEditorDialog,
+            find_open_editor_for,
+        )
+
+        if dialog_cls is _RealEditorDialog:
+            existing = find_open_editor_for(self)
+            if existing is not None:
+                if existing.isMinimized():
+                    existing.showNormal()
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
 
         dialog = dialog_cls(self, self.window())
         dialog.show_initial()

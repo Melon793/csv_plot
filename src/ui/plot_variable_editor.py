@@ -6,10 +6,13 @@ import re
 import sys
 import weakref
 from collections import Counter
+from dataclasses import dataclass
 from PySide6.QtCore import (
     QEvent,
     QEventLoop,
     QItemSelectionModel,
+    QPoint,
+    QRect,
     QRegularExpression,
     Qt,
     QSignalBlocker,
@@ -19,6 +22,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QCursor,
+    QDrag,
     QKeySequence,
     QRegularExpressionValidator,
     QShortcut,
@@ -45,6 +49,7 @@ from PySide6.QtWidgets import (
 from src.core.config import DEFAULT_CURVE_COLOR, DEFAULT_CURVE_COLORS, widget_alive
 from src.core.curve_transform import NON_NUMERIC_FORMATS
 from src.core.data_types import (
+    CurveStyle as CurveStyleSnapshot,
     DRAW_MODE_AUTO,
     DRAW_MODE_SOURCE_AUTO,
     DRAW_MODE_STEP_POST,
@@ -60,16 +65,33 @@ from src.core.data_types import (
 )
 from src.core.logger import get_logger
 from src.ui import theme, window_placement
-from src.ui.drag_drop import parse_var_names_from_mimedata
+from src.ui.drag_drop import (
+    LEGEND_MIME_FORMAT,
+    SHELF_MIME_FORMAT,
+    build_legend_var_mimedata,
+    clear_active_legend_drag,
+    get_active_legend_drag_source,
+    is_copy_modifier,
+    parse_var_names_from_mimedata,
+    set_active_legend_drag,
+)
+from src.ui.drag_visuals import (
+    DragItem,
+    build_drag_pixmap,
+    drag_hotspot,
+    transfer_hint,
+)
 from src.ui.identity_labels import (
     bare_name,
     identity_line,
     load_original_name_index,
+    load_source_index,
     source_short_label,
     identity_plain_line,
 )
 from src.ui.table_selection import select_table_row
 from src.ui.tooltip_text import identity_tooltip
+from src.ui.transfer_broadcast import broadcast_transfer
 from src.ui.widgets.curve_style_panel import exec_curve_panel
 from src.ui.widgets.variable_search_bar import VariableSearchBar
 
@@ -80,9 +102,52 @@ logger = get_logger(__name__)
 _OPEN_EDITORS: "weakref.WeakSet[PlotVariableEditorDialog]" = weakref.WeakSet()
 
 
+# 多窗错位级联参数（D1）：与已可见编辑器左上角碰撞时向右下偏移
+_CASCADE_STEP = 28
+_CASCADE_COLLISION_PX = 12
+_CASCADE_MAX_STEPS = 12
+
+# 右键「移动到子图 / 复制到子图」：多页且总目标超过该阈值时，其他页按页折叠
+_TRANSFER_MENU_FLAT_LIMIT = 12
+
+
+@dataclass(frozen=True)
+class _TransferTarget:
+    """右键搬运菜单的一个可见目标子图条目。
+
+    惰性未建矩阵页（``page.plot_widgets`` 为空）以 ``plot_widget=None`` 占位，
+    仅在用户实际点击搬运时经 ``page/row/col`` 按需 ``ensure_matrix()`` 物化。
+    """
+
+    page_key: int
+    page_title: str
+    is_own_page: bool
+    flat_label: str
+    place_label: str
+    plot_widget: object | None = None
+    page: object | None = None
+    row: int = 0
+    col: int = 0
+
+
 def open_editors() -> list:
     """当前打开（未销毁）的编辑器实例。"""
     return [editor for editor in _OPEN_EDITORS if widget_alive(editor)]
+
+
+def find_open_editor_for(plot_widget) -> PlotVariableEditorDialog | None:
+    """查找当前已打开且绑定到 ``plot_widget`` 的编辑器实例（去重激活）。"""
+    for editor in open_editors():
+        if getattr(editor, "_teardown_done", False):
+            continue
+        if editor.plot_widget is not plot_widget:
+            continue
+        try:
+            if editor.isVisible() or editor.isMinimized():
+                return editor
+        except RuntimeError:
+            continue
+    return None
 
 # 绘制方式 / 数据点下拉选项（itemData 存 data_types 常量，变更时取
 # currentData() 直接透传给 MultiCurveManager）
@@ -378,6 +443,67 @@ def _visible_grid_dim(page, attr: str, fallback: int) -> int:
     return value if value > 0 else fallback
 
 
+def _format_plot_identity(pw) -> str:
+    """解析 ``pw`` 所属「页名 · 位次」；无法解析时返回空串。
+
+    位次取 QGridLayout 的真实格位（行/列 1 起算），按**可见**网格形状退化：
+    1×1 只给页名，单行只给列，单列只给行，多行多列写全「第 m 行 第 n 列」。
+    目标格被布局隐藏时按已建网格写全并标注隐藏；替身页/独立 widget 缺失
+    可见行列时回退已建网格。
+    """
+    page = getattr(pw, "page", None)
+    if pw is None or page is None:
+        return ""
+    try:
+        host = pw.window()
+        page_index_of = getattr(host, "page_index", None)
+        if not callable(page_index_of) or page_index_of(page) < 0:
+            return ""
+        layout = getattr(page, "plot_layout", None)
+        position = None
+        for container in getattr(page, "plot_widgets", ()):
+            if getattr(container, "plot_widget", None) is not pw:
+                continue
+            index = layout.indexOf(container) if layout is not None else -1
+            if index >= 0:
+                row, col, _row_span, _col_span = layout.getItemPosition(index)
+                built_rows, built_cols = layout.rowCount(), layout.columnCount()
+                rows_visible = _visible_grid_dim(
+                    page, "rows_current", built_rows
+                )
+                cols_visible = _visible_grid_dim(
+                    page, "cols_current", built_cols
+                )
+                hidden = row >= rows_visible or col >= cols_visible
+                position = (
+                    row + 1,
+                    col + 1,
+                    built_rows if hidden else rows_visible,
+                    built_cols if hidden else cols_visible,
+                    hidden,
+                )
+            break
+    except RuntimeError:
+        # plot/页 的 C++ 对象已销毁（子图关掉/重建）：静默隐藏
+        return ""
+    if position is None:
+        return ""
+    row, col, rows, cols, hidden = position
+    if rows <= 1 and cols <= 1:
+        place = ""
+    elif rows <= 1:
+        place = f"第 {col} 列"
+    elif cols <= 1:
+        place = f"第 {row} 行"
+    else:
+        place = f"第 {row} 行 第 {col} 列"
+    title = str(getattr(page, "title", "") or "").strip()
+    text = " · ".join(part for part in (title, place) if part)
+    if hidden and place:
+        text += "（当前被布局隐藏）"
+    return text
+
+
 class _InfoLabel(QLabel):
     """底部提示行：不把整行文本宽度计入布局最小宽。
 
@@ -391,6 +517,88 @@ class _InfoLabel(QLabel):
         hint = super().minimumSizeHint()
         hint.setWidth(0)
         return hint
+
+
+class _VariableEditorTable(QTableWidget):
+    """变量编辑器表格：保持 DropOnly，仅在变量名列手动发起跨图拖出。
+
+    不开启 Qt 内置 DragDrop/DragOnly：内置项拖拽会移动 QTableWidgetItem
+    并破坏行内 cellWidget（Legend 名 / 样式格 / Factor / Offset）。
+    """
+
+    def __init__(self, editor: PlotVariableEditorDialog):
+        super().__init__(editor)
+        self._editor_ref = weakref.ref(editor)
+        self._drag_press_pos: QPoint | None = None
+        self._drag_press_row: int | None = None
+        self._pending_single_select_row: int | None = None
+
+    def _clear_drag_press(self) -> None:
+        self._drag_press_pos = None
+        self._drag_press_row = None
+        self._pending_single_select_row = None
+
+    def _is_draggable_cell(self, row: int, col: int) -> bool:
+        if row < 0 or col != 1:
+            return False
+        item = self.item(row, 1)
+        if item is None:
+            return False
+        if item.data(Qt.ItemDataRole.UserRole + 1):
+            return False
+        return bool(item.data(Qt.ItemDataRole.UserRole))
+
+    def mousePressEvent(self, event):
+        self._clear_drag_press()
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            row = self.rowAt(pos.y())
+            col = self.columnAt(pos.x())
+            if self._is_draggable_cell(row, col):
+                self._drag_press_pos = pos
+                self._drag_press_row = row
+                editor = self._editor_ref()
+                no_mod = event.modifiers() == Qt.KeyboardModifier.NoModifier
+                selected_rows = {i.row() for i in self.selectedItems()}
+                if (
+                    no_mod
+                    and row in selected_rows
+                    and editor is not None
+                    and len(editor._selected_valid_var_names_ordered()) > 1
+                ):
+                    # 多选后点已选行拖出：暂不塌缩选择集；纯点击在 release 补单选
+                    self._pending_single_select_row = row
+                    self.setFocus()
+                    event.accept()
+                    return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            self._drag_press_pos is not None
+            and self._drag_press_row is not None
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+        ):
+            pos = event.position().toPoint()
+            dist = (pos - self._drag_press_pos).manhattanLength()
+            if dist >= QApplication.startDragDistance():
+                row = self._drag_press_row
+                self._clear_drag_press()
+                editor = self._editor_ref()
+                if editor is not None and widget_alive(editor):
+                    editor._start_row_drag(row)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pending_row = self._pending_single_select_row
+        self._clear_drag_press()
+        if pending_row is not None and 0 <= pending_row < self.rowCount():
+            select_table_row(self, pending_row)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class PlotVariableEditorDialog(QDialog):
@@ -508,7 +716,7 @@ class PlotVariableEditorDialog(QDialog):
         # ======================
 
         # 创建表格（C4：6 列，D9=A2 合并样式列）
-        self.var_table = QTableWidget()
+        self.var_table = _VariableEditorTable(self)
         self.var_table.setColumnCount(_COL_COUNT)
         self.var_table.setHorizontalHeaderLabels(_COL_LABELS)
 
@@ -675,7 +883,7 @@ class PlotVariableEditorDialog(QDialog):
         self.plot_widget.curves_changed.connect(self._on_curves_changed_incremental)
 
     def _refresh_identity(self) -> None:
-        """刷新顶部身份行（无可用身份时整行隐藏，不写占位文字）。
+        """刷新顶部身份行与窗口标题（无可用身份时顶部行隐藏，标题回退默认）。
 
         tooltip 始终给全文：身份行没有省略号，超长页名会被布局硬裁，
         悬停是唯一的完整出口（D6）。
@@ -684,79 +892,13 @@ class PlotVariableEditorDialog(QDialog):
         self.identity_label.setText(text)
         self.identity_label.setToolTip(text)
         self.identity_label.setVisible(bool(text))
+        self.setWindowTitle(
+            f"绘图变量编辑器 — {text}" if text else "绘图变量编辑器"
+        )
 
     def _plot_identity_text(self) -> str:
-        """本窗口所属「页名 · 位次」；无法解析时返回空串。
-
-        位次取 QGridLayout 的真实格位（行/列 1 起算），与屏幕上的格子一一
-        对应；按**可见**网格形状退化：1×1 只给页名，单行只给列，单列只给行，
-        多行多列才写全「第 m 行 第 n 列」（行/列之间只留一个空格，不加标点，
-        避免和页名后的「·」形成两级分隔符）。页名用 page.title，与页签同源，
-        重命名后自动跟随。
-
-        退化必须用可见行列而不是 layout.rowCount()/columnCount()：缩行列只把
-        容器 setVisible(False) 不销毁（plot_page.apply_visibility），已建
-        3×2 + 可见 3×1 会多印一个「第 1 列」。目标格本身被隐藏时（编辑器开着
-        改布局再重载可达）按已建网格写全并标注隐藏，避免印出超出可见范围的
-        位次；替身页/独立 widget 没有可见行列时回退已建网格。
-
-        反查口径与 PlotWidget._plot_badge_label_for 的「页N·图M」一致，只是
-        这里用页名 + 行列而非序数。注意：本类自身是 Tool 顶层窗，
-        self.window() 返回自己，必须经 plot_widget.window() 取宿主（同
-        refresh_data_source 的说明）。
-        """
-        pw = self.plot_widget
-        page = getattr(pw, "page", None)
-        if pw is None or page is None:
-            return ""
-        try:
-            host = pw.window()
-            page_index_of = getattr(host, "page_index", None)
-            if not callable(page_index_of) or page_index_of(page) < 0:
-                return ""
-            layout = getattr(page, "plot_layout", None)
-            position = None
-            for container in getattr(page, "plot_widgets", ()):
-                if getattr(container, "plot_widget", None) is not pw:
-                    continue
-                index = layout.indexOf(container) if layout is not None else -1
-                if index >= 0:
-                    row, col, _row_span, _col_span = layout.getItemPosition(index)
-                    built_rows, built_cols = layout.rowCount(), layout.columnCount()
-                    rows_visible = _visible_grid_dim(
-                        page, "rows_current", built_rows
-                    )
-                    cols_visible = _visible_grid_dim(
-                        page, "cols_current", built_cols
-                    )
-                    hidden = row >= rows_visible or col >= cols_visible
-                    position = (
-                        row + 1,
-                        col + 1,
-                        built_rows if hidden else rows_visible,
-                        built_cols if hidden else cols_visible,
-                        hidden,
-                    )
-                break
-        except RuntimeError:
-            # plot/页 的 C++ 对象已销毁（子图关掉/重建）：静默隐藏
-            return ""
-        if position is None:
-            return ""
-        row, col, rows, cols, hidden = position
-        if rows <= 1 and cols <= 1:
-            place = ""
-        elif rows <= 1:
-            place = f"第 {col} 列"
-        elif cols <= 1:
-            place = f"第 {row} 行"
-        else:
-            place = f"第 {row} 行 第 {col} 列"
-        title = str(getattr(page, "title", "") or "").strip()
-        text = " · ".join(part for part in (title, place) if part)
-        if hidden and place:
-            text += "（当前被布局隐藏）"
-        return text
+        """本窗口所属「页名 · 位次」；无法解析时返回空串。"""
+        return _format_plot_identity(self.plot_widget)
 
     def _focus_search_bar(self):
         """⌘F / Ctrl+F / Insert：焦点切到搜索栏并全选文本"""
@@ -1331,24 +1473,80 @@ class PlotVariableEditorDialog(QDialog):
         并 clamp 到主窗口宽 × 0.9（Tool 窗宽于主窗观感差）；高度静态 600
         （macOS Tool 窗标题栏高度不同，只自适应宽度更稳）。首次打开
         居中于主窗口所在屏幕（统一工具负责外框 clamp 与失效屏回退）。
+        若与其他已可见编辑器左上角碰撞，则向右下错位级联并钳制在屏幕内。
         """
         self.setMinimumSize(560, 400)
-        if self._geometry_memory.restore(self):
+        if not self._geometry_memory.restore(self):
+            # 自适应初始宽：定宽列实际宽 + 双弹性列默认宽 + 表格边框与
+            # 滚动条余量 + 窗口边框余量（C4：6 列口径）
+            fixed = sum(self.var_table.columnWidth(c) for c in _FIXED_MIN_WIDTHS)
+            width = fixed + 380 + 24 + 40
+            main_window = self.plot_widget.window()
+            if main_window is not None:
+                width = min(width, int(main_window.width() * 0.9))
+            self.resize(width, 600)
+            window_placement.center_window_on_parent(self, main_window)
+            # 第 6 轮 NB1：回退分支同样自救——脏存档含最小化态且 normalGeometry
+            # 落已拔屏幕时走这里，windowState 仍可能为最小化（与屏内分支同款）
+            if self.isMinimized():
+                self.setWindowState(Qt.WindowState.WindowNoState)
+        self._apply_cascade_if_overlapping()
+
+    def _apply_cascade_if_overlapping(self) -> None:
+        """多窗错位级联（D1）：仅与当前可见的其他未销毁编辑器避让。"""
+        peers = []
+        for ed in open_editors():
+            if ed is self or getattr(ed, "_teardown_done", False):
+                continue
+            try:
+                if ed.isVisible():
+                    peers.append(ed)
+            except RuntimeError:
+                continue
+        if not peers:
             return
 
-        # 自适应初始宽：定宽列实际宽 + 双弹性列默认宽 + 表格边框与
-        # 滚动条余量 + 窗口边框余量（C4：6 列口径）
-        fixed = sum(self.var_table.columnWidth(c) for c in _FIXED_MIN_WIDTHS)
-        width = fixed + 380 + 24 + 40
-        main_window = self.plot_widget.window()
-        if main_window is not None:
-            width = min(width, int(main_window.width() * 0.9))
-        self.resize(width, 600)
-        window_placement.center_window_on_parent(self, main_window)
-        # 第 6 轮 NB1：回退分支同样自救——脏存档含最小化态且 normalGeometry
-        # 落已拔屏幕时走这里，windowState 仍可能为最小化（与屏内分支同款）
-        if self.isMinimized():
-            self.setWindowState(Qt.WindowState.WindowNoState)
+        def _outer_rect(win: QWidget) -> QRect:
+            rect = window_placement.outer_frame_rect(win)
+            if rect.isNull() or rect.width() <= 0 or rect.height() <= 0:
+                rect = win.frameGeometry()
+            return QRect(rect)
+
+        outer = _outer_rect(self)
+        peer_origins = [_outer_rect(ed).topLeft() for ed in peers]
+
+        def _collides(pt: QPoint) -> bool:
+            return any(
+                abs(pt.x() - p.x()) < _CASCADE_COLLISION_PX
+                and abs(pt.y() - p.y()) < _CASCADE_COLLISION_PX
+                for p in peer_origins
+            )
+
+        if not _collides(outer.topLeft()):
+            return
+
+        avail = window_placement.available_rect_for_widget(self)
+        chosen = None
+        last_clamped = outer
+        for step in range(1, _CASCADE_MAX_STEPS + 1):
+            dx = step * _CASCADE_STEP
+            dy = step * _CASCADE_STEP
+            cand = QRect(outer.x() + dx, outer.y() + dy, outer.width(), outer.height())
+            if cand.right() > avail.right() or cand.bottom() > avail.bottom():
+                wrap = (step - 1) % 6
+                cand = QRect(
+                    avail.x() + 24 + wrap * _CASCADE_STEP,
+                    avail.y() + 24 + wrap * _CASCADE_STEP,
+                    outer.width(),
+                    outer.height(),
+                )
+            clamped = window_placement.clamp_rect_to_available(cand, avail)
+            last_clamped = clamped
+            if not _collides(clamped.topLeft()):
+                chosen = clamped
+                break
+        target = chosen if chosen is not None else last_clamped
+        window_placement._set_outer_geometry(self, target)
 
     def _save_geometry(self):
         # P1-9（第 5 轮）：最小化/最大化时 saveGeometry 会把窗口状态一并存盘，
@@ -1710,7 +1908,7 @@ class PlotVariableEditorDialog(QDialog):
             edit = _NumericLineEdit(value)
             edit.setEnabled(not disabled)
             edit.setToolTip(
-                "枚举/时间通道不支持数值变换" if disabled
+                "枚举/时间通道不支持数值换算" if disabled
                 else "可直接输入数字（支持小数与正负号）"
             )
             edit.value_committed.connect(
@@ -1801,31 +1999,341 @@ class PlotVariableEditorDialog(QDialog):
 
         QTimer.singleShot(0, _show)
 
-    def _on_row_context_menu(self, pos):
-        """表格右键单槽（评审 P0-1 合并）：行上=重置组+排序组，空白处仅排序组。
+    def _list_transfer_targets(self) -> list[_TransferTarget]:
+        """枚举可搬运的目标可见子图（当前页置顶，其余页保持页签序）。
 
-        重置组（D8）走共享入口；排序组复用 _add_sort_actions。一次 exec，
-        避免双连接导致先后弹两个菜单。
+        严格遵循 PlotPage 全局规则 R0：跨页可见性只按显式行列
+        (``rows_current`` / ``cols_current``) 判定，不读 ``isVisible()``/``isHidden()``
+        （新建页与未首显容器在 Qt 下默认 ``isHidden()==True``）。
+        惰性未建矩阵页（``plot_widgets`` 为空）按 ``rows_current × cols_current``
+        虚拟列项，打开菜单零建图开销；排除当前 plot 自身、已销毁对象与已 dispose 页。
+        """
+        pw = self.plot_widget
+        if not widget_alive(pw):
+            return []
+        try:
+            main_window = pw.window()
+        except RuntimeError:
+            return []
+        pages = getattr(main_window, "pages", None) or ()
+        live_pages = [
+            page for page in pages if not getattr(page, "disposed", False)
+        ]
+        if not live_pages:
+            return []
+        own_page = getattr(pw, "page", None)
+        multi_page = len(live_pages) > 1
+        own_targets: list[_TransferTarget] = []
+        other_targets: list[_TransferTarget] = []
+
+        def _append_target(
+            page_obj,
+            page_key: int,
+            title: str,
+            is_own_page: bool,
+            row: int,
+            col: int,
+            rows_vis: int,
+            cols_vis: int,
+            count: int,
+            target_pw,
+        ) -> None:
+            if rows_vis <= 1 and cols_vis <= 1:
+                place = ""
+            elif rows_vis <= 1:
+                place = f"第 {col + 1} 列"
+            elif cols_vis <= 1:
+                place = f"第 {row + 1} 行"
+            else:
+                place = f"第 {row + 1} 行 第 {col + 1} 列"
+            count_hint = "空" if count == 0 else f"{count} 条"
+            if place:
+                place_label = f"{place}（{count_hint}）"
+                flat_label = (
+                    f"{title} · {place_label}" if multi_page else place_label
+                )
+            else:
+                place_label = f"{title}（{count_hint}）"
+                flat_label = place_label
+            entry = _TransferTarget(
+                page_key=page_key,
+                page_title=title,
+                is_own_page=is_own_page,
+                flat_label=flat_label,
+                place_label=place_label,
+                plot_widget=target_pw,
+                page=page_obj,
+                row=row,
+                col=col,
+            )
+            if is_own_page:
+                own_targets.append(entry)
+            else:
+                other_targets.append(entry)
+
+        for page in live_pages:
+            title = str(getattr(page, "title", "") or "").strip() or "未命名页"
+            is_own_page = page is own_page
+            page_key = id(page)
+            containers = getattr(page, "plot_widgets", None) or ()
+            if not containers:
+                rows_vis = _visible_grid_dim(page, "rows_current", 1)
+                cols_vis = _visible_grid_dim(page, "cols_current", 1)
+                for row in range(rows_vis):
+                    for col in range(cols_vis):
+                        _append_target(
+                            page, page_key, title, is_own_page,
+                            row, col, rows_vis, cols_vis, 0, None,
+                        )
+                continue
+
+            layout = getattr(page, "plot_layout", None)
+            if layout is None:
+                continue
+            try:
+                built_rows, built_cols = layout.rowCount(), layout.columnCount()
+            except RuntimeError:
+                continue
+            rows_vis = _visible_grid_dim(page, "rows_current", built_rows)
+            cols_vis = _visible_grid_dim(page, "cols_current", built_cols)
+            for container in containers:
+                if not widget_alive(container):
+                    continue
+                try:
+                    idx = layout.indexOf(container)
+                    if idx < 0:
+                        continue
+                    row, col, _rs, _cs = layout.getItemPosition(idx)
+                except RuntimeError:
+                    continue
+                if row >= rows_vis or col >= cols_vis:
+                    continue
+                target_pw = getattr(container, "plot_widget", None)
+                if not widget_alive(target_pw) or target_pw is pw:
+                    continue
+                try:
+                    count = len(getattr(target_pw, "curves", {}) or {})
+                except RuntimeError:
+                    continue
+                _append_target(
+                    page, page_key, title, is_own_page,
+                    row, col, rows_vis, cols_vis, count, target_pw,
+                )
+        return own_targets + other_targets
+
+    def _populate_target_submenu(
+        self, submenu: QMenu, targets: list[_TransferTarget]
+    ) -> dict:
+        """向搬运子菜单填入目标子图动作，返回 ``{action: _TransferTarget}``。
+
+        - 总目标数 ≤ ``_TRANSFER_MENU_FLAT_LIMIT`` 或单页：保持平铺直出并按页分隔；
+        - 多页且总目标数超阈值：当前页置顶平铺，其他页按页折叠成二级子菜单
+          （1×1 单图页直接可点，不再多折一层）。
+        """
+        mapping: dict = {}
+        if not targets:
+            empty_act = submenu.addAction("无其他可见子图")
+            empty_act.setEnabled(False)
+            return mapping
+
+        distinct_pages = {t.page_key for t in targets}
+        should_fold = (
+            len(targets) > _TRANSFER_MENU_FLAT_LIMIT and len(distinct_pages) > 1
+        )
+        if not should_fold:
+            prev_page_key = None
+            for target in targets:
+                if prev_page_key is not None and target.page_key != prev_page_key:
+                    submenu.addSeparator()
+                prev_page_key = target.page_key
+                act = submenu.addAction(target.flat_label)
+                mapping[act] = target
+            return mapping
+
+        own_targets = [t for t in targets if t.is_own_page]
+        other_targets = [t for t in targets if not t.is_own_page]
+        for target in own_targets:
+            act = submenu.addAction(target.flat_label)
+            mapping[act] = target
+        if own_targets and other_targets:
+            submenu.addSeparator()
+
+        grouped: dict[int, list[_TransferTarget]] = {}
+        for target in other_targets:
+            grouped.setdefault(target.page_key, []).append(target)
+
+        add_menu = getattr(submenu, "addMenu", None)
+        for group in grouped.values():
+            if len(group) == 1 or not callable(add_menu):
+                for target in group:
+                    act = submenu.addAction(target.flat_label)
+                    mapping[act] = target
+            else:
+                page_title = group[0].page_title
+                page_menu = add_menu(f"{page_title}（{len(group)} 格）")
+                for target in group:
+                    act = page_menu.addAction(target.place_label)
+                    mapping[act] = target
+        return mapping
+
+    @staticmethod
+    def _resolve_transfer_target(target):
+        """将 ``_TransferTarget``（含惰性空页占位）解析为活的 ``PlotWidget``。"""
+        if not isinstance(target, _TransferTarget):
+            return target
+        if target.plot_widget is not None:
+            return target.plot_widget
+        page = target.page
+        if page is None or getattr(page, "disposed", False):
+            return None
+        ensure = getattr(page, "ensure_matrix", None)
+        if callable(ensure):
+            try:
+                ensure()
+            except RuntimeError:
+                return None
+        container = None
+        container_at = getattr(page, "container_at", None)
+        if callable(container_at):
+            container = container_at(target.row, target.col)
+        if container is None:
+            layout = getattr(page, "plot_layout", None)
+            if layout is not None:
+                try:
+                    item = layout.itemAtPosition(target.row, target.col)
+                    container = item.widget() if item is not None else None
+                except RuntimeError:
+                    container = None
+        return getattr(container, "plot_widget", None) if container is not None else None
+
+    def _transfer_vars_to_plot(
+        self, var_names: list[str], target, *, copy: bool
+    ) -> None:
+        """通过右键菜单将有效曲线移动或复制到目标子图（全样式保真）。"""
+        src_pw = self.plot_widget
+        target_pw = self._resolve_transfer_target(target)
+        if (
+            not widget_alive(src_pw)
+            or not widget_alive(target_pw)
+            or target_pw is src_pw
+        ):
+            return
+        try:
+            src_curves = getattr(src_pw, "curves", {}) or {}
+        except RuntimeError:
+            return
+        names = [n for n in dict.fromkeys(var_names) if n in src_curves]
+        if not names:
+            return
+        style_map = {
+            n: CurveStyleSnapshot.from_curve_info(src_curves[n]) for n in names
+        }
+        main_window = src_pw.window()
+        target_page = getattr(target_pw, "page", None)
+        current_page = getattr(main_window, "_current_page", None)
+        is_active_scene = (
+            target_page is None
+            or current_page is None
+            or target_page is current_page
+        )
+
+        remove_source_cb = None
+        if not copy:
+            def _remove_source(victims: list[str]) -> None:
+                if not widget_alive(src_pw):
+                    return
+                removed = src_pw.remove_variables_from_plot(victims)
+                if removed:
+                    src_pw.curves_changed.emit()
+
+            remove_source_cb = _remove_source
+
+        is_multi = len(names) > 1
+        result = target_pw._transfer_curves(
+            names,
+            style_map=style_map,
+            on_duplicate="skip" if is_multi else ("notify" if copy else "ask"),
+            remove_source_cb=remove_source_cb,
+            quiet=is_multi,
+            batch=is_multi or not is_active_scene,
+            scene=is_active_scene,
+            action_label="复制" if copy else "移动",
+        )
+        if result.added or result.skipped or result.failed:
+            broadcast_transfer(
+                main_window,
+                "copy" if copy else "move",
+                result.added,
+                src_label=target_pw._plot_badge_label_for(src_pw),
+                dst_label=target_pw._plot_badge_label(),
+                skipped=result.skipped,
+                failed=result.failed,
+            )
+
+    def _on_row_context_menu(self, pos):
+        """表格右键单槽（评审 P0-1 合并）：行上=重置组+搬运组+排序组，空白处仅排序组。
+
+        重置组（D8）走共享入口；搬运组（D4）支持有效曲线移动/复制到其他子图；
+        排序组复用 _add_sort_actions。一次 exec，避免双连接导致先后弹两个菜单。
         """
         menu = QMenu(self.var_table)
         row = self.var_table.rowAt(pos.y())
         var_name = None
+        row_is_invalid = False
         if row >= 0:
             item = self.var_table.item(row, 1)
             if item is not None:
                 var_name = item.data(Qt.ItemDataRole.UserRole)
+                row_is_invalid = bool(item.data(Qt.ItemDataRole.UserRole + 1))
         act_name = act_xf = act_all = act_copy = None
+        move_actions: dict = {}
+        copy_actions: dict = {}
+        transfer_names: list[str] = []
         if var_name:
             act_name = menu.addAction("重置显示名")
-            act_xf = menu.addAction("重置变换（factor=1, offset=0）")
+            act_xf = menu.addAction("重置换算")
+            set_tip = getattr(act_xf, "setToolTip", None)
+            if callable(set_tip):
+                set_tip("恢复 Factor=1、Offset=0")
             act_all = menu.addAction("重置该行全部")
             # R6：内部名只进剪贴板，不在界面展示（需求 9.1）
             act_copy = menu.addAction("复制内部变量名")
             menu.addSeparator()
+            # D4：仅有效曲线行提供移动/复制到子图（占位行不参与搬运）
+            curves = getattr(self.plot_widget, "curves", {}) or {}
+            if not row_is_invalid and var_name in curves:
+                selected_valid = self._selected_valid_var_names_ordered()
+                if var_name in selected_valid and len(selected_valid) > 1:
+                    transfer_names = selected_valid
+                else:
+                    transfer_names = [var_name]
+                add_menu = getattr(menu, "addMenu", None)
+                if callable(add_menu):
+                    targets = self._list_transfer_targets()
+                    suffix = (
+                        f"（{len(transfer_names)} 条）"
+                        if len(transfer_names) > 1
+                        else ""
+                    )
+                    move_menu = add_menu(f"移动到子图{suffix}")
+                    copy_menu = add_menu(f"复制到子图{suffix}")
+                    move_actions = self._populate_target_submenu(move_menu, targets)
+                    copy_actions = self._populate_target_submenu(copy_menu, targets)
+                    menu.addSeparator()
         self._add_sort_actions(menu)
         self._update_sort_menu_actions(menu)
         chosen = menu.exec(self.var_table.viewport().mapToGlobal(pos))
         menu.deleteLater()
+        if chosen in move_actions:
+            self._transfer_vars_to_plot(
+                transfer_names, move_actions[chosen], copy=False
+            )
+            return
+        if chosen in copy_actions:
+            self._transfer_vars_to_plot(
+                transfer_names, copy_actions[chosen], copy=True
+            )
+            return
         if var_name is None:
             return
         if chosen is act_name:
@@ -1860,7 +2368,7 @@ class PlotVariableEditorDialog(QDialog):
         )
 
     def _reset_transform(self, var_name: str) -> None:
-        """右键「重置变换」：factor=1 / offset=0 并入撤销栈。"""
+        """右键「重置换算」：factor=1 / offset=0 并入撤销栈。"""
         from src.ui.undo_commands import CurveDisplayCommand, push_undo_command
 
         pw = self.plot_widget
@@ -2399,42 +2907,166 @@ class PlotVariableEditorDialog(QDialog):
                         ),
                     )
 
-    def dragEnterEvent(self, event):
-        """拖拽进入事件"""
-        if event.mimeData().hasText():
-            var_names = self.plot_widget._extract_var_names_from_text(
-                event.mimeData().text()
+    def _selected_valid_var_names_ordered(self) -> list[str]:
+        """按表格行序返回当前选中的有效曲线名（排除失效占位与已移除项）。"""
+        pw = self.plot_widget
+        try:
+            curves = getattr(pw, "curves", {}) or {}
+        except RuntimeError:
+            return []
+        selected_rows = sorted({item.row() for item in self.var_table.selectedItems()})
+        names: list[str] = []
+        seen: set[str] = set()
+        for row in selected_rows:
+            item = self.var_table.item(row, 1)
+            if item is None or item.data(Qt.ItemDataRole.UserRole + 1):
+                continue
+            name = item.data(Qt.ItemDataRole.UserRole)
+            if name and name in curves and name not in seen:
+                names.append(name)
+                seen.add(name)
+        return names
+
+    def _collect_drag_var_names(self, anchor_row: int) -> tuple[list[str], bool]:
+        """解析从 ``anchor_row`` 发起拖出的曲线列表与批量标记。
+
+        - 占位行或不在 ``curves`` 中的行返回 ``([], False)``；
+        - 锚点行在多选有效曲线内 → 整批拖出（``batch=True``）；
+        - 否则仅拖出锚点单行（``batch=False``）。
+        """
+        if anchor_row < 0 or anchor_row >= self.var_table.rowCount():
+            return ([], False)
+        item = self.var_table.item(anchor_row, 1)
+        if item is None or item.data(Qt.ItemDataRole.UserRole + 1):
+            return ([], False)
+        anchor_name = item.data(Qt.ItemDataRole.UserRole)
+        pw = self.plot_widget
+        try:
+            curves = getattr(pw, "curves", {}) or {}
+        except RuntimeError:
+            return ([], False)
+        if not anchor_name or anchor_name not in curves:
+            return ([], False)
+        selected = self._selected_valid_var_names_ordered()
+        if anchor_name in selected and len(selected) > 1:
+            return (selected, True)
+        return ([anchor_name], False)
+
+    def _start_row_drag(self, anchor_row: int) -> None:
+        """从表格变量名列发起跨图拖拽（默认移动，Alt 复制）。"""
+        names, batch = self._collect_drag_var_names(anchor_row)
+        if not names:
+            return
+        pw = self.plot_widget
+        drag = QDrag(self.var_table)
+        drag.setMimeData(build_legend_var_mimedata(names, pw))
+        loader = getattr(getattr(pw, "plot_context", None), "loader", None)
+        index = load_source_index(loader) if loader is not None else {}
+        pixmap = build_drag_pixmap(
+            [
+                DragItem(
+                    bare_name(name, loader),
+                    getattr(pw.curves.get(name), "color", None),
+                    detail=source_short_label(loader, name, index) or None,
+                )
+                for name in names
+            ],
+            self.var_table.font(),
+            hint=transfer_hint(),
+        )
+        if pixmap:
+            drag.setPixmap(pixmap)
+            drag.setHotSpot(drag_hotspot())
+        set_active_legend_drag(pw, names, batch=batch, origin="editor")
+        try:
+            drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction)
+        finally:
+            clear_active_legend_drag()
+            try:
+                drag.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _handle_drag_hover(self, event) -> None:
+        """统一处理 dragEnterEvent / dragMoveEvent（Legend / Shelf / 纯文本）。"""
+        mime = event.mimeData()
+        if mime.hasFormat(LEGEND_MIME_FORMAT):
+            source = get_active_legend_drag_source(mime)
+            if source is self.plot_widget:
+                self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+                event.ignore()
+                return
+            var_names = parse_var_names_from_mimedata(mime)
+            text = (
+                "释放以复制"
+                if is_copy_modifier(event.keyboardModifiers())
+                else "释放以移动"
             )
+            self.plot_widget._notify_drag_indicator(
+                var_names, hide=False, source_widget=self, indicator_text=text
+            )
+            event.acceptProposedAction()
+            return
+        if mime.hasFormat(SHELF_MIME_FORMAT):
+            var_names = parse_var_names_from_mimedata(mime)
+            text = (
+                "释放以复制"
+                if is_copy_modifier(event.keyboardModifiers())
+                else "释放以移动"
+            )
+            self.plot_widget._notify_drag_indicator(
+                var_names, hide=False, source_widget=self, indicator_text=text
+            )
+            event.acceptProposedAction()
+            return
+        if mime.hasText():
+            var_names = self.plot_widget._extract_var_names_from_text(mime.text())
             self.plot_widget._notify_drag_indicator(
                 var_names, hide=False, source_widget=self, indicator_text="释放以添加"
             )
             event.acceptProposedAction()
-        else:
-            self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
-            event.ignore()
+            return
+        self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+        event.ignore()
+
+    def dragEnterEvent(self, event):
+        """拖拽进入事件"""
+        self._handle_drag_hover(event)
 
     def dragMoveEvent(self, event):
         """拖拽移动事件"""
-        if event.mimeData().hasText():
-            var_names = self.plot_widget._extract_var_names_from_text(
-                event.mimeData().text()
-            )
-            self.plot_widget._notify_drag_indicator(
-                var_names, hide=False, source_widget=self, indicator_text="释放以添加"
-            )
-            event.acceptProposedAction()
-        else:
-            self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
-            event.ignore()
+        self._handle_drag_hover(event)
 
     def dragLeaveEvent(self, event):
         self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
         event.accept()
 
     def dropEvent(self, event):
-        """拖拽放下事件，支持单个或多个变量同时拖入"""
-        if event.mimeData().hasText():
-            var_names = parse_var_names_from_mimedata(event.mimeData())
+        """拖拽放下事件：支持 Legend / 暂存区搬运及变量列表纯文本添加。"""
+        mime = event.mimeData()
+        if mime.hasFormat(LEGEND_MIME_FORMAT):
+            source = get_active_legend_drag_source(mime)
+            if source is self.plot_widget:
+                self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+                event.ignore()
+                return
+            var_names = parse_var_names_from_mimedata(mime)
+            if not var_names:
+                event.ignore()
+            else:
+                self.plot_widget._handle_legend_drop(event, var_names)
+                event.acceptProposedAction()
+            self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+            return
+
+        if mime.hasFormat(SHELF_MIME_FORMAT):
+            var_names = parse_var_names_from_mimedata(mime)
+            self.plot_widget._handle_shelf_drop(event, var_names)
+            self.plot_widget._notify_drag_indicator(hide=True, source_widget=self)
+            return
+
+        if mime.hasText():
+            var_names = parse_var_names_from_mimedata(mime)
             from src.ui.undo_commands import (
                 CurveAddCommand,
                 push_asset_command,

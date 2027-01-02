@@ -127,9 +127,10 @@ def set_active_legend_drag(
     与单变量 legend 拖拽（ask/notify 确认窗）区分。不能用变量个数推断
     —— 批量选择集可能只有 1 条。
 
-    ``origin`` 标记拖拽起点：``"legend"``（默认）或 ``"curve"``（从绘图区
-    曲线本体长按抬起）。曲线来源即使只拖 1 条也必须走 skip + quiet，
-    因此 drop 路由看 origin 而不是 batch。
+    ``origin`` 标记拖拽起点：``"legend"``（默认）、``"curve"``（从绘图区
+    曲线本体长按抬起）或 ``"editor"``（从绘图变量编辑器表格行拖出）。
+    曲线来源即使只拖 1 条也必须走 skip + quiet，因此 drop 路由看 origin
+    而不是 batch。
     """
     _active_legend_drag.clear()
     _active_legend_drag["source"] = source_plot
@@ -139,7 +140,7 @@ def set_active_legend_drag(
 
 
 def active_legend_drag_origin() -> str:
-    """当前拖拽起点来源（"legend" / "curve"）；无拖拽返回空串。"""
+    """当前拖拽起点来源（"legend" / "curve" / "editor"）；无拖拽返回空串。"""
     return str(_active_legend_drag.get("origin") or "")
 
 
