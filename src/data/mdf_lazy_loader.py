@@ -56,6 +56,7 @@ _STRING_DT_MDF4 = frozenset({6, 7, 8, 9, 10, 11, 12, 17})
 class MDFLazyLoader:
 
     LOADER_TYPE = "mdf"
+    IS_LAZY = True
 
     MAX_CACHE_SIZE = 256
     # 信号缓存字节预算。单条就是整通道数组：776 MB 级 .mf4 的单通道可达数十至上百

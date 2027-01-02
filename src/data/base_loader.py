@@ -22,6 +22,7 @@ class BaseDataLoader:
     """
 
     LOADER_TYPE = "base"
+    IS_LAZY = False
 
     # 公共的脏数据清单（CSV 读取时作为 na_values 传入；
     # Excel 场景仅用于日志标记，openpyxl 读取的是原生类型）

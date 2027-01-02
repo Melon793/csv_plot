@@ -390,6 +390,7 @@ class BLFLazyLoader:
     """BLF + CAN 数据库的惰性数据源（与 MDFLazyLoader 同名同义的契约）。"""
 
     LOADER_TYPE = "blf"
+    IS_LAZY = True
     # 组语义的说明性标记：BLF 的组 = 一条报文（同通道同 ID），非 MDF 的 channel group
     GROUP_MODE = "can_message"
 

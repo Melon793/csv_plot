@@ -5,6 +5,7 @@ import os
 import gc
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 import pandas as pd
@@ -145,6 +146,102 @@ def _build_encoding_chain(raw_sample: bytes, detected: str | None) -> list[str]:
     else:
         head = [det]
     return list(dict.fromkeys([*head, *ENCODING_FALLBACKS]))
+
+
+@dataclass(frozen=True)
+class SchemaProbe:
+    """CSV 头部 + 样本探测结果（`probe_csv_schema` 产物）。
+
+    仅读文件头与前 `max_rows_infer`（默认 200）行样本，不读整表；
+    供 `FastDataLoader` 与 `ColbinConverter` 共享，确保解析语义单一真源。
+    """
+
+    var_names: list[str]
+    units: dict[str, str]
+    encoding_used: str
+    has_unit: bool
+    fffd_unit_fixes: int
+    dtype_map: dict[str, str]
+    parse_dates: list[str]
+    date_formats: dict[str, str]
+
+
+def probe_csv_schema(
+    path: str,
+    *,
+    desc_rows: int = 0,
+    sep: str = ",",
+    has_unit: bool = True,
+    encoding: str | None = None,
+    max_rows_infer: int = 200,
+    usecols: list[str] | None = None,
+    _on_header_loaded: Callable[[], None] | None = None,
+) -> SchemaProbe:
+    """读取 CSV 文件头 + 样本行，推断 schema（自 FastDataLoader.__init__ 抽出，行为不变）。
+
+    步骤与原 `__init__` 完全一致：
+    1. `_load_header_units` 读头部（表头/单位/编码检测/源头乱码修复）；
+    2. 按 `max_rows_infer` 行样本 `pd.read_csv`（`on_bad_lines="skip"` 与正式读取同口径）；
+    3. `_infer_schema` 产出 `dtype_map` / `parse_dates` / `date_formats`。
+
+    Args:
+        path: CSV 文件路径
+        desc_rows: 表头前的描述行数量
+        sep: 分隔符
+        has_unit: 是否包含单位行
+        encoding: 预检测编码；None 时内部自动检测（回退链兜底）
+        max_rows_infer: 样本行数上限
+        usecols: 要读取的列名列表（与 FastDataLoader 同语义）
+        _on_header_loaded: 表头读取完成后的可选钩子（供 FastDataLoader 保持阶段计时与进度上报时序）
+
+    Returns:
+        SchemaProbe: 八字段探测结果
+    """
+    (
+        var_names,
+        units,
+        encoding_used,
+        actual_has_unit,
+        fffd_unit_fixes,
+    ) = FastDataLoader._load_header_units(
+        path,
+        desc_rows=desc_rows,
+        usecols=usecols,
+        sep=sep,
+        has_unit=has_unit,
+        encoding=encoding,
+    )
+    if _on_header_loaded is not None:
+        _on_header_loaded()
+
+    sample = pd.read_csv(
+        path,
+        skiprows=(2 + desc_rows) if actual_has_unit else (1 + desc_rows),
+        nrows=max_rows_infer,
+        names=var_names,
+        encoding=encoding_used,
+        usecols=usecols,
+        low_memory=False,
+        sep=sep,
+        na_values=BaseDataLoader._NA_VALUES,
+        keep_default_na=True,
+        # 与 _read_chunks 同口径：坏行跳过而不是整次加载失败。正式读取本来就
+        # 会跳过它们，样本这里卡住只会让文件「打不开」而非「少一行」
+        on_bad_lines="skip",
+    )
+
+    dtype_map, parse_dates, date_formats, _ = FastDataLoader._infer_schema(sample)
+    del sample
+    return SchemaProbe(
+        var_names=var_names,
+        units=units,
+        encoding_used=encoding_used,
+        has_unit=actual_has_unit,
+        fffd_unit_fixes=fffd_unit_fixes,
+        dtype_map=dtype_map,
+        parse_dates=parse_dates,
+        date_formats=date_formats,
+    )
 
 
 class DataLoadThread(QThread):
@@ -620,47 +717,31 @@ class FastDataLoader(BaseDataLoader):
         self.has_unit = has_unit
         self._allow_gc = allow_gc
 
-        (
-            self._var_names, self._units, self.encoding_used, self.has_unit,
-            self.fffd_unit_fixes,
-        ) = self._load_header_units(
+        def _after_header() -> None:
+            _perf_mark("表头/单位")
+            if self._progress_cb:
+                self._progress_cb(5)
+
+        probe = probe_csv_schema(
             self._path,
             desc_rows=self.desc_rows,
-            usecols=self.usecols,
             sep=self.sep,
             has_unit=self.has_unit,
             encoding=encoding,
-        )
-        _perf_mark("表头/单位")
-
-        if self._progress_cb:
-            self._progress_cb(5)
-
-        # 推断 dtype
-        sample = pd.read_csv(
-            self._path,
-            skiprows=(2 + self.desc_rows) if self.has_unit else (1 + self.desc_rows),
-            nrows=self.max_rows_infer,
-            names=self._var_names,
-            encoding=self.encoding_used,
+            max_rows_infer=self.max_rows_infer,
             usecols=self.usecols,
-            low_memory=False,
-            sep=self.sep,
-            na_values=self._NA_VALUES,
-            keep_default_na=True,
-            # 与 _read_chunks 同口径：坏行跳过而不是整次加载失败。正式读取本来就
-            # 会跳过它们，样本这里卡住只会让文件「打不开」而非「少一行」
-            on_bad_lines="skip",
+            _on_header_loaded=_after_header,
         )
-
-        # 推断schema（包含时间格式）
-        dtype_map, parse_dates, date_formats, _ = self._infer_schema(
-            sample
-        )
-        self.date_formats = date_formats
+        self._var_names = probe.var_names
+        self._units = probe.units
+        self.encoding_used = probe.encoding_used
+        self.has_unit = probe.has_unit
+        self.fffd_unit_fixes = probe.fffd_unit_fixes
+        self.date_formats = probe.date_formats
+        dtype_map = probe.dtype_map
+        parse_dates = probe.parse_dates
         _perf_mark("采样读取+schema 推断")
 
-        del sample
         if self._allow_gc:
             gc.collect()
         if self._progress_cb:
@@ -709,7 +790,7 @@ class FastDataLoader(BaseDataLoader):
         sep: str = ",",
         has_unit: bool = True,
         encoding: str | None = None,
-    ) -> tuple[list[str], dict[str, str], str, bool]:
+    ) -> tuple[list[str], dict[str, str], str, bool, int]:
         """加载CSV文件的表头和单位信息
 
         根据传入编码或自动检测编码读取文件头部，提取变量名和单位信息。
