@@ -19,7 +19,6 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -27,6 +26,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from src.ui import theme
 
 BORDER_COLOR = "#DFE3E8"
 RADIUS = 10.0
@@ -102,12 +103,11 @@ class Popover(QDialog):
                 subtitle.show()
             self._layout.addWidget(self._title_row)
         self._scroll = QScrollArea(self)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self._scroll.viewport().setAutoFillBackground(False)
+        theme.apply_transparent_scroll_area(self._scroll, light_surface=True)
         self._scroll.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
@@ -118,10 +118,10 @@ class Popover(QDialog):
     # -- 内容 -----------------------------------------------------------
     def set_content(self, widget: QWidget) -> None:
         widget.setParent(self._scroll.viewport())
-        self._scroll.setWidget(widget)
-        # QScrollArea.setWidget 会强制 autoFillBackground=True，mac 上这会把
-        # 内容区刷成窗口灰 #ECECEC；浮层壳本身已画白底，这里必须关掉。
-        widget.setAutoFillBackground(False)
+        # 浮层壳自绘白底：挂载后再关三层 autoFillBackground 并钉浅色 Base/Window。
+        theme.set_transparent_scroll_widget(
+            self._scroll, widget, light_surface=True
+        )
         widget.installEventFilter(self)
         self._scroll.viewport().installEventFilter(self)
         self.content = widget

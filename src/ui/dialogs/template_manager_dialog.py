@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QMessageBox,
     QFileDialog,
-    QFrame,
     QScrollArea,
     QSplitter,
     QWidget,
@@ -146,20 +145,20 @@ class TemplateManagerDialog(QDialog):
         # 详情面板：内容无关的稳定 sizeHint + 滚动区，长文不挤压表格
         self._details_scroll = _DetailsScrollArea(self._details_panel_height())
         self._details_scroll.setWidgetResizable(True)
-        self._details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._details_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
         self._details_scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
-        self._details_scroll.setStyleSheet(theme.transparent_scroll_style())
         self._details_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._details_scroll.setMinimumHeight(_DETAILS_MIN_HEIGHT)
 
         details_content = QWidget()
         details_layout = QVBoxLayout(details_content)
-        details_layout.setContentsMargins(0, 0, 0, 0)
+        # 右侧预留 16px（对齐 macOS 实测 PM_ScrollBarExtent）：避免 Overlay 滚动条
+        # 悬停加粗时轻擦末尾字符，非 Overlay 平台也留出呼吸间隙。
+        details_layout.setContentsMargins(0, 0, 16, 0)
         details_layout.setSpacing(0)
         self._details_label = QLabel("选中: -")
         self._details_label.setWordWrap(True)
@@ -167,11 +166,8 @@ class TemplateManagerDialog(QDialog):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
         details_layout.addWidget(self._details_label)
-        self._details_scroll.setWidget(details_content)
-        # setWidget 会把内容控件强制改成 autoFillBackground=True，macOS 上
-        # 会刷成窗口灰；和视口一起关掉，让透明样式表下的底色透出来。
-        self._details_scroll.viewport().setAutoFillBackground(False)
-        details_content.setAutoFillBackground(False)
+        # 原生 QDialog 跟随系统深浅色，保持 light_surface=False。
+        theme.set_transparent_scroll_widget(self._details_scroll, details_content)
         self._splitter.addWidget(self._details_scroll)
         self._splitter.setStretchFactor(0, 1)
         self._splitter.setStretchFactor(1, 0)

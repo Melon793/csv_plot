@@ -10,8 +10,11 @@ from __future__ import annotations
 import pytest
 
 from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QToolButton
+
+from src.ui import theme
 
 from src.ui.widgets.plot_tabs import (
     LAST_PAGE_CLOSE_HINT,
@@ -819,10 +822,81 @@ def test_dir_popup_background_is_white_not_gray(tabs, qtbot, qapp):
     _add_pages(tabs, 2)
     popup = _open_dir_popup(tabs, qtbot, qapp)
     assert "background: #ffffff" in popup.styleSheet()
-    assert "QScrollArea { background: transparent" in popup.styleSheet()
+    assert "QScrollArea" not in popup.styleSheet()
+    assert popup._scroll.styleSheet() == ""
+    assert popup._scroll.frameShape() == QFrame.Shape.NoFrame
+    assert not popup._scroll.autoFillBackground()
     assert not popup._scroll.viewport().autoFillBackground()
     assert not popup._rows_host.autoFillBackground()
+    assert popup._scroll.palette().color(QPalette.ColorRole.Base) == QColor(theme.BG)
     popup.hide()
+
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_dir_popup_overflow_reserves_margin_and_avoids_close_overlap(
+    tabs, qtbot, qapp, monkeypatch, transient
+):
+    """溢出态下为垂直滚动条预留右缘，真实可见关闭按钮 × 不被覆盖且不溢出浮层右缘。"""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QProxyStyle, QStyle
+
+    class _PopupScrollStyle(QProxyStyle):
+        def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802, N803
+            if hint == QStyle.StyleHint.SH_ScrollBar_Transient:
+                return int(transient)
+            return super().styleHint(hint, option, widget, returnData)
+
+        def pixelMetric(self, metric, option=None, widget=None):  # noqa: N802
+            if metric == QStyle.PixelMetric.PM_ScrollBarExtent:
+                return 16
+            return super().pixelMetric(metric, option, widget)
+
+    _add_pages(tabs, MAX_PAGES)
+    # 模拟矮屏幕可用区，稳定触发纵向溢出（同时覆盖 Overlay 与非 Overlay）
+    screen = QApplication.primaryScreen()
+    monkeypatch.setattr(screen, "availableGeometry", lambda: QRect(0, 0, 1280, 260))
+
+    proxy = _PopupScrollStyle()
+    popup = tabs._ensure_dir_popup() if hasattr(tabs, "_ensure_dir_popup") else None
+    if popup is None:
+        popup = _open_dir_popup(tabs, qtbot, qapp)
+        popup.hide()
+    popup.setStyle(proxy)
+    popup._scroll.setStyle(proxy)
+    popup = _open_dir_popup(tabs, qtbot, qapp)
+    qapp.processEvents()
+    try:
+        bar = popup._scroll.verticalScrollBar()
+        assert bar.maximum() > 0, "未能触发页目录纵向溢出"
+        right_margin = popup._rows_layout.contentsMargins().right()
+        row = _dir_rows(popup)[0]
+        # × 默认仅 hover 显示；必须显式显示并激活布局，否则 pos() 恒为 (0, 0)
+        row._close.setVisible(True)
+        row.layout().activate()
+        qapp.processEvents()
+        assert row._close.isVisible()
+        assert row._close.x() > 0, "关闭按钮仍停留在 (0, 0) 未参与布局"
+
+        close_right = row._close.mapTo(popup, QPoint(row._close.width(), 0)).x()
+        assert close_right <= popup.width(), "关闭按钮溢出浮层右缘"
+        if transient:
+            assert right_margin >= 16, f"Overlay 模式下右边距不足：{right_margin}"
+            vp = popup._scroll.viewport()
+            vp_right = vp.mapTo(popup, QPoint(vp.width(), 0)).x()
+            assert close_right <= vp_right - 16, (
+                f"Overlay 模式下关闭按钮 × 与滚动条重叠：close_right={close_right} > {vp_right - 16}"
+            )
+        else:
+            assert right_margin > 0
+            assert bar.isVisible()
+            bar_left = bar.mapTo(popup, QPoint(0, 0)).x()
+            assert close_right <= bar_left, (
+                f"关闭按钮 × 与垂直滚动条重叠：close_right={close_right} > bar_left={bar_left}"
+            )
+    finally:
+        popup.hide()
+        popup._scroll.setStyle(None)
+        popup.setStyle(None)
 
 
 # ----------------------------------------------------------------------

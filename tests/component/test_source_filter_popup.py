@@ -343,11 +343,11 @@ def test_no_match_keeps_search_field_natural_height(popup):
 
 
 def test_scrollbar_is_self_drawn_with_content_gap(popup):
-    """滚动条自绘细条（无原生黑框/箭头），内容右缘与滚动条留出间距。
+    """滚动条自绘细条（无箭头），内容右缘与滚动条留出间距。
 
-    无框 Popup 里原生滚动条会退化成 1px 黑框 + 两端小钩；且计数值
-    紧贴滚动条。QSS 接管后：宽不超过 12px、箭头行高归零、列表 body
-    右内边距 8px。
+    保留自绘细条以匹配本浮层内部的自绘扁平控件语言（自绘勾选框/开关/
+    幽灵按钮）；计数值右缘另留 8px 内边距避免贴条。QSS 接管后：
+    宽不超过 12px、箭头行高归零、列表 body 右内边距 8px。
     """
 
     widget, _state = popup

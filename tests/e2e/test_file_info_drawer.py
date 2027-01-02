@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPalette
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QScrollArea, QToolButton, QWidget
+
+from src.ui import theme
 
 from src.core.config import STATUS_DRAWER_EDGE_MARGIN, STATUS_DRAWER_WIDTH
 from src.data.file_info import KEY_FILE_NAME, KEY_FOLDER
@@ -380,19 +382,80 @@ def test_footer_states_how_to_close_and_get_full_values(loaded_window, qapp):
 
 
 def test_body_scroll_does_not_paint_its_own_background(loaded_window, qapp):
-    """主体滚动区必须透底：cocoa 真机上它自己铺一层窗口灰，实测同一扇抽屉
-    "页脚 #FFFFFF、主体 #ECECEC"。offscreen/Fusion 复现不出来（所以这条在
-    CI 上只是防拆钉），但样式串就是那台机器上唯一压得住灰的写法。
-    """
-    from PySide6.QtWidgets import QScrollArea
-
+    """主体滚动区透底且保留平台原生滚动条：无 QSS、三层关 autoFillBackground、钉浅色 Base。"""
     drawer = _open(loaded_window, qapp)
-    scroll = next(s for s in drawer.findChildren(QScrollArea) if "transparent" in s.styleSheet())
+    scrolls = drawer.findChildren(QScrollArea)
+    assert scrolls, "未找到主体滚动区"
+    scroll = scrolls[0]
 
-    sheet = scroll.styleSheet()
-    assert "QScrollArea { background: transparent" in sheet
-    # 视口是滚动区的直接子 QWidget，漏掉这条链就只透边框、内容照旧铺灰
-    assert "QScrollArea > QWidget > QWidget { background: transparent; }" in sheet
+    assert scroll.styleSheet() == ""
+    assert scroll.frameShape() == QFrame.Shape.NoFrame
+    assert scroll.autoFillBackground() is False
+    assert scroll.viewport().autoFillBackground() is False
+    assert scroll.widget().autoFillBackground() is False
+    assert scroll.palette().color(QPalette.ColorRole.Base) == QColor(theme.BG)
+
+    # 动态替换 widget 后，setWidget() 内部重置的 autoFillBackground 必须重新关闭
+    replacement = QWidget()
+    scroll.setWidget(replacement)
+    assert replacement.autoFillBackground() is False
+
+
+def test_body_scroll_overflow_reserves_right_margin_and_stays_white(loaded_window, qapp):
+    """矮窗口溢出时：白底不回灰，且行尾动作按钮不与垂直滚动条重叠。"""
+    loaded_window.resize(loaded_window.width(), 240)
+    qapp.processEvents()
+    drawer = _open(loaded_window, qapp)
+    scroll = drawer.findChildren(QScrollArea)[0]
+    bar = scroll.verticalScrollBar()
+    if bar.maximum() <= 0:
+        # 若测试窗口高度仍足以容纳所有行，直接压缩抽屉高度模拟矮窗口溢出
+        drawer.setFixedHeight(110)
+        qapp.processEvents()
+    assert bar.maximum() > 0, "未能构造出抽屉纵向溢出态"
+
+    right_margin = scroll.widget().layout().contentsMargins().right()
+    assert right_margin > 0, "溢出态未预留右侧边距"
+
+    buttons = [b for b in scroll.widget().findChildren(QPushButton) if b.isVisible()]
+    assert buttons, "未找到可见的行尾动作按钮"
+    max_btn_right = max(b.mapTo(drawer, QPoint(b.width(), 0)).x() for b in buttons)
+    from PySide6.QtWidgets import QStyle
+
+    transient = bool(
+        scroll.style().styleHint(QStyle.StyleHint.SH_ScrollBar_Transient, None, bar)
+    )
+    extent = max(
+        12,
+        scroll.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, bar),
+    )
+    if transient:
+        vp_right = scroll.viewport().mapTo(
+            drawer, QPoint(scroll.viewport().width(), 0)
+        ).x()
+        assert max_btn_right <= vp_right - extent, (
+            f"Overlay 模式下行尾按钮被滚动条遮挡：btn_right={max_btn_right} > {vp_right - extent}"
+        )
+    else:
+        assert bar.isVisible(), "非 Overlay 溢出态垂直滚动条未显示"
+        bar_left = bar.mapTo(drawer, QPoint(0, 0)).x()
+        assert max_btn_right <= bar_left, (
+            f"行尾按钮与垂直滚动条重叠：btn_right={max_btn_right} > bar_left={bar_left}"
+        )
+
+    img = drawer.grab().toImage()
+    dpr = img.devicePixelRatio()
+    vp = scroll.viewport()
+    tl = vp.mapTo(drawer, QPoint(0, 0))
+    colors: dict[str, int] = {}
+    step = max(1, int(2 * dpr))
+    for y in range(int(tl.y() * dpr), int((tl.y() + vp.height()) * dpr), step):
+        for x in range(int(tl.x() * dpr), int((tl.x() + vp.width()) * dpr), step):
+            if 0 <= x < img.width() and 0 <= y < img.height():
+                c = img.pixelColor(x, y).name().lower()
+                colors[c] = colors.get(c, 0) + 1
+    dominant = max(colors, key=colors.get)
+    assert dominant == theme.BG.lower(), f"抽屉视口主底色不是白色：{dominant} ({colors})"
 
 
 def test_action_buttons_are_platform_native(loaded_window, qapp):

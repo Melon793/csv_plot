@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QSplitter
+from PySide6.QtWidgets import QFrame, QSplitter
 
 from src.core.plot_config import (
     PlotConfig,
@@ -21,7 +21,6 @@ from src.core.plot_config import (
     PlotSessionConfig,
 )
 from src.core.template_manager import TemplateManager
-from src.ui import theme
 from src.ui.dialogs.template_manager_dialog import TemplateManagerDialog
 from tests.fixtures.waits import settle
 
@@ -475,12 +474,75 @@ def test_details_scroll_style_preserves_transparency(store, qapp):
         dlg.show()
         _settle(qapp)
         scroll = dlg._details_scroll
-        assert scroll.styleSheet() == theme.transparent_scroll_style()
+        assert dlg.styleSheet() == ""
+        assert scroll.styleSheet() == ""
+        assert scroll.frameShape() == QFrame.Shape.NoFrame
+        assert scroll.autoFillBackground() is False
         assert scroll.viewport().autoFillBackground() is False
         assert scroll.widget().autoFillBackground() is False
+        assert scroll.widget().layout().contentsMargins().right() >= 16
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+def test_details_scrollbar_has_no_classic_black_outline(store, qapp):
+    """溢出态顶层截图采样滚动条区域：确保不再退化为 QCommonStyle 纯黑框线。
+
+    显式固定浅色 palette 避免系统深色模式下深灰滑块触发误报；像素采样主要
+    在 macOS ``cocoa`` 生效（``offscreen``/Fusion 不复现 QMacStyle 退化）。
+    """
+    from PySide6.QtGui import QColor, QPalette
+
+    store.save("many-pages", page_count=30, description="多行详情\n" * 20)
+    dlg = store.open_dialog()
+    light = QPalette()
+    light.setColor(QPalette.ColorRole.Window, QColor("#ECECEC"))
+    light.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+    light.setColor(QPalette.ColorRole.WindowText, QColor("#1F2329"))
+    light.setColor(QPalette.ColorRole.Text, QColor("#1F2329"))
+    dlg.setPalette(light)
+    try:
+        dlg.resize(800, 420)
+        dlg.show()
+        dlg._table.selectRow(0)
+        _settle(qapp)
+        assert dlg.styleSheet() == ""
+        assert dlg._details_scroll.styleSheet() == ""
+        bar = dlg._details_scroll.verticalScrollBar()
+        assert bar.maximum() > 0
+        img = dlg.grab().toImage()
+        dpr = img.devicePixelRatio()
+        tl = bar.mapTo(dlg, QPoint(0, 0))
+        dark = 0
+        for y in range(int(tl.y() * dpr), int((tl.y() + bar.height()) * dpr)):
+            for x in range(int(tl.x() * dpr), int((tl.x() + bar.width()) * dpr)):
+                if 0 <= x < img.width() and 0 <= y < img.height():
+                    if img.pixelColor(x, y).lightness() < 15:
+                        dark += 1
+        assert dark == 0, f"滚动条区域出现纯黑框线像素（{dark} px）"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_details_scroll_keeps_dark_palette(store, qapp):
+    """TemplateManagerDialog 是原生对话框，light_surface=False 不得把深色 Base 改白。"""
+    from PySide6.QtGui import QColor, QPalette
+
+    store.save("one-page", page_count=1)
+    orig_pal = QPalette(qapp.palette())
+    dark = QPalette(orig_pal)
+    dark.setColor(QPalette.ColorRole.Base, QColor("#1E1E1E"))
+    dark.setColor(QPalette.ColorRole.Window, QColor("#2B2B2B"))
+    qapp.setPalette(dark)
+    dlg = store.open_dialog()
+    try:
+        assert dlg._details_scroll.palette().color(QPalette.ColorRole.Base) == QColor("#1E1E1E")
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.setPalette(orig_pal)
 
 
 def test_initial_split_sizes_skips_retry_while_hidden(store, monkeypatch):

@@ -35,7 +35,8 @@ from __future__ import annotations
 import colorsys
 import sys
 
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QFrame, QScrollArea, QWidget
 
 # === 强调色（accent） ===
 # 全 app 只有一个蓝色源头：全平台固定品牌蓝。历史曾 Windows 跟随系统强调色
@@ -296,21 +297,68 @@ def panel_style(selector: str) -> str:
     )
 
 
-def transparent_scroll_style() -> str:
-    """让滚动区把面板底色透出来。
+def _pin_light_surface_palette(widget: QWidget) -> None:
+    """将控件的浅底背景与前景色成对钉住，防止暗色 palette 导致白底白字或滚动条隐形。"""
+    pal = QPalette(widget.palette())
+    light = QColor(BG)
+    ink = QColor(TEXT_PRIMARY)
+    muted = QColor(TEXT_MUTED)
+    pal.setColor(QPalette.ColorRole.Base, light)
+    pal.setColor(QPalette.ColorRole.Window, light)
+    for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+        pal.setColor(group, QPalette.ColorRole.Text, ink)
+        pal.setColor(group, QPalette.ColorRole.WindowText, ink)
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, muted)
+    pal.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, muted)
+    pal.setColor(QPalette.ColorRole.PlaceholderText, muted)
+    widget.setPalette(pal)
 
-    cocoa 真机上 QScrollArea 的视口会自己填 #ECECEC（窗口灰），而它父级的白底
-    只在没被盖住的地方露出来 —— 实测同一扇抽屉里"页脚白、主体灰"（主体中
-    #ECECEC / 页脚 #FFFFFF）。给视口刷白（``background-color`` 或 palette）都
-    压不住，只有把整条链设成 transparent 让父级白底透上来才干净。
 
-    必须写成 ``QScrollArea > QWidget > QWidget``：Qt 样式表里视口是滚动区的
-    直接子 QWidget，只写前者只会命中滚动区自己的边框。
+def apply_transparent_scroll_area(
+    scroll: QScrollArea, *, light_surface: bool = False
+) -> None:
+    """让 QScrollArea 透出父级底色，同时保留平台原生滚动条。
+
+    不用 QSS 的原因：
+    1) ``QScrollArea > QWidget > QWidget`` 会误命中 ``qt_scrollarea_vcontainer``
+       和 ``qt_scrollarea_hcontainer`` 内的 ``QScrollBar``，令 macOS 滚动条退化
+       为 1px 黑框 + 复古箭头；
+    2) ``QScrollArea { background: transparent; }`` 会让 ``QMacStyle`` 误判暗
+       背景，把原生滚动条画成几乎隐形的空心白胶囊。
+
+    ``QScrollArea.setWidget()`` 内部会把内容控件的 ``autoFillBackground`` 重置
+    为 ``True``，因此须在 ``setWidget()`` 之后调用，或改用
+    :func:`set_transparent_scroll_widget`。
+
+    ``light_surface=True`` 仅用于硬编码白底面板（如 ``StatusDrawer``、
+    ``_PageDirectoryPopup``、``Popover``、``SourceFilterPopup``）：``QMacStyle``
+    依据 ``QPalette.ColorRole.Base`` 决定 Overlay 滚动条明暗，系统深色外观下
+    白底面板若不显式钉浅色，滚动条会退化成白底白胶囊。跟随系统深浅色的原生
+    ``QDialog`` 应保持默认 ``False``。
     """
-    return (
-        "QScrollArea { background: transparent; border: none; }"
-        "QScrollArea > QWidget > QWidget { background: transparent; }"
-    )
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setAutoFillBackground(False)
+    viewport = scroll.viewport()
+    if viewport is not None:
+        viewport.setAutoFillBackground(False)
+    content = scroll.widget()
+    if content is not None:
+        content.setAutoFillBackground(False)
+    if light_surface:
+        _pin_light_surface_palette(scroll)
+        if viewport is not None:
+            _pin_light_surface_palette(viewport)
+        for bar in (scroll.verticalScrollBar(), scroll.horizontalScrollBar()):
+            if bar is not None:
+                _pin_light_surface_palette(bar)
+
+
+def set_transparent_scroll_widget(
+    scroll: QScrollArea, widget: QWidget, *, light_surface: bool = False
+) -> None:
+    """先挂载内容控件再关闭三层 autoFillBackground，避免 setWidget() 重置陷阱。"""
+    scroll.setWidget(widget)
+    apply_transparent_scroll_area(scroll, light_surface=light_surface)
 
 
 # 表格选中项：显式给出背景/文字色，让 QStyleSheetStyle 接管 item 绘制，

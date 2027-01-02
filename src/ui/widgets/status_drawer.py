@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QToolTip,
@@ -315,8 +316,57 @@ class _BodyScroll(QScrollArea):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # 不写这一句，cocoa 上视口会自己铺一层窗口灰，抽屉就成了"页脚白、主体灰"
-        self.setStyleSheet(theme.transparent_scroll_style())
+        self._base_content_margins = None
+        # 去 QSS 透底并钉浅色 Base/Window：避免 macOS 滚动条退化成黑框箭头
+        # 或在系统深色模式下画成白底白胶囊。
+        theme.apply_transparent_scroll_area(self, light_surface=True)
+        self.verticalScrollBar().rangeChanged.connect(
+            self._sync_overflow_right_margin
+        )
+
+    def setWidget(self, widget: QWidget) -> None:  # noqa: N802 - Qt 命名
+        # 必须在 super().setWidget() 之前快照新 widget 边距：Qt 内部会同步触发
+        # rangeChanged -> _sync_overflow_right_margin()，晚快照会用旧边距覆写并翻倍。
+        if widget is not None and widget.layout() is not None:
+            self._base_content_margins = widget.layout().contentsMargins()
+        else:
+            self._base_content_margins = None
+        super().setWidget(widget)
+        # setWidget() 会把 widget.autoFillBackground 重置为 True，挂载后立即再关一次
+        theme.apply_transparent_scroll_area(self, light_surface=True)
+        self._sync_overflow_right_margin()
+
+    def _sync_overflow_right_margin(self, _min: int = 0, _max: int = 0) -> None:
+        widget = self.widget()
+        layout = widget.layout() if widget is not None else None
+        base = self._base_content_margins
+        if layout is None or base is None:
+            return
+        bar = self.verticalScrollBar()
+        if bar.maximum() > 0:
+            transient = bool(
+                self.style().styleHint(
+                    QStyle.StyleHint.SH_ScrollBar_Transient, None, bar
+                )
+            )
+            extent = max(
+                12,
+                self.style().pixelMetric(
+                    QStyle.PixelMetric.PM_ScrollBarExtent, None, bar
+                ),
+            )
+            extra = extent if transient else 6
+        else:
+            extra = 0
+        target_right = base.right() + extra
+        if layout.contentsMargins().right() != target_right:
+            layout.setContentsMargins(
+                base.left(), base.top(), target_right, base.bottom()
+            )
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._sync_overflow_right_margin()
 
     def sizeHint(self):
         hint = super().sizeHint()
@@ -440,7 +490,6 @@ class FileInfoDrawer(StatusDrawer):
         scroll = _BodyScroll()
         scroll.setWidget(content)
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return scroll
 
@@ -1184,7 +1233,6 @@ class CanDbDrawer(StatusDrawer):
         scroll = _BodyScroll()
         scroll.setWidget(body)
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.set_body(scroll)
 

@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QScrollArea,
+    QStyle,
     QTabBar,
     QTabWidget,
     QToolTip,
@@ -51,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.config import widget_alive
+from src.ui import theme
 from src.ui.drag_drop import SHELF_MIME_FORMAT
 from src.ui.drag_visuals import DRAG_ACCENT, DRAG_ACCENT_SOFT
 from src.ui.widgets.chrome_button import ChromeButton, native_push_height
@@ -677,26 +679,23 @@ class _PageDirectoryPopup(QWidget):
         self.setStyleSheet(
             "#pageDirectoryPopup { background: #ffffff;"
             " border: 1px solid #d5dbe3; }"
-            "#pageDirectoryPopup QScrollArea { background: transparent; border: none; }"
         )
         outer = QVBoxLayout(self)
         outer.setContentsMargins(5, 5, 5, 5)
         outer.setSpacing(0)
         self._scroll = QScrollArea(self)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        # viewport/rows 容器默认灰底会盖住白色 popup 底（观感发灰），统一透明；
-        # setWidget 会重置 autoFillBackground，故 rows_host 的透明在其后设置
-        self._scroll.viewport().setAutoFillBackground(False)
         self._rows_host = QWidget()
         self._rows_layout = QVBoxLayout(self._rows_host)
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
         self._rows_layout.setSpacing(0)
-        self._scroll.setWidget(self._rows_host)
-        self._rows_host.setAutoFillBackground(False)
+        # 白底浮层：去 QSS 透底并钉浅色 Base/Window，避免空心白胶囊与深色模式退化
+        theme.set_transparent_scroll_widget(
+            self._scroll, self._rows_host, light_surface=True
+        )
         outer.addWidget(self._scroll)
         sep_wrap = QWidget(self)
         sep_lay = QHBoxLayout(sep_wrap)
@@ -750,12 +749,32 @@ class _PageDirectoryPopup(QWidget):
             # 上翻后可视预算在锚点上方，不能再按下方剩余空间截行高
             max_rows_height = max(120, anchor_top - avail.top() - 10 - chrome)
             rows_h = min(rows_height, max_rows_height)
+        overflowing = rows_h < rows_height
+        bar = self._scroll.verticalScrollBar()
+        transient = bool(
+            self.style().styleHint(
+                QStyle.StyleHint.SH_ScrollBar_Transient, None, bar
+            )
+        )
+        sb_extent = max(
+            12,
+            self.style().pixelMetric(
+                QStyle.PixelMetric.PM_ScrollBarExtent, None, bar
+            ),
+        )
+        if overflowing:
+            right_margin = sb_extent if transient else 4
+            self._rows_layout.setContentsMargins(0, 0, right_margin, 0)
+        else:
+            self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_host.adjustSize()
         self._scroll.setFixedHeight(rows_h)
         # 显式定高定宽：adjustSize 会被 QScrollArea 的 expanding sizeHint
         # 干扰（单页时多撑 29px 全灌进分隔线块，形成死区）
-        width = max(
-            self._rows_host.sizeHint().width(), self._new_row.sizeHint().width()
-        ) + 10
+        rows_width = self._rows_host.sizeHint().width()
+        if overflowing and not transient:
+            rows_width += sb_extent
+        width = max(rows_width, self._new_row.sizeHint().width()) + 10
         self.setFixedWidth(min(max(width, self._MIN_WIDTH), self._MAX_WIDTH))
         self.setFixedHeight(rows_h + 9 + _DIR_ROW_HEIGHT + 10)
         pos = anchor.mapToGlobal(

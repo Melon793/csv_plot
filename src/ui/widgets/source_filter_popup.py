@@ -143,10 +143,8 @@ _PANEL_QSS = (
 )
 
 #: 浮层内滚动条：细条圆角灰 thumb、透明轨道、无箭头按钮。
-#: 无框的 Qt::Popup 里原生滚动条会退化成「1px 黑框 + 两端小钩」
-#: （轨道/thumb 都是白色，只剩描边），看起来像一条奇怪的框线；
-#: 且内容右缘紧贴滚动条。自绘后风格与图例滚动条一致，右缘留白另在
-#: 列表 body 的右内边距里给出。
+#: 保留自绘细条是为了匹配本浮层内部的自绘扁平控件语言（自绘勾选框/开关/
+#: 幽灵按钮），与图例滚动条风格一致；右缘留白另在列表 body 的右内边距里给出。
 _SCROLLBAR_QSS = (
     "QScrollBar:vertical { background: transparent; width: 12px;"
     " margin: 0; }"
@@ -881,7 +879,6 @@ class SourceFilterPopup(QFrame):
         self._sections: list[_Section] = []
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget(scroll)
         body_layout = QVBoxLayout(body)
         # 右缘留 8px：计数值/摘要不贴滚动条（4px 行内边距 + 8px 留白）。
@@ -893,7 +890,7 @@ class SourceFilterPopup(QFrame):
             self._sections.append(section)
             body_layout.addWidget(section)
         body_layout.addStretch(1)
-        scroll.setWidget(body)
+        theme.set_transparent_scroll_widget(scroll, body, light_surface=True)
         self._scroll = scroll
         layout.addWidget(scroll, 1)
 
@@ -923,9 +920,7 @@ class SourceFilterPopup(QFrame):
         self._result_label.setVisible(False)
         layout.addWidget(self._result_label)
 
-        self.setStyleSheet(
-            _PANEL_QSS + _SCROLLBAR_QSS + theme.transparent_scroll_style()
-        )
+        self.setStyleSheet(_PANEL_QSS + _SCROLLBAR_QSS)
         self.setMinimumHeight(160)
         self.setMinimumWidth(max(300, self.layout().minimumSize().width()))
 
