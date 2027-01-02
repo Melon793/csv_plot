@@ -1,3 +1,4 @@
+import argparse
 import importlib.metadata
 import importlib.util
 import os
@@ -119,7 +120,13 @@ def third_party_license_args():
     return args
 
 
-def build_nuitka_cmd(include_packages, include_modules, hidden_excludes):
+def build_nuitka_cmd(
+    include_packages,
+    include_modules,
+    hidden_excludes,
+    *,
+    assume_yes_for_downloads: bool = False,
+):
     pyside6_excludes = [
         "PySide6.QtWebEngineWidgets",
         "PySide6.QtWebEngineCore",
@@ -193,6 +200,8 @@ def build_nuitka_cmd(include_packages, include_modules, hidden_excludes):
     ]
 
     cmd = [sys.executable, "-m", "nuitka", "--standalone"]
+    if assume_yes_for_downloads:
+        cmd.append("--assume-yes-for-downloads")
 
     py_ver = sys.version_info[:2]
     if py_ver >= (3, 13):
@@ -303,21 +312,55 @@ def cleanup_build_info():
         print("[Build] 已清理临时构建信息文件 src/_build_info.py")
 
 
-def build():
+def _stdin_is_tty() -> bool:
+    return bool(
+        sys.stdin is not None
+        and hasattr(sys.stdin, "isatty")
+        and sys.stdin.isatty()
+    )
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Build csv_plot with Nuitka on Windows.")
+    parser.add_argument(
+        "--assume-yes-for-downloads",
+        action="store_true",
+        help=(
+            "Pass --assume-yes-for-downloads to Nuitka so cold/CI non-interactive "
+            "environments automatically download required toolchains "
+            "(Dependency Walker / MinGW64)."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def build(assume_yes_for_downloads: bool = False):
     os.chdir(PROJECT_ROOT)
 
     generate_build_info()
 
     try:
-        _run_build()
+        _run_build(assume_yes_for_downloads=assume_yes_for_downloads)
     finally:
         cleanup_build_info()
 
 
-def _run_build():
+def _run_build(assume_yes_for_downloads: bool = False):
     include_packages, include_modules, hidden_excludes = discover_asammdf_deps()
 
-    cmd = build_nuitka_cmd(include_packages, include_modules, hidden_excludes)
+    cmd = build_nuitka_cmd(
+        include_packages,
+        include_modules,
+        hidden_excludes,
+        assume_yes_for_downloads=assume_yes_for_downloads,
+    )
+
+    if not assume_yes_for_downloads and sys.platform == "win32" and not _stdin_is_tty():
+        print(
+            "[Build][WARN] 检测到 Windows 非交互环境且未传 --assume-yes-for-downloads；"
+            "若本机尚未缓存 Nuitka 工具链（Dependency Walker / MinGW64），"
+            "编译分析后可能因无法交互确认而中止。如需自动下载，请追加 --assume-yes-for-downloads。"
+        )
 
     print("[Build] ========================================")
     print(f"[Build] 开始 Nuitka 编译: {OUTPUT_NAME}")
@@ -392,4 +435,5 @@ def _run_build():
 
 
 if __name__ == "__main__":
-    build()
+    args = parse_args()
+    build(assume_yes_for_downloads=args.assume_yes_for_downloads)

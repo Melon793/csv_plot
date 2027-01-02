@@ -2,6 +2,7 @@
 *.sh text eol=lf
 scripts/build_exe_nuitka text eol=lf
 scripts/build_exe_pyinstaller text eol=lf
+*.bat text eol=crlf
 *.blf binary
 *.mf4 binary
 *.mdf binary

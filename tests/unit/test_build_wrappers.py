@@ -51,3 +51,16 @@ def test_windows_wrapper_uses_selected_python_module():
     )
     assert "!PYTHON! -m PyInstaller --noconfirm --clean" in script
     assert "\npyinstaller --noconfirm" not in script
+
+
+def test_windows_wrapper_is_pure_ascii():
+    raw = (ROOT / "scripts" / "build_exe_pyinstaller.bat").read_bytes()
+    assert raw.isascii()
+
+
+def test_gitattributes_enforces_crlf_for_bat():
+    lines = [
+        line.strip()
+        for line in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    ]
+    assert "*.bat text eol=crlf" in lines

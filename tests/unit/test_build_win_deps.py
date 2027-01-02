@@ -42,3 +42,25 @@ def test_discover_asammdf_deps_returns_3_tuple_when_package_missing(monkeypatch)
     assert include_packages == []
     assert include_modules == []
     assert hidden_excludes == set()
+
+
+def test_parse_args_assume_yes_for_downloads():
+    build_win = _load_build_win()
+    assert build_win.parse_args([]).assume_yes_for_downloads is False
+    assert (
+        build_win.parse_args(["--assume-yes-for-downloads"]).assume_yes_for_downloads
+        is True
+    )
+
+
+def test_build_nuitka_cmd_assume_yes_for_downloads_flag():
+    build_win = _load_build_win()
+
+    cmd_default = build_win.build_nuitka_cmd([], [], set())
+    assert "--assume-yes-for-downloads" not in cmd_default
+
+    cmd_yes = build_win.build_nuitka_cmd(
+        [], [], set(), assume_yes_for_downloads=True
+    )
+    assert "--assume-yes-for-downloads" in cmd_yes
+    assert cmd_yes.index("--assume-yes-for-downloads") < len(cmd_yes) - 1
