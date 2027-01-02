@@ -28,10 +28,13 @@ from src.data.loader import FastDataLoader, SchemaProbe, probe_csv_schema
 COLBIN_MAGIC = b"COLBIN01"
 COLBIN_FORMAT_VERSION = 1
 ENUM_LABEL_MAX = 200
+TARGET_CHUNK_BYTES = 32 * 1024 * 1024
 MIN_FREE_BYTES = 500 * 1024 * 1024
 COLBIN_FILENAME = "data.colbin"
 META_FILENAME = "meta.json"
 _STR_NULL_SENTINEL = 0xFFFFFFFF
+_PACK_U32 = struct.Struct("<I").pack
+_NULL_BYTES = _PACK_U32(_STR_NULL_SENTINEL)
 
 
 class ColbinConversionError(Exception):
@@ -49,28 +52,45 @@ class ColbinConvertResult:
 
 
 def compute_chunksize(n_cols: int) -> int:
-    """按列数估算分块行数，使单块原始数值约 64MB，并钳制在 [1e4, 2e5]。"""
-    return max(10_000, min(200_000, int((64 * 1024 * 1024) / (max(1, n_cols) * 8))))
+    """按列数估算分块行数，使单块原始数值约 32MB，并钳制在 [8e3, 1.5e5]。"""
+    return max(
+        8_000,
+        min(150_000, int(TARGET_CHUNK_BYTES / (max(1, n_cols) * 8))),
+    )
 
 
 def encode_str_block(values) -> bytes:
     """把文本序列编码为 ``<I`` 长度前缀块；缺失值写 0xFFFFFFFF。"""
-    out = bytearray()
+    pack_u32 = _PACK_U32
+    null_bytes = _NULL_BYTES
+    na_obj = pd.NA
+    nat_obj = pd.NaT
+    parts: list[bytes] = []
+    append = parts.append
     for v in values:
-        if v is None:
-            out += struct.pack("<I", _STR_NULL_SENTINEL)
+        if v is None or v is na_obj or v is nat_obj:
+            append(null_bytes)
             continue
-        try:
-            missing = bool(pd.isna(v))
-        except (TypeError, ValueError):
-            missing = False
-        if missing:
-            out += struct.pack("<I", _STR_NULL_SENTINEL)
+        if isinstance(v, str):
+            raw = v.encode("utf-8")
+            append(pack_u32(len(raw)))
+            append(raw)
             continue
+        if isinstance(v, float):
+            if v != v:
+                append(null_bytes)
+                continue
+        else:
+            try:
+                if bool(pd.isna(v)):
+                    append(null_bytes)
+                    continue
+            except (TypeError, ValueError):
+                pass
         raw = str(v).encode("utf-8")
-        out += struct.pack("<I", len(raw))
-        out += raw
-    return bytes(out)
+        append(pack_u32(len(raw)))
+        append(raw)
+    return b"".join(parts)
 
 
 def decode_str_block(buf: bytes) -> list[str | None]:
@@ -168,6 +188,8 @@ def read_colbin_column_raw(
         if kind in ("date", "category"):
             if int(total_rows) == 0:
                 return []
+            if not chunks and col_meta.get("all_empty"):
+                return [None] * int(total_rows)
             result: list[str | None] = []
             for offset, nbytes, _dtype_str, n_rows in chunks:
                 buf = _read_lz4_chunk(fh, offset, nbytes)
@@ -175,6 +197,8 @@ def read_colbin_column_raw(
                 if len(values) != int(n_rows):
                     raise ValueError("colbin 文本块行数与元数据不一致")
                 result.extend(values)
+            if len(result) != int(total_rows):
+                raise ValueError("colbin 文本块总行数与元数据不一致")
             return result
 
         raise ValueError(f"未知的 colbin 列类型: {kind!r}")
@@ -188,23 +212,70 @@ def _append_block(fh, payload: bytes) -> tuple[int, int]:
     return offset, len(payload)
 
 
-def _is_missing_scalar(v) -> bool:
-    if v is None:
+def _is_all_missing_series(series: pd.Series) -> bool:
+    if len(series) == 0:
         return True
-    try:
-        return bool(pd.isna(v))
-    except (TypeError, ValueError):
-        return False
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        if len(series.cat.categories) == 0:
+            return True
+        return not bool(np.any(series.cat.codes.to_numpy() >= 0))
+    return bool(series.isna().all())
+
+
+def _is_numeric_like_series(series: pd.Series) -> bool:
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        if len(series.cat.categories) == 0:
+            return False
+        return bool(pd.api.types.is_numeric_dtype(series.cat.categories.dtype))
+    return bool(pd.api.types.is_numeric_dtype(series.dtype))
 
 
 def _to_text_values(series: pd.Series) -> list[str | None]:
-    values: list[str | None] = []
-    for v in series.tolist():
-        if _is_missing_scalar(v):
-            values.append(None)
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        cats = series.cat.categories
+        if len(cats) == 0:
+            return [None] * len(series)
+        cats_str = [str(c) for c in cats]
+        raw_codes = series.cat.codes.to_numpy().tolist()
+        return [None if c < 0 else cats_str[c] for c in raw_codes]
+    isna = series.isna().to_numpy().tolist()
+    vals = series.tolist()
+    return [None if m else str(v) for v, m in zip(vals, isna)]
+
+
+def _read_numeric_arrays_as_text(fh, chunks: list[list]) -> list[list[str | None]]:
+    fh.flush()
+    out_chunks: list[list[str | None]] = []
+    for offset, nbytes, dtype_str, n_rows in chunks:
+        buf = _read_lz4_chunk(fh, offset, nbytes)
+        arr = np.frombuffer(buf, dtype=np.dtype(str(dtype_str)))
+        if arr.size != int(n_rows):
+            raise ValueError("colbin 数值块行数与元数据不一致")
+        if arr.dtype.kind == "f":
+            out_chunks.append(
+                [None if (v != v) else str(v) for v in arr.tolist()]
+            )
         else:
-            values.append(str(v))
-    return values
+            out_chunks.append([str(v) for v in arr.tolist()])
+    return out_chunks
+
+
+def _numeric_validity_like_fast(labels: list[str]) -> int:
+    """严格复刻 BaseDataLoader._postprocess_columns 非数值分支的 validity 口径。"""
+    try:
+        numeric = pd.to_numeric(pd.Series(labels), errors="raise").to_numpy()
+        if numeric.dtype.kind in "iu":
+            valid = numeric
+        elif numeric.dtype.kind == "f":
+            valid = numeric[~np.isnan(numeric)]
+        else:
+            # 例如 -2^127 超大整数溢出成 object，对齐 BaseDataLoader → -1
+            return -1
+        if valid.size == 0:
+            return -1
+        return 0 if np.unique(valid).size == 1 else 1
+    except (ValueError, TypeError, OverflowError):
+        return -1
 
 
 def _compress_bytes(raw: bytes) -> bytes:
@@ -253,6 +324,9 @@ def _feed_category_tracker(state: dict, values: list[str | None]) -> None:
 
     if nums.dtype.kind == "f":
         nums = nums[~np.isnan(nums)]
+    elif nums.dtype.kind not in "iu":
+        state["cat_ok"] = False
+        return
     if nums.size == 0:
         return
     cmin = nums.min()
@@ -386,6 +460,8 @@ def _convert_impl(
                 "chunks": [],
                 "label_to_code": {},
                 "labels": [],
+                "seen_nonmissing": False,
+                "empty_prefix_rows": 0,
             }
             _reset_category_tracker(state)
             states[col] = state
@@ -448,6 +524,79 @@ def _convert_impl(
                 if state["mode"] == "numeric":
                     _process_numeric_chunk(fh, state, series, downcast_float)
                     continue
+
+                if state["mode"] == "delayed_numeric":
+                    if _is_all_missing_series(series):
+                        nan_s = pd.Series(
+                            np.full(len(series), np.nan, dtype=np.float32)
+                        )
+                        _process_numeric_chunk(fh, state, nan_s, downcast_float)
+                    elif _is_numeric_like_series(series):
+                        num_s = pd.Series(series.to_numpy(dtype=np.float64))
+                        _process_numeric_chunk(fh, state, num_s, downcast_float)
+                    else:
+                        # 后续块混入非数值文本 → 尝试整块转数值，否则回退 category
+                        vals = _to_text_values(series)
+                        old_text_chunks = _read_numeric_arrays_as_text(
+                            fh, state["chunks"]
+                        )
+                        new_chunks: list[list] = []
+                        _reset_category_tracker(state)
+                        for old_vals in old_text_chunks:
+                            _feed_category_tracker(state, old_vals)
+                            new_chunks.append(_write_text_chunk(fh, old_vals))
+                        _feed_category_tracker(state, vals)
+                        new_chunks.append(_write_text_chunk(fh, vals))
+                        state["chunks"] = new_chunks
+                        state["kind"] = "category"
+                        state["dtype"] = "category"
+                        state["mode"] = "category"
+                        state["seen_nonmissing"] = True
+                    continue
+
+                if not state["seen_nonmissing"]:
+                    if _is_all_missing_series(series):
+                        state["empty_prefix_rows"] += len(series)
+                        continue
+                    prefix_rows = state["empty_prefix_rows"]
+                    state["empty_prefix_rows"] = 0
+                    state["seen_nonmissing"] = True
+                    if _is_numeric_like_series(series):
+                        state["mode"] = "delayed_numeric"
+                        state["kind"] = "numeric"
+                        state["dtype"] = None
+                        state["min_v"] = None
+                        state["max_v"] = None
+                        state["valid_count"] = 0
+                        state["seen_float64"] = False
+                        state["seen_float32"] = False
+                        state["first_dtype"] = None
+                        if prefix_rows > 0:
+                            nan_s = pd.Series(
+                                np.full(prefix_rows, np.nan, dtype=np.float32)
+                            )
+                            _process_numeric_chunk(
+                                fh, state, nan_s, downcast_float
+                            )
+                        num_s = pd.Series(series.to_numpy(dtype=np.float64))
+                        _process_numeric_chunk(
+                            fh, state, num_s, downcast_float
+                        )
+                        continue
+                    if prefix_rows > 0:
+                        if state["mode"] == "enum":
+                            pad_codes = np.full(
+                                prefix_rows, -1, dtype=np.int32
+                            )
+                            comp = _compress_bytes(pad_codes.tobytes())
+                            off, nb = _append_block(fh, comp)
+                            state["chunks"].append(
+                                [off, nb, "int32", prefix_rows]
+                            )
+                        else:
+                            state["chunks"].append(
+                                _write_text_chunk(fh, [None] * prefix_rows)
+                            )
 
                 if state["mode"] == "enum":
                     _process_enum_chunk(fh, state, series)
@@ -516,6 +665,7 @@ def _convert_impl(
                     raise
                 process_chunk(chunk, fallback=not typed)
                 total_rows += len(chunk)
+                del chunk
 
             if restart:
                 continue
@@ -533,7 +683,7 @@ def _convert_impl(
                 validity[col] = 1
                 all_empty = total_rows == 0
 
-            elif state["mode"] == "numeric":
+            elif state["mode"] in ("numeric", "delayed_numeric"):
                 if state["valid_count"] == 0:
                     validity[col] = -1
                 elif state["min_v"] == state["max_v"]:
@@ -554,24 +704,16 @@ def _convert_impl(
 
             elif state["mode"] == "enum":
                 labels: list[str] = state["labels"]
-                if len(labels) == 0:
-                    # 全空列：转写为文本 None 块，按 category/-1 收尾
-                    old_arrays = _read_int32_enum_arrays(fh, state["chunks"])
-                    new_chunks = []
-                    for arr in old_arrays:
-                        vals = [None] * int(arr.size)
-                        new_chunks.append(_write_text_chunk(fh, vals))
-                    state["chunks"] = new_chunks
+                if not state["seen_nonmissing"] or len(labels) == 0:
+                    # 全空列：零字节落盘快路径（chunks=[] + all_empty=True）
+                    state["chunks"] = []
                     state["kind"] = "category"
                     state["dtype"] = "category"
                     state["mode"] = "category"
-                    _reset_category_tracker(state)
-                    _feed_category_tracker(state, [])
                     validity[col] = -1
                     all_empty = True
                 else:
                     all_finite_numeric = True
-                    parsed_floats: list[float] = []
                     for lbl in labels:
                         try:
                             fval = float(lbl)
@@ -581,11 +723,11 @@ def _convert_impl(
                         if not math.isfinite(fval):
                             all_finite_numeric = False
                             break
-                        parsed_floats.append(fval)
 
                     if all_finite_numeric:
-                        # 数值字符串防误判护栏：本质是延迟出现的数值文本，
-                        # 回读转写为 category 文本块，不判为 D8 枚举。
+                        # 数值字符串防误判护栏：回读转写为 category 文本块，
+                        # validity 严格复刻 BaseDataLoader._postprocess_columns
+                        # （覆盖 -2^127 溢出成 object → -1 的边界）。
                         old_arrays = _read_int32_enum_arrays(fh, state["chunks"])
                         new_chunks = []
                         for arr in old_arrays:
@@ -598,9 +740,7 @@ def _convert_impl(
                         state["kind"] = "category"
                         state["dtype"] = "category"
                         state["mode"] = "category"
-                        validity[col] = (
-                            0 if min(parsed_floats) == max(parsed_floats) else 1
-                        )
+                        validity[col] = _numeric_validity_like_fast(labels)
                         all_empty = False
                     else:
                         state["kind"] = "enum"
@@ -610,8 +750,13 @@ def _convert_impl(
                         all_empty = False
 
             else:  # category
-                validity[col] = _category_validity(state)
-                all_empty = not state.get("cat_has_nonmissing", False)
+                if not state["seen_nonmissing"]:
+                    state["chunks"] = []
+                    validity[col] = -1
+                    all_empty = True
+                else:
+                    validity[col] = _category_validity(state)
+                    all_empty = not state.get("cat_has_nonmissing", False)
 
             columns_meta[col] = {
                 "kind": state["kind"],
@@ -734,11 +879,85 @@ def _process_numeric_chunk(fh, state: dict, series: pd.Series, downcast_float: b
     state["chunks"].append([offset, nbytes, str(arr.dtype), int(arr.size)])
 
 
+def _overflow_enum_to_category(
+    fh, state: dict, values: list[str | None], labels: list[str]
+) -> None:
+    new_chunks: list[list] = []
+    old_values: list[str | None] = []
+    if state["chunks"]:
+        # 仅在已有 int32 历史块时才回读转写；首块直接溢出则零回读短路
+        old_arrays = _read_int32_enum_arrays(fh, state["chunks"])
+        for arr in old_arrays:
+            vals = [
+                None if int(code) < 0 else labels[int(code)]
+                for code in arr.tolist()
+            ]
+            old_values.extend(vals)
+            new_chunks.append(_write_text_chunk(fh, vals))
+    new_chunks.append(_write_text_chunk(fh, values))
+
+    _reset_category_tracker(state)
+    if old_values:
+        _feed_category_tracker(state, old_values)
+    _feed_category_tracker(state, values)
+
+    state["chunks"] = new_chunks
+    state["kind"] = "category"
+    state["dtype"] = "category"
+    state["mode"] = "category"
+
+
 def _process_enum_chunk(fh, state: dict, series: pd.Series) -> None:
-    values = _to_text_values(series)
     labels: list[str] = state["labels"]
     label_to_code: dict[str, int] = state["label_to_code"]
 
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        cats = series.cat.categories
+        cats_str = [str(c) for c in cats]
+        raw_codes = series.cat.codes.to_numpy()
+        lut = np.full(len(cats_str), -1, dtype=np.int32)
+        overflow = False
+        # 按「首次出现顺序」登记枚举标签，保持与逐行版本完全一致的码值分配
+        nonneg_mask = raw_codes >= 0
+        if nonneg_mask.any():
+            uniq_vals, first_idx = np.unique(
+                raw_codes[nonneg_mask], return_index=True
+            )
+            ordered_cat_ids = uniq_vals[np.argsort(first_idx)].tolist()
+        else:
+            ordered_cat_ids = []
+        for cat_id in ordered_cat_ids:
+            lbl = cats_str[cat_id]
+            code = label_to_code.get(lbl)
+            if code is None:
+                code = len(labels)
+                label_to_code[lbl] = code
+                labels.append(lbl)
+                if len(labels) > ENUM_LABEL_MAX:
+                    overflow = True
+                    break
+            lut[cat_id] = code
+        if overflow:
+            values = [
+                None if c < 0 else cats_str[c] for c in raw_codes.tolist()
+            ]
+            _overflow_enum_to_category(fh, state, values, labels)
+            return
+        if len(cats_str) == 0:
+            codes = np.full(raw_codes.shape, -1, dtype=np.int32)
+        else:
+            codes = np.where(
+                raw_codes < 0, -1, lut[np.maximum(raw_codes, 0)]
+            ).astype(np.int32)
+        raw = np.ascontiguousarray(codes).tobytes()
+        comp = _compress_bytes(raw)
+        offset, nbytes = _append_block(fh, comp)
+        state["chunks"].append(
+            [offset, nbytes, str(codes.dtype), int(codes.size)]
+        )
+        return
+
+    values = _to_text_values(series)
     codes = np.empty(len(values), dtype=np.int32)
     for i, value in enumerate(values):
         if value is None:
@@ -752,27 +971,7 @@ def _process_enum_chunk(fh, state: dict, series: pd.Series) -> None:
         codes[i] = code
 
     if len(labels) > ENUM_LABEL_MAX:
-        # 枚举基数溢出：回读已写入的 int32 码值块并转写为文本块
-        old_arrays = _read_int32_enum_arrays(fh, state["chunks"])
-        new_chunks: list[list] = []
-        old_values: list[str | None] = []
-        for arr in old_arrays:
-            vals = [
-                None if int(code) < 0 else labels[int(code)]
-                for code in arr
-            ]
-            old_values.extend(vals)
-            new_chunks.append(_write_text_chunk(fh, vals))
-        new_chunks.append(_write_text_chunk(fh, values))
-
-        _reset_category_tracker(state)
-        _feed_category_tracker(state, old_values)
-        _feed_category_tracker(state, values)
-
-        state["chunks"] = new_chunks
-        state["kind"] = "category"
-        state["dtype"] = "category"
-        state["mode"] = "category"
+        _overflow_enum_to_category(fh, state, values, labels)
         return
 
     raw = np.ascontiguousarray(codes).tobytes()

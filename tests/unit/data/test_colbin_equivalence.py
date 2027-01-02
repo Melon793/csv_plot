@@ -279,3 +279,78 @@ def test_cross_chunk_large_number_equivalence(tmp_path: Path):
     np.testing.assert_array_equal(
         raw[7:], np.array(large, dtype=np.float64)
     )
+
+
+def test_delayed_numeric_signed_zero_equivalence(tmp_path: Path):
+    """回归：前 200 行全空、后段出现 -0.00 / 0.00 的延迟数值列应原生升格 numeric 并与 FastDataLoader 等价。"""
+    lines = ["Idx,Val"]
+    for i in range(1, 221):
+        lines.append(f"{i},")
+    tail = ["-0.02", "-0.01", "-0.00", "0.00", "0.02", "0.04"] * 5
+    for i, val in enumerate(tail, 221):
+        lines.append(f"{i},{val}")
+    src = _write_bytes(
+        tmp_path / "delayed_zero.csv", "\n".join(lines) + "\n", "utf-8"
+    )
+    _loader, _res, meta = _assert_equivalent(
+        tmp_path,
+        src,
+        chunksize=230,
+        max_rows_infer=200,
+        has_unit=False,
+        encoding="utf-8",
+    )
+    assert meta["columns"]["Val"]["kind"] == "numeric"
+    assert "Val" not in meta["enum_labels"]
+
+
+def test_int128_sentinel_string_validity_matches_fast(tmp_path: Path):
+    """回归：含 -2^127 超大整数哨兵字符串列须与 FastDataLoader 同为 validity=-1，不得误判为枚举。"""
+    sentinel = "-170141183460469230000000000000000000000"
+    # 单值哨兵与多值（哨兵 + 正常值）
+    lines = ["SingleS,MixedS"]
+    for i in range(20):
+        mixed = sentinel if i % 4 == 0 else str(100 + i)
+        lines.append(f"{sentinel},{mixed}")
+    src = _write_bytes(
+        tmp_path / "int128_sentinel.csv", "\n".join(lines) + "\n", "utf-8"
+    )
+    loader, _res, meta = _assert_equivalent(
+        tmp_path,
+        src,
+        chunksize=7,
+        has_unit=False,
+        encoding="utf-8",
+    )
+    assert loader.df_validity["SingleS"] == -1
+    assert meta["validity"]["SingleS"] == -1
+    assert "SingleS" not in meta["enum_labels"]
+    assert loader.df_validity["MixedS"] == -1
+    assert meta["validity"]["MixedS"] == -1
+    assert "MixedS" not in meta["enum_labels"]
+
+
+def test_all_empty_column_zero_bytes_and_single_chunk_enum_shortcircuit(
+    tmp_path: Path,
+):
+    """回归：全空列零字节落盘；单块即超 200 唯一值的文本列短路直写 category。"""
+    lines = ["Empty,HighCard"]
+    for i in range(250):
+        lines.append(f",item_{i:04d}")
+    src = _write_bytes(
+        tmp_path / "empty_and_high.csv", "\n".join(lines) + "\n", "utf-8"
+    )
+    _loader, _res, meta = _assert_equivalent(
+        tmp_path,
+        src,
+        chunksize=300,
+        has_unit=False,
+        encoding="utf-8",
+    )
+    empty_meta = meta["columns"]["Empty"]
+    assert empty_meta["all_empty"] is True
+    assert empty_meta["chunks"] == []
+    hc_meta = meta["columns"]["HighCard"]
+    assert hc_meta["kind"] == "category"
+    assert len(hc_meta["chunks"]) == 1
+    assert hc_meta["chunks"][0][2] == "str"

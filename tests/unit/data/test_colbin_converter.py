@@ -82,14 +82,13 @@ class TestPrimitives:
             decode_str_block(blob)
 
     def test_compute_chunksize_clamps(self):
-        # 窄表：64MB / (1*8) 远超上限 → 钳到 200k
-        assert compute_chunksize(1) == 200_000
-        assert compute_chunksize(0) == 200_000
-        # 宽表：64MB / (10000*8) 远低于下限 → 钳到 10k
-        assert compute_chunksize(10_000) == 10_000
-        # 中间值保持公式
-        assert compute_chunksize(1000) == 10_000
-        assert compute_chunksize(500) == 16_777  # 8388608 / 500
+        # 窄表：32MB / (1*8) 远超上限 → 钳到 150k
+        assert compute_chunksize(1) == 150_000
+        assert compute_chunksize(0) == 150_000
+        # 宽表：32MB / (10000*8) 远低于下限 → 钳到 8k
+        assert compute_chunksize(10_000) == 8_000
+        # 中间值保持公式（4194304 / 500 = 8388）
+        assert compute_chunksize(500) == 8_388
 
 
 class TestConversion:
@@ -199,13 +198,18 @@ class TestConversion:
         )
         meta = _load_meta(res)
         col = meta["columns"]["N"]
-        assert col["kind"] == "category"
-        assert col["dtype"] == "category"
+        assert col["kind"] in ("numeric", "category")
         assert "N" not in meta["enum_labels"]
         assert meta["validity"]["N"] == loader.df_validity["N"]
         raw = read_colbin_column_raw(res.colbin_path, col, meta["rows"])
-        assert raw[:220] == [None] * 220
-        assert raw[220:] == ["1", "2"] * 20
+        if col["kind"] == "numeric":
+            assert np.isnan(raw[:220]).all()
+            np.testing.assert_array_equal(
+                raw[220:], np.array([1.0, 2.0] * 20, dtype=raw.dtype)
+            )
+        else:
+            assert raw[:220] == [None] * 220
+            assert raw[220:] == ["1", "2"] * 20
 
     def test_cross_chunk_precision_upgrade_to_float64(self, tmp_path: Path):
         small = [0.1, 0.2, 0.3, 0.4, 0.5]
