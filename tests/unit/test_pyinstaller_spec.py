@@ -187,3 +187,33 @@ def test_allowed_excludes_are_documented():
     """豁免项必须写明理由，否则后人会以为它是随手加的。"""
     for name, reason in ALLOWED_EXCLUDES.items():
         assert reason.strip(), f"{name} 的豁免没写理由"
+
+
+def test_colbin_lazy_modules_and_lz4_in_hiddenimports():
+    """COLBIN 惰性链条与 lz4.block 均在调用点惰性导入，必须显式点名保底。"""
+    hidden = spec_hiddenimports(SPEC)
+    excludes = spec_excludes(SPEC)
+    for name in (
+        "src.data.loader_caps",
+        "src.data._column_cache",
+        "src.data.temp_cache_dir",
+        "src.data.colbin_converter",
+        "src.data.colbin_lazy_loader",
+        "src.data.loader_factory",
+        "lz4",
+        "lz4.block",
+    ):
+        assert name in hidden, f"spec 的 hiddenimports 漏了 {name}"
+    assert "lz4" not in excludes
+    assert "lz4.block" not in excludes
+
+
+def test_nuitka_build_includes_lz4():
+    """Nuitka 构建命令必须显式包含 lz4，且对传递依赖去重。"""
+    from scripts.build_win import build_nuitka_cmd
+
+    cmd_plain = build_nuitka_cmd([], [], set())
+    assert cmd_plain.count("--include-package=lz4") == 1
+
+    cmd_dedup = build_nuitka_cmd(["lz4"], [], set())
+    assert cmd_dedup.count("--include-package=lz4") == 1

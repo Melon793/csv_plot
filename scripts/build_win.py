@@ -239,6 +239,9 @@ def build_nuitka_cmd(include_packages, include_modules, hidden_excludes):
         "--include-package=chardet",
         "--include-module=charset_normalizer",
         "--include-module=ujson",
+        # colbin_converter 直接依赖 lz4.block 做列块压缩/解压，
+        # 显式点名，避免仅依赖 asammdf 传递扫描而漏收。
+        "--include-package=lz4",
         f"--include-data-dir={ASSETS_DIR}={ASSETS_DIR}",
         f"--include-data-file={README_FILE}={README_FILE}",
         "--include-data-file=docs/help.md=docs/help.md",
@@ -252,8 +255,16 @@ def build_nuitka_cmd(include_packages, include_modules, hidden_excludes):
         f"--windows-icon-from-ico={ICON_FILE}",
     ]
 
+    explicit_packages = {
+        arg.split("=", 1)[1]
+        for arg in cmd
+        if arg.startswith("--include-package=")
+    }
     for pkg in include_packages:
+        if pkg in explicit_packages:
+            continue
         cmd.insert(-1, f"--include-package={pkg}")
+        explicit_packages.add(pkg)
     for mod in include_modules:
         cmd.insert(-1, f"--include-module={mod}")
 

@@ -120,6 +120,12 @@ a = Analysis(
         "src.core.template_manager",
         "src.data",
         "src.data.loader",
+        "src.data.loader_caps",
+        "src.data.loader_factory",
+        "src.data._column_cache",
+        "src.data.temp_cache_dir",
+        "src.data.colbin_converter",
+        "src.data.colbin_lazy_loader",
         "src.data.mdf_lazy_loader",
         # BLF 链路（§4）：blf_loader 里对 `can` 是函数内惰性 import（启动性能
         # 约束），三个对话框 / banner 也都在函数内 import，一律点名保底。
@@ -203,6 +209,9 @@ a = Analysis(
         "chardet",
         "charset_normalizer",
         "ujson",
+        # colbin_converter 直接依赖 lz4.block（函数内惰性导入），显式点名保底
+        "lz4",
+        "lz4.block",
         # PyQtGraph 内部依赖
         "pyqtgraph",
         "pyqtgraph.parametertree",
