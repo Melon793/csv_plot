@@ -383,3 +383,82 @@ class TestBlfFileBindings:
         path = AppSettings.blf_binding_store_path(str(tmp_path / "x.blf"))
         assert path.endswith(".canview.yaml")
         assert "can_bindings" in path.replace("\\", "/")
+
+
+class TestLazyCsvSettings:
+    """惰性 CSV 开关与阈值：严格 bool 解析、脏值容错、下限钳制。"""
+
+    @staticmethod
+    def _remove_key(settings, key):
+        settings._settings.remove(key)
+        settings.sync()
+
+    def test_defaults_when_missing(self, app_settings):
+        self._remove_key(app_settings, ConfigKey.LAZY_CSV_ENABLED)
+        self._remove_key(app_settings, ConfigKey.LAZY_CSV_MIN_MB)
+        assert app_settings.is_lazy_csv_enabled() is True
+        assert app_settings.get_lazy_csv_min_mb() == 100
+
+    def test_enabled_roundtrip_and_persist(self, app_settings):
+        app_settings.set_lazy_csv_enabled(False)
+        assert app_settings.is_lazy_csv_enabled() is False
+        AppSettings._reset_for_tests()
+        try:
+            assert AppSettings().is_lazy_csv_enabled() is False
+            AppSettings().set_lazy_csv_enabled(True)
+            assert AppSettings().is_lazy_csv_enabled() is True
+        finally:
+            AppSettings._reset_for_tests()
+
+    def test_enabled_strict_literal_parsing(self, app_settings):
+        for raw, expected in (
+            (True, True),
+            (False, False),
+            ("true", True),
+            ("false", False),
+            (" TRUE ", True),
+            (" False ", False),
+        ):
+            app_settings.set_value(ConfigKey.LAZY_CSV_ENABLED, raw)
+            assert app_settings.is_lazy_csv_enabled() is expected, raw
+
+    def test_enabled_dirty_values_fall_back_to_true(self, app_settings):
+        for raw in ("banana", "0", "1", "yes", "on", "", 1, 0, 1.5, None):
+            app_settings.set_value(ConfigKey.LAZY_CSV_ENABLED, raw)
+            assert app_settings.is_lazy_csv_enabled() is True, raw
+
+    def test_min_mb_roundtrip_and_persist(self, app_settings):
+        app_settings.set_lazy_csv_min_mb(50)
+        assert app_settings.get_lazy_csv_min_mb() == 50
+        AppSettings._reset_for_tests()
+        try:
+            assert AppSettings().get_lazy_csv_min_mb() == 50
+        finally:
+            AppSettings._reset_for_tests()
+
+    def test_min_mb_rejects_bool_and_invalid_values(self, app_settings):
+        for raw in (True, False, "banana", "", "12.5", "5x", 12.5, None, []):
+            app_settings.set_value(ConfigKey.LAZY_CSV_MIN_MB, raw)
+            assert app_settings.get_lazy_csv_min_mb() == 100, raw
+
+    def test_min_mb_reads_string_int_cross_type(self, app_settings):
+        app_settings.set_value(ConfigKey.LAZY_CSV_MIN_MB, "50")
+        assert app_settings.get_lazy_csv_min_mb() == 50
+        app_settings.set_value(ConfigKey.LAZY_CSV_MIN_MB, " 75 ")
+        assert app_settings.get_lazy_csv_min_mb() == 75
+        app_settings.set_value(ConfigKey.LAZY_CSV_MIN_MB, "2")
+        assert app_settings.get_lazy_csv_min_mb() == 2
+
+    def test_min_mb_clamps_low_values_on_read(self, app_settings):
+        for raw in (0, 1, -5, "0", "1", "-5"):
+            app_settings.set_value(ConfigKey.LAZY_CSV_MIN_MB, raw)
+            assert app_settings.get_lazy_csv_min_mb() == 2, raw
+
+    def test_min_mb_setter_clamps_low_values(self, app_settings):
+        for value in (0, 1, -5):
+            app_settings.set_lazy_csv_min_mb(value)
+            assert app_settings.get_lazy_csv_min_mb() == 2, value
+
+    def test_config_keys_values(self):
+        assert ConfigKey.LAZY_CSV_ENABLED == "lazy_csv/enabled"
+        assert ConfigKey.LAZY_CSV_MIN_MB == "lazy_csv/min_mb"

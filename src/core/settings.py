@@ -76,6 +76,9 @@ class ConfigKey(StrEnum):
     # 忙碌多久之后才把顶栏主按钮切成「取消」（毫秒）。缺省见
     # src/ui/export/export_workbench_service.py:CANCEL_AFFORDANCE_DELAY_MS。
     EXPORT_CANCEL_DELAY_MS = "export/cancel_delay_ms"
+    # 惰性 CSV 列加载开关与「直接载入」阈值（MB）
+    LAZY_CSV_ENABLED = "lazy_csv/enabled"
+    LAZY_CSV_MIN_MB = "lazy_csv/min_mb"
 
 
 class AppSettings:
@@ -624,4 +627,58 @@ class AppSettings:
 
     def set_var_pane_width(self, width: int) -> None:
         self._settings.setValue(ConfigKey.VAR_PANE_WIDTH, int(width))
+        self._settings.sync()
+
+    # ------------------------------------------------------------------
+    # 惰性 CSV 列加载：开关 + 直接载入阈值（MB）
+    # ------------------------------------------------------------------
+
+    def is_lazy_csv_enabled(self) -> bool:
+        """读取惰性 CSV 开关；缺失/脏值一律回退 True（默认开启）。
+
+        严格解析口径同 ``get_var_pane_collapsed``：只认 bool 或
+        ``"true"``/``"false"`` 字面量，不用 ``type=bool``（非空串一律 True）。
+        """
+        raw = self._settings.value(ConfigKey.LAZY_CSV_ENABLED)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            text = raw.strip().lower()
+            if text == "true":
+                return True
+            if text == "false":
+                return False
+        return True
+
+    def set_lazy_csv_enabled(self, enabled: bool) -> None:
+        self._settings.setValue(ConfigKey.LAZY_CSV_ENABLED, bool(enabled))
+        self._settings.sync()
+
+    def get_lazy_csv_min_mb(self) -> int:
+        """读取惰性加载阈值（MB）；默认 100，非法值回退，结果钳制 >= 2。
+
+        兼容跨进程 ini 读回的字符串整数（如 ``"50"``）与 ``int``；拒绝
+        ``bool``、非数字字符串、浮点等非法值。
+        """
+        raw = self._settings.value(ConfigKey.LAZY_CSV_MIN_MB)
+        if isinstance(raw, bool):
+            return 100
+        if isinstance(raw, int):
+            value = raw
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return 100
+            try:
+                value = int(text)
+            except ValueError:
+                return 100
+        else:
+            return 100
+        return max(2, value)
+
+    def set_lazy_csv_min_mb(self, min_mb: int) -> None:
+        self._settings.setValue(
+            ConfigKey.LAZY_CSV_MIN_MB, max(2, int(min_mb))
+        )
         self._settings.sync()

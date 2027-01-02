@@ -18,6 +18,7 @@ dependencies = [
     "ujson>=5.11.0",
     "python-can>=4.4",
     "canmatrix[arxml,dbc]>=1.2",
+    "lz4>=4.3.0",
 ]
 
 [dependency-groups]
